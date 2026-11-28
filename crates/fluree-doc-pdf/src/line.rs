@@ -2920,12 +2920,13 @@ fn build_line_parted(
                     // measure does not see it: before a decimal point or a
                     // unit sign, after a decimal point (`4.8`, its `8` set
                     // apart), and after a thousands comma (`170,755`, three
-                    // figures and no more following it).
+                    // figures and no more following it). So does a leader's
+                    // last dot before its page number (`.......1`).
                     let within_number = || {
                         let mut back = text.chars().rev();
                         let (last, before) = (back.next(), back.next());
-                        let after_point =
-                            last == Some('.') && before.is_some_and(|c| c.is_ascii_digit());
+                        let after_point = last == Some('.')
+                            && before.is_some_and(|c| c.is_ascii_digit() || c == '.');
                         let thousands =
                             last == Some(',') && before.is_some_and(|c| c.is_ascii_digit()) && {
                                 let run: String = idxs[k..]
@@ -4248,6 +4249,9 @@ mod tests {
         assert_eq!(assemble(&v)[0].text, "44%");
         let v = by_pen(&[("0", 0.0), (".", 3.0), ("6", 0.0)]);
         assert_eq!(assemble(&v)[0].text, "0.6");
+        // A leader's dots run up to the page number.
+        let v = by_pen(&[("e", 0.0), (".", 0.0), (".", 0.0), (".", 0.0), ("1", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "e...1");
         // A raised figure after a number, smaller: a power, not a word.
         let mut v = by_pen(&[("1", 0.0), ("0", 0.0), ("5", 1.5)]);
         v[2].font_size = 6.0;
