@@ -1581,7 +1581,6 @@ impl<'a> Device<'a> for Collector<'a> {
                     self.faces
                         .named(key, id)
                         .or_else(|| self.faces.mapped(key, id).map(String::from))
-                        .or_else(|| self.faces.collection(key, id))
                         .unwrap_or_default()
                 }
                 _ => String::new(),
