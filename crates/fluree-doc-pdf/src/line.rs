@@ -2915,7 +2915,35 @@ fn build_line_parted(
                     // against each other, and a word's space between two
                     // numbers (`4 10GbE`, `Jul 22, 2025`) is a space as
                     // between words.
-                    let ratio = if both_digit && !prev_by_pen {
+                    //
+                    // Inside one number the wide gap stands where the pen
+                    // measure does not see it: before a decimal point or a
+                    // unit sign, after a decimal point (`4.8`, its `8` set
+                    // apart), and after a thousands comma (`170,755`, three
+                    // figures and no more following it).
+                    let within_number = || {
+                        let mut back = text.chars().rev();
+                        let (last, before) = (back.next(), back.next());
+                        let after_point =
+                            last == Some('.') && before.is_some_and(|c| c.is_ascii_digit());
+                        let thousands =
+                            last == Some(',') && before.is_some_and(|c| c.is_ascii_digit()) && {
+                                let run: String = idxs[k..]
+                                    .iter()
+                                    .flat_map(|&j| glyphs[j].text.chars())
+                                    .take(4)
+                                    .collect();
+                                let digits = run.chars().take_while(char::is_ascii_digit).count();
+                                digits == 3
+                            };
+                        let before_mark = next_c.is_some_and(|c| matches!(c, '.' | ',' | '%'));
+                        after_point || thousands || before_mark
+                    };
+                    // A raised figure after a number (`10⁵`, `derniers.¹`) is
+                    // set smaller: its place is read by the marks below, not
+                    // by a word's space.
+                    let raised_next = !prev_size.is_some_and(|ps| same_size(ps, g.font_size));
+                    let ratio = if both_digit && (!prev_by_pen || raised_next || within_number()) {
                         DIGIT_SPACE_GAP_RATIO
                     } else {
                         match line_ratio {
@@ -4168,6 +4196,71 @@ mod tests {
         // Latin word threshold but below the digit threshold.
         let v = vec![g("1", 0.0, 0.0, 2.0, 0.0), g("3", 4.8, 0.0, 5.0, 0.0)];
         assert_eq!(assemble(&v)[0].text, "13");
+    }
+
+    /// Glyphs set one after another by their pens: each `(text, gap)` set
+    /// `gap` points after the last one's advance of 5 (2.5 for `.`, `,`).
+    fn by_pen(run: &[(&str, f64)]) -> Vec<Glyph> {
+        let mut x = 0.0;
+        run.iter()
+            .map(|&(t, gap)| {
+                x += gap;
+                let adv = if t == "." || t == "," { 2.5 } else { 5.0 };
+                let mut gl = g(t, x, 0.0, adv * 0.8, 0.0);
+                gl.advance = Some(adv);
+                x += adv;
+                gl
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_a_word_space_apart_by_pen_split() {
+        // `4 10GbE`: a word's space, a quarter em, between a count and a
+        // speed, figures inside each number pen against pen.
+        let v = by_pen(&[("4", 0.0), ("1", 2.5), ("0", 0.0), ("G", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "4 10G");
+        // `Jul 22, 2025` and `Max. 0.38`: a space after the punctuation.
+        let v = by_pen(&[("2", 0.0), ("2", 0.0), (",", 0.0), ("2", 2.5), ("0", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "22, 20");
+        let v = by_pen(&[("x", 0.0), (".", 0.0), ("0", 2.5), (".", 0.0), ("3", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "x. 0.3");
+    }
+
+    #[test]
+    fn a_number_keeps_its_figures_by_pen() {
+        // After a decimal point, set apart by its font (`4.8`).
+        let v = by_pen(&[("4", 0.0), (".", 0.0), ("8", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "4.8");
+        // After a thousands comma: three figures and no more follow.
+        let v = by_pen(&[
+            ("1", 0.0),
+            ("7", 0.0),
+            ("0", 0.0),
+            (",", 0.0),
+            ("7", 3.0),
+            ("5", 0.0),
+            ("5", 0.0),
+        ]);
+        assert_eq!(assemble(&v)[0].text, "170,755");
+        // Before a percent sign or a decimal point.
+        let v = by_pen(&[("4", 0.0), ("4", 0.0), ("%", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "44%");
+        let v = by_pen(&[("0", 0.0), (".", 3.0), ("6", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "0.6");
+        // A raised figure after a number, smaller: a power, not a word.
+        let mut v = by_pen(&[("1", 0.0), ("0", 0.0), ("5", 1.5)]);
+        v[2].font_size = 6.0;
+        v[2].origin.1 -= 4.0;
+        if let Some(b) = v[2].bbox.as_mut() {
+            b.y0 -= 4.0;
+            b.y1 -= 8.0;
+        }
+        assert!(
+            !assemble(&v)[0].text.contains("10 5"),
+            "{}",
+            assemble(&v)[0].text
+        );
     }
 
     #[test]
