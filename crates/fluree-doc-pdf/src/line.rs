@@ -31,7 +31,9 @@ use fluree_doc_model::marks;
 /// the threshold is adaptive and this constant is only the fallback.
 const SPACE_GAP_RATIO: f64 = 0.20;
 
-/// Space threshold for digit-to-digit pairs, which need their own value.
+/// Space threshold for digit-to-digit pairs measured between inks, which
+/// need their own value. Measured from where the last figure's pen stopped
+/// (its advance known), figures need none: see `build_line_parted`.
 ///
 /// Fonts commonly use *tabular figures*: every digit occupies the same advance
 /// regardless of glyph width, so a narrow `1` leaves a wide edge-to-edge gap.
@@ -2828,6 +2830,9 @@ fn build_line_parted(
     let mut bbox: Option<BBox> = None;
     let mut text = String::new();
     let mut prev_end: Option<f64> = None;
+    // Whether that end is where the glyph's pen stopped (its advance known),
+    // not where its ink does.
+    let mut prev_by_pen = false;
     // Where the last inked glyph's pen stood along the line.
     let mut prev_at: Option<f64> = None;
     let mut sizes: Vec<f32> = Vec::new();
@@ -2904,7 +2909,13 @@ fn build_line_parted(
                         || next_c.is_some_and(|c| ".,;:!?)]}”’".contains(c))
                         || prev_c.is_some_and(|c| "([{“‘".contains(c));
                     let one_size = !held && prev_size.is_some_and(|ps| same_size(ps, g.font_size));
-                    let ratio = if both_digit {
+                    // Tabular figures leave a wide gap between their inks,
+                    // not between their pens: measured from where the last
+                    // figure's pen stopped, figures in one number stand
+                    // against each other, and a word's space between two
+                    // numbers (`4 10GbE`, `Jul 22, 2025`) is a space as
+                    // between words.
+                    let ratio = if both_digit && !prev_by_pen {
                         DIGIT_SPACE_GAP_RATIO
                     } else {
                         match line_ratio {
@@ -3012,6 +3023,7 @@ fn build_line_parted(
                     Some(a) => adv.at(g.origin) + a,
                     None => adv.end(&b),
                 });
+                prev_by_pen = g.advance.is_some();
                 prev_at = Some(adv.at(g.origin));
                 prev_size = Some(g.font_size);
                 prev_italic = g.italic;
