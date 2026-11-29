@@ -7355,6 +7355,27 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         }
     }
     let mut running: Vec<furniture::Running> = Vec::new();
+    // Furniture lines that key symbols their page uses (`• Standard`): read
+    // as running, and the page's too (see `keyed_lines`).
+    let mut keyed: Vec<furniture::Running> = Vec::new();
+    for (pi, m) in marks.iter().enumerate() {
+        let (lines, height) = &flat_lines[pi];
+        let mut at: Vec<usize> = m
+            .keys()
+            .copied()
+            .filter(|&li| furniture::keys_page_symbol(lines, li))
+            .collect();
+        at.sort_unstable();
+        for li in at {
+            let l = &lines[li];
+            keyed.push(furniture::Running {
+                page: pi,
+                bbox: l.bbox,
+                text: l.text.clone(),
+                top: (l.bbox.y0 + l.bbox.y1) / 2.0 < height / 2.0,
+            });
+        }
+    }
     for (pi, m) in marks.iter().enumerate() {
         let (lines, height) = &flat_lines[pi];
         let mut at: Vec<usize> = m
@@ -9000,11 +9021,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             }
         }
     }
-    for r in running.iter_mut() {
+    for r in running.iter_mut().chain(keyed.iter_mut()) {
         if let Some(p) = raw.pages.get(r.page).filter(|p| p.rotation != 0) {
             r.bbox = p.to_display(r.bbox);
         }
     }
+    keyed_lines(&mut elements, &keyed);
 
     // A symbol the font mapped to a control character is no character a
     // reader can show: a list's mark set as 0x17 has been read as one by
@@ -9043,6 +9065,41 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         tables,
         timings,
     }
+}
+
+/// Put back on its page each furniture line that keys symbols the page
+/// uses ([`furniture::keys_page_symbol`]): a paragraph read as the page's
+/// foot or head, its mark kept, after the page's last element set over it.
+///
+/// The key repeats on every page with such tables, so the reading of
+/// furniture takes it for the running foot, and the whole document lost
+/// what every `•` and `o` in them means; a page read alone kept it (see
+/// `furniture::keep_running`). Read as a list, its first line's mark would
+/// be a bullet and gone with the meaning it gives.
+fn keyed_lines(elements: &mut Vec<Element>, keyed: &[furniture::Running]) {
+    if keyed.is_empty() {
+        return;
+    }
+    for k in keyed {
+        let at = elements
+            .iter()
+            .rposition(|e| e.page == k.page && e.bbox.is_some_and(|b| b.y0 <= k.bbox.y0))
+            .map(|i| i + 1)
+            .or_else(|| elements.iter().position(|e| e.page >= k.page))
+            .unwrap_or(elements.len());
+        let e = Element {
+            page: k.page,
+            bbox: Some(k.bbox),
+            ..Element::new(
+                "doco:Paragraph",
+                k.text.trim(),
+                "rust",
+                if k.top { "header" } else { "footer" },
+            )
+        };
+        elements.insert(at, e);
+    }
+    renumber(elements);
 }
 
 /// Share of a type size by which the reported sizes of two lines set in one

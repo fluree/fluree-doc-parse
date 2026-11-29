@@ -1488,17 +1488,36 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
                 (min_ratio..=SCRIPT_SIZE_RATIO).contains(&(small / big.max(1.0)))
             })
             .collect();
-        if bases.is_empty() {
-            continue;
-        }
+        // No base the whole cluster is a script of: it holds text at full
+        // size as well. A raised figure or mark standing in it on its own is
+        // still a note's mark, judged by its own size (`its class` and a
+        // raised `3`, another column's line on the mark's baseline). Only
+        // those: a run of letters is read with its cluster.
+        let whole = !bases.is_empty();
+        let mark_run = |run: &[usize]| {
+            let ink = inked(run);
+            ink.iter().all(|&i| {
+                glyphs[i]
+                    .text
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '*' | '†' | '‡' | '§'))
+            }) && !ink.iter().all(|&i| glyphs[i].text.trim().is_empty())
+        };
         let mut members = std::mem::take(&mut clusters[s]);
         members.sort_by(|&a, &b| cmp(adv.at(glyphs[a].origin), adv.at(glyphs[b].origin)));
         let mut runs: Vec<Vec<usize>> = Vec::new();
         for g in members {
+            let reach = if whole {
+                small
+            } else {
+                glyphs[*runs.last().and_then(|r| r.last()).unwrap_or(&g)]
+                    .font_size
+                    .max(glyphs[g].font_size) as f64
+            };
             match runs.last_mut() {
                 Some(r)
                     if forward_gap(&glyphs[*r.last().unwrap()], &glyphs[g], adv)
-                        <= small * SCRIPT_RUN_GAP =>
+                        <= reach * SCRIPT_RUN_GAP =>
                 {
                     r.push(g)
                 }
@@ -1508,6 +1527,29 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
         let mut kept: Vec<usize> = Vec::new();
         for run in runs {
             let first = &glyphs[run[0]];
+            let bases: Vec<usize> = if whole {
+                bases.clone()
+            } else if mark_run(&run) {
+                let small = size_of(&inked(&run)) as f64;
+                (lo..=hi)
+                    .filter(|&b| b != s && !clusters[b].is_empty())
+                    .filter(|&b| {
+                        clusters[b]
+                            .iter()
+                            .any(|&i| !glyphs[i].text.trim().is_empty())
+                    })
+                    .filter(|&b| {
+                        let big = size_of(&clusters[b]) as f64;
+                        (SCRIPT_MIN_RATIO..=SCRIPT_SIZE_RATIO).contains(&(small / big.max(1.0)))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if bases.is_empty() {
+                kept.extend(run);
+                continue;
+            }
             // A run that puts no ink down, set wholly within one letter's
             // advance of the text it would join and half that text's size or
             // more off its baseline, past any script's raise, is an empty
@@ -1567,8 +1609,13 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
                     if inked_only && g.text.trim().is_empty() {
                         return false;
                     }
+                    // A mark judged on its own closes the words it follows
+                    // (`its class³`); one opening a line is a note's or an
+                    // affiliation's number, read where it stands.
                     (script_attached(g, first, vertical) && script_adjacent(g, first, adv))
-                        || (script_attached(last, g, vertical) && script_adjacent(last, g, adv))
+                        || (whole
+                            && script_attached(last, g, vertical)
+                            && script_adjacent(last, g, adv))
                 })
             };
             let base = bases
@@ -3905,6 +3952,23 @@ mod tests {
         v.push(sized("2", 128.0, 196.0, 7.0));
         let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
         assert_eq!(texts, ["(a−b)²"]);
+    }
+
+    #[test]
+    fn a_raised_mark_joins_its_line_beside_another_columns_text_on_its_baseline() {
+        // `its class` at 8.5pt, a space, then a 5pt `3` raised 2.8pt; the
+        // column beside sets a line at full size on the mark's baseline.
+        let mut v = sized_word("its class", 286.5, 379.3, 8.5);
+        v.push(sized("3", 322.4, 376.4, 5.0));
+        v.extend(sized_word("Max torque", 420.0, 376.4, 8.5));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("its class") && t.ends_with(['3', '³'])),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "3"), "{texts:?}");
     }
 
     #[test]
