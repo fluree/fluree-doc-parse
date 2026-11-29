@@ -3054,7 +3054,11 @@ fn build_line_parted(
                     exponent = raised
                         .as_deref()
                         .filter(|m| {
-                            let power = text.ends_with(|c: char| c.is_ascii_digit())
+                            // After a figure, or a bracket a formula's term
+                            // closes (`(CFᵢ − C̄F)²`): a power, or a note's
+                            // number, raised either way.
+                            let power = text
+                                .ends_with(|c: char| c.is_ascii_digit() || c == ')' || c == ']')
                                 && m.chars().any(|c| c.is_ascii_digit())
                                 && m.chars()
                                     .all(|c| c.is_ascii_digit() || POWER_SIGNS.contains(&c));
@@ -3891,6 +3895,16 @@ mod tests {
         }
         let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
         assert!(!texts.iter().any(|t| t.starts_with("2 words")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_power_after_a_formulas_bracket_stays_raised() {
+        // `(a−b)` at 11pt and a 7pt `2` raised 4pt after it: a square, not
+        // the figure two (`(a−b)2`).
+        let mut v = sized_word("(a−b)", 100.0, 200.0, 11.0);
+        v.push(sized("2", 128.0, 196.0, 7.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["(a−b)²"]);
     }
 
     #[test]

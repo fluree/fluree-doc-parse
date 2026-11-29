@@ -728,16 +728,23 @@ impl<'a> Collector<'a> {
     fn read_symbols(&mut self) {
         for &(i, font) in &self.symbols {
             let g = &mut self.glyphs[i];
-            // WordPerfect's fonts give their codes as plain ASCII.
+            // WordPerfect's fonts give their codes as plain ASCII, or by the
+            // names StandardEncoding gives codes 39 and 96: a font read by
+            // its glyph names reads the `'` it sets as `’`.
             let plain = symbols::plain_codes(font);
-            let code = |c: char| symbol_code(c) || (plain && ('!'..='~').contains(&c));
+            let ascii = |c: char| match c {
+                '\u{2019}' if plain => '\'',
+                '\u{2018}' if plain => '`',
+                c => c,
+            };
+            let code = |c: char| symbol_code(c) || (plain && ('!'..='~').contains(&ascii(c)));
             if g.text.chars().any(code) {
                 g.text = g
                     .text
                     .chars()
                     .map(|c| {
                         code(c)
-                            .then(|| symbols::char_for(font, c as u32))
+                            .then(|| symbols::char_for(font, ascii(c) as u32))
                             .flatten()
                             .unwrap_or(c)
                     })
