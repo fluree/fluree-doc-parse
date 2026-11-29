@@ -1,0 +1,35 @@
+{
+  "document": {
+    "file": "siemens-s7-200-smart-catalogue.pdf",
+    "url": "https://assets.new.siemens.com/siemens/assets/api/uuid:05c63889-d3df-4b0b-b35e-8c6fd2bcc649/s7-200-smart-catalogue.pdf",
+    "sha256": "669652cc7ace40845c8bd6d9a34b4229aa3be8571446fe8e7741da47452580c2",
+    "about": "Siemens S7-200 SMART catalogue. Page 23's specification table has no side rules and each row rules its own columns; two rows, Filter time and Cable length (max), are over 3.5 times as tall as the rest."
+  },
+  "notes": [
+    "2026-11-29: #646 A2. A tall row whose value spans the model columns rules its label's column alone, and one beside such a row shares a single rule with it, so neither showed two rules running on. Each was taken as the gap between two tables. A tall band is a row where the rules over and under it break at the same columns, its own rules stand at those, and its text is one row's."
+  ],
+  "checks": [
+    {
+      "id": "filter-time-spans-its-models",
+      "found": "2026-11-29",
+      "issue": "`Filter time` and its value were loose paragraphs.",
+      "cell": {
+        "value": "Each channel can be separately selected (I0.0 to I1.5) : 0.2, 0.4, 0.8, 1.6, 3.2, 6.4 and 12.8 μs 0.2, 0.4, 0.8, 1.6, 3.2, 6.4 and 12.8 ms Each channel can be separately selected (I0.6) : 0, 6.4, 12.8 ms",
+        "column": "CPU SR60 AC/DC/RLY",
+        "row": "Filter time",
+        "section": "Digital input"
+      }
+    },
+    {
+      "id": "cable-length-under-its-model",
+      "found": "2026-11-29",
+      "issue": "`Cable length (max)` was a paragraph, its values a table of their lines.",
+      "cell": {
+        "value": "I0.0 to I0.3, shielded (only limited to this category) : 500 m (normal input), 50 m (HSC input) All other inputs: shielded: 500 m (normal input) ; non shielded: 300 m (normal input)",
+        "column": "CPU ST60 DC/DC/DC",
+        "row": "Cable length (max)",
+        "section": "Digital input"
+      }
+    }
+  ]
+}

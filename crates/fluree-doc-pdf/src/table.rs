@@ -5842,9 +5842,30 @@ fn split_row_bands(
                 })
             })
     };
+    // A table with no sides, each row ruling its own columns: a row whose
+    // value spans them rules the label's alone, and no second rule runs on
+    // into the row beside it. The band closes as a row all the same, the
+    // rules over and under it breaking at the same columns and each of its
+    // own rules standing at one of those, drawn in one stroke or several
+    // end to end. The space between two tables holds no such rule. Its
+    // text is judged by the columns it rules.
+    let closed_row = |i: usize| -> Option<Vec<f64>> {
+        let cols = ruled_alike(i)?;
+        let own = crossing(i);
+        let (lo, hi) = (cols[0], cols[cols.len() - 1]);
+        let at_break = |x: f64| cols.iter().any(|c| (c - x).abs() <= 2.0 * EDGE_TOLERANCE);
+        if own.is_empty() || !own.iter().all(|&x| at_break(x)) {
+            return None;
+        }
+        let mut edges = vec![lo];
+        edges.extend(own);
+        edges.push(hi);
+        Some(coalesce(edges, 2.0 * EDGE_TOLERANCE))
+    };
     let runs_on = |i: usize| {
         (rules_run_through(i) && one_row(i, &crossing(i), true))
             || (!crossed[i] && ruled_alike(i).is_some_and(|cols| one_row(i, &cols, false)))
+            || closed_row(i).is_some_and(|cols| one_row(i, &cols, true))
     };
     // Two tables boxed in one frame, a blank band between them: the band is
     // crossed by the frame's two sides alone, where the bands either side of
@@ -12920,6 +12941,46 @@ mod header_tests {
                 .all(|g| !g.ys.iter().any(|&y| (y - 23.5).abs() < 0.5)),
             "got {grids:?}"
         );
+    }
+
+    #[test]
+    fn a_tall_row_closed_by_its_own_rules_is_a_row() {
+        // No side rules. The short rows rule both inner columns; the tall
+        // row rules the one given, its value spanning the rest.
+        let read = |own: &[(f64, f64, f64)], labels: usize, value_x: f64| {
+            let mut rules: Vec<Rule> = TALL_YS
+                .iter()
+                .flat_map(|&y| [h(0.0, 97.0, y), h(103.0, 197.0, y), h(203.0, 300.0, y)])
+                .collect();
+            for w in TALL_YS.windows(2).filter(|w| w[1] - w[0] < 20.0) {
+                rules.push(v(w[0], w[1], 100.0));
+                rules.push(v(w[0], w[1], 200.0));
+            }
+            rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
+            let mut glyphs = short_rows(110.0);
+            for k in 0..labels {
+                glyphs.push(gly(10.0, 71.0 + 12.0 * k as f64, 30.0, "label"));
+            }
+            for k in 0..4 {
+                glyphs.push(gly(value_x, 71.0 + 12.0 * k as f64, 100.0, "value"));
+            }
+            detect_framed(&rules, &[], &glyphs, 0, &[])
+        };
+        // Its label's rule alone, the whole height of the row.
+        let grids = read(&[(60.0, 130.0, 100.0)], 1, 110.0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        let split = |grids: Vec<Grid>| {
+            assert!(grids.iter().all(|g| g.rows() < 7), "got {grids:?}");
+        };
+        // The same rule in two strokes, one carrying on from the other.
+        let grids = read(&[(60.0, 75.0, 100.0), (75.0, 130.0, 100.0)], 1, 110.0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        // A rule standing at no column of the table closes none.
+        split(read(&[(60.0, 130.0, 150.0)], 1, 160.0));
+        // A label on every line: rows never ruled.
+        split(read(&[(60.0, 130.0, 100.0)], 4, 110.0));
     }
 
     #[test]
