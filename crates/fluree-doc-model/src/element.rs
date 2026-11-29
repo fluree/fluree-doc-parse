@@ -211,6 +211,12 @@ pub struct Element {
     /// that column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues: Option<String>,
+    /// The part [`Element::continues`] names is read apart from this one,
+    /// not just before it: a foot note going on at the next page's foot,
+    /// that page's text between them. The writers link the two
+    /// (`doc:continues`) without joining their text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continues_apart: bool,
     /// What each cell holds, typed, where the source declares it: same
     /// shape as `cells`, and `None` for a cell the source holds as text.
     ///
@@ -372,6 +378,7 @@ impl Element {
             merged_left: None,
             spread_left: None,
             continues: None,
+            continues_apart: false,
             datums: None,
             figure: None,
             links: None,
