@@ -174,6 +174,10 @@ pub struct Line {
     /// the whole document once its lines are read
     /// ([`mark_compounds`]).
     pub compounds: Vec<String>,
+    /// Where the line's text starts past a drop cap at its head, the cap
+    /// reaching down beside the lines under it ([`drop_caps`]): those lines
+    /// line up with the text, not with the cap. `None` without one.
+    pub text_x0: Option<f64>,
 }
 
 /// Lowercase letters that rise to the x-height and no further.
@@ -1299,6 +1303,10 @@ fn loose_signs(clusters: Vec<Vec<usize>>, glyphs: &[Glyph], adv: Advance) -> Vec
 /// Smallest size, against the text beside it, of a drop cap.
 const DROP_CAP_RATIO: f64 = 2.5;
 
+/// Most lines a numeral set as a drop cap stands beside: a title's two to
+/// four, as a drop cap's foot sits on the second, third or fourth baseline.
+const DROP_CAP_LINES: usize = 4;
+
 /// Put each drop cap at the head of the first line it stands beside.
 ///
 /// A drop cap is a paragraph's first letter set large, its top at the top
@@ -1309,7 +1317,8 @@ const DROP_CAP_RATIO: f64 = 2.5;
 /// lines down. Reading order then broke too, as the line carrying the cap
 /// took its top and sorted first.
 ///
-/// A single letter at [`DROP_CAP_RATIO`] times the size of the text beside
+/// A single letter or digit at [`DROP_CAP_RATIO`] times the size of the
+/// text beside
 /// it or more, with two or more lines starting just right of it whose
 /// baselines fall between its top and its foot, is moved into the cluster
 /// of the topmost. Returns the clusters and the caps moved.
@@ -1339,7 +1348,12 @@ fn drop_caps(
             let cap = &glyphs[g];
             let Some(cb) = cap.bbox else { continue };
             let mut chars = cap.text.chars();
-            if !(chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()) {
+            let Some(first) = chars.next().filter(|_| chars.next().is_none()) else {
+                continue;
+            };
+            // A letter, or a numeral set as one: a section's number beside
+            // its title's two lines (`3` beside `3-YEAR` over `GUARANTEE`).
+            if !first.is_alphabetic() && !first.is_ascii_digit() {
                 continue;
             }
             let size = cap.font_size as f64;
@@ -1389,7 +1403,10 @@ fn drop_caps(
                         .then_some((cj, y))
                 })
                 .collect();
-            if beside.len() < 2 {
+            // A numeral heads a title of two to four lines, as a drop cap
+            // spans them: one beside a whole paragraph is a badge's or a
+            // figure's (`2` of a `PRIORITY 2` panel beside seven lines).
+            if beside.len() < 2 || (!first.is_alphabetic() && beside.len() > DROP_CAP_LINES) {
                 continue;
             }
             let (top, _) = beside.iter().copied().min_by(|a, b| cmp(a.1, b.1)).unwrap();
@@ -2952,7 +2969,10 @@ fn build_line_parted(
                             _ => space_ratio,
                         }
                     };
-                    let after_cap = cap_head && text.chars().count() == 1;
+                    // A letter's: a numeral set as a cap is a word of its own.
+                    let one = cap_head && text.chars().count() == 1;
+                    let after_cap = one && text.chars().all(char::is_alphabetic);
+                    let after_numeral = one && text.chars().all(|c| c.is_ascii_digit());
                     // The pen gone back more than half an em: a run read
                     // after the one it was set over (see `reading_order`),
                     // a word of its own.
@@ -2960,7 +2980,7 @@ fn build_line_parted(
                         && prev_at.is_some_and(|p: f64| p > adv.at(g.origin));
                     if !both_cjk
                         && !after_cap
-                        && (start - pe > g.font_size as f64 * ratio || back)
+                        && (start - pe > g.font_size as f64 * ratio || back || after_numeral)
                         && !text.ends_with(' ')
                     {
                         text.push(' ');
@@ -3127,15 +3147,19 @@ fn build_line_parted(
             .filter_map(|g| g.bbox)
             .reduce(|a, b| a.union(&b));
         match own {
-            Some(o) if adv == Advance::Right && o != bbox => BBox {
-                x0: bbox.x0,
-                x1: bbox.x1,
-                y0: o.y0,
-                y1: o.y1,
-            },
-            _ => bbox,
+            Some(o) if adv == Advance::Right && o != bbox => (
+                BBox {
+                    x0: bbox.x0,
+                    x1: bbox.x1,
+                    y0: o.y0,
+                    y1: o.y1,
+                },
+                (o.x0 > bbox.x0).then_some(o.x0),
+            ),
+            _ => (bbox, None),
         }
     };
+    let (bbox, text_x0) = bbox;
 
     // Bold throughout, not in part: a bold word inside a sentence, or a
     // bold label opening a paragraph, does not make the line a heading.
@@ -3230,6 +3254,7 @@ fn build_line_parted(
         ocr,
         x_height,
         compounds: Vec::new(),
+        text_x0,
     })
 }
 
@@ -3829,6 +3854,43 @@ mod tests {
         v.extend(sized_word("grade", 99.0, 197.1, 10.5));
         let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
         assert!(!texts.iter().any(|t| t.starts_with("Agrade")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_numeral_beside_a_two_line_title_heads_its_first_line() {
+        // A 68pt `3` beside `3-YEAR` over `GUARANTEE` at 25pt, its foot on
+        // the second line's baseline: read with the top line, a word apart.
+        let mut v = vec![sized("3", 97.6, 172.7, 68.0)];
+        v.extend(sized_word("3-YEAR", 147.1, 147.2, 25.0));
+        v.extend(sized_word("GUARANTEE", 146.7, 170.2, 25.0));
+        let lines = assemble(&v);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["3 3-YEAR", "GUARANTEE"]);
+        // Its text starts past the numeral, where the line under it does.
+        let at = lines[0].text_x0.expect("text past the numeral");
+        assert!(
+            (at - lines[1].bbox.x0).abs() < 2.0,
+            "{at} {:?}",
+            lines[1].bbox
+        );
+        // One of a number's digits is not moved without the rest: the next
+        // digit, not the title, is what stands right of it.
+        let mut v = vec![
+            sized("1", 90.0, 172.7, 68.0),
+            sized("0", 125.0, 172.7, 68.0),
+        ];
+        v.extend(sized_word("YEARS", 165.0, 147.2, 25.0));
+        v.extend(sized_word("SERVICE", 165.0, 170.2, 25.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(!texts.iter().any(|t| t.starts_with("1 YEARS")), "{texts:?}");
+        // Beside a paragraph's seven lines, a numeral is a panel's, not a
+        // title's.
+        let mut v = vec![sized("2", 60.0, 190.0, 90.0)];
+        for k in 0..7 {
+            v.extend(sized_word("words", 108.0, 120.0 + 11.0 * k as f64, 9.0));
+        }
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(!texts.iter().any(|t| t.starts_with("2 words")), "{texts:?}");
     }
 
     #[test]
@@ -5117,6 +5179,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
