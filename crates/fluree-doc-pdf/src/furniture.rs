@@ -1904,6 +1904,43 @@ pub struct Drawing {
     pub tables: Vec<crate::geom::BBox>,
 }
 
+/// Fewest times a key's symbol stands alone on its page for the key to be
+/// the page's: a column's two cells marked with it.
+const KEYED_CELLS: usize = 2;
+
+/// Whether line `i` of a page keys a symbol the page uses: it opens on a
+/// mark (one or two characters, no letter or figure among them, or a lone
+/// lower-case letter, as `o` and `x` are set) followed by words, and the page sets that mark alone, as a table's cell
+/// is, [`KEYED_CELLS`] times or more on other lines.
+///
+/// A specification's key, `• Standard` over `o Optional`, set at the foot of
+/// every page whose tables are filled with `•` and `o`, repeats at one place
+/// page after page as a running foot does. It is what those cells mean, and
+/// the page's (see `document::keyed_lines`).
+pub fn keys_page_symbol(lines: &[Line], i: usize) -> bool {
+    let Some(line) = lines.get(i) else {
+        return false;
+    };
+    let mut words = line.text.split_whitespace();
+    let (Some(symbol), Some(meaning)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let chars = symbol.chars().count();
+    let mark = (1..=2).contains(&chars)
+        && !symbol.chars().any(|c| c.is_ascii_digit())
+        && (symbol.chars().all(|c| !c.is_alphanumeric())
+            || (chars == 1 && symbol.chars().all(char::is_lowercase)));
+    if !mark || !meaning.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|&(j, l)| j != i && l.text.trim() == symbol)
+        .count()
+        >= KEYED_CELLS
+}
+
 /// Whether a line is set in a chart's drawing: a legend's entry, with its
 /// swatch standing just before it on its line, or an axis's label, at a
 /// tick mark aligned with it.
@@ -2104,7 +2141,16 @@ pub fn keep_running(
     last: usize,
 ) {
     use crate::document::Element;
-    let mut seen = std::collections::HashSet::new();
+    // A running line its page already carries (a key to the page's symbols,
+    // put back on it) is not added again.
+    let mut seen: std::collections::HashSet<String> = elements
+        .iter()
+        .filter(|e| {
+            (e.page == first || e.page == last)
+                && (e.evidence == "header" || e.evidence == "footer")
+        })
+        .map(|e| signature(&e.text))
+        .collect();
     let mut lines = |top: bool, page: usize| -> Vec<Element> {
         running
             .iter()
@@ -4007,4 +4053,92 @@ fn a_cell_is_the_folio_only_as_the_pages_own_number_where_it_stands() {
     assert!(!is_folio_cell("3", None, 0.95));
     // A wider figure is no page number.
     assert!(!is_folio_cell("2024", Some("24"), 0.95));
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::geom::BBox;
+
+    fn line(text: &str, y: f64) -> Line {
+        Line {
+            text: text.into(),
+            bbox: BBox {
+                x0: 10.0,
+                y0: y,
+                x1: 200.0,
+                y1: y + 12.0,
+            },
+            page: 0,
+            rotation_bucket: 0,
+            glyphs: vec![],
+            font_size: 10.0,
+            bold: false,
+            opens_with_script: false,
+            italic: false,
+            ocr: None,
+            x_height: None,
+            compounds: Vec::new(),
+            opens_bold: false,
+            text_x0: None,
+        }
+    }
+
+    #[test]
+    fn a_key_to_the_symbols_a_page_uses_is_the_pages() {
+        let page = |key: &[&str], cells: &[&str]| -> Vec<Line> {
+            key.iter()
+                .chain(cells)
+                .enumerate()
+                .map(|(k, t)| line(t, 100.0 + 12.0 * k as f64))
+                .collect()
+        };
+        // `• Standard` and `o Optional` over a table filled with both marks.
+        let p = page(&["• Standard", "o Optional"], &["•", "•", "o", "o", "WRAS"]);
+        assert!(keys_page_symbol(&p, 0));
+        assert!(keys_page_symbol(&p, 1));
+        // A mark the page sets alone once, or not at all: no key.
+        let p = page(&["• Standard", "o Optional"], &["•", "o", "WRAS"]);
+        assert!(!keys_page_symbol(&p, 0));
+        assert!(!keys_page_symbol(&p, 1));
+        // A capital letter alone is part of a name (`T SERIES` over a
+        // model's `T`), and a figure is a number, not a mark.
+        let p = page(&["T SERIES", "5 Models"], &["T", "T", "5", "5"]);
+        assert!(!keys_page_symbol(&p, 0));
+        assert!(!keys_page_symbol(&p, 1));
+        // A mark with nothing after it keys nothing.
+        let p = page(&["•"], &["•", "•"]);
+        assert!(!keys_page_symbol(&p, 0));
+    }
+
+    #[test]
+    fn a_running_line_its_page_already_carries_is_not_added_again() {
+        use crate::document::Element;
+        let at = |page: usize, text: &str, top: bool| Running {
+            page,
+            bbox: BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+            },
+            text: text.into(),
+            top,
+        };
+        let key = Element {
+            page: 0,
+            ..Element::new("doco:Paragraph", "o Optional", "rust", "footer")
+        };
+        let body = Element {
+            page: 0,
+            ..Element::new("doco:Paragraph", "ACME LABS", "rust", "layout")
+        };
+        let running = vec![at(0, "o Optional", false), at(0, "ACME LABS", true)];
+        let mut elements = vec![body, key];
+        keep_running(&mut elements, &running, 0, 0);
+        let texts: Vec<&str> = elements.iter().map(|e| e.text.as_str()).collect();
+        // The key, put back on its page, is there once; a running head the
+        // body happens to repeat is still added.
+        assert_eq!(texts, ["ACME LABS", "ACME LABS", "o Optional"]);
+    }
 }
