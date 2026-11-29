@@ -515,12 +515,29 @@ fn rejoin_spanning_lines(
             if (r.bbox.x0 - cut).abs() > fs * FLUSH {
                 return None;
             }
+            // The glyph at the cut, the rest of the word it fell inside, on
+            // the line's baseline: a title whose last letters and a note
+            // after it (`E (cont.)`) are set smaller than the rest of it
+            // has its two halves' tops apart, and their feet level.
+            let first = r
+                .glyphs
+                .iter()
+                .filter_map(|&g| glyphs.get(g))
+                .filter(|g| g.bbox.is_some() && !g.text.trim().is_empty())
+                .min_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
+            let level_first = |b: &BBox| {
+                first.is_some_and(|g| {
+                    let gb = g.bbox.unwrap();
+                    g.text.chars().all(char::is_alphanumeric)
+                        && (b.y1 - gb.y1).abs() < g.font_size.max(1.0) as f64 * 0.25
+                })
+            };
             left_edges
                 .iter()
                 .filter(|(_, x1, b, rot)| {
                     (x1 - cut).abs() < fs * FLUSH
                         && r.bbox.x0 - x1 <= fs * MAX_JOIN_GAP
-                        && one_row(b, r, fs)
+                        && (one_row(b, r, fs) || level_first(b))
                         && *rot == r.rotation_bucket
                 })
                 .min_by(|a, b| {
@@ -5335,6 +5352,49 @@ mod tests {
         rejoin_spanning_lines(&mut split, &[], &cols);
         assert!(split[1].is_empty(), "{:?}", split[1]);
         assert!(split[0][0].text.ends_with("lists."), "{}", split[0][0].text);
+    }
+
+    #[test]
+    fn a_title_whose_last_letters_are_set_smaller_rejoins_on_its_baseline() {
+        // `R-WBT FOR CONCRET` at 17pt, then past the cut `E (cont.)` at 8pt:
+        // the halves' tops 10pt apart, their feet on one baseline.
+        let cols = vec![
+            crate::column::Column {
+                x0: 576.0,
+                x1: 804.0,
+            },
+            crate::column::Column {
+                x0: 804.0,
+                x1: 1133.0,
+            },
+        ];
+        let e = Glyph {
+            text: "E".into(),
+            bbox: Some(BBox {
+                x0: 806.7,
+                y0: 71.3,
+                x1: 811.0,
+                y1: 78.9,
+            }),
+            page: 0,
+            origin: (806.7, 78.9),
+            rotation_deg: 0.0,
+            font_size: 8.0,
+            weight: None,
+            italic: false,
+            advance: Some(4.5),
+            draw_index: 0,
+            ocr: None,
+        };
+        let mut title = ln("R-WBT FOR CONCRET", 668.0, 803.5, 61.4, 17.4);
+        title.bbox.y1 = 78.8;
+        let mut rest = ln("E (cont.)", 806.7, 836.7, 71.3, 8.0);
+        rest.bbox.y1 = 79.1;
+        rest.glyphs = vec![0];
+        let mut split = vec![vec![title], vec![rest]];
+        rejoin_spanning_lines(&mut split, &[e], &cols);
+        assert!(split[1].is_empty(), "{:?}", split[1]);
+        assert!(split[0][0].text.contains("CONCRET"), "{}", split[0][0].text);
     }
 
     #[test]
