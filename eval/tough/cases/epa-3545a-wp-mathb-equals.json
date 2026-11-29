@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-3545a.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/3545a.pdf",
+    "sha256": "c4acfc8c635589b9ee02e111be7c2739c93023cc2e6d1fd7b769c9de1b0f28cb",
+    "about": "US EPA SW-846 Method 3545A (WordPerfect). Formulas' operators set in WP-MathB."
+  },
+  "notes": [
+    "2026-11-29: WordPerfect's WP MathB, MathExtendedA/B and TypographicSymbols set their operators and quotes at plain ASCII codes, read as the letters of their codes (`% dry weight ' g` for `= g`). Read by tables of the codes checked against each font's glyphs, and no more."
+  ],
+  "checks": [
+    {
+      "id": "equals",
+      "found": "2026-11-29",
+      "issue": "`% dry weight '` for `% dry weight =`: the formula's equals sign set in WP-MathB at code `'`.",
+      "text": "% dry weight ="
+    }
+  ]
+}

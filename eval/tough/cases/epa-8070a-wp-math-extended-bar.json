@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-8070a.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8070a.pdf",
+    "sha256": "82fab39512a9e9d3bc4803e1f826091c8a92dd64511e042571221253395f9dbf",
+    "about": "US EPA SW-846 Method 8070A (WordPerfect). A mean's bar set over X in WPMathExtendedA."
+  },
+  "notes": [
+    "2026-11-29: WordPerfect's WP MathB, MathExtendedA/B and TypographicSymbols set their operators and quotes at plain ASCII codes, read as the letters of their codes (`% dry weight ' g` for `= g`). Read by tables of the codes checked against each font's glyphs, and no more."
+  ],
+  "checks": [
+    {
+      "id": "mean-bar",
+      "found": "2026-11-29",
+      "issue": "`0.25&X - 0.04` for `0.25‾X - 0.04`.",
+      "text": "0.25‾X - 0.04"
+    }
+  ]
+}
