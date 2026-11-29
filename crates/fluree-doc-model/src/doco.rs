@@ -1905,8 +1905,11 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 let parent = em.current_parent();
                 let p = em.node("element", &e.kind, Some("p"));
                 // The later part of a paragraph a page break cut links to
-                // the part it carries on, as a continued table's part does.
-                if carried[i] {
+                // the part it carries on, as a continued table's part does:
+                // read next to it, or a page's foot away, a note going on
+                // under the next page's text.
+                let goes_on = carried[i] || (e.continues_apart && e.kind == "doco:Paragraph");
+                if goes_on {
                     if let Some(earlier) = e.continues.as_ref().and_then(|c| em.paragraphs.get(c)) {
                         em.nodes[p].insert("doc:continues".into(), Value::String(earlier.clone()));
                     }
