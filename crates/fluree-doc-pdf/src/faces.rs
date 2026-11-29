@@ -76,6 +76,14 @@ pub(crate) struct Faces<'a> {
     /// labels it with, and the text TeX's layout gives its code. Empty for
     /// a program read by its names ([`tex_glyphs`]).
     tex: HashMap<u128, Vec<Option<TexGlyph>>>,
+    /// Each simple Type 1 font set in one of WordPerfect's character sets
+    /// (its name says which, [`fluree_doc_model::symbols::pdf_font`]), with
+    /// its embedded program, until a glyph drawn in it is read
+    /// ([`Faces::wordperfect`]).
+    wp_programs: HashMap<u128, (&'static str, Stream<'a>)>,
+    /// What each such program's glyphs are, by glyph ID: the character its
+    /// code places in the font's set.
+    wp: HashMap<u128, Vec<Option<char>>>,
     /// Each CID font with no ToUnicode map whose CIDs are an Adobe
     /// character collection's (`Adobe-Japan1`), until a glyph drawn in it
     /// is read by its collection ([`Faces::collection`]).
@@ -200,6 +208,22 @@ impl<'a> Faces<'a> {
         (unread || g.label.as_deref() == Some(read)).then_some(g.text)
     }
 
+    /// The character a glyph drawn in a WordPerfect font is, read by the
+    /// font's character set from the code its program's own vector gives the
+    /// glyph.
+    ///
+    /// WordPerfect embeds its fonts as Type 1 subsets under their builtin
+    /// encoding with no ToUnicode map, naming glyphs in no way the glyph list
+    /// reads: a µ set in WP Greek Helve at code `:` read as nothing, and
+    /// `190 µg/L` came out `190 g/L`. The code is the glyph's place in the
+    /// set ([`fluree_doc_model::symbols::char_for`]).
+    pub(crate) fn wordperfect(&mut self, key: u128, glyph: u32) -> Option<char> {
+        if let Some((set, program)) = self.wp_programs.remove(&key) {
+            self.wp.insert(key, wp_glyphs(set, &program));
+        }
+        *self.wp.get(&key)?.get(glyph as usize)?
+    }
+
     /// The text a glyph drawn in a CID font with no ToUnicode map is, read
     /// by the character collection its CIDs are numbered in: the glyph's
     /// CID (its program's charset, or the CID-to-glyph map), and the
@@ -251,6 +275,11 @@ impl<'a> Faces<'a> {
                 if !self.tex.contains_key(&key) && !self.tex_programs.contains_key(&key) {
                     if let Some(tex) = tex_program(&font) {
                         self.tex_programs.insert(key, tex);
+                    }
+                }
+                if !self.wp.contains_key(&key) && !self.wp_programs.contains_key(&key) {
+                    if let Some(wp) = wp_program(&font) {
+                        self.wp_programs.insert(key, wp);
                     }
                 }
             }
@@ -473,6 +502,47 @@ fn tex_program<'a>(font: &Dict<'a>) -> Option<(crate::tex::Layout, Stream<'a>)> 
         .get::<Dict<'a>>(FONT_DESC)?
         .get::<Stream<'a>>(FONT_FILE)?;
     Some((layout, program))
+}
+
+/// A simple Type 1 font's embedded program, with the WordPerfect set its
+/// name says it is set in.
+fn wp_program<'a>(font: &Dict<'a>) -> Option<(&'static str, Stream<'a>)> {
+    if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE1) {
+        return None;
+    }
+    let set = fluree_doc_model::symbols::pdf_font(font.get::<Name<'_>>(BASE_FONT)?.as_str())
+        .filter(|f| fluree_doc_model::symbols::plain_codes(f))?;
+    let program = font
+        .get::<Dict<'a>>(FONT_DESC)?
+        .get::<Stream<'a>>(FONT_FILE)?;
+    Some((set, program))
+}
+
+/// The character each glyph of a WordPerfect font's program is, by glyph
+/// ID: the one its code in the program's own vector places in the set.
+fn wp_glyphs(set: &str, program: &Stream<'_>) -> Vec<Option<char>> {
+    let Ok(data) = program.decoded() else {
+        return Vec::new();
+    };
+    let Ok(font) = read_fonts::ps::type1::Type1Font::new(&data) else {
+        return Vec::new();
+    };
+    let Some(vector) = font.encoding() else {
+        return Vec::new();
+    };
+    let mut glyphs = vec![None; font.num_glyphs() as usize];
+    for code in 0x21u8..=0x7E {
+        let (Some(gid), Some(c)) = (
+            vector.map(code),
+            fluree_doc_model::symbols::char_for(set, code as u32),
+        ) else {
+            continue;
+        };
+        if let Some(slot) = glyphs.get_mut(gid.to_u32() as usize) {
+            slot.get_or_insert(c);
+        }
+    }
+    glyphs
 }
 
 /// What each glyph of a TeX font's program is ([`TexGlyph`]), by glyph ID,

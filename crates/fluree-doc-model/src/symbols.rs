@@ -42,6 +42,11 @@ pub fn char_for(font: &str, code: u32) -> Option<char> {
                 .contains(&code)
                 .then(|| WP_MATH_A[(code - 0x21) as usize]);
         }
+        "wp greek" => {
+            return (0x21..=0x7E)
+                .contains(&code)
+                .then(|| WP_GREEK[(code - 0x21) as usize]);
+        }
         _ => return None,
     };
     table
@@ -54,7 +59,7 @@ pub fn char_for(font: &str, code: u32) -> Option<char> {
 pub fn is_symbol_font(font: &str) -> bool {
     matches!(
         font.trim().to_ascii_lowercase().as_str(),
-        "symbol" | "wingdings" | "wingdings 2" | "wp matha"
+        "symbol" | "wingdings" | "wingdings 2" | "wp matha" | "wp greek"
     )
 }
 
@@ -62,7 +67,8 @@ pub fn is_symbol_font(font: &str) -> bool {
 /// added: WordPerfect's fonts, which a PDF's text map, or its encoding,
 /// gives as the letters of their codes (`#6 EC` for `≤6 °C`).
 pub fn plain_codes(font: &str) -> bool {
-    font.trim().eq_ignore_ascii_case("wp matha")
+    let f = font.trim();
+    f.eq_ignore_ascii_case("wp matha") || f.eq_ignore_ascii_case("wp greek")
 }
 
 /// The symbol font a PDF's font name is, as [`char_for`] names it: Word
@@ -88,6 +94,9 @@ pub fn pdf_font(name: &str) -> Option<&'static str> {
         "wingdings" => Some("wingdings"),
         "wingdings2" => Some("wingdings 2"),
         "wpmatha" => Some("wp matha"),
+        // WordPerfect's Greek faces, one set in each: `WPGreekHelve`,
+        // `WP-GreekCentury`, `WPGreekCourier`.
+        n if n.starts_with("wpgreek") => Some("wp greek"),
         _ => None,
     }
 }
@@ -110,6 +119,25 @@ const WP_MATH_A: [char; 94] = [
     '\u{2205}', '\u{2308}', '\u{2309}', '\u{230A}', '\u{230B}', '\u{226A}', '\u{226B}', '\u{2220}',
     '\u{2297}', '\u{2295}', '\u{2296}', '\u{2A38}', '\u{2299}', '\u{2227}', '\u{2228}', '\u{22BB}',
     '\u{22A4}', '\u{22A5}', '\u{2312}', '\u{22A2}', '\u{22A3}', '\u{25A1}',
+];
+
+/// WordPerfect's Greek faces (WP Greek Helve, Century, Courier):
+/// WordPerfect character set 8, its characters 0–93 at codes `0x21`–`0x7E`,
+/// as libwpd maps the set. Code `:` is `μ` (U+03BC, the Greek letter the
+/// set names), `"` is `α`.
+const WP_GREEK: [char; 94] = [
+    '\u{0391}', '\u{03B1}', '\u{0392}', '\u{03B2}', '\u{0392}', '\u{03D0}', '\u{0393}', '\u{03B3}',
+    '\u{0394}', '\u{03B4}', '\u{0395}', '\u{03B5}', '\u{0396}', '\u{03B6}', '\u{0397}', '\u{03B7}',
+    '\u{0398}', '\u{03B8}', '\u{0399}', '\u{03B9}', '\u{039A}', '\u{03BA}', '\u{039B}', '\u{03BB}',
+    '\u{039C}', '\u{03BC}', '\u{039D}', '\u{03BD}', '\u{039E}', '\u{03BE}', '\u{039F}', '\u{03BF}',
+    '\u{03A0}', '\u{03C0}', '\u{03A1}', '\u{03C1}', '\u{03A3}', '\u{03C3}', '\u{03A3}', '\u{03C2}',
+    '\u{03A4}', '\u{03C4}', '\u{03A5}', '\u{03C5}', '\u{03A6}', '\u{03C6}', '\u{03A7}', '\u{03C7}',
+    '\u{03A8}', '\u{03C8}', '\u{03A9}', '\u{03C9}', '\u{0386}', '\u{03AC}', '\u{0388}', '\u{03AD}',
+    '\u{0389}', '\u{03AE}', '\u{038A}', '\u{03AF}', '\u{03AA}', '\u{03CA}', '\u{038C}', '\u{03CC}',
+    '\u{038E}', '\u{03CD}', '\u{03AB}', '\u{03CB}', '\u{038F}', '\u{03CE}', '\u{03B5}', '\u{03D1}',
+    '\u{03F0}', '\u{03D6}', '\u{03F1}', '\u{03C2}', '\u{03D2}', '\u{03D5}', '\u{03C9}', '\u{037E}',
+    '\u{0387}', '\u{0374}', '\u{0375}', '\u{0384}', '\u{00A8}', '\u{0385}', '\u{1FED}', '\u{1FEF}',
+    '\u{1FC0}', '\u{1FBD}', '\u{1FFE}', '\u{037A}', '\u{1FCE}', '\u{1FDE}',
 ];
 
 /// Adobe's Symbol encoding.
@@ -484,6 +512,8 @@ mod tests {
             ("Wingdings2", "wingdings 2"),
             ("WP-MathA", "wp matha"),
             ("HNNOLL+WPMathA", "wp matha"),
+            ("WP-GreekHelve", "wp greek"),
+            ("ABCDEF+WPGreekHelve", "wp greek"),
         ] {
             assert_eq!(pdf_font(name), Some(font), "{name}");
         }
@@ -513,6 +543,10 @@ mod tests {
         assert_eq!(char_for("wp matha", 0x7F), None);
         assert_eq!(char_for("wp matha", ' ' as u32), None);
         assert!(plain_codes("wp matha"));
+        // WordPerfect's Greek: `:g/L` set in WP Greek Helve is `μg/L`.
+        assert_eq!(char_for("wp greek", ':' as u32), Some('μ'));
+        assert_eq!(char_for("wp greek", '"' as u32), Some('α'));
+        assert!(plain_codes("wp greek"));
         // Word's symbol fonts add 0xF000; their plain codes stay letters.
         assert!(!plain_codes("symbol"));
     }

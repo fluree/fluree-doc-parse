@@ -1588,6 +1588,7 @@ impl<'a> Device<'a> for Collector<'a> {
                     .named(key, id)
                     .or_else(|| self.faces.mapped(key, id).map(String::from))
                     .or_else(|| self.faces.collection(key, id))
+                    .or_else(|| self.faces.wordperfect(key, id).map(String::from))
                     .unwrap_or_default();
             }
         }
