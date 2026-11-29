@@ -71,7 +71,7 @@ pub(crate) struct Faces<'a> {
     /// The Type 1 program of each font whose name says it is one of TeX's
     /// Computer Modern families, with that family's layout, until a glyph
     /// drawn in it is read ([`Faces::tex`]).
-    tex_programs: HashMap<u128, (crate::tex::Layout, Stream<'a>)>,
+    tex_programs: HashMap<u128, (crate::tex::Layout, Program<'a>, bool)>,
     /// What each such program's glyphs are, by glyph ID: the text its name
     /// labels it with, and the text TeX's layout gives its code. Empty for
     /// a program read by its names ([`tex_glyphs`]).
@@ -200,8 +200,8 @@ impl<'a> Faces<'a> {
     /// the label: the label itself, U+FFFD or nothing. See [`crate::tex`].
     /// A ToUnicode map that reads the glyph otherwise stands.
     pub(crate) fn tex(&mut self, key: u128, glyph: u32, read: &str) -> Option<&'static str> {
-        if let Some((layout, program)) = self.tex_programs.remove(&key) {
-            self.tex.insert(key, tex_glyphs(layout, &program));
+        if let Some((layout, program, win_ansi)) = self.tex_programs.remove(&key) {
+            self.tex.insert(key, tex_glyphs(layout, &program, win_ansi));
         }
         let g = self.tex.get(&key)?.get(glyph as usize)?.as_ref()?;
         let unread = read.is_empty() || read == "\u{FFFD}";
@@ -493,15 +493,23 @@ fn cmap_chars(program: &Stream<'_>) -> HashMap<u32, char> {
 
 /// A simple Type 1 font's embedded Type 1 program, with its layout, where
 /// the font's name says it is one of TeX's families ([`crate::tex::layout_of`]).
-fn tex_program<'a>(font: &Dict<'a>) -> Option<(crate::tex::Layout, Stream<'a>)> {
+///
+/// A program in CFF is read so where the font declares WinAnsiEncoding: its
+/// glyphs are reached by the names WinAnsi gives the codes, the ASCII names
+/// at their ASCII codes (`/equal` at 61), and the glyph so named stands
+/// where TeX's layout has the code (`TeXCMMathsItalic`'s slash at 61).
+fn tex_program<'a>(font: &Dict<'a>) -> Option<(crate::tex::Layout, Program<'a>, bool)> {
     if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE1) {
         return None;
     }
     let layout = crate::tex::layout_of(font.get::<Name<'_>>(BASE_FONT)?.as_str())?;
-    let program = font
-        .get::<Dict<'a>>(FONT_DESC)?
-        .get::<Stream<'a>>(FONT_FILE)?;
-    Some((layout, program))
+    let descriptor = font.get::<Dict<'a>>(FONT_DESC)?;
+    if let Some(program) = descriptor.get::<Stream<'a>>(FONT_FILE) {
+        return Some((layout, Program::Type1(program), false));
+    }
+    let win_ansi = font.get::<Name<'_>>(ENCODING).as_deref() == Some(WIN_ANSI_ENCODING);
+    let program = descriptor.get::<Stream<'a>>(FONT_FILE3)?;
+    Some((layout, Program::Cff(program), win_ansi))
 }
 
 /// A simple Type 1 font's embedded program, with the WordPerfect set its
@@ -549,7 +557,15 @@ fn wp_glyphs(set: &str, program: &Stream<'_>) -> Vec<Option<char>> {
 /// where its own vector labels glyphs by their codes; else nothing. A
 /// predefined vector (StandardEncoding) is the names a program reached by
 /// name gives, not a TeX layout, and is never read so.
-fn tex_glyphs(layout: crate::tex::Layout, program: &Stream<'_>) -> Vec<Option<TexGlyph>> {
+fn tex_glyphs(
+    layout: crate::tex::Layout,
+    program: &Program<'_>,
+    win_ansi: bool,
+) -> Vec<Option<TexGlyph>> {
+    let program = match program {
+        Program::Type1(stream) => stream,
+        Program::Cff(stream) => return tex_cff_glyphs(layout, stream, win_ansi),
+    };
     let Ok(data) = program.decoded() else {
         return Vec::new();
     };
@@ -574,6 +590,70 @@ fn tex_glyphs(layout: crate::tex::Layout, program: &Stream<'_>) -> Vec<Option<Te
                     text,
                 });
             }
+        }
+    }
+    glyphs
+}
+
+/// The layout code a generic glyph name gives: `C6` is code 6, for codes
+/// TeX's 7-bit layouts have (`C0`–`C127`); any other name gives none.
+fn generic_code(name: &str) -> Option<u8> {
+    name.strip_prefix('C')
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|&n| n < 128)
+}
+
+/// [`tex_glyphs`] for a CFF program. A glyph its charset names `C0`–`C127`
+/// is the one TeX's layout has at that code, whatever code the font draws
+/// it at: the generic vector some typesetters name TeX's glyphs by (`/C6`,
+/// the symbols' `±`, at code 29 under a `/Differences`, its ToUnicode map
+/// reading U+FFFD). Under WinAnsiEncoding, a glyph named with a code's
+/// WinAnsi name, the ASCII names (`quotesingle` at 39, `grave` at 96), is
+/// the one TeX's layout has at that code (`/equal`, a slash, at 61).
+fn tex_cff_glyphs(
+    layout: crate::tex::Layout,
+    program: &Stream<'_>,
+    win_ansi: bool,
+) -> Vec<Option<TexGlyph>> {
+    let Ok(data) = program.decoded() else {
+        return Vec::new();
+    };
+    let Ok(font) = read_fonts::ps::cff::CffFontRef::new(&data, 0, None) else {
+        return Vec::new();
+    };
+    let Some(charset) = font.charset().filter(|_| !font.is_cid()) else {
+        return Vec::new();
+    };
+    let mut glyphs = vec![None; font.num_glyphs() as usize];
+    for (gid, sid) in charset.iter() {
+        let Some(name) = font.string(sid).and_then(|b| std::str::from_utf8(b).ok()) else {
+            continue;
+        };
+        let generic = generic_code(name);
+        let code = match name {
+            _ if generic.is_some() => generic,
+            _ if !win_ansi => None,
+            "quotesingle" => Some(39u8),
+            "grave" => Some(96u8),
+            _ => {
+                let mut chars = read_fonts::ps::agl::name_to_chars(name);
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if ('!'..='~').contains(&c) && c != '\'' && c != '`' => {
+                        Some(c as u8)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let (Some(code), Some(slot)) = (code, glyphs.get_mut(gid.to_u32() as usize)) else {
+            continue;
+        };
+        if let Some(text) = crate::tex::text(layout, code) {
+            *slot = Some(TexGlyph {
+                label: name_text(name),
+                text,
+            });
         }
     }
     glyphs
@@ -919,6 +999,15 @@ fn tokens(style: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_generic_name_gives_its_layout_code() {
+        assert_eq!(super::generic_code("C6"), Some(6));
+        assert_eq!(super::generic_code("C0"), Some(0));
+        assert_eq!(super::generic_code("C138"), None);
+        assert_eq!(super::generic_code("Cacute"), None);
+        assert_eq!(super::generic_code("C"), None);
+    }
+
     use super::*;
 
     #[test]
