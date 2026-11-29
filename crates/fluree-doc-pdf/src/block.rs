@@ -1137,6 +1137,9 @@ fn assemble_lines(
     // Attach each marker to the block whose first line it sits nearest, by
     // vertical distance. A bullet belongs to the paragraph it introduces.
     let mut placed: Vec<(Line, usize, bool)> = Vec::new();
+    // Markers no block takes: each is a line of the page all the same, and
+    // is read as a block of its own where it stands, never dropped.
+    let mut orphans: Vec<Line> = Vec::new();
     for m in markers {
         let my = m.bbox.y0;
         // Containment first: a superscript footnote reference sits *inside* the
@@ -1165,7 +1168,10 @@ fn assemble_lines(
         // names mid-line read as a marker and turned the whole author
         // block into a list item. Vertical containment alone cannot tell
         // them apart.
-        let Some(i) = idx else { continue };
+        let Some(i) = idx else {
+            orphans.push(m);
+            continue;
+        };
         let first = &blocks[i].lines[0];
         if m.bbox.x1 <= blocks[i].bbox.x0 + MARKER_OUTDENT_TOLERANCE {
             placed.push((m, i, false));
@@ -1174,6 +1180,8 @@ fn assemble_lines(
             // however far left a later line of its block starts; it is kept
             // only as the note's number.
             placed.push((m, i, true));
+        } else {
+            orphans.push(m);
         }
     }
     // A footnote's number, raised at the margin before its text, is the
@@ -1254,7 +1262,13 @@ fn assemble_lines(
             b.lines.insert(0, m);
             continue;
         }
-        if !only_note && blocks[i].marker.is_none() {
+        if only_note || blocks[i].marker.is_some() {
+            // Its block has a marker already, or it was taken as a note's
+            // number and reads as none: a line of its own.
+            orphans.push(m);
+            continue;
+        }
+        {
             // A count set apart from its item (`2` beside `Transaction
             // reported to you…` on a form, `(b)`, `iv.`, `[37]`) is part of
             // what the item says, as a number set inline is: it stays in
@@ -1294,6 +1308,57 @@ fn assemble_lines(
                 }
             }
         }
+    }
+    // A lone stroke (`.`, `—`, `(`) says nothing on its own: it is a rule's
+    // or a drawing's leftover. One set above or below all the text it was
+    // read with is a page's label (`D-1` at the foot): it stays out, as the
+    // folio it is, or it would part a paragraph running on across the page.
+    // One level with a line that starts to its right opens that line, as
+    // printed: a reference list's number whose text the item above took in
+    // (`… Cephalalgia 31:1116–1130 3. Big …`), a note's `(2)` read into the
+    // note before.
+    let n = blocks.len();
+    for m in orphans {
+        if !m.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let middle = (m.bbox.y0 + m.bbox.y1) * 0.5;
+        let opens = blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(b, blk)| {
+                blk.lines
+                    .iter()
+                    .enumerate()
+                    .map(move |(l, line)| (b, l, line))
+            })
+            .filter(|(_, _, l)| {
+                let slack = MARKER_LEVEL * (l.font_size as f64).max(1.0);
+                middle >= l.bbox.y0 - slack
+                    && middle <= l.bbox.y1 + slack
+                    && l.bbox.x0 >= m.bbox.x1 - MARKER_OUTDENT_TOLERANCE
+            })
+            .min_by(|a, b| a.2.bbox.x0.total_cmp(&b.2.bbox.x0))
+            .map(|(b, l, _)| (b, l));
+        if let Some((b, l)) = opens {
+            let blk = &mut blocks[b];
+            blk.bbox = blk.bbox.union(&m.bbox);
+            let line = &mut blk.lines[l];
+            line.text = format!("{} {}", m.text.trim(), line.text);
+            line.bbox = line.bbox.union(&m.bbox);
+            let mut glyphs = m.glyphs.clone();
+            glyphs.extend(line.glyphs.iter().copied());
+            line.glyphs = glyphs;
+            continue;
+        }
+        let at = blocks
+            .iter()
+            .position(|b| b.bbox.y0 > m.bbox.y0)
+            .unwrap_or(blocks.len());
+        if n > 0 && (at == 0 || at == blocks.len()) {
+            continue;
+        }
+        blocks.insert(at, build(vec![m]));
     }
     blocks
 }
@@ -3796,6 +3861,41 @@ mod tests {
         for c in ['\u{2212}', '\u{2219}', '\u{2022}'] {
             assert!(!says_something(c), "{c}");
         }
+    }
+
+    #[test]
+    fn a_number_whose_item_another_took_in_opens_its_line() {
+        let mark = |t: &str, y: f64| {
+            let mut m = l(t, 40.0, y, 10.0);
+            m.bbox.x1 = 40.0 + 6.0 * t.len() as f64;
+            m
+        };
+        // Item 3's line set on under item 2's, at the same leading: one
+        // block, and its number is no block's marker.
+        let lines = vec![
+            mark("2.", 0.0),
+            l(
+                "Natoli JL, Manack A. Global prevalence of chronic",
+                60.0,
+                0.0,
+                10.0,
+            ),
+            l("migraine. Cephalalgia 31:1116–1130", 60.0, 12.0, 10.0),
+            mark("3.", 24.0),
+            l(
+                "Bigal ME, Lipton RB. The epidemiology of chronic",
+                60.0,
+                24.0,
+                10.0,
+            ),
+        ];
+        let text: String = assemble(&lines, 1.2)
+            .iter()
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("3. Bigal ME"), "{text}");
+        assert!(text.contains("2."), "{text}");
     }
 
     #[test]
