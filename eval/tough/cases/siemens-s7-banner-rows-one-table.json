@@ -1,0 +1,35 @@
+{
+  "document": {
+    "file": "siemens-s7-200-smart-catalogue.pdf",
+    "url": "https://assets.new.siemens.com/siemens/assets/api/uuid:05c63889-d3df-4b0b-b35e-8c6fd2bcc649/s7-200-smart-catalogue.pdf",
+    "sha256": "669652cc7ace40845c8bd6d9a34b4229aa3be8571446fe8e7741da47452580c2",
+    "about": "Siemens S7-200 SMART catalogue. Page 16's technical specification is one ruled table under a Model header, with shaded banner rows (Standard, CPU features, … Power source) across it."
+  },
+  "notes": [
+    "2026-11-29: #646 A1. A spec table's banner rows, set across it in rows no vertical rule crosses, parted its ruling into parts read as tables of their own, the banners lifted out between them as headings; only the first part had the model columns. Stacked parts one row apart on the same left edge, ruling the same columns (one fewer at most), with one line of text from the left column between them, are one table, the line its band row."
+  ],
+  "checks": [
+    {
+      "id": "weight-model-and-band",
+      "found": "2026-11-29",
+      "issue": "`367.3 g` under its model, in its band.",
+      "cell": {
+        "value": "367.3 g",
+        "column": "CPU SR20 AC/DC/RLY",
+        "row": "Weight",
+        "section": "Standard"
+      }
+    },
+    {
+      "id": "voltage-model-in-last-band",
+      "found": "2026-11-29",
+      "issue": "The last band's values keep the model columns: `85 ~ 264 V AC` under CPU SR20.",
+      "cell": {
+        "value": "85 ~ 264 V AC",
+        "column": "CPU SR20 AC/DC/RLY",
+        "row": "Voltage range",
+        "section": "Power source"
+      }
+    }
+  ]
+}
