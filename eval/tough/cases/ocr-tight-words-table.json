@@ -1,0 +1,24 @@
+{
+  "document": {
+    "file": "../fixtures/ocr-tight-words-table.pdf",
+    "ocr_words": "../fixtures/ocr-words/ocr-tight-words-table",
+    "about": "Invented fixture (eval/tough/fixtures/ocr-tight-words-table.py): a scanned page, a flat picture with the table's rules drawn over it as lines, its words an OCR reading set a tenth of an em apart."
+  },
+  "notes": [
+    "2026-11-29: #651 part 2. OCR lays a space glyph between two boxed words, on the run's baseline; the words' letters sit a fraction of a point lower, where they are laid along their box. A table cell puts the page's spaces back by finding each space's words on its line, and the space fell outside it: every cell's words read run together."
+  ],
+  "checks": [
+    {
+      "id": "cell-words-parted",
+      "found": "2026-11-29",
+      "issue": "A cell's OCR words read run together (`Castironhousingwithbronzeseatring`).",
+      "text": "Cast iron housing with bronze seat ring"
+    },
+    {
+      "id": "label-words-parted",
+      "found": "2026-11-29",
+      "issue": "As above, a two-word label (`Valvebody`).",
+      "text": "Valve body"
+    }
+  ]
+}

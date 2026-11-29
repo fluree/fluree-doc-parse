@@ -7873,8 +7873,20 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 heading_yields_to_figure(*ev, figure_idx.is_some(), in_drawing)
                     && !documents_heading
             });
+            // A note set inside a figure's shapes is the page's text: its
+            // key is carried by a line elsewhere (`Real-time clock 1)` over
+            // `1) Only supports the standard type CPU module`), and the
+            // limit it sets on the claim is read with the claim.
+            let keyed_note = figure_idx.is_some()
+                && note_key(&text).is_some_and(|key| {
+                    blocks
+                        .iter()
+                        .enumerate()
+                        .any(|(j, o)| j != block_idx && carries_key(&o.text(), key))
+                });
             let figure_of = figure_idx
                 .filter(|_| heading.is_none() || weak_heading_in_figure)
+                .filter(|_| !keyed_note)
                 .map(|fi| format!("figure-{pi}-{fi}"));
             let (kind, level, evidence) = match heading {
                 Some((l, ev)) if !weak_heading_in_figure => (
@@ -9473,8 +9485,64 @@ fn furniture_key(text: &str, digits_vary: bool) -> String {
     }
 }
 
+/// The key a note opens with: a number closed by a parenthesis, or in a
+/// pair of them (`1)`, `(2)`), or a run of reference marks (`*`, `††`),
+/// then the note's words, two or more.
+fn note_key(text: &str) -> Option<&str> {
+    let t = text.trim_start();
+    let first = t.split_whitespace().next()?;
+    let digits = |s: &str| (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit());
+    let key = if let Some(n) = first.strip_suffix(')') {
+        (digits(n.strip_prefix('(').unwrap_or(n))).then_some(first)?
+    } else {
+        let marks = first.chars().take_while(|c| "*†‡§".contains(*c)).count();
+        (marks > 0 && marks <= 4 && marks == first.chars().count()).then_some(first)?
+    };
+    (t[first.len()..].split_whitespace().count() >= 2).then_some(key)
+}
+
+/// Whether a line carries a note's key after a word, as a claim does that
+/// a note limits: `Real-time clock 1)`, `capacity 3)`, `output*`.
+fn carries_key(text: &str, key: &str) -> bool {
+    text.match_indices(key).any(|(at, _)| {
+        let before = text[..at].trim_end_matches(' ');
+        let gap = text[..at].len() - before.len();
+        let last = before.chars().next_back();
+        // Set close against a digit, a numbered key is that number's own
+        // last figures (`11)`).
+        let in_number = gap == 0
+            && key.starts_with(|c: char| c.is_ascii_digit())
+            && last.is_some_and(|c| c.is_ascii_digit());
+        gap <= 1
+            && !in_number
+            && last.is_some_and(|c| c.is_alphanumeric() || c == ')')
+            && text[at + key.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_note_opens_with_its_key_and_a_claim_carries_it() {
+        use super::{carries_key, note_key};
+        assert_eq!(note_key("1) Only supports the standard type"), Some("1)"));
+        assert_eq!(note_key("(2) Values specified for a device"), Some("(2)"));
+        assert_eq!(note_key("† approximate size in inches"), Some("†"));
+        assert_eq!(note_key("** Energy use per cycle"), Some("**"));
+        // A key alone, or with one word, is no note: a list's `1) Yes`.
+        assert_eq!(note_key("1) Yes"), None);
+        assert_eq!(note_key("2024) report of the year"), None);
+        assert!(carries_key("Real-time clock 1)", "1)"));
+        assert!(carries_key("High speed pulse output 2) and more", "2)"));
+        assert!(carries_key("Provisional figures*", "*"));
+        // The key opening a line is not carried, nor one inside a number.
+        assert!(!carries_key("1) Only supports", "1)"));
+        assert!(!carries_key("11) Other", "1)"));
+    }
+
     #[test]
     fn a_running_string_leaves_only_cells_at_its_place() {
         let key = furniture_key("ORDER 0019", false);
@@ -12482,6 +12550,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -12526,6 +12595,7 @@ mod tests {
                 x_height: None,
                 compounds: Vec::new(),
                 opens_bold: false,
+                text_x0: None,
             };
             Block {
                 lines: vec![line; lines],
