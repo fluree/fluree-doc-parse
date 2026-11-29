@@ -1137,6 +1137,9 @@ fn assemble_lines(
     // Attach each marker to the block whose first line it sits nearest, by
     // vertical distance. A bullet belongs to the paragraph it introduces.
     let mut placed: Vec<(Line, usize, bool)> = Vec::new();
+    // Markers no block takes: each is a line of the page all the same, and
+    // is read as a block of its own where it stands, never dropped.
+    let mut orphans: Vec<Line> = Vec::new();
     for m in markers {
         let my = m.bbox.y0;
         // Containment first: a superscript footnote reference sits *inside* the
@@ -1165,7 +1168,10 @@ fn assemble_lines(
         // names mid-line read as a marker and turned the whole author
         // block into a list item. Vertical containment alone cannot tell
         // them apart.
-        let Some(i) = idx else { continue };
+        let Some(i) = idx else {
+            orphans.push(m);
+            continue;
+        };
         let first = &blocks[i].lines[0];
         if m.bbox.x1 <= blocks[i].bbox.x0 + MARKER_OUTDENT_TOLERANCE {
             placed.push((m, i, false));
@@ -1174,6 +1180,8 @@ fn assemble_lines(
             // however far left a later line of its block starts; it is kept
             // only as the note's number.
             placed.push((m, i, true));
+        } else {
+            orphans.push(m);
         }
     }
     // A footnote's number, raised at the margin before its text, is the
@@ -1254,7 +1262,13 @@ fn assemble_lines(
             b.lines.insert(0, m);
             continue;
         }
-        if !only_note && blocks[i].marker.is_none() {
+        if only_note || blocks[i].marker.is_some() {
+            // Its block has a marker already, or it was taken as a note's
+            // number and reads as none: a line of its own.
+            orphans.push(m);
+            continue;
+        }
+        {
             // A count set apart from its item (`2` beside `Transaction
             // reported to you…` on a form, `(b)`, `iv.`, `[37]`) is part of
             // what the item says, as a number set inline is: it stays in
@@ -1294,6 +1308,13 @@ fn assemble_lines(
                 }
             }
         }
+    }
+    for m in orphans {
+        let at = blocks
+            .iter()
+            .position(|b| b.bbox.y0 > m.bbox.y0)
+            .unwrap_or(blocks.len());
+        blocks.insert(at, build(vec![m]));
     }
     blocks
 }
