@@ -1587,7 +1587,9 @@ fn continues(prev: &Line, next: &Line, leading: f64, edge: &Edge, hang: bool) ->
     // Indentation change, but only when the previous line was *not* full. A
     // full line ended because it ran out of room, so the next line continues
     // the same paragraph however its left edge moves.
-    let indent = (next.bbox.x0 - prev.bbox.x0).abs() / fs;
+    // From where the line above's text starts: past a drop cap, whose
+    // lines under it line up with its text.
+    let indent = (next.bbox.x0 - prev.text_x0.unwrap_or(prev.bbox.x0)).abs() / fs;
     if indent > INDENT_TOLERANCE
         && !prev_full
         && !(hang && hangs_under(prev, next, fs, edge))
@@ -3509,6 +3511,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
