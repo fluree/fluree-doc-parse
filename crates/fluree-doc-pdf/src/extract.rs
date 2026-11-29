@@ -1661,7 +1661,10 @@ impl<'a> Device<'a> for Collector<'a> {
         // consistently, so no metadata-conforming decode can recover the
         // truth (every conforming reader emits the same `S ¼ kB ln Ω`). The outline cannot
         // lie: an equals sign is two straight bars, and no real ¼ ever is.
-        if matches!(text.as_str(), "¼" | "½" | "þ" | "ð" | "Þ" | "\u{FFFD}") {
+        if matches!(
+            text.as_str(),
+            "¼" | "½" | "þ" | "ð" | "Þ" | "#" | "\u{FFFD}"
+        ) {
             if let HGlyph::Outline(o) = glyph {
                 if let Some(fixed) = lookalike_repair(&text, &o.outline()) {
                     text = fixed.to_string();
@@ -2334,7 +2337,10 @@ fn program_name(data: &[u8]) -> Option<String> {
 ///   for parentheses and rectilinear for brackets, with the side taken from
 ///   the ink centroid (a bracket's spine carries most of its ink)
 ///
-/// A genuine ¼, ½, þ, ð or Þ matches none of these and keeps its text. Note
+/// * `×` — a `#` drawn as one straight-edged contour about as wide as tall:
+///   a number sign's middle square is a hole, so it has two
+///
+/// A genuine ¼, ½, þ, ð, Þ or # matches none of these and keeps its text. Note
 /// the assignments are *per subset*, so a fixed name-keyed table cannot work:
 /// the same lookalike name stands for `-` in one document family and for a
 /// 137×1000 rectilinear `[` here. The shape is the only authority the
@@ -2372,6 +2378,18 @@ fn lookalike_repair(text: &str, outline: &kurbo::BezPath) -> Option<&'static str
         && (-40.0..=60.0).contains(&b.y0)
     {
         return Some(".");
+    }
+    // A multiplication sign a symbol font names `numbersign` all through,
+    // its encoding, its ToUnicode map and its program (NIST's
+    // `MathTechnicalP04`: `1 #10–13` for `1 × 10⁻¹³`). A number sign has its
+    // middle square as a hole, two contours at least; the cross is one,
+    // straight-edged, about as wide as tall.
+    if text == "#" {
+        return (subpaths == 1
+            && curves == 0
+            && (0.8 * h..=1.25 * h).contains(&w)
+            && segments <= 16)
+            .then_some("\u{00D7}");
     }
     if subpaths == 2 && w >= 2.0 * h && segments <= 16 {
         return Some("=");
@@ -4040,6 +4058,23 @@ mod lookalike_tests {
         )
         .unwrap();
         assert_eq!(lookalike_repair("¼", &p), None);
+    }
+
+    #[test]
+    fn a_number_sign_drawn_as_one_cross_is_a_multiplication_sign() {
+        // × : one 12-sided contour, two diagonal bars crossing.
+        let x = BezPath::from_svg(
+            "M0,60 L60,0 L330,270 L600,0 L660,60 L390,330 L660,600 L600,660 L330,390 L60,660 L0,600 L270,330 Z",
+        )
+        .unwrap();
+        assert_eq!(lookalike_repair("#", &x), Some("\u{00D7}"));
+        // # : its middle square a hole, two contours: a number sign still,
+        // however few its sides.
+        let hash = BezPath::from_svg(
+            "M0,0 L660,0 L660,660 L0,660 Z M220,220 L440,220 L440,440 L220,440 Z",
+        )
+        .unwrap();
+        assert_eq!(lookalike_repair("#", &hash), None);
     }
 
     #[test]
