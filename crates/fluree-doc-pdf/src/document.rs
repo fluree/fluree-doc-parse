@@ -8638,8 +8638,65 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                         })
                                     })
                                 };
+                                // A badge set beside a value, smaller on its
+                                // line (`6` and a small `New` in a lozenge):
+                                // the value's annotation, not a value of its
+                                // own in the next column.
+                                let badge_of = |i: usize, p: usize, k: usize| {
+                                    let at = |cell: usize| {
+                                        glyphs.iter().zip(&homes).filter(move |(gl, h)| {
+                                            **h == Some(cell)
+                                                && gl.bbox.is_some()
+                                                && !gl.text.trim().is_empty()
+                                        })
+                                    };
+                                    let mid = |b: &crate::geom::BBox| (b.y0 + b.y1) / 2.0;
+                                    let value_size = at(i * cols + p)
+                                        .map(|(a, _)| a.font_size as f64)
+                                        .fold(0.0, f64::max);
+                                    let value = at(i * cols + p)
+                                        .map(|(a, _)| a.bbox.unwrap())
+                                        .reduce(|x, y| x.union(&y));
+                                    let mark = at(i * cols + k)
+                                        .map(|(b, _)| (b.bbox.unwrap(), b.font_size as f64))
+                                        .reduce(|(x, fx), (y, fy)| (x.union(&y), fx.max(fy)));
+                                    match (value, mark) {
+                                        (Some(v), Some((m, mfs))) => {
+                                            mfs <= value_size * 0.8
+                                                && (mid(&v) - mid(&m)).abs() < 0.5 * value_size
+                                                && v.x1 <= m.x0 + 0.5
+                                                && m.x0 - v.x1 <= 1.5 * value_size
+                                        }
+                                        _ => false,
+                                    }
+                                };
                                 let mut apart: Vec<usize> = Vec::new();
                                 for i in r..r_end {
+                                    // One value in the span, a badge beside it
+                                    // folded in: the span holds it whole, set
+                                    // where it stands (centred across it).
+                                    let texted: Vec<usize> = (c..c_end)
+                                        .filter(|&k| !rows[i][k].trim().is_empty())
+                                        .collect();
+                                    // A badge is a mark, a word or two on one
+                                    // line: a label's description set smaller
+                                    // beside it is a value of its own.
+                                    let short = |t: &str| {
+                                        t.chars().count() <= 12 && t.split_whitespace().count() <= 2
+                                    };
+                                    if texted.len() == 2
+                                        && short(rows[i][texted[1]].trim())
+                                        && badge_of(i, texted[0], texted[1])
+                                    {
+                                        let t = format!(
+                                            "{} {}",
+                                            rows[i][texted[0]].trim(),
+                                            rows[i][texted[1]].trim()
+                                        );
+                                        rows[i][c..c_end].iter_mut().for_each(String::clear);
+                                        rows[i][c] = t;
+                                        continue;
+                                    }
                                     let mut start: Option<usize> = None;
                                     for k in c..c_end {
                                         if rows[i][k].trim().is_empty() {
