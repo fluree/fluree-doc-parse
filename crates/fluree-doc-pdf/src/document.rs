@@ -9008,7 +9008,8 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         v.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
         v
     };
-    link_continued_paragraphs(&mut elements, part_lines, &compounds);
+    link_continued_paragraphs(&mut elements, &part_lines, &compounds);
+    link_continued_notes(&mut elements, &part_lines);
 
     // Everything above worked in each page's reading frame. The output's
     // boxes are in the display frame — the one a page render has — so a
@@ -9119,6 +9120,145 @@ struct PartLine {
     bbox: crate::geom::BBox,
     size: f32,
     chars: usize,
+}
+
+/// Links each foot note a page break cut: the block at the foot of the
+/// next page that carries it on (`continues`), as a paragraph's part does
+/// ([`link_continued_paragraphs`]).
+///
+/// A catalogue's notes run at the foot of each page in a small size, and
+/// one too long for its page goes on at the foot of the next, above that
+/// page's own notes (`… drilling in concrete C30/37 using` over the page
+/// break, then `ProCORE18V 8.0Ah. Tested by DEKRA …`). A note counts as cut
+/// where all of these hold:
+/// - it is its page's last element, a paragraph of two lines or more
+///   opening on a note's mark, set smaller than most of its page's text;
+/// - it ends mid-sentence: in a word, a comma, or a hyphen after a letter,
+///   on a full line, the later part's first word having no room on it;
+/// - the later part is the first block of the next page's notes: in the
+///   note's size, smaller than the text above it on its page, nothing but
+///   note-sized text under it, and opening on no mark of its own.
+fn link_continued_notes(elements: &mut [Element], lines: impl Fn(&Element) -> Vec<PartLine>) {
+    let size = |e: &Element| -> Option<f32> {
+        let mut sizes: Vec<f32> = lines(e).iter().map(|l| l.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied()
+    };
+    let Some(last_page) = elements.iter().map(|e| e.page).max() else {
+        return;
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); last_page + 1];
+    for (i, e) in elements.iter().enumerate() {
+        on[e.page].push(i);
+    }
+    let paragraph = |e: &Element| e.kind == "doco:Paragraph" && !e.text.trim().is_empty();
+    let note_mark = |t: &str| {
+        t.trim_start().chars().next().is_some_and(|c| {
+            c.is_ascii_digit()
+                || fluree_doc_model::marks::raised_figure(c).is_some()
+                || matches!(c, '*' | '†' | '‡' | '§' | '¶')
+        })
+    };
+    // It ends in a word, not a web address, a code or a figure: a note
+    // cut short stops in its sentence (`… concrete C30/37 using`), and a
+    // reference's address (`…/ORNL_TM-2020_1566.pdf`) or a column of tyre
+    // sizes ends its own line.
+    let mid_sentence = |t: &str| {
+        let last = t.split_whitespace().next_back().unwrap_or("");
+        let word = last.trim_end_matches([',', '-']);
+        !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '-')
+    };
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for n in 0..last_page {
+        let Some(&p) = on[n].last() else {
+            continue;
+        };
+        let a = &elements[p];
+        let Some(sa) = size(a) else {
+            continue;
+        };
+        // Two lines or more: a running line at the page's foot, a folio and
+        // a title (`420 | Appendix A`, `5 Product handling`), is one, and a
+        // note the page break cut has run on to a line of its own already.
+        if !paragraph(a) || !note_mark(&a.text) || !mid_sentence(&a.text) || lines(a).len() < 2 {
+            continue;
+        }
+        // Set smaller than its page's text, as a note is: a label at the
+        // page's edge in the text's own size (`3 18V SYSTEM`) is none.
+        let mut text_sizes: Vec<f32> = on[n]
+            .iter()
+            .filter(|&&i| i != p)
+            .map(|&i| &elements[i])
+            .filter(|e| matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem"))
+            .filter_map(size)
+            .collect();
+        text_sizes.sort_by(f32::total_cmp);
+        let Some(&page_size) = text_sizes.get(text_sizes.len() / 2) else {
+            continue;
+        };
+        if sa > page_size * (1.0 - SAME_SIZE_SHARE) {
+            continue;
+        }
+        let same = |s: f32| (s - sa).abs() <= SAME_SIZE_SHARE * s.max(sa);
+        let next = &on[n + 1];
+        // The next page's notes: its blocks in the note's size with nothing
+        // larger under them, the topmost first.
+        let foot: Vec<usize> = next
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let e = &elements[i];
+                let (Some(b), Some(s)) = (e.bbox, size(e)) else {
+                    return false;
+                };
+                same(s)
+                    && !next.iter().any(|&j| {
+                        let o = &elements[j];
+                        o.bbox.is_some_and(|ob| ob.y0 > b.y0)
+                            && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+                    })
+            })
+            .collect();
+        let Some(&q) = foot.iter().min_by(|&&x, &&y| {
+            let (bx, by) = (elements[x].bbox.unwrap(), elements[y].bbox.unwrap());
+            bx.y0.total_cmp(&by.y0)
+        }) else {
+            continue;
+        };
+        let b = &elements[q];
+        let qb = b.bbox.unwrap();
+        // The page break cut a line: the note's last line had no room for
+        // the next part's first word, as a paragraph's part ([`link_continued_paragraphs`]).
+        let la = lines(a);
+        let full = la.last().is_some_and(|last| {
+            let right = la.iter().map(|l| l.bbox.x1).fold(f64::MIN, f64::max);
+            let per_char = (last.bbox.x1 - last.bbox.x0) / last.chars.max(1) as f64;
+            let word = b
+                .text
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
+            last.bbox.x1 + (word + 1) as f64 * per_char
+                > right - CONTINUED_INDENT_EMS * f64::from(sa)
+        });
+        if !full {
+            continue;
+        }
+        // Smaller than the page's text above it: a note, not the page's
+        // own text set small.
+        let under_text = next.iter().any(|&j| {
+            let o = &elements[j];
+            o.bbox.is_some_and(|ob| ob.y1 <= qb.y0 + 0.5)
+                && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+        });
+        if paragraph(b) && b.continues.is_none() && !note_mark(&b.text) && under_text {
+            links.push((p, q));
+        }
+    }
+    for (p, q) in links {
+        elements[q].continues = Some(elements[p].id.clone());
+        elements[q].continues_apart = true;
+    }
 }
 
 /// Links each paragraph a page break cut: the part at the head of the next
@@ -13564,6 +13704,88 @@ mod tests {
                 chars,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_note_the_page_break_cut_goes_on_at_the_next_pages_foot() {
+        // Page 0: text, then its notes at the foot, the last cut off.
+        // Page 1: text, then the cut note's rest above the page's own notes.
+        let els = vec![
+            cut_part(
+                "t0",
+                0,
+                "Lightest tool in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n0",
+                0,
+                "1 Corded tool vs. cordless tool, tested at 25 mm drilling in concrete using",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+            cut_part(
+                "t1",
+                1,
+                "Best drilling distance in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n1",
+                1,
+                "ProCORE18V 8.0Ah. Tested by an independent laboratory. 7 Corded vs. cordless.",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+        ];
+        let mut els = els;
+        link_continued_notes(&mut els, cut_lines);
+        assert_eq!(els[3].continues.as_deref(), Some("n0"));
+        // A note that ends its sentence is not cut.
+        let mut els2 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("n0", 0, "1 Tested in 2021.", 60.0, 500.0, 700.0, 1),
+            cut_part("t1", 1, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part(
+                "n1",
+                1,
+                "Tested by an independent laboratory.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els2, cut_lines);
+        assert!(els2[3].continues.is_none());
+        // A label at the page's edge, in the text's own size, opening on a
+        // number: no note, and the next page's last block carries nothing on.
+        let mut els3 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("t9", 0, "3 18V SYSTEM", 60.0, 500.0, 700.0, 1),
+            cut_part("h1", 1, "Heading", 60.0, 500.0, 100.0, 1),
+            cut_part(
+                "t1",
+                1,
+                "Our high-performance tools go on.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els3, cut_lines);
+        assert!(els3[3].continues.is_none());
     }
 
     fn cut_linked(mut els: Vec<Element>) -> Vec<Element> {
