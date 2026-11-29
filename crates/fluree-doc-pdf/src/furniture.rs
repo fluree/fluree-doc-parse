@@ -1904,6 +1904,42 @@ pub struct Drawing {
     pub tables: Vec<crate::geom::BBox>,
 }
 
+/// Fewest times a key's symbol stands alone on its page for the key to be
+/// the page's: a column's two cells marked with it.
+const KEYED_CELLS: usize = 2;
+
+/// Whether line `i` of a page keys a symbol the page uses: it opens on a
+/// mark (one or two characters, no figure among them, or a lone letter)
+/// followed by words, and the page sets that mark alone, as a table's cell
+/// is, [`KEYED_CELLS`] times or more on other lines.
+///
+/// A specification's key, `• Standard` over `o Optional`, set at the foot of
+/// every page whose tables are filled with `•` and `o`, repeats at one place
+/// page after page as a running foot does. It is what those cells mean, and
+/// the page's (see `document::keyed_lines`).
+pub fn keys_page_symbol(lines: &[Line], i: usize) -> bool {
+    let Some(line) = lines.get(i) else {
+        return false;
+    };
+    let mut words = line.text.split_whitespace();
+    let (Some(symbol), Some(meaning)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let chars = symbol.chars().count();
+    let mark = (1..=2).contains(&chars)
+        && !symbol.chars().any(|c| c.is_ascii_digit())
+        && (symbol.chars().all(|c| !c.is_alphanumeric()) || chars == 1);
+    if !mark || !meaning.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|&(j, l)| j != i && l.text.trim() == symbol)
+        .count()
+        >= KEYED_CELLS
+}
+
 /// Whether a line is set in a chart's drawing: a legend's entry, with its
 /// swatch standing just before it on its line, or an axis's label, at a
 /// tick mark aligned with it.
@@ -2104,7 +2140,13 @@ pub fn keep_running(
     last: usize,
 ) {
     use crate::document::Element;
-    let mut seen = std::collections::HashSet::new();
+    // A running line its page already carries (a key to the page's symbols,
+    // put back on it) is not added again.
+    let mut seen: std::collections::HashSet<String> = elements
+        .iter()
+        .filter(|e| e.page == first || e.page == last)
+        .map(|e| signature(&e.text))
+        .collect();
     let mut lines = |top: bool, page: usize| -> Vec<Element> {
         running
             .iter()
