@@ -6397,7 +6397,113 @@ pub fn detect_framed(
         .map(|g| cut_to_box(g, rules, fills, glyphs))
         .map(|g| cut_page_head(g, rules, glyphs))
         .collect();
-    with_column_bands(with_header_band_edges(grids, fills, glyphs), rules, glyphs)
+    let grids = with_column_bands(with_header_band_edges(grids, fills, glyphs), rules, glyphs);
+    join_band_rows(grids, glyphs)
+}
+
+/// Most a band row between two ruled parts of one table stands, against
+/// the parts' own rows: a row of its own, not a gap between two tables.
+const BAND_ROW_RATIO: f64 = 1.6;
+
+/// Join the parts of one table its band rows part: a spec sheet's banner
+/// (`Standard`, `CPU features`, `Communications`) set across the table in a
+/// row no vertical rule crosses, so the ruling above it and the ruling
+/// under it touch nowhere and were read as tables of their own, each band
+/// lifted out between them. Two parts stacked one row's height apart are
+/// one table where they stand on the same left edge, each rules two
+/// columns or more, each edge of the narrower is an edge of the wider and
+/// it lacks one at most (a part whose values are each model's rules the
+/// columns its neighbours do, less one), and the row between
+/// them holds text set from the table's left column, the band's label.
+/// The band becomes the table's row, the columns the wider part's; its
+/// ruling then reads it as one cell across the table, and a value set
+/// across two columns as spanning them.
+fn join_band_rows(grids: Vec<Grid>, glyphs: &[crate::glyph::Glyph]) -> Vec<Grid> {
+    let mut grids = grids;
+    grids.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+    let median_row = |g: &Grid| {
+        let mut h: Vec<f64> = g.ys.windows(2).map(|w| w[1] - w[0]).collect();
+        h.sort_by(f64::total_cmp);
+        h.get(h.len() / 2).copied().unwrap_or(0.0)
+    };
+    let tol = EDGE_TOLERANCE * 2.0;
+    let mut out: Vec<Grid> = Vec::with_capacity(grids.len());
+    for g in grids {
+        let joined = out.last_mut().and_then(|a| {
+            if a.layout.is_some() || g.layout.is_some() || a.page != g.page {
+                return None;
+            }
+            let (a0, g0) = (a.xs[0], g.xs[0]);
+            let (wide, narrow) = if a.xs.len() >= g.xs.len() {
+                (&a.xs, &g.xs)
+            } else {
+                (&g.xs, &a.xs)
+            };
+            // Each part rules columns of its own, two or more, and the
+            // narrower lacks one edge of the wider at most: a part ruled
+            // with horizontals alone, its columns read later from its text,
+            // takes no edges from the part above.
+            let edges_shared = (a0 - g0).abs() <= tol
+                && narrow.len() >= 3
+                && wide.len() - narrow.len() <= 1
+                && narrow
+                    .iter()
+                    .all(|x| wide.iter().any(|w| (w - x).abs() <= tol));
+            let row = median_row(a).min(median_row(&g));
+            let gap = g.bbox.y0 - a.bbox.y1;
+            if !edges_shared || row <= 0.0 || gap <= 0.0 || gap > row * BAND_ROW_RATIO {
+                return None;
+            }
+            // The band's label: text in the row between, set from the
+            // table's left column.
+            // The band's label: one line of text in the row between, set
+            // from the table's left column. A paragraph between two tables
+            // runs to lines of its own.
+            let in_gap: Vec<&crate::glyph::Glyph> = glyphs
+                .iter()
+                .filter(|gl| {
+                    !gl.text.trim().is_empty()
+                        && gl.bbox.is_some_and(|b| {
+                            let cy = (b.y0 + b.y1) / 2.0;
+                            cy > a.bbox.y1 && cy < g.bbox.y0
+                        })
+                })
+                .collect();
+            let one_line = in_gap.iter().all(|gl| {
+                in_gap.iter().all(|o| {
+                    (gl.origin.1 - o.origin.1).abs()
+                        < gl.font_size.max(o.font_size).max(1.0) as f64 * 0.5
+                })
+            });
+            let labelled = one_line
+                && in_gap.iter().any(|gl| {
+                    gl.bbox.is_some_and(|b| {
+                        let cx = (b.x0 + b.x1) / 2.0;
+                        cx >= a.xs[0] && cx < a.xs[1]
+                    })
+                });
+            if !labelled {
+                return None;
+            }
+            let mut xs: Vec<f64> = a.xs.iter().chain(&g.xs).copied().collect();
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|x, y| (*x - *y).abs() <= tol);
+            let mut ys = a.ys.clone();
+            ys.extend(g.ys.iter().copied());
+            Some(Grid {
+                page: a.page,
+                xs,
+                ys,
+                bbox: a.bbox.union(&g.bbox),
+                layout: None,
+            })
+        });
+        match joined {
+            Some(j) => *out.last_mut().unwrap() = j,
+            None => out.push(g),
+        }
+    }
+    out
 }
 
 /// Whether a cell opens on a form's field number and the field's name: one
