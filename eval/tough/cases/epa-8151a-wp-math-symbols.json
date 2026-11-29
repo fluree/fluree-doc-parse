@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "epa-sw846-8151a.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8151a.pdf",
+    "sha256": "844597f682c64a2edcdce120735a6969f05420e24149d48dc8ba57d3e68199b0",
+    "about": "US EPA SW-846 Method 8151A (WordPerfect). Degree signs and bullets set in WPMathA, an embedded TrueType subset with WinAnsi and no ToUnicode map: the glyph at code E draws a degree sign, at @ a dot."
+  },
+  "notes": [
+    "2026-11-29: #652. WordPerfect's WP MathA font sets WordPerfect character set 6, its codes given as plain ASCII: the ToUnicode map (8095) or WinAnsi (8151A) reads them as the letters of their codes. Read by the set, as libwpd maps it."
+  ],
+  "checks": [
+    {
+      "id": "degrees",
+      "found": "2026-11-29",
+      "issue": "`4°C` read `4EC`.",
+      "text": "Store at 4°C, protected from light"
+    },
+    {
+      "id": "degrees-in-range",
+      "found": "2026-11-29",
+      "issue": "`± 2°C` read `± 2EC`.",
+      "text": "(± 2°C)"
+    },
+    {
+      "id": "dot-bullets",
+      "found": "2026-11-29",
+      "issue": "A guard: the precautions' dot bullets, read as WordPerfect's math dot, still mark a list's items.",
+      "text": "Use a safety screen. Use mechanical pipetting aides."
+    }
+  ]
+}

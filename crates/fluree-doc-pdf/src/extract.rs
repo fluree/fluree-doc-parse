@@ -728,12 +728,15 @@ impl<'a> Collector<'a> {
     fn read_symbols(&mut self) {
         for &(i, font) in &self.symbols {
             let g = &mut self.glyphs[i];
-            if g.text.chars().any(symbol_code) {
+            // WordPerfect's fonts give their codes as plain ASCII.
+            let plain = symbols::plain_codes(font);
+            let code = |c: char| symbol_code(c) || (plain && ('!'..='~').contains(&c));
+            if g.text.chars().any(code) {
                 g.text = g
                     .text
                     .chars()
                     .map(|c| {
-                        symbol_code(c)
+                        code(c)
                             .then(|| symbols::char_for(font, c as u32))
                             .flatten()
                             .unwrap_or(c)

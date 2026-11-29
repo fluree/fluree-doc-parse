@@ -37,6 +37,11 @@ pub fn char_for(font: &str, code: u32) -> Option<char> {
         "symbol" => SYMBOL,
         "wingdings" => WINGDINGS,
         "wingdings 2" => WINGDINGS_2,
+        "wp matha" => {
+            return (0x21..=0x7E)
+                .contains(&code)
+                .then(|| WP_MATH_A[(code - 0x21) as usize]);
+        }
         _ => return None,
     };
     table
@@ -49,8 +54,15 @@ pub fn char_for(font: &str, code: u32) -> Option<char> {
 pub fn is_symbol_font(font: &str) -> bool {
     matches!(
         font.trim().to_ascii_lowercase().as_str(),
-        "symbol" | "wingdings" | "wingdings 2"
+        "symbol" | "wingdings" | "wingdings 2" | "wp matha"
     )
+}
+
+/// Whether a font's codes come as plain ASCII, not with Word's `0xF000`
+/// added: WordPerfect's fonts, which a PDF's text map, or its encoding,
+/// gives as the letters of their codes (`#6 EC` for `≤6 °C`).
+pub fn plain_codes(font: &str) -> bool {
+    font.trim().eq_ignore_ascii_case("wp matha")
 }
 
 /// The symbol font a PDF's font name is, as [`char_for`] names it: Word
@@ -75,9 +87,30 @@ pub fn pdf_font(name: &str) -> Option<&'static str> {
         "symbol" => Some("symbol"),
         "wingdings" => Some("wingdings"),
         "wingdings2" => Some("wingdings 2"),
+        "wpmatha" => Some("wp matha"),
         _ => None,
     }
 }
+
+/// WordPerfect's WP MathA: WordPerfect character set 6 (math and
+/// scientific), its characters 0–93 at codes `0x21`–`0x7E`, as libwpd maps
+/// the set. Code `#` is `≤`, `E` is `°`, `"` is `±`. Its dot operator
+/// (`@`) is read as the centred dot it is drawn as, `·`: WordPerfect
+/// documents set it as their lists' bullet.
+const WP_MATH_A: [char; 94] = [
+    '\u{2212}', '\u{00B1}', '\u{2264}', '\u{2265}', '\u{221D}', '\u{002F}', '\u{2215}', '\u{2216}',
+    '\u{00F7}', '\u{2223}', '\u{27E8}', '\u{27E9}', '\u{223C}', '\u{2248}', '\u{2261}', '\u{2208}',
+    '\u{2229}', '\u{2225}', '\u{2211}', '\u{221E}', '\u{00AC}', '\u{2192}', '\u{2190}', '\u{2191}',
+    '\u{2193}', '\u{2194}', '\u{2195}', '\u{25B8}', '\u{25C2}', '\u{25B4}', '\u{25BE}', '\u{00B7}',
+    '\u{00B7}', '\u{2218}', '\u{2219}', '\u{212B}', '\u{00B0}', '\u{00B5}', '\u{203E}', '\u{00D7}',
+    '\u{222B}', '\u{220F}', '\u{2213}', '\u{2207}', '\u{2202}', '\u{2032}', '\u{2033}', '\u{2192}',
+    '\u{212F}', '\u{2113}', '\u{210F}', '\u{2111}', '\u{211C}', '\u{2118}', '\u{21C4}', '\u{21C6}',
+    '\u{21D2}', '\u{21D0}', '\u{21D1}', '\u{21D3}', '\u{21D4}', '\u{21D5}', '\u{2197}', '\u{2198}',
+    '\u{2196}', '\u{2199}', '\u{222A}', '\u{2282}', '\u{2283}', '\u{2286}', '\u{2287}', '\u{220D}',
+    '\u{2205}', '\u{2308}', '\u{2309}', '\u{230A}', '\u{230B}', '\u{226A}', '\u{226B}', '\u{2220}',
+    '\u{2297}', '\u{2295}', '\u{2296}', '\u{2A38}', '\u{2299}', '\u{2227}', '\u{2228}', '\u{22BB}',
+    '\u{22A4}', '\u{22A5}', '\u{2312}', '\u{22A2}', '\u{22A3}', '\u{25A1}',
+];
 
 /// Adobe's Symbol encoding.
 const SYMBOL: &[(u8, char)] = &[
@@ -449,6 +482,8 @@ mod tests {
             ("Wingdings-Regular", "wingdings"),
             ("NXEDYI+Wingdings-Regular", "wingdings"),
             ("Wingdings2", "wingdings 2"),
+            ("WP-MathA", "wp matha"),
+            ("HNNOLL+WPMathA", "wp matha"),
         ] {
             assert_eq!(pdf_font(name), Some(font), "{name}");
         }
@@ -459,10 +494,26 @@ mod tests {
             "MT",
             "AdvMT_SY",
             "Symbola",
+            "WP-MathB",
         ] {
             assert_eq!(pdf_font(name), None, "{name}");
         }
         let micro = pdf_font("SymbolMT").and_then(|f| char_for(f, 0xF06D));
         assert_eq!(micro, Some('μ'));
+    }
+
+    #[test]
+    fn wordperfect_math_codes_are_its_characters() {
+        // WordPerfect's codes come plain: `#6 EC` set in WP MathA is `≤6 °C`.
+        assert_eq!(char_for("wp matha", '#' as u32), Some('≤'));
+        assert_eq!(char_for("wp matha", 'E' as u32), Some('°'));
+        assert_eq!(char_for("wp matha", '"' as u32), Some('±'));
+        assert_eq!(char_for("wp matha", '!' as u32), Some('−'));
+        // Past the set's first 94 characters, nothing is guessed.
+        assert_eq!(char_for("wp matha", 0x7F), None);
+        assert_eq!(char_for("wp matha", ' ' as u32), None);
+        assert!(plain_codes("wp matha"));
+        // Word's symbol fonts add 0xF000; their plain codes stay letters.
+        assert!(!plain_codes("symbol"));
     }
 }
