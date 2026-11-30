@@ -4522,6 +4522,14 @@ fn take_lettering(p: &mut Page) -> (Vec<Lettering>, Vec<crate::geom::BBox>) {
         for &i in &idx {
             taken[i] = true;
         }
+        // Artwork's lettering standing side by side at one height is one
+        // row of it: a chart's unit beside its title. Text set as an image
+        // keeps its columns.
+        let lines = if text {
+            lines
+        } else {
+            crate::line::join_side_by_side(lines, &glyphs)
+        };
         out.push(Lettering {
             bbox,
             glyphs,

@@ -138,7 +138,11 @@ page's text. Images that touch or overlap make one picture, and a word whose
 last letters run past a picture's edge stays with that picture.
 - **Lettering** (a chart's labels, a diagram's names) is the figure's text. It
   no longer breaks the page's columns, and is no longer gridded into a table
-  with the prose beside it.
+  with the prose beside it. Two pieces of it side by side at one height, each
+  the other's only neighbour on that side, read as one line, left to right: a
+  chart's unit beside its title (`in cm Length of Gar Fish by Age`), the
+  figures along an axis. A legend set right of the plot, or entries stacked
+  one under another, stay apart.
 - **Text set as an image** reads as paragraphs where the picture stands. Such
   a picture has most of its lines running across it, or text covering a fifth
   of it or more. Its paragraphs follow the text over the picture in its lane,

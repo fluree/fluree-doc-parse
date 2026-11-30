@@ -884,7 +884,12 @@ fn assemble_walled(glyphs: &[Glyph], walls: &[BBox]) -> Vec<Line> {
     let lines = part_at_gutters(lines, glyphs, ratio);
     let lines = part_at_walls(lines, glyphs, walls, ratio);
     let mut lines = label_display(lines, glyphs, ratio);
+    sort_rows(&mut lines);
+    lines
+}
 
+/// Restore document order across lines, rows read left to right.
+fn sort_rows(lines: &mut [Line]) {
     // Restore document order across buckets. This is a provisional order —
     // real reading order (XY-Cut++) is a later pass over blocks, not lines.
     lines.sort_by(|a, b| cmp(a.bbox.y0, b.bbox.y0).then(cmp(a.bbox.x0, b.bbox.x0)));
@@ -911,7 +916,6 @@ fn assemble_walled(glyphs: &[Glyph], walls: &[BBox]) -> Vec<Line> {
         lines[start..i].sort_by(|a, b| cmp(a.bbox.x0, b.bbox.x0));
         start = i;
     }
-    lines
 }
 
 fn cmp(a: f64, b: f64) -> std::cmp::Ordering {
@@ -1069,6 +1073,125 @@ fn label_display(lines: Vec<Line>, glyphs: &[Glyph], ratio: f64) -> Vec<Line> {
             None => Some(l),
         })
         .collect()
+}
+
+/// Least share of the shorter of two lines' heights their vertical extents
+/// overlap by for a picture's lettering to read them as one row. A chart's
+/// unit set beside its title, at a smaller size and centred on the title's
+/// height, lies wholly inside it; two branch labels of a tree diagram set a
+/// little up and down their slanted edges overlap by two thirds, and the
+/// diagram reads each edge's label apart.
+const BESIDE_OVERLAP: f64 = 0.8;
+
+/// Widest gap between two lines of a picture's lettering read as one row,
+/// in the larger line's size. A chart's axis unit stands six or seven of
+/// its title's ems from the title, the figures along an axis three or four
+/// apart; a legend set right of the plot stands thirty from the tick labels
+/// left of it, and is no part of their rows.
+const BESIDE_GAP_EM: f64 = 12.0;
+
+/// Join the lines of a picture's lettering that stand side by side at one
+/// height into one line, read left to right: a chart's unit and its title
+/// (`in cm` beside `Length of Gar Fish by Age`), the figures along an axis.
+///
+/// Read from pixels, a line's height is estimated from its box, and a title
+/// set larger than the unit beside it is given a baseline a few pixels
+/// lower: line assembly parts them at the gap between them, as it parts
+/// columns, and whether the unit or the title came first turned on those
+/// pixels. Two lines join where their vertical extents overlap by
+/// [`BESIDE_OVERLAP`] of the shorter one's height, [`BESIDE_GAP_EM`] or less
+/// apart with nothing between them, and each is the other's only such
+/// neighbour on that side: a line beside two stacked ones, a legend's
+/// entries set one under another, joins neither.
+///
+/// For a picture's lettering only: on a page, or in text set as an image,
+/// two lines side by side at one height are two columns.
+pub fn join_side_by_side(lines: Vec<Line>, glyphs: &[Glyph]) -> Vec<Line> {
+    let n = lines.len();
+    let level = |l: &Line| l.rotation_bucket == 0 && !l.text.trim().is_empty();
+    // `b` stands right of `a`, at its height, within reach.
+    let beside = |a: &Line, b: &Line| {
+        let overlap = a.bbox.y1.min(b.bbox.y1) - a.bbox.y0.max(b.bbox.y0);
+        let gap = b.bbox.x0 - a.bbox.x1;
+        let big = a.font_size.max(b.font_size).max(1.0) as f64;
+        level(a)
+            && level(b)
+            && overlap >= BESIDE_OVERLAP * a.bbox.height().min(b.bbox.height())
+            && gap >= 0.0
+            && b.bbox.x0 > a.bbox.x0
+            && gap <= BESIDE_GAP_EM * big
+    };
+    // Each line's nearest neighbour on its right: none where two stand
+    // stacked there, or where another line stands in the gap.
+    let right: Vec<Option<usize>> = (0..n)
+        .map(|a| {
+            let la = &lines[a];
+            let cands: Vec<usize> = (0..n)
+                .filter(|&b| b != a && beside(la, &lines[b]))
+                .collect();
+            let &b = cands
+                .iter()
+                .min_by(|&&x, &&y| cmp(lines[x].bbox.x0, lines[y].bbox.x0))?;
+            let lb = &lines[b];
+            let stacked = cands
+                .iter()
+                .any(|&c| c != b && lines[c].bbox.x0 < lb.bbox.x1 && lb.bbox.x0 < lines[c].bbox.x1);
+            let (top, bottom) = (la.bbox.y0.max(lb.bbox.y0), la.bbox.y1.min(lb.bbox.y1));
+            let between = lines.iter().enumerate().any(|(c, lc)| {
+                c != a
+                    && c != b
+                    && lc.bbox.x0 < lb.bbox.x0
+                    && lc.bbox.x1 > la.bbox.x1
+                    && lc.bbox.y0 < bottom
+                    && lc.bbox.y1 > top
+            });
+            (!stacked && !between).then_some(b)
+        })
+        .collect();
+    // Each line's neighbour on its left, where only one line claims it.
+    let mut claims = vec![0usize; n];
+    for b in right.iter().flatten() {
+        claims[*b] += 1;
+    }
+    let next: Vec<Option<usize>> = right
+        .into_iter()
+        .map(|b| b.filter(|&b| claims[b] == 1))
+        .collect();
+    let mut has_left = vec![false; n];
+    for b in next.iter().flatten() {
+        has_left[*b] = true;
+    }
+    if !has_left.contains(&true) {
+        return lines;
+    }
+    // Spaces are judged as line assembly judged them, over these lines.
+    let groups: Vec<(Vec<usize>, i32, bool)> = lines
+        .iter()
+        .map(|l| (l.glyphs.clone(), l.rotation_bucket, false))
+        .collect();
+    let ratio = adaptive_space_ratio(glyphs, &groups);
+    let mut out = Vec::with_capacity(n);
+    // A chain runs strictly rightward, each line in at most one, so every
+    // line is read once, from the head of its chain.
+    for start in (0..n).filter(|&i| !has_left[i]) {
+        let mut chain = vec![start];
+        while let Some(b) = next[*chain.last().unwrap()] {
+            chain.push(b);
+        }
+        if chain.len() > 1 {
+            let idxs: Vec<usize> = chain
+                .iter()
+                .flat_map(|&k| lines[k].glyphs.iter().copied())
+                .collect();
+            if let Some(l) = build_line(glyphs, &idxs, 0, ratio) {
+                out.push(l);
+                continue;
+            }
+        }
+        out.extend(chain.iter().map(|&k| lines[k].clone()));
+    }
+    sort_rows(&mut out);
+    out
 }
 
 /// Size ratio from which a label is set a step over the text beside it, and
@@ -5687,5 +5810,63 @@ mod tests {
         // A closing hyphen is no evidence, and `micro` is set closed up.
         assert!(c.compounds.is_empty() && e.compounds.is_empty());
         assert_eq!(opening_letters("emergent adverse"), "emergent");
+    }
+
+    /// The lines of `words`, each `(text, x, baseline, size)`, read as a
+    /// picture's lettering is.
+    fn lettering(words: &[(&str, f64, f64, f32)]) -> Vec<String> {
+        let glyphs: Vec<Glyph> = words
+            .iter()
+            .flat_map(|&(t, x, y, s)| laid_word(t, x, y, s))
+            .collect();
+        join_side_by_side(assemble(&glyphs), &glyphs)
+            .into_iter()
+            .map(|l| l.text)
+            .collect()
+    }
+
+    #[test]
+    fn lettering_side_by_side_at_one_height_reads_as_one_line() {
+        // An axis's figures, three ems apart, and a unit at 8pt beside a
+        // 14pt title, centred on its height, seven of the title's ems away.
+        let axis = lettering(&[("10", 100.0, 300.0, 8.0), ("20", 130.0, 300.0, 8.0)]);
+        assert_eq!(axis, ["10 20"]);
+        let title = lettering(&[("cm", 40.0, 101.2, 8.0), ("Length", 150.0, 104.0, 14.0)]);
+        assert_eq!(title, ["cm Length"]);
+        // A legend set across the plot, past the reach of a row's words,
+        // stays apart from the figure on its row.
+        let far = lettering(&[("50", 40.0, 200.0, 8.0), ("Biogas", 300.0, 200.0, 8.0)]);
+        assert_eq!(far, ["50", "Biogas"]);
+    }
+
+    #[test]
+    fn lettering_stacked_beside_a_line_or_parted_by_one_stays_apart() {
+        // Two labels stacked beside a tall one, each wholly within its
+        // height: neither is its row's.
+        let stacked = lettering(&[
+            ("Total", 40.0, 120.0, 30.0),
+            ("North", 160.0, 106.0, 8.0),
+            ("South", 160.0, 116.0, 8.0),
+        ]);
+        assert_eq!(stacked, ["Total", "North", "South"]);
+        // Nor two stacked before it.
+        let before = lettering(&[
+            ("North", 40.0, 106.0, 8.0),
+            ("South", 40.0, 116.0, 8.0),
+            ("Total", 100.0, 120.0, 30.0),
+        ]);
+        assert_eq!(before, ["North", "Total", "South"]);
+        // Two branch labels of a tree, set up and down their slanted edges
+        // by a third of their height, are read apart.
+        let branches = lettering(&[("Invade", 40.0, 100.0, 8.0), ("Concede", 80.0, 102.7, 8.0)]);
+        assert_eq!(branches, ["Invade", "Concede"]);
+        // Two labels at one height with a third standing between them, half
+        // a line lower: the third parts them.
+        let parted = lettering(&[
+            ("left", 40.0, 100.0, 8.0),
+            ("mid", 80.0, 104.0, 8.0),
+            ("right", 120.0, 100.0, 8.0),
+        ]);
+        assert_eq!(parted, ["left", "right", "mid"]);
     }
 }

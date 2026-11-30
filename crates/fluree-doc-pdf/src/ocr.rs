@@ -4550,6 +4550,67 @@ mod tests {
         assert!(set_aside_unsure(&bare, &mut only).is_empty());
     }
 
+    #[test]
+    fn a_charts_unit_beside_its_title_reads_as_one_line() {
+        // A chart pasted into a page of text: its unit `in cm` set small at
+        // the axis, its title centred over the plot, twice the unit's height
+        // and centred on it, seven of its ems away. Over a range of a few
+        // points up and down, the unit and the title read as one line, the
+        // unit first, as they stand.
+        for dy in [-1.5, -0.75, 0.0, 0.75, 1.5] {
+            let mut words = vec![
+                word("in", [108.5, 119.0, 118.0, 127.5]),
+                word("cm", [124.5, 119.0, 137.5, 127.0]),
+                word(
+                    "Length of Gar Fish by Age",
+                    [204.5, 116.5 + dy, 327.0, 131.5 + dy],
+                ),
+            ];
+            // The figures of its two axes, a row each, the rows stacked.
+            for (k, (l, r)) in [("120", "300"), ("100", "250"), ("80", "200")]
+                .into_iter()
+                .enumerate()
+            {
+                let y = 140.0 + 24.0 * k as f64;
+                words.push(word(l, [104.0, y, 117.0, y + 8.0]));
+                words.push(word(r, [131.0, y, 145.0, y + 8.0]));
+            }
+            // A legend right of the plot, on the second row of figures.
+            words.push(word("Texas record", [470.0, 164.0, 540.0, 172.0]));
+            let mut doc = page_with_regions(&[UPPER]);
+            let r = inject(&mut doc, &[(0, Crop::Region(0), page_units(words))]);
+            let texts = texts(&mut doc, &r);
+            let all = texts.join("\n");
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("in cm Length of Gar Fish by Age")),
+                "dy {dy}:\n{all}"
+            );
+            // Stacked rows stay apart rows, and the legend no figure's.
+            assert!(!all.contains("300 100"), "dy {dy}:\n{all}");
+            assert!(!all.contains("250 Texas"), "dy {dy}:\n{all}");
+        }
+    }
+
+    #[test]
+    fn text_set_as_an_image_in_two_columns_keeps_its_columns() {
+        // A page of prose in two columns pasted in as a picture: its rows
+        // stand side by side at one height, a gutter apart, and are two
+        // columns, not one line of artwork's lettering.
+        let mut words = Vec::new();
+        for k in 0..10 {
+            let y = 110.0 + 16.0 * k as f64;
+            words.extend(run_words("left column words here", 70.0, y, 13.0, 6.0));
+            words.extend(run_words("right column words too", 320.0, y, 13.0, 6.0));
+        }
+        let mut doc = page_with_regions(&[UPPER]);
+        let r = inject(&mut doc, &[(0, Crop::Region(0), page_units(words))]);
+        let all = texts(&mut doc, &r).join("\n");
+        assert!(all.contains("left column words here"), "{all}");
+        assert!(!all.contains("here right"), "{all}");
+    }
+
     #[cfg(feature = "render")]
     #[test]
     fn a_page_all_pixels_goes_to_the_model() {
