@@ -290,7 +290,11 @@ pub struct SkippedFile {
     /// `TooLarge` (past [`MAX_FILE_BYTES`] decoded, or past
     /// [`MAX_TOTAL_BYTES`] or [`MAX_DECODED_BYTES`] for the document),
     /// `UnsupportedFilter` (encoded otherwise than with Flate, or not at
-    /// all), `TooMany` (past [`MAX_FILES`]) or `Failed` (it did not decode).
+    /// all), `TooMany` (past [`MAX_FILES`]), `Failed` (it did not decode),
+    /// or `PastAnnotations`, nameless: the pages' annotations were looked
+    /// through only to the first `MAX_ANNOTATION_ENTRIES` (200,000) of
+    /// them, links and form fields included, and a file attached past them
+    /// was not found.
     pub reason: &'static str,
 }
 
@@ -354,6 +358,7 @@ fn embedded_files_within(pdf: &Pdf, limits: &Limits) -> (Vec<EmbeddedFile>, Vec<
     let mut seen_arrays = HashSet::new();
     let mut seen_annots = HashSet::new();
     let mut entries = 0usize;
+    let mut cut = false;
     'pages: for p in pdf.pages().iter() {
         if let Some(r) = p.raw().get_ref(b"Annots") {
             if !seen_arrays.insert(r) {
@@ -365,7 +370,11 @@ fn embedded_files_within(pdf: &Pdf, limits: &Limits) -> (Vec<EmbeddedFile>, Vec<
         };
         for entry in crate::array_entries(&annots) {
             entries += 1;
-            if specs.len() > limits.files || entries > MAX_ANNOTATION_ENTRIES {
+            if specs.len() > limits.files {
+                break 'pages;
+            }
+            if entries > MAX_ANNOTATION_ENTRIES {
+                cut = true;
                 break 'pages;
             }
             let a = match entry {
@@ -448,6 +457,12 @@ fn embedded_files_within(pdf: &Pdf, limits: &Limits) -> (Vec<EmbeddedFile>, Vec<
                 inline: false,
             },
             bytes,
+        });
+    }
+    if cut {
+        skipped.push(SkippedFile {
+            name: None,
+            reason: "PastAnnotations",
         });
     }
     (files, skipped)
@@ -1082,8 +1097,11 @@ mod tests {
             stream("/Type /EmbeddedFile", b"text"),
         ]);
         let pdf = Pdf::new(std::sync::Arc::new(pdf)).unwrap();
-        let (files, _) = embedded_files(&pdf);
+        let (files, skipped) = embedded_files(&pdf);
         assert!(files.is_empty());
+        // Said, not lost silently: the scan stopped short.
+        let reasons: Vec<&str> = skipped.iter().map(|s| s.reason).collect();
+        assert_eq!(reasons, ["PastAnnotations"]);
     }
 
     #[test]

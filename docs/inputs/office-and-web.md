@@ -253,8 +253,10 @@ the piece table says which run of the document each holds. What is read:
   a footnote reference in the body adds nothing to it.
 - Text a tracked change deleted, and hidden text, are left out, as Word
   shows the document (by the characters' own properties; text a character
-  style hides is still read). A character past the first plane, an emoji,
-  is read as itself.
+  style hides is still read). A table cell whose text and mark are hidden
+  stays an empty cell, so the cells after it keep their columns; a row
+  whose every mark is hidden is left out. A character past the first
+  plane, an emoji, is read as itself.
 - The **title and author** the summary information declares go on the
   document node.
 - **Footnotes, endnotes and comments** after the body, marked by `evidence`
