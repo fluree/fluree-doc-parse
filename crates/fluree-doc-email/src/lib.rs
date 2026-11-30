@@ -240,8 +240,26 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailErr
             Err(_) => read.shown_unread = true,
         }
     }
+    read_set_aside(&mut read);
     mark_shown(&mut read);
     Ok(read.attachments)
+}
+
+/// Read the HTML versions the body is not for the images they show: shown
+/// in the message all the same (see [`assemble`]). Read after the body,
+/// from what it leaves of the message's budget, so a long version the body
+/// is not takes nothing from the body; one too large to read shows images
+/// no one can name.
+fn read_set_aside(read: &mut Read) {
+    for h in std::mem::take(&mut read.set_aside) {
+        match fluree_doc_html::cid_ids_within(&h, &mut read.budget) {
+            Ok(ids) => {
+                read.shown.extend(ids.shown);
+                read.around.extend(ids.around);
+            }
+            Err(_) => read.shown_unread = true,
+        }
+    }
 }
 
 /// A message as a reader found it, before it becomes elements.
@@ -251,6 +269,9 @@ pub(crate) struct Read {
     pub header: String,
     pub body: Body,
     pub attachments: Vec<AttachedFile>,
+    /// The HTML versions other than the body, read for the images they
+    /// show once the body is ([`read_set_aside`]).
+    pub set_aside: Vec<String>,
     /// The content ids of the images the message's HTML versions other
     /// than its body show (`<img src="cid:…">`).
     pub shown: Vec<String>,
@@ -383,6 +404,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         }
         Body::None => {}
     }
+    read_set_aside(&mut read);
     mark_shown(&mut read);
     // An image a version draws only around its main content is its
     // template's, a banner or a footer's logo: the body is not read for it,
@@ -1605,6 +1627,22 @@ Content-ID: <pdf>\r\n\
                 .unwrap();
         assert!(plain.media.is_empty());
         assert_eq!(texts(&plain)[1..], ["Hi  there"]);
+    }
+
+    #[test]
+    fn a_long_version_the_body_is_not_takes_nothing_from_the_body() {
+        // Two HTML versions and no plain text: the body is the last, and
+        // the first, long, is read for its images only once the body is,
+        // from what it leaves.
+        let long = "<p>Line</p>".repeat(50_000);
+        let src = format!(
+            "From: a@example.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n\
+--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{long}\r\n\
+--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello there</p>\r\n--alt--\r\n"
+        );
+        let email = fluree_doc_model::budget::within(10 << 20, || parse(src.as_bytes())).unwrap();
+        assert_eq!(texts(&email).last(), Some(&"Hello there"));
     }
 
     #[test]
