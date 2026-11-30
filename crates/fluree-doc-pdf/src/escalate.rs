@@ -2096,6 +2096,7 @@ mod tests {
         read.pages[0].ocr = Some(crate::extract::OcrRead {
             first_glyph: 1500,
             whole: false,
+            replaced: false,
             regions: vec![0],
             ..Default::default()
         });

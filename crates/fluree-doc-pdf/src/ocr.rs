@@ -955,6 +955,7 @@ fn inject_one(
     });
     mark.rules.extend(rules);
     mark.whole |= matches!(t.area, Area::Page);
+    mark.replaced |= t.replaces;
     for i in regions_read {
         if !mark.regions.contains(&i) {
             mark.regions.push(i);
@@ -1314,6 +1315,13 @@ const INK_MIN_RATIO_WORDS: usize = 3;
 /// scale from those heights to type sizes is the median over the reading
 /// of what their boxes say ([`box_font`]): the reading keeps the size its
 /// boxes give it, and its words stand to each other as their ink does.
+///
+/// Limit: the scale is one for the reading, its faces' too. A word set in
+/// a face whose capitals stand taller (a label printed in Helvetica, 0.718
+/// of the size, on a form typed in Courier, 0.562) reads as much larger,
+/// 1.28 times: over the ratio a heading needs. Its box cannot tell it, as
+/// a box cannot tell a heading set a fifth larger and boxed alike, which
+/// is what the ink is for.
 ///
 /// A detector box varies with the letters under it, the pixels its text
 /// spans and the room around it, by about 5% either way; a heading set a
@@ -5064,6 +5072,11 @@ mod tests {
             )],
         );
         assert_eq!(text_of(&doc.pages[0]), "Total");
+        // Marked as the file's own text read again, not a picture's.
+        assert!(doc.pages[0]
+            .ocr
+            .as_ref()
+            .is_some_and(|o| o.whole && o.replaced));
         // The broken glyphs are gone, not only blank: none from before the
         // reading is left.
         assert_eq!(
@@ -9197,6 +9210,29 @@ mod tests {
             .map(|w| w.as_ref().unwrap().ink_font.unwrap())
             .collect();
         assert!((fonts[5] / fonts[0] - 1.0).abs() < 1e-9, "{fonts:?}");
+    }
+
+    #[test]
+    fn a_label_in_another_face_reads_as_much_larger_as_its_capitals_stand() {
+        // A known limit, held here so a change to it is seen: a form typed
+        // in Courier (capitals 0.562 of the size) and a label printed in
+        // Helvetica (0.718), boxed alike, one size. The label reads 1.28
+        // times the prose's, as a heading a fifth larger boxed alike reads
+        // 1.2 times (`a_reading_with_its_ink_is_sized_by_it_at_its_boxes_scale`):
+        // its ink cannot tell a face from a size.
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| inked(&format!("Line {i} of prose"), 16.0))
+            .collect();
+        placed.push(inked("Account holder", 16.0 * 0.718 / 0.562));
+        size_by_ink(&mut placed);
+        let fonts: Vec<f64> = placed
+            .iter()
+            .map(|w| w.as_ref().unwrap().ink_font.unwrap())
+            .collect();
+        assert!(
+            (fonts[5] / fonts[0] - 0.718 / 0.562).abs() < 1e-6,
+            "{fonts:?}"
+        );
     }
 
     #[test]

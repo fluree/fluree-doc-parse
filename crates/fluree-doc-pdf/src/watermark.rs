@@ -375,6 +375,7 @@ mod tests {
             p.ocr = Some(crate::extract::OcrRead {
                 first_glyph: drawn,
                 whole: true,
+                replaced: false,
                 regions: Vec::new(),
                 ..Default::default()
             });

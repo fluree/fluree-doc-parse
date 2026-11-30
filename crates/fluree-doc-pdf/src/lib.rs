@@ -653,6 +653,7 @@ mod tests {
         p.ocr = Some(OcrRead {
             first_glyph: 1500,
             whole: false,
+            replaced: false,
             regions: vec![1],
             region_boxes: Vec::new(),
             rules: Vec::new(),
@@ -706,6 +707,7 @@ mod tests {
         p.ocr = Some(OcrRead {
             first_glyph: 1500,
             whole: false,
+            replaced: false,
             regions: vec![1],
             region_boxes: Vec::new(),
             rules: Vec::new(),
@@ -776,6 +778,7 @@ mod tests {
         read.ocr = Some(OcrRead {
             first_glyph: 1500,
             whole: false,
+            replaced: false,
             regions: vec![0],
             region_boxes: Vec::new(),
             rules: Vec::new(),
@@ -868,6 +871,7 @@ mod tests {
         p.ocr = Some(OcrRead {
             first_glyph: 0,
             whole: true,
+            replaced: false,
             regions: Vec::new(),
             region_boxes: Vec::new(),
             rules: Vec::new(),

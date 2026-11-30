@@ -7903,7 +7903,15 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         Default::default();
     let mut form_text: std::collections::HashSet<(usize, usize)> = Default::default();
     // A heading on a page OCR read whole, where the document's body is its
-    // own text's, is content inside the document's outline.
+    // own text's, is content inside the document's outline; not on a page
+    // whose broken text layer the reading replaced, which is the file's own
+    // text read again.
+    let replaced = |p: usize| {
+        raw.pages
+            .get(p)
+            .and_then(|p| p.ocr.as_ref())
+            .is_some_and(|o| o.replaced)
+    };
     let level_info: std::collections::HashMap<(usize, usize), heading::LevelInfo> = headings
         .iter()
         .map(|h| {
@@ -7928,6 +7936,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         .filter(|s| **s == GridSource::Ruled)
         .count();
 
+                && !replaced(h.page)
     let mut n = 0usize;
     // Each heading's block, by its element's id.
     let mut heading_block: std::collections::HashMap<String, (usize, usize)> = Default::default();
