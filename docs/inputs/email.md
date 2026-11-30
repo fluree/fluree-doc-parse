@@ -376,7 +376,10 @@ says, wherever the message nests its `multipart/related` (inside the
 `attachment` for its file name. The `cid:` is read as the HTML body reads
 it (RFC 2392): `CID:` as `cid:`, `%40` as `@`, and an image the HTML hides
 shows nothing; it is matched to its part as a figure's is, so a message
-reads the same whichever version is its body. An image an HTML version
+reads the same whichever version is its body. The HTML versions that are
+not the body are read for their images after the body, from what it leaves
+of the message's memory, so a long one never costs the body its text: one
+past what is left marks every image a `cid:` names as shown. An image an HTML version
 shows only outside the content it marks as its main (`<main>`: a
 template's banner, a logo in its footer) is the template's, not the
 message's: it is not drawn at the end either, where a model could be sent

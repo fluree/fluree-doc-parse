@@ -2870,7 +2870,7 @@ fn emit_table(table: &Handle, out: &mut Out) {
             let mut count = Gather::new(&out.facts, false);
             count.children(&cell);
             gathered = gathered.saturating_add(count.cost);
-            if !out.spend(|b| b.clone().spend_text_cost(gathered)) {
+            if !out.spend(|b| b.check_text_cost(gathered)) {
                 return;
             }
             // A table cell's text becomes a grid position, which has no

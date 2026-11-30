@@ -1078,7 +1078,10 @@ mod copies_tests {
     /// it carries on from the part before.
     fn copies_cost(elements: &[Element]) -> u64 {
         let mut tables = TableCopies::default();
-        elements.iter().map(|e| cost(tables.count(e))).sum()
+        elements
+            .iter()
+            .map(|e| cost(tables.count(e, u64::MAX)))
+            .sum()
     }
 
     /// `elements` spent from a budget of `memory`, with what it left.
@@ -1120,7 +1123,7 @@ mod copies_tests {
             let mut tables = TableCopies::default();
             elements
                 .iter()
-                .map(|e| cost(tables.count(e)))
+                .map(|e| cost(tables.count(e, u64::MAX)))
                 .last()
                 .unwrap()
         };
