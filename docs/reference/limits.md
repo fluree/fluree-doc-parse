@@ -242,7 +242,9 @@ read short, as it is past the budget while its pages are read: to the most
 pages whose glyphs and tables' copies fit together, the pages dropped
 giving back what their glyphs spent, the rest listed `PastMemoryLimit`. A
 table on a document's first page that does not fit alone, and an image
-(one page), leave nothing to read short and are refused.
+(one page), leave nothing to read short and are refused. The running
+header and footer are kept once the document is read short: the footer is
+the last page read's.
 
 What is made after, and may be left out without the document being
 wrong, is spent from what the pages and their tables left, all or
@@ -250,7 +252,8 @@ nothing, and never reads the document short:
 
 - the notes a PDF's readers left (`--comments`): past what is left, all
   of them are left out, with a warning (`warning: <stem>: notes left out:
-  …`), and the pages are kept whole. Spent before the tables' copies,
+  …`, said under `-q` too: no output says what it lacks), and the pages
+  are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
   `.docx`'s, an `.xlsx`'s, a `.ppt`'s, an e-mail's), by OCR or a model:

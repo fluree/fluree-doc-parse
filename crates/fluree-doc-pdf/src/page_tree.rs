@@ -1358,7 +1358,10 @@ impl Graph {
                 shape.pages = shape.pages.max(pages[v]);
             }
         }
-        if self.roots.is_empty() {
+        // No root seen, or one named but not found among the objects (a
+        // `/Pages` reference to an object the file lacks): every node is
+        // measured, as the parser may still reach a tree it cannot.
+        if self.roots.is_empty() || self.roots.iter().any(|n| !self.objects.contains_key(n)) {
             return shape;
         }
         // A node's depth and pages are those of everything it reaches: the
@@ -1544,6 +1547,18 @@ mod tests {
             crate::extract_bytes(chain(20_000)),
             Err(ExtractError::TooLarge(_))
         ));
+    }
+
+    #[test]
+    fn a_root_not_found_measures_every_node() {
+        // The catalog names a `/Pages` object the file lacks: every node is
+        // measured, so a deep tree beside it is still told.
+        let mut objects = chain_objects(40);
+        objects[0] = "<< /Type /Catalog /Pages 9999 0 R >>".into();
+        assert_eq!(depth(&pdf(&objects)), 40);
+        let mut objects = chain_objects(MAX_PAGE_TREE_DEPTH + 1);
+        objects[0] = "<< /Type /Catalog /Pages 9999 0 R >>".into();
+        assert!(depth(&pdf(&objects)) > MAX_PAGE_TREE_DEPTH);
     }
 
     #[test]

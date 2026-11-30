@@ -2140,6 +2140,21 @@ fn declined_by_model(
     (texty() == Some(false)).then(|| ("NotTexty", String::new()))
 }
 
+/// The pages whose running header and footer are kept
+/// ([`keep_running`](fluree_doc_pdf::furniture::keep_running)): the first
+/// and last asked for, the last no further than the last page read, once
+/// the document is read short past its budget.
+fn running_pages(pages: Option<&[usize]>, doc: &fluree_doc_pdf::Document) -> (usize, usize) {
+    let read = doc.pages.last().map_or(0, |p| p.index);
+    match pages {
+        Some(keep) => (
+            keep.iter().copied().min().unwrap_or(0),
+            keep.iter().copied().max().unwrap_or(0).min(read),
+        ),
+        None => (0, read),
+    }
+}
+
 /// [`read_media_with`] for a source that holds its images' bytes in memory
 /// (an e-mail's): an image's first bytes are a slice of them, and only an
 /// image read is copied, one at a time.
@@ -2911,26 +2926,6 @@ fn convert_bytes(
             },
         )?;
     }
-    // After the tiers, which replace whole pages; before the links, which a
-    // footer carries as often as the body does.
-    let (first, last) = match pages {
-        Some(keep) => (
-            keep.iter().copied().min().unwrap_or(0),
-            keep.iter().copied().max().unwrap_or(0),
-        ),
-        None => (0, doc.pages.len().saturating_sub(1)),
-    };
-    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
-    // After the tiers, whose splices keep their own provenance, and after the
-    // running lines kept once, which may be OCR's too.
-    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
-    // After the tiers: an escalated reading replaces the text an anchor has to
-    // be found in.
-    fluree_doc_pdf::link::attach(
-        &mut a.elements,
-        &fluree_doc_pdf::link::extract(&raw),
-        &doc.pages,
-    );
     // The files it embeds, described as an e-mail's attachments are, and
     // saved with them under `--attachments`.
     let (embedded, skipped) = fluree_doc_pdf::annot::embedded_files(&raw);
@@ -2963,6 +2958,21 @@ fn convert_bytes(
     // unread pages are told from `doc`.
     fluree_doc_pdf::spend_table_copies(&mut doc, &mut a.elements, &mut budget)
         .map_err(|e| common::refused(&fluree_doc_pdf::ExtractError::TooLarge(e)))?;
+    // After the tiers, which replace whole pages, and after the document is
+    // read short, so the footer kept is the last page read's; before the
+    // links, which a footer carries as often as the body does.
+    let (first, last) = running_pages(pages, &doc);
+    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
+    // After the tiers, whose splices keep their own provenance, and after the
+    // running lines kept once, which may be OCR's too.
+    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
+    // After the tiers: an escalated reading replaces the text an anchor has to
+    // be found in.
+    fluree_doc_pdf::link::attach(
+        &mut a.elements,
+        &fluree_doc_pdf::link::extract(&raw),
+        &doc.pages,
+    );
     // The notes a reader left on the pages read, when asked for
     // (`--comments`), after each page's own text, from what the document
     // left of its budget once its pages and their tables are final: past
@@ -2983,10 +2993,9 @@ fn convert_bytes(
                     fluree_doc_pdf::annot::elements(&annotations),
                 );
             }
-            Err(e) if !quiet => {
-                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e))
-            }
-            Err(_) => {}
+            // Said under `-q` too: notes asked for and left out are text
+            // the output cannot say it lacks, as a document read short is.
+            Err(e) => eprintln!("warning: {stem}: notes left out: {}", common::refused(&e)),
         }
     }
     // Page geometry travels with the graph: a bbox cannot be placed on a
@@ -3261,15 +3270,6 @@ fn convert_xps(
             }
         }
     }
-    let (first, last) = match pages {
-        Some(keep) => (
-            keep.iter().copied().min().unwrap_or(0),
-            keep.iter().copied().max().unwrap_or(0),
-        ),
-        None => (0, doc.pages.len().saturating_sub(1)),
-    };
-    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
-    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
     if pages.is_some() {
         a.elements.retain(|e: &Element| asked(e.page));
     }
@@ -3282,6 +3282,10 @@ fn convert_xps(
         &mut fluree_doc_pdf::PageBudget::default(),
     )
     .map_err(|e| common::refused(&fluree_doc_xps::XpsError::TooLarge(e)))?;
+    // Once the document is read short, as a PDF's.
+    let (first, last) = running_pages(pages, &doc);
+    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
+    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
     let sizes = doc
         .pages
         .iter()
