@@ -106,18 +106,21 @@ holding a letter when three of them do), the engine reads the image again
 turned a half, where both read right. The reading more
 confident by over 0.15 on average is kept. A line of words (three letters
 or more, one of them a capital, one of `b d f h k l t` or a letter of
-another script) is taken from the other reading when that one reads it
-more confidently by that much, over the same place; a tall one, read
-turned a quarter in both, when it reads it more confidently at all.
-Numbers and shorter words read as something else turned a half, often
-confidently (`1068` as `8901` at 0.99): they follow the lines of words
-running their way, taken from the other reading only where most of those
-were, so an upright page read poorly keeps its numbers as read upright; a
-tall one with no line of words running its way (a table of numbers alone,
-set sideways) is taken as a tall line of words is. A line only the other
+another script), read as one in both readings, is taken from the other
+reading when that one reads it more confidently by that much, over the
+same place; a tall one, read turned a quarter in both, when it reads it
+more confidently at all. Numbers and shorter words read as something else
+turned a half, often confidently (`1068` as `8901` at 0.99, `1717` as
+`LILI`): they follow the lines of words running their way, taken from the
+other reading only where three of those or more were read and most of
+them were taken. One unclear word says nothing of a page's numbers, and a
+page kept upright keeps its level numbers as read upright; a tall one
+with fewer lines of words running its way (a table of numbers alone, set
+sideways) is taken as a tall line of words is. A line only the other
 reading has, or reads whole where the kept one reads it in pieces, is
 added in place of the lines it covers when it would have been taken over
-each of them (a line of words must also read over 0.8). An upright page
+each of them, they all run its way, and it reads over 0.8: a tall stamp
+read across a page's level text replaces none of it. An upright page
 holding a table whose text runs up keeps its text and takes the table's.
 When two thirds of the
 text, counted in characters, runs one way sideways and less than a quarter
