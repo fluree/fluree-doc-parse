@@ -448,8 +448,14 @@ word read under 0.8, boxed over nearly all of it, is noise, set aside before
 it is taken ([regions](#regions-nothing-read), [images](#images-nothing-read)),
 and listed here with `setAside: "noise"`: `words`, `meanConfidence` and
 `minConfidence` are then those of the words it held, none of which is in the
-output, so the confidence that made it noise shows. A reading of a whole page (`full`) or of an
-image read as a file is not judged: a scan's lines are words. A consumer that wants a second reading where OCR
+output, so the confidence that made it noise shows. With `fdoc --ocr` or
+`--ocr-words`, a PDF region's reading on a page with text of its own is
+set aside earlier when its mean is under 0.90, as lettering in artwork
+(see `docs/cli/convert.md`): it never reaches this rule and is not listed
+here, so the rule above decides a region's reading on a page with no text
+layer, and a DOCX's, an XLSX's or an e-mail's picture's. A reading of a
+whole page (`full`) or of an image read as a file is not judged: a scan's
+lines are words. A consumer that wants a second reading where OCR
 may be wrong is better served by comparing two engines than by a cut on this
 number.
 
