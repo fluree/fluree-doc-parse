@@ -6599,7 +6599,7 @@ fn join_band_rows(grids: Vec<Grid>, glyphs: &[crate::glyph::Glyph]) -> Vec<Grid>
                         cx >= a.xs[0] && cx < a.xs[1]
                     })
                 });
-            if !labelled {
+            if !labelled || restates_header(a, &g, glyphs) {
                 return None;
             }
             let mut xs: Vec<f64> = a.xs.iter().chain(&g.xs).copied().collect();
@@ -6621,6 +6621,30 @@ fn join_band_rows(grids: Vec<Grid>, glyphs: &[crate::glyph::Glyph]) -> Vec<Grid>
         }
     }
     out
+}
+
+/// Whether `below` opens on a header of its own that restates the header
+/// `above` opens on: a table of its own under its title, not a part of
+/// `above` under a band. Its first row is bold over a row that is not, and
+/// at least half of that row's cells are cells of the first row of `above`.
+/// The two headers can differ where the tables do (`TOTAL ESTIMATED DAYS`
+/// over one, `TOTAL ESTIMATED MONTHS` over the other). Text alone is no
+/// evidence: two bands' first rows of data can say mostly the same (two
+/// models alike but for their codes), and they are set as the rest is.
+fn restates_header(above: &Grid, below: &Grid, glyphs: &[crate::glyph::Glyph]) -> bool {
+    if below.rows() < 2 || !below.cells_are_bold(glyphs, 0) || below.row_is_bold(glyphs, 1) {
+        return false;
+    }
+    let first_row = |g: &Grid| -> Vec<String> {
+        g.cell_texts(glyphs)[..g.cols()]
+            .iter()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+    let (header, own) = (first_row(above), first_row(below));
+    let restated = own.iter().filter(|t| header.contains(t)).count();
+    own.len() >= 2 && restated * 2 >= own.len()
 }
 
 /// Whether a cell opens on a form's field number and the field's name: one
@@ -17178,6 +17202,95 @@ mod tests {
             draw_index: 0,
             ocr: None,
         }
+    }
+
+    #[test]
+    fn a_part_that_restates_the_header_is_a_table_of_its_own() {
+        const BOLD: Option<u32> = Some(700);
+        const PLAIN: Option<u32> = Some(400);
+        type Row<'a> = (&'a [&'a str], Option<u32>);
+        // Two ruled parts, a row of 20pt to each, and a one-row gap between
+        // them holding a line of text from the left column.
+        let parts = |above: &[Row], below: &[Row]| {
+            let grid = |first: usize, rows: &[Row]| {
+                let cols = rows[0].0.len();
+                let xs: Vec<f64> = (0..=cols).map(|c| c as f64 * 150.0).collect();
+                let ys: Vec<f64> = (first..=first + rows.len())
+                    .map(|r| r as f64 * 20.0 - 5.0)
+                    .collect();
+                Grid {
+                    page: 0,
+                    bbox: BBox {
+                        x0: 0.0,
+                        y0: ys[0],
+                        x1: xs[cols],
+                        y1: ys[rows.len()],
+                    },
+                    xs,
+                    ys,
+                    layout: None,
+                }
+            };
+            let mut glyphs = vec![word(10.0, above.len() + 1, "Option period", BOLD)];
+            let start = above.len() + 2;
+            for (first, rows) in [(1, above), (start, below)] {
+                for (r, (cells, weight)) in rows.iter().enumerate() {
+                    for (c, t) in cells.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                        glyphs.push(word(c as f64 * 150.0 + 10.0, first + r, t, *weight));
+                    }
+                }
+            }
+            join_band_rows(vec![grid(1, above), grid(start, below)], &glyphs).len()
+        };
+        let above: &[Row] = &[
+            (&["Item", "Price", "Days"], BOLD),
+            (&["0003", "$ 10", "365"], PLAIN),
+        ];
+        let data: Row = (&["0005", "$ 12", "63"], PLAIN);
+
+        // Rows of data under a band are the table's.
+        assert_eq!(parts(above, &[data, data]), 1);
+        // The header set again, one label its own, and with a column more.
+        assert_eq!(
+            parts(above, &[(&["Item", "Price", "Months"], BOLD), data]),
+            2
+        );
+        let wider: &[Row] = &[
+            (&["Item", "Unit", "Price", "Days"], BOLD),
+            (&["0005", "each", "$ 12", "63"], PLAIN),
+        ];
+        assert_eq!(parts(above, wider), 2);
+        // Half of two labels.
+        let two: &[Row] = &[
+            (&["Difficulty", "Suggestions"], BOLD),
+            (&["No power", "Plug it in"], PLAIN),
+        ];
+        let own: &[Row] = &[
+            (&["Difficulties", "Suggestions"], BOLD),
+            (&["No paper", "Load it"], PLAIN),
+        ];
+        assert_eq!(parts(two, own), 2);
+        // Less than half: a bold row of the table's own.
+        assert_eq!(
+            parts(above, &[(&["World", "Price", "Share"], BOLD), data]),
+            1
+        );
+        // The same words set as the rows under them are: two models alike
+        // but for their codes, plain or bold throughout.
+        let models: &[Row] = &[
+            (&["24 V", "0.5 A", "CI541"], PLAIN),
+            (&["12 V", "0.5 A", "CI542"], PLAIN),
+        ];
+        let alike: &[Row] = &[
+            (&["24 V", "0.5 A", "CI581"], PLAIN),
+            (&["12 V", "0.5 A", "CI582"], PLAIN),
+        ];
+        assert_eq!(parts(models, alike), 1);
+        let bold: Vec<Row> = alike.iter().map(|(c, _)| (*c, BOLD)).collect();
+        assert_eq!(parts(models, &bold), 1);
+        // One label alone, and a row with none under it, head nothing.
+        assert_eq!(parts(above, &[(&["Item", "", ""], BOLD), data]), 1);
+        assert_eq!(parts(above, &[(&["Item", "Price", "Days"], BOLD)]), 1);
     }
 
     #[test]
