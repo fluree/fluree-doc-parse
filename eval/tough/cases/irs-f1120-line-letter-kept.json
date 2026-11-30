@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "irs-f1120-2025.pdf",
+    "url": "https://www.irs.gov/pub/irs-pdf/f1120.pdf",
+    "sha256": "016c7fb4042a565c23a98014b17019af7ddc89e3260dd3f926b84d6688b7be6e",
+    "about": "IRS Form 1120 (2025). Lettered lines a, b, c under a question, each letter set at the margin."
+  },
+  "notes": [
+    "2026-11-29: #651. A marker line block assembly set apart and no block took (its block had a marker already, or it stood right of the block's start) was dropped. It now opens the line it is level with, or stands as a block of its own between blocks; a lone stroke, or a label above or below all the text, stays out."
+  ],
+  "checks": [
+    {
+      "id": "letter-kept",
+      "found": "2026-11-29",
+      "issue": "A line's letter whose block had a marker already was dropped: `Other (specify)` without its `c`. The letter stays in front of its line.",
+      "text": "c Other (specify)"
+    }
+  ]
+}

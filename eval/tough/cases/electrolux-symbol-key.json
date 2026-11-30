@@ -1,0 +1,27 @@
+{
+  "document": {
+    "file": "electrolux-rack-dishwasher-range.pdf",
+    "url": "https://www.electroluxprofessional.com/wp-content/uploads/2017/05/Range-overview-gc-racktype-dishwasher.pdf",
+    "sha256": "8577249ff0c5c1a155fcc2c85e3655d0ae65c54294cf0e99c2fa535d85f56af6",
+    "about": "Electrolux Professional, green&clean rack-type dishwasher range overview. Pages 6 to 11 carry specification tables filled with `•` and `o`, and at each page's foot the key `• Standard` over `o Optional`."
+  },
+  "notes": [
+    "2026-11-29 (#650): a furniture line that keys a symbol its page sets alone as cells is put back on that page, a paragraph read as the page's foot, its mark kept."
+  ],
+  "checks": [
+    {
+      "id": "key-standard",
+      "found": "2026-11-29",
+      "issue": "The key repeats at one place on six pages and was removed as the running foot: `• Standard` gone from the whole document.",
+      "text": "• Standard",
+      "count": 6
+    },
+    {
+      "id": "key-optional",
+      "found": "2026-11-29",
+      "issue": "`o Optional` gone from the whole document.",
+      "text": "o Optional",
+      "count": 6
+    }
+  ]
+}

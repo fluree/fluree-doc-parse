@@ -1447,6 +1447,67 @@ impl Grid {
     /// leading run of filled bands *is* the header depth. A run covering the
     /// whole grid says the shading carries no contrast and falls back to the
     /// single-row logic.
+    /// Row `r` is open across the table: no rule parts its cells, where
+    /// the ruling draws the columns on another row.
+    fn open_across(&self, rules: &[Rule], r: usize) -> bool {
+        let cols = self.cols();
+        if cols < 2 || r + 1 >= self.ys.len() {
+            return false;
+        }
+        let drawn = |r: usize, c: usize| {
+            let mid = (self.ys[r] + self.ys[r + 1]) / 2.0;
+            let x = self.xs[c];
+            rules.iter().any(|rule| {
+                rule.orientation == Orientation::Vertical
+                    && (rule.bbox.x0 - x).abs() <= EDGE_TOLERANCE * 2.0
+                    && rule.bbox.y0 <= mid
+                    && rule.bbox.y1 >= mid
+            })
+        };
+        (1..cols).all(|c| !drawn(r, c))
+            && (0..self.rows()).any(|o| o != r && (1..cols).any(|c| drawn(o, c)))
+    }
+
+    /// Row `r`'s text runs over a cut between columns, as one label set
+    /// across the row does: a glyph across the cut, or the glyphs either
+    /// side of it no further apart than a word space ([`WORD_SPACE_EMS`]).
+    /// Values set each in its column stand an em and more apart.
+    fn runs_over_a_cut(&self, glyphs: &[crate::glyph::Glyph], r: usize) -> bool {
+        let cols = self.cols();
+        if cols < 2 || r + 1 >= self.ys.len() {
+            return false;
+        }
+        let (top, foot) = (self.ys[r], self.ys[r + 1]);
+        let (left, right) = (self.xs[0], self.xs[cols]);
+        let row: Vec<(f64, f64, f64)> = glyphs
+            .iter()
+            .filter(|g| g.is_horizontal() && !g.text.trim().is_empty())
+            .filter_map(|g| g.bbox.map(|b| (b, g.font_size as f64)))
+            .filter(|(b, _)| {
+                let y = (b.y0 + b.y1) / 2.0;
+                y > top
+                    && y < foot
+                    && b.x0 >= left - EDGE_TOLERANCE
+                    && b.x1 <= right + EDGE_TOLERANCE
+            })
+            .map(|(b, size)| (b.x0, b.x1, size))
+            .collect();
+        self.xs[1..cols].iter().any(|&x| {
+            let before = row
+                .iter()
+                .filter(|g| (g.0 + g.1) / 2.0 < x)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let after = row
+                .iter()
+                .filter(|g| (g.0 + g.1) / 2.0 >= x)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            match (before, after) {
+                (Some(a), Some(b)) => b.0 - a.1 <= WORD_SPACE_EMS * a.2.max(b.2),
+                _ => false,
+            }
+        })
+    }
+
     pub fn header_rows(
         &self,
         rows: &[Vec<String>],
@@ -1487,11 +1548,29 @@ impl Grid {
             return 0;
         }
         let mut run = self.leading_fill_run(fills);
+        // Rows parted from one ruled band by its entries are the body's
+        // ([`Grid::entry_row`]): the stripes shaded under every other line
+        // of them are no header's shading.
+        if let Some(r) = (0..run).find(|&r| self.entry_row(glyphs, rules, r)) {
+            run = r;
+        }
         // The run's last row is the body's first stripe where the rows from
         // it on are shaded every other row and it holds figures as they do:
         // an exposure table's `ethanol | 1000 | - | 1000` shaded under its
-        // header's own cells, the next row bare, the one after shaded.
-        if run >= 2 && self.stripes_from(fills, run - 1) && figures_row(&rows[run - 1]) {
+        // header's own cells, the next row bare, the one after shaded. Or
+        // where it is shaded as the stripes under it are, and the header
+        // over it in another paint: a schedule's dark header over its
+        // lines striped pale, a title and a code in each.
+        if run >= 2
+            && self.stripes_from(fills, run - 1)
+            && (figures_row(&rows[run - 1]) || {
+                let stripe = self.row_paints(fills, run - 1);
+                let head = self.row_paints(fills, run - 2);
+                !stripe.is_empty()
+                    && stripe == self.row_paints(fills, run + 1)
+                    && !stripe.iter().any(|p| head.contains(p))
+            })
+        {
             run -= 1;
         }
         // The run's last row is the table's first band where it holds a
@@ -1499,18 +1578,25 @@ impl Grid {
         // fill of its own: a funding table's `Months 1 – 12`, shaded as its
         // header is, over the CLINs it groups, and `Months 13-24` over the
         // next. A band labels the rows under it; it names no column.
+        // A band's label centred across the row runs over the columns'
+        // cuts, which deal its words out among the cells (`Base Period 2:
+        // October 1, 2025 to Septem | ber 30, 2026`): the ruling, open
+        // across the row where it parts the rows around it, says it is one.
         let band = |r: usize| {
-            rows[r].first().is_some_and(|t| !t.trim().is_empty())
-                && rows[r].iter().skip(1).all(|t| t.trim().is_empty())
+            (rows[r].first().is_some_and(|t| !t.trim().is_empty())
+                && rows[r].iter().skip(1).all(|t| t.trim().is_empty()))
+                || (rows[r].iter().any(|t| !t.trim().is_empty())
+                    && self.open_across(rules, r)
+                    && self.runs_over_a_cut(glyphs, r))
         };
         // Beside other columns only, and in a run that leaves rows bare: a
         // one-column listing shaded throughout holds nothing but such rows.
-        if run >= 2
-            && run < rows.len()
+        // Bands set one over another under the header (a section's band
+        // over its first sub-section's) are each the table's.
+        let later_band = run < rows.len()
             && self.cols() >= 2
-            && band(run - 1)
-            && (run..rows.len()).any(|r| band(r) && self.band_has_fill(fills, r))
-        {
+            && (run..rows.len()).any(|r| self.band_has_fill(fills, r) && band(r));
+        while later_band && run >= 2 && band(run - 1) {
             run -= 1;
         }
         if run >= 2 && run < rows.len() && run <= MAX_HEADER_ROWS {
@@ -1546,6 +1632,34 @@ impl Grid {
             || self.lists_fields(rows, glyphs, rules, fills)
         {
             return 0;
+        }
+        // A header two rows deep set apart by weight alone, no shading:
+        // group names over some columns (`MRM | Ret. | Quant MRM | Qual
+        // MRM`), over a row naming every column (`Start | Time | Compound
+        // | Q1 | Q3 | CE`), both bold in every cell, labels and no figures,
+        // over a plain row of figures mostly. Group names stand apart, each
+        // over its columns: a title dealt out over the cuts runs on across
+        // them as one line, and heads no column.
+        let filled = |r: usize| rows[r].iter().filter(|t| !t.trim().is_empty()).count();
+        let labels = |r: usize| {
+            rows[r]
+                .iter()
+                .all(|t| t.trim().is_empty() || !is_numeric_cell(t.trim()))
+        };
+        if run == 0
+            && rows.len() > 3
+            && self.cols() >= 3
+            && filled(1) == self.cols()
+            && (2..self.cols()).contains(&filled(0))
+            && labels(0)
+            && labels(1)
+            && self.words_bold(glyphs, 0)
+            && self.words_bold(glyphs, 1)
+            && !self.runs_over_a_cut(glyphs, 0)
+            && !self.row_is_bold(glyphs, 2)
+            && rows[2].iter().filter(|t| is_numeric_cell(t.trim())).count() * 2 > filled(2)
+        {
+            return 2;
         }
         // run == 1 is itself the exclusive-stripe evidence: band 0 filled,
         // band 1 not (where the run stopped).
@@ -2147,6 +2261,33 @@ impl Grid {
     /// beside a short plain amount (`Subtotal | 38.60`) is a bold majority,
     /// so the amount was named a column header. A header row is bold in
     /// each of its cells.
+    /// Every cell of `row` holding words sets them bold: most of its
+    /// glyphs heavy, spaces aside, which some producers set at the plain
+    /// weight between bold words.
+    fn words_bold(&self, glyphs: &[crate::glyph::Glyph], row: usize) -> bool {
+        let (Some(&y0), Some(&y1)) = (self.ys.get(row), self.ys.get(row + 1)) else {
+            return false;
+        };
+        let mut counts = vec![(0usize, 0usize); self.cols()];
+        for g in glyphs {
+            let (x, y) = g.center();
+            if y < y0 || y >= y1 || g.weight.is_none() || g.text.trim().is_empty() {
+                continue;
+            }
+            let Some(c) = self.xs.windows(2).position(|w| x >= w[0] && x < w[1]) else {
+                continue;
+            };
+            counts[c].0 += 1;
+            if g.weight.unwrap_or(400) >= 600 {
+                counts[c].1 += 1;
+            }
+        }
+        counts.iter().any(|(w, _)| *w > 0)
+            && counts
+                .iter()
+                .all(|(weighted, heavy)| *weighted == 0 || heavy * 2 > *weighted)
+    }
+
     fn cells_are_bold(&self, glyphs: &[crate::glyph::Glyph], row: usize) -> bool {
         let counts = self.cell_weights(glyphs, row);
         counts.iter().any(|(w, _)| *w > 0)
@@ -2260,6 +2401,172 @@ impl Grid {
             .collect()
     }
 
+    /// Where the band `y0..y1` of the table holds entries set one under
+    /// another, each opening on a line of a column of figures, its text
+    /// wrapped onto the lines below in the columns beside: the cuts above
+    /// each entry after the first.
+    ///
+    /// An invoice's items under ruled columns and no rule between them: a
+    /// date, an item code, a description run onto a second line and a
+    /// `Daily Total` line under it, a quantity, a unit, a rate and an
+    /// amount, one entry under the next. Read as one row, every cell ran
+    /// its entries together. The column of figures is the evidence: two
+    /// lines or more, each a figure whole, none wrapped. Two other columns
+    /// set a line beside each of its lines, and every line of every column
+    /// stands beside one of them or goes on from the line over it in its
+    /// column, a line's pitch under it. At
+    /// least one line wraps so: entries of one line each are values stacked
+    /// one per line ([`Grid::stacked_cuts`]).
+    ///
+    /// Lines over the first entry are a row of their own: the rest of the
+    /// last item of the page before, its `Daily Total` carried over the
+    /// break. So are lines under the last entry set off from it by more
+    /// than a line's pitch: a note under the items (`Credit of … to be
+    /// applied`). Both are set in the columns whose text wraps between the
+    /// entries, and nowhere else.
+    fn entry_cuts(&self, glyphs: &[crate::glyph::Glyph], y0: f64, y1: f64) -> Option<Vec<f64>> {
+        let cols = self.cols();
+        let lines: Vec<Vec<(f64, String, f64)>> = (0..cols)
+            .map(|c| Self::lines_in(glyphs, (self.xs[c], self.xs[c + 1], y0, y1)))
+            .collect();
+        let figure = |t: &str| is_numeric_cell(t.trim());
+        // A figure carried on from the line over it (a confidence interval
+        // in brackets under its count, a line opening in lower case or after
+        // a joiner) is one value over two lines: no entry opens on it.
+        let carried = |c: usize| {
+            lines[c].iter().skip(1).any(|l| {
+                l.1.trim_start()
+                    .starts_with(|ch: char| ch.is_lowercase() || ch == '(' || ch == '[')
+            }) || lines[c]
+                .iter()
+                .rev()
+                .skip(1)
+                .any(|l| l.1.trim_end().ends_with(['-', '\u{2013}', '/', ',']))
+        };
+        // Its figures set in one size: a note's mark beside a figure,
+        // smaller and raised, is a line of its own, and no entry opens on it.
+        let one_size = |c: usize| {
+            let sizes = lines[c].iter().map(|l| l.2);
+            let (lo, hi) = sizes.fold((f64::MAX, f64::MIN), |(a, b), z| (a.min(z), b.max(z)));
+            hi <= lo * 1.1
+        };
+        let key = (0..cols).find(|&c| {
+            lines[c].len() >= 2
+                && lines[c].iter().all(|l| figure(&l.1))
+                && !carried(c)
+                && one_size(c)
+        })?;
+        let bases: Vec<f64> = lines[key].iter().map(|l| l.0).collect();
+        // Beside an entry's line is on its baseline: a line set between the
+        // two lines of a label centred on it is beside neither.
+        let base_of =
+            |l: &(f64, String, f64)| bases.iter().position(|b| (l.0 - b).abs() <= 0.25 * l.2);
+        let beside_each = (0..cols)
+            .filter(|&c| c != key)
+            .filter(|&c| {
+                lines[c].len() == bases.len() && lines[c].iter().all(|l| base_of(l).is_some())
+            })
+            .count();
+        if beside_each < 2 {
+            return None;
+        }
+        // Lines over the first entry are a row of their own (the rest of the
+        // last row of the page before, carried over the break), and so are
+        // lines under the last, set off from it by more than a line's pitch
+        // (a note under the items). Between two entries, every line is
+        // beside one or wraps on from the line over it.
+        let (first, last) = (bases[0], bases[bases.len() - 1]);
+        let mut head = false;
+        let mut tail: Option<f64> = None;
+        let mut tails: Vec<(f64, f64)> = Vec::new();
+        let mut wrapped = false;
+        // The columns whose text wraps between entries, and those holding
+        // a line of the head or the tail.
+        let (mut wrap_cols, mut edge_cols) = (Vec::new(), Vec::new());
+        for (c, col) in lines.iter().enumerate() {
+            let mut prev_tail = false;
+            for (i, l) in col.iter().enumerate() {
+                if base_of(l).is_some() {
+                    prev_tail = false;
+                    continue;
+                }
+                let prev = i.checked_sub(1).map(|j| &col[j]);
+                let pitch = prev.map(|p| l.0 - p.0);
+                let wraps = pitch.is_some_and(|d| d > 0.0 && d <= 1.6 * l.2);
+                if l.0 < first - 0.25 * l.2 {
+                    // Over the first entry: the head, its lines wrapping on
+                    // from one another.
+                    if prev.is_some() && !wraps {
+                        return None;
+                    }
+                    head = true;
+                    edge_cols.push(c);
+                } else if wraps && !prev_tail {
+                    // A wrapped line: under its column's line before it, a
+                    // line's pitch on (too close for an entry to open
+                    // between).
+                    wrapped = true;
+                    wrap_cols.push(c);
+                } else if wraps || l.0 > last + 0.25 * l.2 {
+                    // Under the last entry and set off from it: the tail.
+                    if !wraps {
+                        tail = Some(tail.map_or(l.0, |t: f64| t.min(l.0)));
+                    }
+                    tails.push((l.0, l.2));
+                    edge_cols.push(c);
+                    prev_tail = true;
+                } else {
+                    return None;
+                }
+            }
+        }
+        if !wrapped {
+            return None;
+        }
+        // The head and the tail are text of the kind that wraps, set in the
+        // columns it wraps in: a note's marks over the figures (`2 3 4`
+        // over a row of values) or a source line run across the columns is
+        // neither.
+        if edge_cols.iter().any(|c| !wrap_cols.contains(c)) {
+            return None;
+        }
+        // The tail opens under every line of the last entry, in every column.
+        if let Some(t) = tail {
+            let tail_line = |l: &(f64, String, f64)| tails.iter().any(|&(y, _)| y == l.0);
+            if lines
+                .iter()
+                .flatten()
+                .any(|l| !tail_line(l) && l.0 > t - 0.5 * l.2)
+            {
+                return None;
+            }
+        }
+        // Each cut lies between the centres of the last line over the entry,
+        // in any column, and the entry's own line: a glyph belongs to the
+        // row its centre falls in.
+        let all: Vec<&(f64, String, f64)> = lines.iter().flatten().collect();
+        let centre = |l: &(f64, String, f64)| l.0 - 0.35 * l.2;
+        let cut_over = |opening: &(f64, String, f64)| {
+            let over = all
+                .iter()
+                .filter(|l| l.0 < opening.0 - 0.5 * opening.2)
+                .map(|l| centre(l))
+                .fold(f64::MIN, f64::max);
+            (over + centre(opening)) / 2.0
+        };
+        let skip = usize::from(!head);
+        let mut cuts: Vec<f64> = lines[key].iter().skip(skip).map(cut_over).collect();
+        if let Some(t) = tail {
+            let opening = all
+                .iter()
+                .find(|l| l.0 == t)
+                .copied()
+                .expect("the tail's own line");
+            cuts.push(cut_over(opening));
+        }
+        Some(cuts)
+    }
+
     /// Where the band `y0..y1` of the table holds values stacked one per
     /// line, a line of each beside a line of the others: the cuts between
     /// those lines, and the columns stacked so, every line of theirs on one
@@ -2279,6 +2586,11 @@ impl Grid {
         y0: f64,
         y1: f64,
     ) -> Option<(Vec<f64>, Vec<usize>)> {
+        // Entries with wrapped lines are parted where each opens, and none
+        // of their columns is read whole across them.
+        if self.entry_cuts(glyphs, y0, y1).is_some() {
+            return None;
+        }
         let cols = self.cols();
         let lines: Vec<Vec<(f64, String, f64)>> = (0..cols)
             .map(|c| Self::lines_in(glyphs, (self.xs[c], self.xs[c + 1], y0, y1)))
@@ -2344,8 +2656,9 @@ impl Grid {
         Some((cuts, stacked))
     }
 
-    /// Part each ruled row holding values stacked one per line
-    /// ([`Grid::stacked_cuts`]) into one row per line. The cells beside them
+    /// Part each ruled row holding entries with wrapped lines
+    /// ([`Grid::entry_cuts`]) into one row per entry, and each holding values
+    /// stacked one per line ([`Grid::stacked_cuts`]) into one row per line. The cells beside them
     /// that do not stack so are read whole across the new rows
     /// ([`Grid::stacked_merges`]).
     ///
@@ -2356,7 +2669,11 @@ impl Grid {
             return added;
         }
         for r in (0..self.rows()).rev() {
-            if let Some((cuts, _)) = self.stacked_cuts(glyphs, self.ys[r], self.ys[r + 1]) {
+            let (y0, y1) = (self.ys[r], self.ys[r + 1]);
+            let cuts = self
+                .entry_cuts(glyphs, y0, y1)
+                .or_else(|| self.stacked_cuts(glyphs, y0, y1).map(|(cuts, _)| cuts));
+            if let Some(cuts) = cuts {
                 added.push((r, cuts.len()));
                 for (i, y) in cuts.into_iter().enumerate() {
                     self.ys.insert(r + 1 + i, y);
@@ -2365,6 +2682,190 @@ impl Grid {
         }
         added.reverse();
         added
+    }
+
+    /// Whether row `r` is one of the rows a ruled band was parted into by
+    /// its entries ([`Grid::entry_cuts`]): the band between the ruled
+    /// boundaries around it holds two rows or more, and its boundaries
+    /// inside, unruled, are where its entries part.
+    fn entry_row(&self, glyphs: &[crate::glyph::Glyph], rules: &[Rule], r: usize) -> bool {
+        let rows = self.rows();
+        if r >= rows || self.cols() < 2 {
+            return false;
+        }
+        let (left, right) = (self.xs[0], self.xs[self.cols()]);
+        let ruled = |k: usize| {
+            let y = self.ys[k];
+            rules.iter().any(|rule| {
+                rule.orientation == Orientation::Horizontal
+                    && (rule.axis_pos() - y).abs() <= EDGE_TOLERANCE * 2.0
+                    && rule.bbox.x1.min(right) - rule.bbox.x0.max(left) > 0.0
+            })
+        };
+        let a = (0..=r).rev().find(|&k| ruled(k)).unwrap_or(0);
+        let b = (r + 1..=rows).find(|&k| ruled(k)).unwrap_or(rows);
+        if b - a < 2 {
+            return false;
+        }
+        self.entry_cuts(glyphs, self.ys[a], self.ys[b])
+            .is_some_and(|cuts| {
+                cuts.len() == b - a - 1
+                    && cuts
+                        .iter()
+                        .zip(&self.ys[a + 1..b])
+                        .all(|(y, k)| (y - k).abs() <= 0.5)
+            })
+    }
+
+    /// Two boxes set flush side by side, the one at an edge shorter: their
+    /// row rules run on from one to the other, and the ruling reads as one
+    /// grid, the shorter box's column open under it.
+    ///
+    /// An invoice's tax box (`Tax Location` over `CCN`) drawn against the
+    /// left of its totals (`Subtotal`, `Sales Tax`, `Payment`, `Balance
+    /// Due`): read as one grid, the tax box's lines were the totals' first
+    /// column, and the rows' heads. The shorter box is framed: its outer
+    /// vertical ends on a row's rule that runs under its own columns alone,
+    /// and under it nothing is ruled or written down to the grid's foot. The
+    /// other box's first vertical, where they meet, runs the grid's full
+    /// height, and the shorter box is one column against two or more:
+    /// columns of one table that end short of the rest are the table's.
+    /// Each box is a grid of its own. Returns the grids, the edge
+    /// box first where it stands left; the grid whole where none is so.
+    pub fn split_flush_boxes(self, rules: &[Rule], glyphs: &[crate::glyph::Glyph]) -> Vec<Grid> {
+        let (rows, cols) = (self.rows(), self.cols());
+        if self.layout.is_some() || rows < 2 || cols < 2 {
+            return vec![self];
+        }
+        let t = EDGE_TOLERANCE * 2.0;
+        let covers_v = |x: f64, y0: f64, y1: f64| {
+            let spans = rules
+                .iter()
+                .filter(|r| r.orientation == Orientation::Vertical && (r.axis_pos() - x).abs() <= t)
+                .map(|r| (r.bbox.y0, r.bbox.y1));
+            span_coverage(spans, y0, y1) >= (y1 - y0) - 2.0 * t
+        };
+        let covers_h = |y: f64, x0: f64, x1: f64| {
+            let spans = rules
+                .iter()
+                .filter(|r| {
+                    r.orientation == Orientation::Horizontal && (r.axis_pos() - y).abs() <= t
+                })
+                .map(|r| (r.bbox.x0, r.bbox.x1));
+            span_coverage(spans, x0, x1) >= (x1 - x0) - 2.0 * t
+        };
+        let any_v = |x: f64, y0: f64, y1: f64| {
+            let spans = rules
+                .iter()
+                .filter(|r| r.orientation == Orientation::Vertical && (r.axis_pos() - x).abs() <= t)
+                .map(|r| (r.bbox.y0, r.bbox.y1));
+            span_coverage(spans, y0 + t, y1 - t) > t
+        };
+        let any_h = |y: f64, x0: f64, x1: f64| {
+            let spans = rules
+                .iter()
+                .filter(|r| {
+                    r.orientation == Orientation::Horizontal && (r.axis_pos() - y).abs() <= t
+                })
+                .map(|r| (r.bbox.x0, r.bbox.x1));
+            span_coverage(spans, x0 + t, x1 - t) > t
+        };
+        let written = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            glyphs.iter().any(|g| {
+                let (x, y) = g.center();
+                !g.text.trim().is_empty() && x > x0 && x < x1 && y > y0 && y < y1
+            })
+        };
+        let (top, foot) = (self.ys[0], self.ys[rows]);
+        // The edge box's columns `cs`, its outer edge `outer`, and where it
+        // meets the other at `inner`.
+        let split = |left: bool| -> Option<(usize, usize)> {
+            let outer = if left { self.xs[0] } else { self.xs[cols] };
+            // The outer vertical runs down from the top to a row's rule.
+            let k = (1..rows)
+                .rev()
+                .find(|&k| covers_v(outer, top, self.ys[k]))?;
+            if covers_v(outer, top, foot) || any_v(outer, self.ys[k], foot) {
+                return None;
+            }
+            // Where the boxes meet: the nearest inner vertical running the
+            // full height.
+            let inner: Vec<usize> = if left {
+                (1..cols).collect()
+            } else {
+                (1..cols).rev().collect()
+            };
+            let c = inner
+                .into_iter()
+                .find(|&c| covers_v(self.xs[c], top, foot))?;
+            // The edge box is one column against a table of two or more: a
+            // label's box set beside the table. Columns of one table that
+            // end short of the others (a block of a table set three times
+            // side by side, columns a note runs on under) are the table's.
+            let width = if left { c } else { cols - c };
+            if width != 1 || cols - width < 2 {
+                return None;
+            }
+            let (x0, x1) = if left {
+                (self.xs[0], self.xs[c])
+            } else {
+                (self.xs[c], self.xs[cols])
+            };
+            // The edge box's foot runs under its own columns; under it,
+            // nothing is ruled or written.
+            if !covers_h(self.ys[k], x0, x1)
+                || (k + 1..=rows).any(|j| any_h(self.ys[j], x0, x1))
+                || self
+                    .xs
+                    .iter()
+                    .filter(|&&x| x > x0 + t && x < x1 - t)
+                    .any(|&x| any_v(x, self.ys[k], foot))
+                || written(x0, x1, self.ys[k], foot)
+            {
+                return None;
+            }
+            Some((k, c))
+        };
+        let part = |xs: &[f64], ys: &[f64]| Grid {
+            page: self.page,
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            bbox: BBox {
+                x0: xs[0],
+                y0: ys[0],
+                x1: xs[xs.len() - 1],
+                y1: ys[ys.len() - 1],
+            },
+            layout: None,
+        };
+        if let Some((k, c)) = split(true) {
+            return vec![
+                part(&self.xs[..=c], &self.ys[..=k]),
+                part(&self.xs[c..], &self.ys),
+            ];
+        }
+        if let Some((k, c)) = split(false) {
+            return vec![
+                part(&self.xs[..=c], &self.ys),
+                part(&self.xs[c..], &self.ys[..=k]),
+            ];
+        }
+        vec![self]
+    }
+
+    /// Part a grid of one ruled row into its entries
+    /// ([`Grid::entry_cuts`]); returns whether it parted.
+    pub fn split_entry_row(&mut self, glyphs: &[crate::glyph::Glyph]) -> bool {
+        if self.layout.is_some() || self.rows() != 1 || self.cols() < 2 {
+            return false;
+        }
+        let Some(cuts) = self.entry_cuts(glyphs, self.ys[0], self.ys[1]) else {
+            return false;
+        };
+        for (i, y) in cuts.into_iter().enumerate() {
+            self.ys.insert(1 + i, y);
+        }
+        true
     }
 
     /// The cells of rows [`Grid::split_stacked_rows`] parted that do not
@@ -2563,6 +3064,31 @@ impl Grid {
             }
         }
         covered >= 0.5 * (self.bbox.x1 - self.bbox.x0)
+    }
+
+    /// The paints of the shading across row `row`'s middle within the
+    /// table, each once, in the order they are drawn.
+    fn row_paints(&self, fills: &[crate::rule::Fill], row: usize) -> Vec<crate::rule::Paint> {
+        let (Some(&y0), Some(&y1)) = (self.ys.get(row), self.ys.get(row + 1)) else {
+            return Vec::new();
+        };
+        let mid = (y0 + y1) / 2.0;
+        let mut paints = Vec::new();
+        for p in fills
+            .iter()
+            .filter(|f| {
+                f.bbox.y0 <= mid
+                    && f.bbox.y1 >= mid
+                    && f.bbox.x1 > self.bbox.x0
+                    && f.bbox.x0 < self.bbox.x1
+            })
+            .filter_map(|f| f.paint)
+        {
+            if !paints.contains(&p) {
+                paints.push(p);
+            }
+        }
+        paints
     }
 
     /// Length of the leading run of filled row bands, stopping at the first
@@ -3615,6 +4141,10 @@ fn coalesce(mut vals: Vec<f64>, tol: f64) -> Vec<f64> {
     out
 }
 
+/// Most a blank row a table sets on its ground stands, against its usual
+/// row: a row of its own, not a gap between two tables.
+const SPACER_ROW_RATIO: f64 = 1.5;
+
 impl Grid {
     /// Drop empty rows and columns at the edges of the grid.
     ///
@@ -3639,6 +4169,18 @@ impl Grid {
     /// sides of it, and the rows under it hold text. A footer's separator
     /// below a table is joined to it by no rule.
     pub fn trim_to_content_ruled(&mut self, glyphs: &[crate::glyph::Glyph], rules: &[Rule]) {
+        self.trim_to_content_shaded(glyphs, rules, &[]);
+    }
+
+    /// [`Grid::trim_to_content_ruled`], reading the page's `fills` too: a
+    /// blank row in a table ruled with horizontals alone is its own where
+    /// the table's ground runs on through it ([`Grid::spacer_on_ground`]).
+    pub fn trim_to_content_shaded(
+        &mut self,
+        glyphs: &[crate::glyph::Glyph],
+        rules: &[Rule],
+        fills: &[crate::rule::Fill],
+    ) {
         let (rows, cols) = (self.rows(), self.cols());
         if rows == 0 || cols == 0 {
             return;
@@ -3657,7 +4199,7 @@ impl Grid {
         // a footer separator — extend the grid, and taking the last populated
         // row would pull the page footer in as a final table row. A blank row
         // the table rules as its own is no end.
-        let r1 = self.last_row_through_spacers(&row_used, r0, rules, glyphs);
+        let r1 = self.last_row_through_spacers(&row_used, r0, rules, fills, glyphs);
         let c0 = col_used.iter().position(|x| *x).unwrap_or(0);
         let c1 = col_used.iter().rposition(|x| *x).unwrap_or(cols - 1);
 
@@ -3686,6 +4228,7 @@ impl Grid {
         used: &[bool],
         r0: usize,
         rules: &[Rule],
+        fills: &[crate::rule::Fill],
         glyphs: &[crate::glyph::Glyph],
     ) -> usize {
         let rows = used.len();
@@ -3702,6 +4245,21 @@ impl Grid {
                     })
                 })
         };
+        // A band across the table, merged over its columns: the box's two
+        // sides run down through it, whatever its columns' edges do. A
+        // contract list sets a blank shaded band between its sites' groups.
+        let across = |r: usize| {
+            let mid = (self.ys[r] + self.ys[r + 1]) / 2.0;
+            let through = |x: f64| {
+                rules.iter().any(|rule| {
+                    rule.orientation == Orientation::Vertical
+                        && (rule.axis_pos() - x).abs() <= EDGE_TOLERANCE
+                        && rule.bbox.y0 <= mid
+                        && rule.bbox.y1 >= mid
+                })
+            };
+            self.cols() >= 2 && through(self.xs[0]) && through(self.xs[self.cols()])
+        };
         let mut last = first;
         let mut r = first + 1;
         while r < rows {
@@ -3710,8 +4268,12 @@ impl Grid {
                 r += 1;
                 continue;
             }
+            if self.spacer_on_ground(used, r, rules, fills) {
+                r += 1;
+                continue;
+            }
             let mut e = r;
-            while e < rows && !used[e] && drawn(e) {
+            while e < rows && !used[e] && (drawn(e) || across(e)) {
                 e += 1;
             }
             if e == r || e == rows || !used[e] || !drawn(last) || !drawn(e) {
@@ -3738,11 +4300,51 @@ impl Grid {
                 })
                 .count()
         };
+        // A form's table left blank to be filled in: its header, one row of
+        // text naming each column apart, over two blank rows or more to the
+        // grid's foot, every column edge drawn down through each of them as
+        // through the header. A footer's separator below a table is joined
+        // to it by no rule; a chart's gridlines run on down past their
+        // legend, which holds no header's cells; labels set over a drawing's
+        // one ruled band, or a swatch's name repeated over each swatch, name
+        // no columns of rows. Under rows of data, a blank row at the foot
+        // still ends the table.
+        let names: Vec<String> = self
+            .xs
+            .windows(2)
+            .map(|w| {
+                let (top, bottom) = (self.ys[first], self.ys[first + 1]);
+                let mut gs: Vec<&crate::glyph::Glyph> = glyphs
+                    .iter()
+                    .filter(|g| {
+                        let (x, y) = g.center();
+                        !g.text.trim().is_empty() && x > w[0] && x < w[1] && y > top && y < bottom
+                    })
+                    .collect();
+                gs.sort_by(|a, b| a.origin.0.total_cmp(&b.origin.0));
+                gs.iter().map(|g| g.text.as_str()).collect::<String>()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        let apart = names
+            .iter()
+            .enumerate()
+            .all(|(i, n)| !names[..i].contains(n));
+        let blank_to_foot = first == r0
+            && first + 2 < rows
+            && (first + 1..rows).all(|r| !used[r] && drawn(r))
+            && drawn(first)
+            && filled(first) >= 2
+            && apart
+            && self.row_holds_text(glyphs, rules, first);
+        if last == first && blank_to_foot {
+            return rows - 1;
+        }
         let taken: Vec<usize> = (first + 1..=last).filter(|&r| used[r]).collect();
         if last > first
             && first > r0
             && taken.iter().any(|&r| filled(r) >= 2)
-            && taken.iter().all(|&r| self.row_holds_text(glyphs, r))
+            && taken.iter().all(|&r| self.row_holds_text(glyphs, rules, r))
         {
             last
         } else {
@@ -3750,11 +4352,85 @@ impl Grid {
         }
     }
 
+    /// Blank row `r`, between two rows holding text, is a spacer a table
+    /// ruled with horizontals alone sets between its groups, on its ground:
+    /// a block of facts on a panel, a blank row over each group's name
+    /// (`Light Technical`).
+    ///
+    /// One fill as wide as the table, a cell's padding past its rules at
+    /// most, lies under the three rows, a panel or a box drawn round them:
+    /// a page's background, or a panel behind more than the table, runs
+    /// wider. (A fill is known by its extent alone, so several rows shaded
+    /// in one path can stand for a panel.) And a rule
+    /// runs the table's width over the blank row and under it: it is a row,
+    /// half again the usual row's height at most, not the space between two
+    /// tables on one panel. And the rules from it up and from it down part
+    /// at the same columns: a second table on the panel parts at its own.
+    fn spacer_on_ground(
+        &self,
+        used: &[bool],
+        r: usize,
+        rules: &[Rule],
+        fills: &[crate::rule::Fill],
+    ) -> bool {
+        if self.cols() < 2 || r == 0 || r + 1 >= used.len() || !used[r - 1] || !used[r + 1] {
+            return false;
+        }
+        let (x0, x1) = (self.xs[0], self.xs[self.cols()]);
+        let (top, bottom) = (self.ys[r], self.ys[r + 1]);
+        let mut heights: Vec<f64> = self.ys.windows(2).map(|w| w[1] - w[0]).collect();
+        heights.sort_by(f64::total_cmp);
+        if bottom - top > SPACER_ROW_RATIO * heights[heights.len() / 2] {
+            return false;
+        }
+        let ground = fills.iter().any(|f| {
+            (f.bbox.x0 - x0).abs() <= EDGE_TOLERANCE * 2.0
+                && (f.bbox.x1 - x1).abs() <= EDGE_TOLERANCE * 2.0
+                && f.bbox.y0 <= self.ys[r - 1] + EDGE_TOLERANCE
+                && f.bbox.y1 >= self.ys[r + 2] - EDGE_TOLERANCE
+        });
+        if !ground {
+            return false;
+        }
+        let on = |y: f64| -> Vec<(f64, f64)> {
+            rules
+                .iter()
+                .filter(|l| {
+                    l.orientation == Orientation::Horizontal
+                        && (l.axis_pos() - y).abs() <= EDGE_TOLERANCE
+                        && l.bbox.x1 > x0
+                        && l.bbox.x0 < x1
+                })
+                .map(|l| (l.bbox.x0, l.bbox.x1))
+                .collect()
+        };
+        let across =
+            |y: f64| span_coverage(on(y).into_iter(), x0, x1) >= FILL_ROW_COVERAGE * (x1 - x0);
+        let parts = |ys: &[f64]| -> Vec<f64> {
+            let ends = ys
+                .iter()
+                .flat_map(|&y| on(y))
+                .flat_map(|(a, b)| [a, b])
+                .filter(|&e| e > x0 + EDGE_TOLERANCE && e < x1 - EDGE_TOLERANCE)
+                .collect();
+            coalesce(ends, EDGE_TOLERANCE)
+        };
+        let (over, under) = (parts(&self.ys[..=r]), parts(&self.ys[r + 1..]));
+        across(top)
+            && across(bottom)
+            && !over.is_empty()
+            && over.len() == under.len()
+            && over
+                .iter()
+                .zip(&under)
+                .all(|(a, b)| (a - b).abs() <= EDGE_TOLERANCE)
+    }
+
     /// Row `r` holds its text as a table's cells do: every glyph whose
     /// middle lies in the row lies within it, and no line of text runs on
     /// across a column edge, its glyphs either side of the edge set closer
     /// than [`CELL_GAP_EMS`].
-    fn row_holds_text(&self, glyphs: &[crate::glyph::Glyph], r: usize) -> bool {
+    fn row_holds_text(&self, glyphs: &[crate::glyph::Glyph], rules: &[Rule], r: usize) -> bool {
         let (top, bottom) = (self.ys[r], self.ys[r + 1]);
         let (left, right) = (self.xs[0], self.xs[self.xs.len() - 1]);
         let inner = &self.xs[1..self.xs.len() - 1];
@@ -3768,9 +4444,21 @@ impl Grid {
             })
             .collect();
         // A glyph's ink may reach a little past the rule over or under it.
+        // Past an edge no rule is drawn along over the glyph, it is in a
+        // cell merged down across the edge: a site's name centred down the
+        // rows of its contracts.
+        let ruled = |y: f64, x: f64| {
+            rules.iter().any(|rule| {
+                rule.orientation == Orientation::Horizontal
+                    && (rule.axis_pos() - y).abs() <= EDGE_TOLERANCE
+                    && rule.bbox.x0 <= x
+                    && rule.bbox.x1 >= x
+            })
+        };
         let outside = |b: &BBox| {
             let slack = 0.2 * (b.y1 - b.y0);
-            b.y0 < top - slack || b.y1 > bottom + slack
+            let x = (b.x0 + b.x1) / 2.0;
+            (b.y0 < top - slack && ruled(top, x)) || (b.y1 > bottom + slack && ruled(bottom, x))
         };
         if row.iter().any(|(b, _)| outside(b)) {
             return false;
@@ -4320,13 +5008,26 @@ fn detect_group_trimmed(
     let xs = boundaries(&v_lines, &h_lines, span_y, span_x);
     let first = (xs.len() >= 2).then_some(xs.as_slice());
     let ys = {
-        let mut out: Vec<f64> = Vec::new();
-        for y in boundary_candidates(
+        let cands = boundary_candidates(
             &h_lines,
             &row_breakers(&h_lines, &v_lines, span_x, fills, glyphs, first),
             span_x,
             span_y,
-        ) {
+        );
+        // A thin band is a section's where it alone is thin: a strip between
+        // rows [`BAND_STRIP`] times its height or more either side. A table
+        // whose rows are all set about as thin as its type (a rate table in
+        // 6 point type, its row lines 8 points apart, its bands as thin)
+        // rules no row apart from the next, and its bands go with them.
+        let alone = |i: usize, k: usize| {
+            let band = cands[i] - cands[k];
+            let wide = |a: usize, b: usize| cands[b] - cands[a] >= BAND_STRIP * band;
+            i + 1 < cands.len() && wide(i, i + 1) && (k == 0 || wide(k - 1, k))
+        };
+        let mut out: Vec<f64> = Vec::new();
+        // Where each line of `out` stands among the candidates.
+        let mut at: Vec<usize> = Vec::new();
+        for (i, &y) in cands.iter().enumerate() {
             match out.last() {
                 Some(&prev) if y - prev < MIN_CELL_EXTENT => {
                     let mid = (prev + y) / 2.0;
@@ -4335,11 +5036,21 @@ fn detect_group_trimmed(
                         .iter()
                         .any(|r| (r.bbox.y1 - prev).abs() <= EDGE_TOLERANCE);
                     let restart = vs.iter().any(|r| (r.bbox.y0 - y).abs() <= EDGE_TOLERANCE);
-                    if !crossed && stop && restart && y - prev > EDGE_TOLERANCE {
+                    let k = at[at.len() - 1];
+                    if (!crossed && stop && restart && y - prev > EDGE_TOLERANCE)
+                        || (k + 1 == i
+                            && alone(i, k)
+                            && shaded_across(fills, prev, y, x_lo, x_hi)
+                            && holds_a_line(glyphs, &hs, prev, y, x_lo, x_hi))
+                    {
                         out.push(y);
+                        at.push(i);
                     }
                 }
-                _ => out.push(y),
+                _ => {
+                    out.push(y);
+                    at.push(i);
+                }
             }
         }
         out
@@ -4461,6 +5172,71 @@ fn detect_group_trimmed(
     let verticals: Vec<BBox> = vs.iter().map(|r| r.bbox).collect();
     let ys = with_fill_edges(ys, &xs, fills, glyphs, !boxed, &verticals);
     split_row_bands(xs, ys, rules, page, frames, glyphs)
+}
+
+/// Least height of the rows either side of a thin shaded band, as a multiple
+/// of the band's, for the band to be a strip set between them: half again
+/// its height. Rows as thin as their bands are ruled as one run of lines.
+const BAND_STRIP: f64 = 1.5;
+
+/// Shading between row lines `top` and `bottom` covers the table's width,
+/// `x0` to `x1`: a band across the table, as a section's band is drawn.
+fn shaded_across(fills: &[crate::rule::Fill], top: f64, bottom: f64, x0: f64, x1: f64) -> bool {
+    span_coverage(
+        fills
+            .iter()
+            .filter(|f| {
+                !f.stroked
+                    && f.bbox.y0 >= top - EDGE_TOLERANCE
+                    && f.bbox.y1 <= bottom + EDGE_TOLERANCE
+            })
+            .map(|f| (f.bbox.x0, f.bbox.x1)),
+        x0,
+        x1,
+    ) >= FILL_ROW_COVERAGE * (x1 - x0)
+}
+
+/// A line of type stands between two row lines `top` and `bottom` closer
+/// than a cell's height ([`MIN_CELL_EXTENT`]), between `x0` and `x1`: the
+/// ink of two letters or figures inside the band, give or take a tenth of
+/// their height, each under a rule at the band's top and over one at its
+/// foot. A stray mark is no line, and nor is a line of a cell merged down
+/// beside the band, whose rules are drawn in the other columns.
+///
+/// A table set in small type rules a band as thin as its type (a section's
+/// name in 5.5 point type between rules 7.5 points apart, shaded across the
+/// table, [`shaded_across`]); a border drawn beside a cell's edge, a spacer
+/// row or a thick rule holds no text.
+fn holds_a_line(
+    glyphs: &[crate::glyph::Glyph],
+    hs: &[&Rule],
+    top: f64,
+    bottom: f64,
+    x0: f64,
+    x1: f64,
+) -> bool {
+    let ruled = |y: f64, x: f64| {
+        hs.iter()
+            .any(|r| (r.axis_pos() - y).abs() <= EDGE_TOLERANCE && r.bbox.x0 <= x && r.bbox.x1 >= x)
+    };
+    glyphs
+        .iter()
+        .filter(|g| {
+            g.is_horizontal()
+                && g.text.chars().any(char::is_alphanumeric)
+                && g.bbox.is_some_and(|b| {
+                    let slack = 0.1 * (b.y1 - b.y0);
+                    let x = (b.x0 + b.x1) / 2.0;
+                    b.y0 >= top - slack
+                        && b.y1 <= bottom + slack
+                        && x > x0
+                        && x < x1
+                        && ruled(top, x)
+                        && ruled(bottom, x)
+                })
+        })
+        .nth(1)
+        .is_some()
 }
 
 /// The verticals whose ends say where rows part.
@@ -4655,6 +5431,8 @@ fn band_columns(ys: &[f64], rules: &[Rule], glyphs: &[crate::glyph::Glyph]) -> O
         boundaries(&v_lines, &h_lines, span_y, span_x),
         &h_lines,
         span_x,
+        &vs,
+        glyphs,
     );
     (xs.len() >= 2).then(|| with_partial_columns(xs, ys, &vs))
 }
@@ -4667,7 +5445,17 @@ fn band_columns(ys: &[f64], rules: &[Rule], glyphs: &[crate::glyph::Glyph]) -> O
 /// boundary by the rules' ends. The first and last rules ending together
 /// say where the table's box is. One table's rules only: across a page, the
 /// first and last are as often its running head and foot.
-fn with_outer_edges(xs: Vec<f64>, h_lines: &[GridLine], span_x: f64) -> Vec<f64> {
+///
+/// Where they end apart, the table's rows may open or close partway down a
+/// group, its label's cell begun above them or run on below: the rule there
+/// stops at the labels' column. See [`group_edge`].
+fn with_outer_edges(
+    xs: Vec<f64>,
+    h_lines: &[GridLine],
+    span_x: f64,
+    vs: &[&Rule],
+    glyphs: &[crate::glyph::Glyph],
+) -> Vec<f64> {
     let wide: Vec<&GridLine> = h_lines
         .iter()
         .filter(|g| (g.hi - g.lo) >= span_x * MIN_LINE_COVERAGE)
@@ -4685,7 +5473,85 @@ fn with_outer_edges(xs: Vec<f64>, h_lines: &[GridLine], span_x: f64) -> Vec<f64>
         }
     }
     out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    for left in [true, false] {
+        if let Some(edge) = group_edge(&out, &wide, left, vs, glyphs) {
+            out.insert(if left { 0 } else { out.len() }, edge);
+        }
+    }
     drop_degenerate(out, MIN_CELL_EXTENT)
+}
+
+/// Fewest groups labelled between the rules that reach past a table's first
+/// or last column for a column of labels to stand there ([`group_edge`]).
+/// One is as often a box beside the table.
+const MIN_LABELLED_GROUPS: usize = 2;
+
+/// The outer edge of a column of group labels, on the left or the right,
+/// that `xs` lacks because the table's rows open or close partway down a
+/// group. The first rule or the last stops at the outermost column of `xs`
+/// and the other runs on to the edge, as do the rules round each group, each
+/// broken at that column as the rows' own rules are. Between those rules the
+/// groups' labels stand, in two groups or more, a vertical drawn between
+/// each label and every row of its group. Rules run on past a table for
+/// other reasons. A page's divider breaks at no column of it. One table set
+/// in a cell of another has the outer one's rules, text beside it between
+/// them, and no vertical parting the two.
+fn group_edge(
+    xs: &[f64],
+    wide: &[&GridLine],
+    left: bool,
+    vs: &[&Rule],
+    glyphs: &[crate::glyph::Glyph],
+) -> Option<f64> {
+    let [first, .., last] = wide else {
+        return None;
+    };
+    let side = *if left { xs.first() } else { xs.last() }?;
+    let end = |g: &GridLine| if left { g.lo } else { g.hi };
+    let (a, b) = (end(first), end(last));
+    let (inner, edge) = if left == (a > b) { (a, b) } else { (b, a) };
+    let past = if left { side - edge } else { edge - side };
+    if (inner - side).abs() > 2.0 * EDGE_TOLERANCE || past < MIN_CELL_EXTENT {
+        return None;
+    }
+    let reaching: Vec<&&GridLine> = wide
+        .iter()
+        .filter(|g| (end(g) - edge).abs() <= EDGE_TOLERANCE)
+        .collect();
+    let broken = |g: &GridLine| {
+        g.ends
+            .iter()
+            .any(|e| (e - side).abs() <= 2.0 * EDGE_TOLERANCE)
+    };
+    if !reaching.iter().all(|g| broken(g)) {
+        return None;
+    }
+    let (lo, hi) = (edge.min(side), edge.max(side));
+    // Every row between two of those rules has the column's vertical.
+    let parted = |top: f64, bottom: f64| {
+        let within = |y: f64| y >= top && y <= bottom;
+        wide.windows(2)
+            .filter(|r| within(r[0].axis) && within(r[1].axis))
+            .all(|r| {
+                let mid = (r[0].axis + r[1].axis) / 2.0;
+                vs.iter().any(|v| {
+                    (v.axis_pos() - side).abs() <= EDGE_TOLERANCE
+                        && v.bbox.y0 <= mid
+                        && v.bbox.y1 >= mid
+                })
+            })
+    };
+    let labelled = reaching
+        .windows(2)
+        .filter(|w| parted(w[0].axis, w[1].axis))
+        .filter(|w| {
+            glyphs.iter().any(|g| {
+                let (x, y) = g.center();
+                !g.text.trim().is_empty() && x > lo && x < hi && y > w[0].axis && y < w[1].axis
+            })
+        })
+        .count();
+    (labelled >= MIN_LABELLED_GROUPS).then_some(edge)
 }
 
 /// `xs`, with the column boundaries a table rules in only some of its rows.
@@ -4797,6 +5663,12 @@ fn is_banner(xs: &[f64], ys: &[f64], rules: &[Rule]) -> bool {
 /// Benchmarked at 2.5, 3.5 and 5.0. 2.5 split too eagerly (TEDS 0.779), 5.0 too
 /// rarely (0.800); 3.5 is both the best TEDS and the best overall.
 const TABLE_SPLIT_GAP: f64 = 3.5;
+
+/// Most a gap between two lines of one column's text may run to, as a
+/// multiple of the narrowest gap between them, for the lines to be set at
+/// one leading: a description wrapped, or names listed a line each. A line
+/// set a little apart (a raised mark, a rounding) stays well within it.
+const EVEN_LEADING: f64 = 1.5;
 
 /// Split one page's row boundaries into separate tables.
 ///
@@ -5110,10 +5982,35 @@ fn split_row_bands(
             coalesce(at, 0.3 * size).len()
         };
         let held: Vec<usize> = (0..cols.len() - 1).filter(|&c| lines(c) > 0).collect();
-        let [first, _, ..] = held.as_slice() else {
+        let [first, rest @ ..] = held.as_slice() else {
             return false;
         };
-        if lines(*first) > 2 {
+        // A first column of more lines is one row's still where it is a
+        // description wrapped down beside the row's values, set on a line or
+        // two in half the other columns holding text, two of them at least:
+        // a contract's long title beside its number, dates and value, its
+        // contractors listed down one column. A body never ruled sets a
+        // value beside each of its names, in most of its columns. The
+        // description's lines are set at one leading, each gap within half
+        // again the narrowest: the labels scattered over a drawing's wires
+        // stand at none.
+        let short = rest.iter().filter(|&&c| lines(c) <= 2).count();
+        let led = || {
+            let mut at: Vec<f64> = inside
+                .iter()
+                .filter(|g| column(g) == Some(*first))
+                .map(|g| g.origin.1)
+                .collect();
+            at.sort_by(f64::total_cmp);
+            let gaps: Vec<f64> = coalesce(at, 0.3 * size)
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .collect();
+            let narrowest = gaps.iter().copied().fold(f64::MAX, f64::min);
+            gaps.iter().all(|&g| g <= EVEN_LEADING * narrowest)
+        };
+        if rest.is_empty() || (lines(*first) > 2 && (short < 2 || short * 2 < rest.len() || !led()))
+        {
             return false;
         }
         spanning
@@ -5130,9 +6027,30 @@ fn split_row_bands(
                 })
             })
     };
+    // A table with no sides, each row ruling its own columns: a row whose
+    // value spans them rules the label's alone, and no second rule runs on
+    // into the row beside it. The band closes as a row all the same, the
+    // rules over and under it breaking at the same columns and each of its
+    // own rules standing at one of those, drawn in one stroke or several
+    // end to end. The space between two tables holds no such rule. Its
+    // text is judged by the columns it rules.
+    let closed_row = |i: usize| -> Option<Vec<f64>> {
+        let cols = ruled_alike(i)?;
+        let own = crossing(i);
+        let (lo, hi) = (cols[0], cols[cols.len() - 1]);
+        let at_break = |x: f64| cols.iter().any(|c| (c - x).abs() <= 2.0 * EDGE_TOLERANCE);
+        if own.is_empty() || !own.iter().all(|&x| at_break(x)) {
+            return None;
+        }
+        let mut edges = vec![lo];
+        edges.extend(own);
+        edges.push(hi);
+        Some(coalesce(edges, 2.0 * EDGE_TOLERANCE))
+    };
     let runs_on = |i: usize| {
         (rules_run_through(i) && one_row(i, &crossing(i), true))
             || (!crossed[i] && ruled_alike(i).is_some_and(|cols| one_row(i, &cols, false)))
+            || closed_row(i).is_some_and(|cols| one_row(i, &cols, true))
     };
     // Two tables boxed in one frame, a blank band between them: the band is
     // crossed by the frame's two sides alone, where the bands either side of
@@ -5387,6 +6305,279 @@ pub fn continued_row(
         .count();
     (held >= 2).then_some(g)
 }
+/// A table's head stranded at its page's foot: the break fell under the
+/// header's first row, the rest of the table on the next page (the arms,
+/// `Drug A n=429 | Drug B n=425`, ruled at one page's foot; `All Grades |
+/// Grades 3-4` under them and the body at the next page's head). One ruled
+/// row stands alone as no table, and the head was read as paragraphs, the
+/// next page's part headed by its own row alone.
+///
+/// It is one ruled row that ends its page ([`ends_page`]), set as a header
+/// is (bold in each cell, or shaded), with labels in two cells or more and
+/// no figures, and the next page opens on a table drawn at its columns
+/// ([`opens_under`]). A row of a table's body is set as the rows under it
+/// are (`• Lab tests | $0 per visit`, `Entrants: | See the day's list`):
+/// bold nowhere, or in its label alone. A column's name is a phrase
+/// ([`HEAD_LABEL_WORDS`]); captions boxed side by side at the foot, over
+/// the next page's figures in boxes at the same places, are sentences.
+///
+/// Its table's ruling, `drawn_to` before its empty rows were trimmed, ends
+/// under the row, or runs on past the page's last line: the break cut it
+/// there. A form's labels ruled over an empty box for entries, closed
+/// above the page's folio, are a table ending on its page.
+pub fn stranded_head(
+    g: &Grid,
+    drawn_to: f64,
+    glyphs: &[crate::glyph::Glyph],
+    fills: &[crate::rule::Fill],
+) -> bool {
+    if g.rows() != 1 || g.cols() < 2 || !ends_page(g, glyphs) {
+        return false;
+    }
+    if drawn_to > g.bbox.y1 + EDGE_TOLERANCE && lines_where(glyphs, |b| b.y0 >= drawn_to) > 0 {
+        return false;
+    }
+    if !g.cells_are_bold(glyphs, 0) && !g.band_has_fill(fills, 0) {
+        return false;
+    }
+    let cells = g.cell_texts(glyphs);
+    let labels: Vec<&str> = cells
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    labels.len() >= 2
+        && !labels
+            .iter()
+            .any(|c| is_numeric_cell(c) || c.split_whitespace().count() > HEAD_LABEL_WORDS)
+}
+
+/// Widest gap, in ems of the text, between two glyphs of one run of words:
+/// a word space and some. Labels set each in its own column stand further
+/// apart.
+const RUN_GAP_EMS: f64 = 0.6;
+
+/// How far, in points, a title bar's shading may stand off the table's
+/// edges and its row's.
+const BAR_EDGE: f64 = 3.0;
+
+/// A grid at the page's foot cut to its last row, where every row above
+/// that is a title bar: shaded across the table, edge to edge, under one
+/// run of words set over a cut between the columns (`iii. Performance
+/// Incentive (earned upon completion/no clawback)` over `TO-05 Subtask 1
+/// Milestones` over the header). Its columns' names in the last row, the
+/// table's body on the next page, the bars title it and the row is its
+/// head ([`stranded_head`]). A table whose columns no rule draws shows no
+/// span in its ruling; the shading and the words show the bar.
+pub fn head_under_title_bars(
+    g: &Grid,
+    glyphs: &[crate::glyph::Glyph],
+    fills: &[crate::rule::Fill],
+) -> Option<Grid> {
+    let (rows, cols) = (g.rows(), g.cols());
+    if rows < 2 || cols < 2 || g.layout.is_some() {
+        return None;
+    }
+    let bar = |r: usize| {
+        let (top, foot) = (g.ys[r], g.ys[r + 1]);
+        let shaded = fills.iter().any(|f| {
+            f.bbox.x0 <= g.xs[0] + BAR_EDGE
+                && f.bbox.x1 >= g.xs[cols] - BAR_EDGE
+                && (f.bbox.y0 - top).abs() <= BAR_EDGE
+                && (f.bbox.y1 - foot).abs() <= BAR_EDGE
+        });
+        if !shaded {
+            return false;
+        }
+        let mut boxes: Vec<(BBox, f64)> = glyphs
+            .iter()
+            .filter(|gl| gl.is_horizontal() && !gl.text.trim().is_empty())
+            .filter_map(|gl| gl.bbox.map(|b| (b, gl.font_size as f64)))
+            .filter(|(b, _)| {
+                let y = (b.y0 + b.y1) / 2.0;
+                y > top && y < foot && b.x0 >= g.xs[0] - BAR_EDGE && b.x1 <= g.xs[cols] + BAR_EDGE
+            })
+            .collect();
+        if boxes.len() < 2 {
+            return false;
+        }
+        boxes.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+        let em = boxes.iter().map(|b| b.1).fold(0.0, f64::max);
+        let (high, low) = boxes.iter().fold((f64::MAX, f64::MIN), |(h, l), (b, _)| {
+            let y = (b.y0 + b.y1) / 2.0;
+            (h.min(y), l.max(y))
+        });
+        let tight = boxes
+            .windows(2)
+            .all(|w| w[1].0.x0 - w[0].0.x1 <= RUN_GAP_EMS * em);
+        let (x0, x1) = (
+            boxes[0].0.x0,
+            boxes.iter().map(|b| b.0.x1).fold(f64::MIN, f64::max),
+        );
+        let over = g.xs[1..cols].iter().any(|&x| x0 < x - 1.0 && x1 > x + 1.0);
+        low - high <= 0.5 * em && tight && over
+    };
+    if !(0..rows - 1).all(bar) {
+        return None;
+    }
+    let mut head = g.clone();
+    head.ys = vec![g.ys[rows - 1], g.ys[rows]];
+    head.bbox.y0 = g.ys[rows - 1];
+    Some(head)
+}
+
+/// Most words a column's name in a stranded head holds: an arm with its
+/// dose and count (`Drug A 200 mg every 3 weeks in combination with Drug B
+/// n=403`) runs to a dozen or so; a caption runs to sentences.
+const HEAD_LABEL_WORDS: usize = 20;
+
+/// Widest gap, in ems of the text, between two glyphs of one label: a word
+/// space and some. Values set each in its own column stand further apart.
+const WORD_SPACE_EMS: f64 = 0.5;
+
+/// Most an edge between two columns may stand off its place on the page
+/// before, as a share of the narrower column beside it, and the columns
+/// still be one table's.
+pub const CONTINUED_EDGE_SHIFT: f64 = 0.25;
+
+/// Whether column edges `b`, a part's over the page break, carry on the
+/// columns `a` of the part before it: as many, the table's outer edges
+/// where they were to within `tolerance`, and each edge between columns
+/// there too, or moved by less than [`CONTINUED_EDGE_SHIFT`] of the
+/// narrower column beside it, on either page.
+///
+/// A word processor sets a table's cells row by row, and the rows one page
+/// holds can draw an edge a little off where the rows on the page before
+/// draw it: a milestone table's date column 12 pt wider on its middle pages
+/// than on its first and last. A table of other columns parts them
+/// elsewhere.
+pub fn columns_carry_on(a: &[f64], b: &[f64], tolerance: f64) -> bool {
+    let n = a.len();
+    if n != b.len() || n < 2 {
+        return false;
+    }
+    if (a[0] - b[0]).abs() > tolerance || (a[n - 1] - b[n - 1]).abs() > tolerance {
+        return false;
+    }
+    (1..n - 1).all(|i| {
+        let off = (a[i] - b[i]).abs();
+        let narrower = (a[i] - a[i - 1])
+            .min(a[i + 1] - a[i])
+            .min(b[i] - b[i - 1])
+            .min(b[i + 1] - b[i]);
+        off <= tolerance || off < CONTINUED_EDGE_SHIFT * narrower
+    })
+}
+
+/// Does the page whose ruled tables are `next` open on a table whose
+/// columns carry on `head`'s ([`columns_carry_on`], to within
+/// `tolerance`), with [`BREAK_LINES`] lines or fewer over its first table?
+///
+/// Lines the head's own page (`glyphs`) sets word for word at the same
+/// place are the pages' running head, and are not counted: a task order's
+/// five lines over every page, its page number apart.
+pub fn opens_under(
+    head: &Grid,
+    next: &[Grid],
+    next_glyphs: &[crate::glyph::Glyph],
+    glyphs: &[crate::glyph::Glyph],
+    tolerance: f64,
+) -> bool {
+    let Some(opening) = next.iter().min_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0)) else {
+        return false;
+    };
+    // A table whose columns no rule draws is read here as its frame alone:
+    // its text set in the head's columns, no run of words over an edge
+    // between them, carries them on.
+    let last = head.xs.len() - 1;
+    let framed_alike = opening.xs.len() == 2
+        && head.xs.len() > 2
+        && (opening.xs[0] - head.xs[0]).abs() <= tolerance
+        && (opening.xs[1] - head.xs[last]).abs() <= tolerance
+        && set_in_columns(&head.xs, &opening.bbox, next_glyphs);
+    if !columns_carry_on(&head.xs, &opening.xs, tolerance) && !framed_alike {
+        return false;
+    }
+    let over: Vec<crate::glyph::Glyph> = next_glyphs
+        .iter()
+        .filter(|n| {
+            n.bbox.is_some_and(|nb| nb.y1 <= opening.bbox.y0)
+                && !glyphs.iter().any(|g| {
+                    g.text == n.text
+                        && g.bbox.zip(n.bbox).is_some_and(|(a, b)| {
+                            (a.x0 - b.x0).abs() <= RUNNING_PLACE
+                                && (a.y0 - b.y0).abs() <= RUNNING_PLACE
+                        })
+                })
+        })
+        .cloned()
+        .collect();
+    lines_where(&over, |_| true) <= BREAK_LINES
+}
+
+/// How far apart, in points, two copies of a page's running line may stand
+/// and still be its template's: a template sets them to the point.
+const RUNNING_PLACE: f64 = 1.5;
+
+/// The text inside `area` is set in the columns `xs` parts: each column
+/// holds some, and no run of words crosses an edge between two of them (a
+/// glyph across it, or glyphs either side of it no further apart than a
+/// word space, [`RUN_GAP_EMS`]).
+fn set_in_columns(xs: &[f64], area: &BBox, glyphs: &[crate::glyph::Glyph]) -> bool {
+    let mut boxes: Vec<(BBox, f64)> = glyphs
+        .iter()
+        .filter(|g| g.is_horizontal() && !g.text.trim().is_empty())
+        .filter_map(|g| g.bbox.map(|b| (b, g.font_size.max(1.0) as f64)))
+        .filter(|(b, _)| {
+            let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1
+        })
+        .collect();
+    if boxes.is_empty() {
+        return false;
+    }
+    let inner = &xs[1..xs.len() - 1];
+    let held = (0..xs.len() - 1).all(|c| {
+        boxes
+            .iter()
+            .any(|(b, _)| (b.x0 + b.x1) / 2.0 > xs[c] && (b.x0 + b.x1) / 2.0 < xs[c + 1])
+    });
+    if !held {
+        return false;
+    }
+    if boxes
+        .iter()
+        .any(|(b, _)| inner.iter().any(|&x| b.x0 < x - 1.0 && b.x1 > x + 1.0))
+    {
+        return false;
+    }
+    // Glyphs of one line, left to right.
+    boxes.sort_by(|a, b| {
+        let (ya, yb) = ((a.0.y0 + a.0.y1) / 2.0, (b.0.y0 + b.0.y1) / 2.0);
+        ya.total_cmp(&yb).then(a.0.x0.total_cmp(&b.0.x0))
+    });
+    let mut lines: Vec<Vec<(BBox, f64)>> = Vec::new();
+    for b in boxes {
+        let y = (b.0.y0 + b.0.y1) / 2.0;
+        match lines.iter_mut().find(|l| {
+            let (lb, size) = l[0];
+            (y - (lb.y0 + lb.y1) / 2.0).abs() <= 0.3 * size
+        }) {
+            Some(l) => l.push(b),
+            None => lines.push(vec![b]),
+        }
+    }
+    !lines.iter_mut().any(|l| {
+        l.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+        l.windows(2).any(|w| {
+            let (a, b) = (&w[0], &w[1]);
+            b.0.x0 - a.0.x1 <= RUN_GAP_EMS * a.1.max(b.1)
+                && inner
+                    .iter()
+                    .any(|&x| (a.0.x0 + a.0.x1) / 2.0 < x && (b.0.x0 + b.0.x1) / 2.0 > x)
+        })
+    })
+}
 
 /// Detect table grids on a page from its ruling lines.
 ///
@@ -5412,7 +6603,138 @@ pub fn detect_framed(
         .map(|g| cut_to_box(g, rules, fills, glyphs))
         .map(|g| cut_page_head(g, rules, glyphs))
         .collect();
-    with_column_bands(with_header_band_edges(grids, fills, glyphs), rules, glyphs)
+    let grids = with_column_bands(with_header_band_edges(grids, fills, glyphs), rules, glyphs);
+    let grids = with_shaded_feet(grids, rules, fills, glyphs);
+    join_band_rows(grids, glyphs)
+}
+
+/// Most a band row between two ruled parts of one table stands, against
+/// the parts' own rows: a row of its own, not a gap between two tables.
+const BAND_ROW_RATIO: f64 = 1.6;
+
+/// Join the parts of one table its band rows part: a spec sheet's banner
+/// (`Standard`, `CPU features`, `Communications`) set across the table in a
+/// row no vertical rule crosses, so the ruling above it and the ruling
+/// under it touch nowhere and were read as tables of their own, each band
+/// lifted out between them. Two parts stacked one row's height apart are
+/// one table where they stand on the same left edge, each rules two
+/// columns or more, each edge of the narrower is an edge of the wider and
+/// it lacks one at most (a part whose values are each model's rules the
+/// columns its neighbours do, less one), and the row between
+/// them holds text set from the table's left column, the band's label.
+/// The band becomes the table's row, the columns the wider part's; its
+/// ruling then reads it as one cell across the table, and a value set
+/// across two columns as spanning them.
+fn join_band_rows(grids: Vec<Grid>, glyphs: &[crate::glyph::Glyph]) -> Vec<Grid> {
+    let mut grids = grids;
+    grids.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+    let median_row = |g: &Grid| {
+        let mut h: Vec<f64> = g.ys.windows(2).map(|w| w[1] - w[0]).collect();
+        h.sort_by(f64::total_cmp);
+        h.get(h.len() / 2).copied().unwrap_or(0.0)
+    };
+    let tol = EDGE_TOLERANCE * 2.0;
+    let mut out: Vec<Grid> = Vec::with_capacity(grids.len());
+    for g in grids {
+        let joined = out.last_mut().and_then(|a| {
+            if a.layout.is_some() || g.layout.is_some() || a.page != g.page {
+                return None;
+            }
+            let (a0, g0) = (a.xs[0], g.xs[0]);
+            let (wide, narrow) = if a.xs.len() >= g.xs.len() {
+                (&a.xs, &g.xs)
+            } else {
+                (&g.xs, &a.xs)
+            };
+            // Each part rules columns of its own, two or more, and the
+            // narrower lacks one edge of the wider at most: a part ruled
+            // with horizontals alone, its columns read later from its text,
+            // takes no edges from the part above.
+            let edges_shared = (a0 - g0).abs() <= tol
+                && narrow.len() >= 3
+                && wide.len() - narrow.len() <= 1
+                && narrow
+                    .iter()
+                    .all(|x| wide.iter().any(|w| (w - x).abs() <= tol));
+            let row = median_row(a).min(median_row(&g));
+            let gap = g.bbox.y0 - a.bbox.y1;
+            if !edges_shared || row <= 0.0 || gap <= 0.0 || gap > row * BAND_ROW_RATIO {
+                return None;
+            }
+            // The band's label: text in the row between, set from the
+            // table's left column.
+            // The band's label: one line of text in the row between, set
+            // from the table's left column. A paragraph between two tables
+            // runs to lines of its own.
+            let in_gap: Vec<&crate::glyph::Glyph> = glyphs
+                .iter()
+                .filter(|gl| {
+                    !gl.text.trim().is_empty()
+                        && gl.bbox.is_some_and(|b| {
+                            let cy = (b.y0 + b.y1) / 2.0;
+                            cy > a.bbox.y1 && cy < g.bbox.y0
+                        })
+                })
+                .collect();
+            let one_line = in_gap.iter().all(|gl| {
+                in_gap.iter().all(|o| {
+                    (gl.origin.1 - o.origin.1).abs()
+                        < gl.font_size.max(o.font_size).max(1.0) as f64 * 0.5
+                })
+            });
+            let labelled = one_line
+                && in_gap.iter().any(|gl| {
+                    gl.bbox.is_some_and(|b| {
+                        let cx = (b.x0 + b.x1) / 2.0;
+                        cx >= a.xs[0] && cx < a.xs[1]
+                    })
+                });
+            if !labelled || restates_header(a, &g, glyphs) {
+                return None;
+            }
+            let mut xs: Vec<f64> = a.xs.iter().chain(&g.xs).copied().collect();
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|x, y| (*x - *y).abs() <= tol);
+            let mut ys = a.ys.clone();
+            ys.extend(g.ys.iter().copied());
+            Some(Grid {
+                page: a.page,
+                xs,
+                ys,
+                bbox: a.bbox.union(&g.bbox),
+                layout: None,
+            })
+        });
+        match joined {
+            Some(j) => *out.last_mut().unwrap() = j,
+            None => out.push(g),
+        }
+    }
+    out
+}
+
+/// Whether `below` opens on a header of its own that restates the header
+/// `above` opens on: a table of its own under its title, not a part of
+/// `above` under a band. Its first row is bold over a row that is not, and
+/// at least half of that row's cells are cells of the first row of `above`.
+/// The two headers can differ where the tables do (`TOTAL ESTIMATED DAYS`
+/// over one, `TOTAL ESTIMATED MONTHS` over the other). Text alone is no
+/// evidence: two bands' first rows of data can say mostly the same (two
+/// models alike but for their codes), and they are set as the rest is.
+fn restates_header(above: &Grid, below: &Grid, glyphs: &[crate::glyph::Glyph]) -> bool {
+    if below.rows() < 2 || !below.cells_are_bold(glyphs, 0) || below.row_is_bold(glyphs, 1) {
+        return false;
+    }
+    let first_row = |g: &Grid| -> Vec<String> {
+        g.cell_texts(glyphs)[..g.cols()]
+            .iter()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+    let (header, own) = (first_row(above), first_row(below));
+    let restated = own.iter().filter(|t| header.contains(t)).count();
+    own.len() >= 2 && restated * 2 >= own.len()
 }
 
 /// Whether a cell opens on a form's field number and the field's name: one
@@ -7037,6 +8359,110 @@ fn with_header_band_edge(
     wider.xs.insert(0, band.x0);
     wider.bbox.x0 = band.x0;
     Some(wider)
+}
+
+/// `grids`, each carried down to the foot of its shading where its last row
+/// is closed by no rule (see [`with_shaded_foot`]); not onto another grid.
+fn with_shaded_feet(
+    mut grids: Vec<Grid>,
+    rules: &[Rule],
+    fills: &[crate::rule::Fill],
+    glyphs: &[crate::glyph::Glyph],
+) -> Vec<Grid> {
+    for i in 0..grids.len() {
+        let Some(longer) = with_shaded_foot(&grids[i], rules, fills, glyphs) else {
+            continue;
+        };
+        if !grids
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != i && overlaps(&o.bbox, &longer.bbox))
+        {
+            grids[i] = longer;
+        }
+    }
+    grids
+}
+
+/// `g` with one more row, where its shading and its column rules run on
+/// past its last rule and end together.
+///
+/// A table set in white rules on a shaded ground needs none under its last
+/// row: the ground ends there (`Maximum analogue I/O` under `Maximum I/O
+/// handling capacity`). The rules alone end the grid a row early. The
+/// ground runs from one of the table's edges to the other and on past its
+/// last rule by its tallest row at most. A column rule of its own runs from
+/// that rule to the ground's end (one alone where the row's value spans
+/// the rest), none stands there off its columns or runs on past it, and
+/// the strip holds a label in the first column and text in another, none
+/// of it across the ground's end.
+fn with_shaded_foot(
+    g: &Grid,
+    rules: &[Rule],
+    fills: &[crate::rule::Fill],
+    glyphs: &[crate::glyph::Glyph],
+) -> Option<Grid> {
+    if g.layout.is_some() || g.ys.len() < 3 || g.xs.len() < 4 {
+        return None;
+    }
+    let (x0, x1) = (g.xs[0], g.xs[g.xs.len() - 1]);
+    let bottom = g.ys[g.ys.len() - 1];
+    let tallest = g.ys.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    let foot = join_bands(fills)
+        .into_iter()
+        .map(|f| f.bbox)
+        .find(|b| {
+            (b.x0 - x0).abs() <= EDGE_TOLERANCE * 2.0
+                && (b.x1 - x1).abs() <= EDGE_TOLERANCE * 2.0
+                && b.y0 < bottom - EDGE_TOLERANCE
+                && b.y1 - bottom >= MIN_CELL_EXTENT
+                && b.y1 - bottom <= tallest + EDGE_TOLERANCE
+        })?
+        .y1;
+    let inner = &g.xs[1..g.xs.len() - 1];
+    let in_strip: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| {
+            r.orientation == Orientation::Vertical
+                && r.axis_pos() > x0 + EDGE_TOLERANCE
+                && r.axis_pos() < x1 - EDGE_TOLERANCE
+                && r.bbox.y0 < foot - EDGE_TOLERANCE
+                && r.bbox.y1 > bottom + EDGE_TOLERANCE
+        })
+        .collect();
+    let closes = |r: &Rule| {
+        inner
+            .iter()
+            .any(|x| (r.axis_pos() - x).abs() <= EDGE_TOLERANCE)
+            && r.bbox.y0 <= bottom + EDGE_TOLERANCE
+            && (r.bbox.y1 - foot).abs() <= EDGE_TOLERANCE
+    };
+    if in_strip.is_empty() || !in_strip.iter().all(|r| closes(r)) {
+        return None;
+    }
+    let mut labelled = false;
+    let mut valued = false;
+    for gl in glyphs.iter().filter(|gl| !gl.text.trim().is_empty()) {
+        let Some(b) = gl.bbox else { continue };
+        let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+        if cx <= x0 || cx >= x1 {
+            continue;
+        }
+        if b.y0 < foot - EDGE_TOLERANCE && b.y1 > foot + EDGE_TOLERANCE {
+            return None;
+        }
+        if cy > bottom && cy < foot {
+            labelled |= cx < g.xs[1];
+            valued |= cx > g.xs[1];
+        }
+    }
+    if !labelled || !valued {
+        return None;
+    }
+    let mut longer = g.clone();
+    longer.ys.push(foot);
+    longer.bbox.y1 = foot;
+    Some(longer)
 }
 
 /// `grids`, each raised to the top of the band its ruling opens over a
@@ -10128,18 +11554,175 @@ fn aligned_runs(rows: &[Vec<&crate::glyph::Glyph>], cells: &[Vec<f64>], page: us
             i += 1;
             continue;
         }
+        // The run's rows, past a field's value wrapped onto a line of its
+        // own.
+        let mut run_rows: Vec<Vec<&crate::glyph::Glyph>> = vec![rows[i].clone()];
+        let mut run_cells: Vec<Vec<f64>> = vec![cells[i].clone()];
+        // The foot of a last value wrapped under the last row.
+        let mut wrapped_foot: Option<f64> = None;
         let mut j = i;
-        while j + 1 < rows.len() && cells[j + 1].len() >= 2 {
-            j += 1;
+        while j + 1 < rows.len() {
+            if cells[j + 1].len() >= 2 {
+                j += 1;
+                run_rows.push(rows[j].clone());
+                run_cells.push(cells[j].clone());
+            } else if j + 2 < rows.len()
+                && cells[j + 2].len() >= 2
+                && run_rows
+                    .iter()
+                    .zip(&run_cells)
+                    .all(|(r, c)| field_row(r, c))
+                && field_row(&rows[j + 2], &cells[j + 2])
+                && wraps_a_value(
+                    &rows[j + 1],
+                    &run_rows[run_rows.len() - 1],
+                    &run_cells[run_cells.len() - 1],
+                )
+            {
+                // Left out of the rows the columns and rows are found from:
+                // the row's band runs down to the next row's top, so the
+                // wrapped line is read into the row above, and the rows'
+                // pitch stays the rows' own.
+                j += 1;
+            } else if j + 1 < rows.len()
+                && run_rows.len() >= 2
+                && run_rows
+                    .iter()
+                    .zip(&run_cells)
+                    .all(|(r, c)| field_row(r, c))
+                && wraps_a_value(
+                    &rows[j + 1],
+                    &run_rows[run_rows.len() - 1],
+                    &run_cells[run_cells.len() - 1],
+                )
+                && within_pitch(&run_rows, &rows[j + 1])
+            {
+                // The grid's last value wrapped, under its last row: the
+                // grid's foot is moved down under the line, so it is read
+                // into the row. The grid is found from the rows alone: a
+                // last band two lines deep, counted as a pitch, made the
+                // rows' pitch two lines, and rows a line apart read as one
+                // row's wrapped lines (`By: Name: Title:`).
+                wrapped_foot = rows[j + 1]
+                    .iter()
+                    .filter_map(|g| g.bbox.map(|b| b.y1))
+                    .reduce(f64::max);
+                j += 1;
+                break;
+            } else {
+                break;
+            }
         }
-        if j - i + 1 >= MIN_ALIGNED_ROWS {
-            if let Some(g) = grid_from_cells(&rows[i..=j], &cells[i..=j], page) {
+        if run_rows.len() >= MIN_ALIGNED_ROWS {
+            if let Some(mut g) = grid_from_cells(&run_rows, &run_cells, page) {
+                if let (Some(y1), Some(foot)) = (wrapped_foot, g.ys.last_mut()) {
+                    *foot = foot.max(y1 + 1.0);
+                    g.bbox.y1 = *foot;
+                }
                 out.push(g);
             }
         }
         i = j + 1;
     }
     out
+}
+
+/// Whether `line` stands under the run's last row no farther than the run's
+/// rows stand from each other: a wrapped value's next line, not the next
+/// block's first.
+fn within_pitch(rows: &[Vec<&crate::glyph::Glyph>], line: &[&crate::glyph::Glyph]) -> bool {
+    let base = |r: &[&crate::glyph::Glyph]| r.first().map(|g| g.origin.1);
+    let mut pitches: Vec<f64> = rows
+        .windows(2)
+        .filter_map(|w| Some(base(&w[1])? - base(&w[0])?))
+        .filter(|p| *p > 0.0)
+        .collect();
+    if pitches.is_empty() {
+        return false;
+    }
+    pitches.sort_by(f64::total_cmp);
+    let pitch = pitches[pitches.len() / 2];
+    match (base(line), rows.last().and_then(|r| base(r))) {
+        (Some(y), Some(last)) => y > last && y - last <= pitch * 1.1,
+        _ => false,
+    }
+}
+
+/// Whether a row is a field grid's: label and value pairs across it, each
+/// label ending in a colon (`Ordering account: | A10… | Ordering address: |
+/// 12 OAK ST`). Only such a grid's run goes on past a wrapped value: a
+/// run of other rows joined over the line read their pitch from rows that
+/// are not the grid's.
+fn field_row(row: &[&crate::glyph::Glyph], starts: &[f64]) -> bool {
+    if starts.len() < 2 || starts.len() % 2 != 0 {
+        return false;
+    }
+    (0..starts.len()).step_by(2).all(|k| {
+        let end = starts.get(k + 1).copied().unwrap_or(f64::MAX);
+        let label: String = row
+            .iter()
+            .filter(|g| {
+                g.bbox
+                    .is_some_and(|b| b.x0 >= starts[k] - 0.01 && b.x0 < end - 0.01)
+            })
+            .map(|g| g.text.as_str())
+            .collect();
+        label_colon(&label) == Some(true)
+    })
+}
+
+/// Whether a line of one cell is a field's value wrapped from the row
+/// above: set where one of that row's values starts, past its first
+/// column, beside a label that ends in a colon (`Ordering address:` over
+/// `12 OAK ST`, then `SPRINGFIELD, ST 00000` under the street), within
+/// that value's column, and no field of its own. A line that starts a
+/// column of figures, a row's label of its own, or a field, is a row.
+fn wraps_a_value(
+    line: &[&crate::glyph::Glyph],
+    above: &[&crate::glyph::Glyph],
+    starts: &[f64],
+) -> bool {
+    let Some(x) = line
+        .iter()
+        .filter_map(|g| g.bbox)
+        .map(|b| b.x0)
+        .reduce(f64::min)
+    else {
+        return false;
+    };
+    let fs = line.first().map_or(1.0, |g| g.font_size.max(1.0) as f64);
+    let Some(k) = starts
+        .iter()
+        .position(|s| (s - x).abs() <= fs * FIELD_ALIGN_TOLERANCE)
+    else {
+        return false;
+    };
+    if k == 0 {
+        return false;
+    }
+    // A value's later line: no field of its own (`ACRN: AC`), and within
+    // its column, short of the next one's start.
+    let text: String = line.iter().map(|g| g.text.as_str()).collect();
+    if label_colon(&text).is_some() {
+        return false;
+    }
+    let right = line
+        .iter()
+        .filter_map(|g| g.bbox)
+        .map(|b| b.x1)
+        .fold(f64::MIN, f64::max);
+    if starts.get(k + 1).is_some_and(|&next| right > next - 0.01) {
+        return false;
+    }
+    let label: String = above
+        .iter()
+        .filter(|g| {
+            g.bbox
+                .is_some_and(|b| b.x0 >= starts[k - 1] - 0.01 && b.x0 < starts[k] - 0.01)
+        })
+        .map(|g| g.text.as_str())
+        .collect();
+    label_colon(&label) == Some(true)
 }
 
 /// Column boundaries for rows that all break into the same number of
@@ -10578,6 +12161,53 @@ mod header_tests {
     }
 
     #[test]
+    fn a_header_two_rows_deep_set_bold_over_plain_rows_is_both() {
+        // A transitions table: its group names over its column names, both
+        // bold, no shading, over plain rows of figures. A space between
+        // bold words is set at the plain weight.
+        let g = grid_with_bands();
+        let word = |x: f64, base: f64, text: &str, heavy: bool| crate::glyph::Glyph {
+            weight: Some(if heavy { 700 } else { 400 }),
+            ..gly(x, base, 6.0, text)
+        };
+        let row = |r: usize, labels: &[&str], heavy: bool| -> Vec<crate::glyph::Glyph> {
+            let base = 114.0 + 20.0 * r as f64;
+            labels
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.is_empty())
+                .flat_map(|(c, t)| {
+                    let x = 10.0 + 100.0 * c as f64;
+                    [word(x, base, t, heavy), word(x + 7.0, base, " ", false)]
+                })
+                .collect()
+        };
+        let texts: [[&str; 4]; 5] = [
+            ["Ret.", "", "Quant", ""],
+            ["Time", "Compound", "Q1", "Q3"],
+            ["3.7", "Alpha", "89", "45"],
+            ["4.3", "Beta", "152", "110"],
+            ["4.4", "Gamma", "137", "102"],
+        ];
+        let rows: Vec<Vec<String>> = texts
+            .iter()
+            .map(|r| r.iter().map(|t| t.to_string()).collect())
+            .collect();
+        let mut glyphs = row(0, &texts[0], true);
+        glyphs.extend(row(1, &texts[1], true));
+        for r in 2..5 {
+            glyphs.extend(row(r, &texts[r], false));
+        }
+        assert_eq!(g.header_rows(&rows, &glyphs, &[], &[]), 2);
+        // The second row plain: the header is the first alone.
+        let mut one = row(0, &texts[0], true);
+        for r in 1..5 {
+            one.extend(row(r, &texts[r], false));
+        }
+        assert_eq!(g.header_rows(&rows, &one, &[], &[]), 1);
+    }
+
+    #[test]
     fn a_shaded_first_band_is_no_header_row() {
         // A funding table: its header shaded, its first period band shaded
         // under it, and the next period's band shaded further down. The
@@ -10610,6 +12240,88 @@ mod header_tests {
         let lines: Vec<Vec<String>> = (0..9).map(|r| vec![format!("line {r}")]).collect();
         let shaded: Vec<_> = (0..9).filter(|&r| r != 5).map(row).collect();
         assert_eq!(one.header_rows(&lines, &[], &[], &shaded), 1);
+    }
+
+    #[test]
+    fn bands_stacked_under_the_header_are_each_a_band() {
+        // A checklist: its header shaded, a section's band and its first
+        // sub-section's band shaded under it, then items, and the next
+        // sub-section's band further down.
+        let g = Grid {
+            ys: (0..7).map(|r| 100.0 + 20.0 * r as f64).collect(),
+            bbox: BBox {
+                x0: 0.0,
+                y0: 100.0,
+                x1: 400.0,
+                y1: 220.0,
+            },
+            ..grid_with_bands()
+        };
+        let row = |r: usize| fill(0.0, 100.0 + 20.0 * r as f64, 400.0, 120.0 + 20.0 * r as f64);
+        let rows: Vec<Vec<String>> = [
+            ["Item", "Detail", "Check", "Outcome"],
+            ["A - Grounds", "", "", ""],
+            ["A.1 - Paths", "", "", ""],
+            ["A.1.1", "Gravel laid", "Walked", "Done"],
+            ["A.2 - Beds", "", "", ""],
+            ["A.2.1", "Soil turned", "Dug", "Done"],
+        ]
+        .iter()
+        .map(|r| r.iter().map(|t| t.to_string()).collect())
+        .collect();
+        let fills = [row(0), row(1), row(2), row(4)];
+        assert_eq!(g.header_rows(&rows, &[], &[], &fills), 1);
+    }
+
+    #[test]
+    fn a_first_band_centred_across_the_cuts_is_no_header_row() {
+        // The funding table again, its bands' labels centred across the
+        // row and dealt out among the cells by the columns' cuts. The
+        // ruling draws the columns on every row but the bands.
+        let g = grid_with_bands();
+        let row = |r: usize| fill(0.0, 100.0 + 20.0 * r as f64, 400.0, 120.0 + 20.0 * r as f64);
+        let rows: Vec<Vec<String>> = [
+            ["CLIN", "Funding Amount", "Estimated Date", "Note"],
+            ["", "Months 1 – 12 from", "award", ""],
+            ["0001 – Storage", "TBD", "TBD", "a"],
+            ["", "Months 13 – 24 from", "award", ""],
+            ["0006 – Storage", "$2,947,920.24", "December 3, 2021", "b"],
+        ]
+        .iter()
+        .map(|r| r.iter().map(|t| t.to_string()).collect())
+        .collect();
+        let fills = [row(0), row(1), row(3)];
+        let mut rules = vec![v(100.0, 200.0, 0.0), v(100.0, 200.0, 400.0)];
+        for x in [100.0, 200.0, 300.0] {
+            for r in [0, 2, 4] {
+                rules.push(v(100.0 + 20.0 * r as f64, 120.0 + 20.0 * r as f64, x));
+            }
+        }
+        // Each band's label, set as a line of text across the cut at 200.
+        let label = |base: f64| -> Vec<crate::glyph::Glyph> {
+            (0..20)
+                .map(|i| gly(150.0 + 5.0 * i as f64, base, 5.0, "a"))
+                .collect()
+        };
+        let glyphs: Vec<_> = label(134.0).into_iter().chain(label(174.0)).collect();
+        assert_eq!(g.header_rows(&rows, &glyphs, &rules, &fills), 1);
+        // Ruled through, the rows are cells of their own: the shaded second
+        // row is the header's.
+        let ruled: Vec<Rule> = [0.0, 100.0, 200.0, 300.0, 400.0]
+            .iter()
+            .map(|&x| v(100.0, 200.0, x))
+            .collect();
+        assert_eq!(g.header_rows(&rows, &glyphs, &ruled, &fills), 2);
+        // Open across, but its words set apart, each in its column: labels
+        // of the header's second row, not one band's.
+        let apart = |base: f64| -> Vec<crate::glyph::Glyph> {
+            [110.0, 210.0]
+                .iter()
+                .flat_map(|&x| (0..6).map(move |i| gly(x + 5.0 * i as f64, base, 5.0, "a")))
+                .collect()
+        };
+        let glyphs: Vec<_> = apart(134.0).into_iter().chain(apart(174.0)).collect();
+        assert_eq!(g.header_rows(&rows, &glyphs, &rules, &fills), 2);
     }
 
     #[test]
@@ -11414,6 +13126,482 @@ mod header_tests {
     }
 
     #[test]
+    fn a_tall_row_of_a_long_description_beside_its_values_is_a_row() {
+        // Four columns; the tall row's description wraps down the first.
+        let mut rules: Vec<Rule> = TALL_YS.iter().map(|&y| h(0.0, 300.0, y)).collect();
+        for x in [0.0, 75.0, 150.0, 225.0, 300.0] {
+            rules.push(v(0.0, 160.0, x));
+        }
+        let read = |lines: [usize; 4]| {
+            let mut glyphs = Vec::new();
+            for (i, w) in TALL_YS.windows(2).enumerate() {
+                if w[1] - w[0] < 20.0 {
+                    for x in [10.0, 85.0, 160.0, 235.0] {
+                        glyphs.push(gly(x, w[0] + 11.0, 30.0, &format!("C{i}")));
+                    }
+                }
+            }
+            for (c, n) in lines.iter().enumerate() {
+                for k in 0..*n {
+                    let x = 10.0 + 75.0 * c as f64;
+                    glyphs.push(gly(x, 71.0 + 12.0 * k as f64, 50.0, "word"));
+                }
+            }
+            detect_framed(&rules, &[], &glyphs, 0, &[])
+        };
+        // A title wrapped over five lines beside one value in each column.
+        let grids = read([5, 1, 1, 1]);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        // Names listed down one column beside it, a value in each other.
+        let grids = read([5, 5, 1, 1]);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        // A value on every line in most columns: rows never ruled, and the
+        // band is the gap it always was.
+        let grids = read([5, 5, 5, 1]);
+        assert!(grids.iter().all(|g| g.rows() < 7), "got {grids:?}");
+        // One value beside it is no row's values either.
+        let grids = read([5, 1, 0, 0]);
+        assert!(grids.iter().all(|g| g.rows() < 7), "got {grids:?}");
+    }
+
+    #[test]
+    fn a_thin_band_shaded_across_holding_a_line_of_small_type_is_a_row() {
+        // Rows 15 points tall, a band 7.5 points tall after the second,
+        // ruled across and down its three columns.
+        let ys = [0.0, 15.0, 30.0, 37.5, 52.5, 67.5];
+        let mut rules: Vec<Rule> = ys.iter().map(|&y| h(0.0, 300.0, y)).collect();
+        for x in [0.0, 100.0, 200.0, 300.0] {
+            rules.push(v(0.0, 67.5, x));
+        }
+        let small = |x: f64, top: f64, text: &str| crate::glyph::Glyph {
+            text: text.into(),
+            bbox: Some(BBox {
+                x0: x,
+                y0: top,
+                x1: x + 4.0,
+                y1: top + 5.5,
+            }),
+            page: 0,
+            origin: (x, top + 5.0),
+            rotation_deg: 0.0,
+            font_size: 5.5,
+            weight: None,
+            italic: false,
+            advance: Some(4.0),
+            draw_index: 0,
+            ocr: None,
+        };
+        let mut rows = Vec::new();
+        for top in [5.0, 20.0, 45.0, 60.0] {
+            for x in [10.0, 110.0, 210.0] {
+                rows.push(small(x, top, "A"));
+            }
+        }
+        let shading = [crate::rule::Fill::new(
+            BBox {
+                x0: 0.0,
+                y0: 30.0,
+                x1: 300.0,
+                y1: 37.5,
+            },
+            0,
+        )];
+        let read = |band: &[crate::glyph::Glyph], shaded: bool| {
+            let mut glyphs = rows.clone();
+            glyphs.extend_from_slice(band);
+            let fills: &[crate::rule::Fill] = if shaded { &shading } else { &[] };
+            let grids = detect_framed(&rules, fills, &glyphs, 0, &[]);
+            grids.iter().map(|g| g.rows()).max().unwrap_or(0)
+        };
+        // A section's name in the band, shaded across the table: a row of
+        // its own.
+        let name: Vec<_> = ["I", "d", "a"]
+            .iter()
+            .enumerate()
+            .map(|(k, t)| small(10.0 + 4.5 * k as f64, 31.0, t))
+            .collect();
+        assert_eq!(read(&name, true), 5);
+        // Blank, or a stray mark: a spacer or a double rule, no row.
+        assert_eq!(read(&[], true), 4);
+        assert_eq!(read(&[small(10.0, 31.0, "*")], true), 4);
+        // Unshaded, the thin band is no section's band.
+        assert_eq!(read(&name, false), 4);
+        // Rows as thin as the band: one run of lines, no strip between rows.
+        let thin = [0.0, 8.0, 16.0, 23.5, 31.5, 39.5];
+        let mut tight: Vec<Rule> = thin.iter().map(|&y| h(0.0, 300.0, y)).collect();
+        for x in [0.0, 100.0, 200.0, 300.0] {
+            tight.push(v(0.0, 39.5, x));
+        }
+        let band = [crate::rule::Fill::new(
+            BBox {
+                x0: 0.0,
+                y0: 16.0,
+                x1: 300.0,
+                y1: 23.5,
+            },
+            0,
+        )];
+        let named: Vec<_> = ["I", "d", "a"]
+            .iter()
+            .enumerate()
+            .map(|(k, t)| small(10.0 + 4.5 * k as f64, 17.0, t))
+            .collect();
+        let grids = detect_framed(&tight, &band, &named, 0, &[]);
+        assert!(
+            grids
+                .iter()
+                .all(|g| !g.ys.iter().any(|&y| (y - 23.5).abs() < 0.5)),
+            "got {grids:?}"
+        );
+    }
+
+    #[test]
+    fn a_last_row_closed_by_its_ground_is_a_row() {
+        // Three columns on a shaded ground, its rules stopping a row early.
+        let panel = |x0: f64, y0: f64, x1: f64, foot: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0,
+                    x1,
+                    y1: foot,
+                },
+                0,
+            )
+        };
+        let ground = |x1: f64, foot: f64| panel(0.0, 5.0, x1, foot);
+        let read_in =
+            |xs: &[f64], own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+                let mut rules: Vec<Rule> = [0.0, 15.0, 30.0, 45.0]
+                    .iter()
+                    .map(|&y| h(0.0, 300.0, y))
+                    .collect();
+                rules.extend([100.0, 200.0].map(|x| v(0.0, 45.0, x)));
+                rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
+                let mut glyphs = Vec::new();
+                for y in [11.0, 26.0, 41.0] {
+                    for x in [10.0, 110.0, 210.0] {
+                        glyphs.push(gly(x, y, 30.0, "cell"));
+                    }
+                }
+                for &(x, y) in texts {
+                    glyphs.push(gly(x, y, 30.0, "last"));
+                }
+                let grid = Grid {
+                    page: 0,
+                    xs: xs.to_vec(),
+                    ys: vec![0.0, 15.0, 30.0, 45.0],
+                    bbox: BBox {
+                        x0: 0.0,
+                        y0: 0.0,
+                        x1: 300.0,
+                        y1: 45.0,
+                    },
+                    layout: None,
+                };
+                with_shaded_foot(&grid, &rules, &[fill], &glyphs).map(|g| g.ys)
+            };
+        let read = |own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+            read_in(&[0.0, 100.0, 200.0, 300.0], own, fill, texts)
+        };
+        let row = [(10.0, 56.0), (110.0, 56.0)];
+        let label_rule = [(45.0, 60.0, 100.0)];
+        // Its label's rule alone, the value spanning the rest.
+        assert_eq!(
+            read(&label_rule, ground(300.0, 60.0), &row),
+            Some(vec![0.0, 15.0, 30.0, 45.0, 60.0])
+        );
+        // No column rule in the strip.
+        assert_eq!(read(&[], ground(300.0, 60.0), &row), None);
+        // One off the table's columns beside it, or running on past.
+        let off = [(45.0, 60.0, 100.0), (45.0, 60.0, 150.0)];
+        assert_eq!(read(&off, ground(300.0, 60.0), &row), None);
+        let past = [(45.0, 60.0, 100.0), (45.0, 75.0, 200.0)];
+        assert_eq!(read(&past, ground(300.0, 60.0), &row), None);
+        // A ground short of the table's edge, or much taller than its rows.
+        assert_eq!(read(&label_rule, ground(200.0, 60.0), &row), None);
+        assert_eq!(
+            read(&[(45.0, 90.0, 100.0)], ground(300.0, 90.0), &row),
+            None
+        );
+        // A ground run on past the table's left edge, or one of its own,
+        // starting under the last rule.
+        let wide = panel(-100.0, 5.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, wide, &row), None);
+        let under = panel(0.0, 45.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, under, &row), None);
+        // A strip too thin for a row, or a rule starting part way down it.
+        let thin = [(10.0, 52.0), (110.0, 52.0)];
+        assert_eq!(
+            read(&[(45.0, 50.0, 100.0)], ground(300.0, 50.0), &thin),
+            None
+        );
+        assert_eq!(
+            read(&[(52.0, 60.0, 100.0)], ground(300.0, 60.0), &row),
+            None
+        );
+        // Two columns: as often a box of text with its label beside it.
+        assert_eq!(
+            read_in(&[0.0, 100.0, 300.0], &label_rule, ground(300.0, 60.0), &row),
+            None
+        );
+        // No label, no value, or text across the ground's end.
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &row[1..]), None);
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &row[..1]), None);
+        let across = [row[0], row[1], (210.0, 64.0)];
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &across), None);
+    }
+
+    #[test]
+    fn a_column_of_group_labels_stands_where_the_rows_open_inside_a_group() {
+        // Ten rows in five groups, 20pt a row. The rule under a group runs
+        // out to the labels' column, broken at `cut`; the rest stop at 100.
+        let drawn = |closed: &[usize],
+                     labels: &[(f64, f64, &str)],
+                     cut: Option<f64>,
+                     verticals: &[Rule]| {
+            let line = |y: f64, reaches: bool| {
+                let mut r = vec![h(100.0, 200.0, y), h(200.0, 300.0, y)];
+                if reaches {
+                    match cut {
+                        Some(x) => r.extend([h(0.0, x, y), h(x, 100.0, y)]),
+                        None => r[0] = h(0.0, 200.0, y),
+                    }
+                }
+                r
+            };
+            let ys: Vec<f64> = (0..=10).map(|k| k as f64 * 20.0).collect();
+            let rules: Vec<Rule> = ys
+                .iter()
+                .enumerate()
+                .flat_map(|(k, &y)| line(y, closed.contains(&k)))
+                .collect();
+            let glyphs: Vec<_> = labels
+                .iter()
+                .map(|&(x, y, text)| gly(x, y, 40.0, text))
+                .collect();
+            let hs: Vec<&Rule> = rules.iter().collect();
+            let wide = cluster(&hs);
+            let wide: Vec<&GridLine> = wide.iter().collect();
+            let xs = vec![100.0, 200.0, 300.0];
+            let vs: Vec<&Rule> = verticals.iter().collect();
+            let left = group_edge(&xs, &wide, true, &vs, &glyphs);
+            assert_eq!(group_edge(&xs, &wide, false, &vs, &glyphs), None);
+            left
+        };
+        // A vertical down each row at `x`, but for the rows in `gaps`.
+        let verticals = |x: f64, gaps: &[usize]| -> Vec<Rule> {
+            (0..10)
+                .filter(|k| !gaps.contains(k))
+                .map(|k| v(k as f64 * 20.0, (k + 1) as f64 * 20.0, x))
+                .collect()
+        };
+        let read_at = |closed: &[usize], labels: &[(f64, f64, &str)], cut: Option<f64>| {
+            drawn(closed, labels, cut, &verticals(100.0, &[]))
+        };
+        let read = |closed: &[usize], ys: &[f64], cut: Option<f64>| {
+            let labels: Vec<_> = ys.iter().map(|&y| (10.0, y, "group")).collect();
+            read_at(closed, &labels, cut)
+        };
+        let whole = Some(100.0);
+        // The first rule stops at the rows' column: the group began above.
+        let edge = read(&[2, 6, 10], &[90.0, 170.0], whole);
+        assert!(edge.is_some_and(|x| x.abs() < 1.0), "{edge:?}");
+        // The last one does: the group runs on below.
+        let edge = read(&[0, 4, 8], &[50.0, 130.0], whole);
+        assert!(edge.is_some_and(|x| x.abs() < 1.0), "{edge:?}");
+        // Both reach the edge or neither does: no group is cut.
+        assert_eq!(read(&[0, 4, 10], &[50.0, 130.0], whole), None);
+        assert_eq!(read(&[2, 4, 8], &[70.0, 130.0], whole), None);
+        // Two rules close one group alone.
+        assert_eq!(read(&[6, 10], &[130.0, 170.0], whole), None);
+        // Rules running on past the rows unbroken are no label cells'.
+        assert_eq!(read(&[2, 6, 10], &[90.0, 170.0], None), None);
+        // No vertical parts the labels from their rows, or one stands
+        // elsewhere: a table set in a cell of another. One row without it
+        // leaves its group unparted, and one group is too few.
+        let labels = [(10.0, 90.0, "group"), (10.0, 170.0, "group")];
+        for vs in [
+            vec![],
+            verticals(200.0, &[]),
+            verticals(100.0, &[3]),
+            verticals(100.0, &[9]),
+        ] {
+            assert_eq!(drawn(&[2, 6, 10], &labels, whole, &vs), None, "{vs:?}");
+        }
+        // A row outside the labelled groups needs none.
+        assert!(drawn(&[2, 6, 10], &labels, whole, &verticals(100.0, &[0])).is_some());
+        // One label is no column of them, nor is a blank strip.
+        assert_eq!(read(&[2, 6, 10], &[90.0], whole), None);
+        assert_eq!(read(&[2, 6, 10], &[], whole), None);
+        // Nor are the rows' own values, a note in the margin, or spaces.
+        for (x, text) in [(120.0, "value"), (-60.0, "note"), (10.0, " ")] {
+            let set = [(x, 90.0, text), (x, 170.0, text)];
+            assert_eq!(read_at(&[2, 6, 10], &set, whole), None, "{text:?}");
+        }
+
+        // The same on the right, labels after the rows they group.
+        let rules: Vec<Rule> = (0..=10)
+            .flat_map(|k| {
+                let y = k as f64 * 20.0;
+                let mut r = vec![h(0.0, 100.0, y), h(100.0, 200.0, y)];
+                if [2, 6, 10].contains(&k) {
+                    r.push(h(200.0, 300.0, y));
+                }
+                r
+            })
+            .collect();
+        let right = verticals(200.0, &[]);
+        let right: Vec<&Rule> = right.iter().collect();
+        let hs: Vec<&Rule> = rules.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        let glyphs = [
+            gly(210.0, 90.0, 40.0, "group"),
+            gly(210.0, 170.0, 40.0, "group"),
+        ];
+        let edge = group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &glyphs);
+        assert!(edge.is_some_and(|x| (x - 300.0).abs() < 1.0), "{edge:?}");
+        // One of the rules reaching the edge running on unbroken is enough
+        // to say they are no cells'.
+        let mut one: Vec<Rule> = rules
+            .iter()
+            .filter(|r| !(r.bbox.y0 == 120.0 && r.bbox.x0 >= 100.0))
+            .copied()
+            .collect();
+        one.push(h(100.0, 300.0, 120.0));
+        let hs: Vec<&Rule> = one.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        assert_eq!(
+            group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &glyphs),
+            None
+        );
+        // A strip too narrow for a cell is a stroke's overrun, whatever
+        // ink stands in it.
+        let short: Vec<Rule> = rules
+            .iter()
+            .map(|r| {
+                let mut r = *r;
+                if r.bbox.x0 >= 200.0 {
+                    r.bbox.x1 = 207.0;
+                }
+                r
+            })
+            .collect();
+        let hs: Vec<&Rule> = short.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        let ink = [gly(201.0, 90.0, 4.0, "|"), gly(201.0, 170.0, 4.0, "|")];
+        assert_eq!(
+            group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &ink),
+            None
+        );
+    }
+
+    #[test]
+    fn a_tall_row_closed_by_its_own_rules_is_a_row() {
+        // No side rules. The short rows rule both inner columns; the tall
+        // row rules the one given, its value spanning the rest.
+        let read = |own: &[(f64, f64, f64)], labels: usize, value_x: f64| {
+            let mut rules: Vec<Rule> = TALL_YS
+                .iter()
+                .flat_map(|&y| [h(0.0, 97.0, y), h(103.0, 197.0, y), h(203.0, 300.0, y)])
+                .collect();
+            for w in TALL_YS.windows(2).filter(|w| w[1] - w[0] < 20.0) {
+                rules.push(v(w[0], w[1], 100.0));
+                rules.push(v(w[0], w[1], 200.0));
+            }
+            rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
+            let mut glyphs = short_rows(110.0);
+            for k in 0..labels {
+                glyphs.push(gly(10.0, 71.0 + 12.0 * k as f64, 30.0, "label"));
+            }
+            for k in 0..4 {
+                glyphs.push(gly(value_x, 71.0 + 12.0 * k as f64, 100.0, "value"));
+            }
+            detect_framed(&rules, &[], &glyphs, 0, &[])
+        };
+        // Its label's rule alone, the whole height of the row.
+        let grids = read(&[(60.0, 130.0, 100.0)], 1, 110.0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        let split = |grids: Vec<Grid>| {
+            assert!(grids.iter().all(|g| g.rows() < 7), "got {grids:?}");
+        };
+        // The same rule in two strokes, one carrying on from the other.
+        let grids = read(&[(60.0, 75.0, 100.0), (75.0, 130.0, 100.0)], 1, 110.0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 7);
+        // A rule standing at no column of the table closes none.
+        split(read(&[(60.0, 130.0, 150.0)], 1, 160.0));
+        // A label on every line: rows never ruled.
+        split(read(&[(60.0, 130.0, 100.0)], 4, 110.0));
+    }
+
+    #[test]
+    fn a_blank_row_on_the_tables_ground_is_its_own() {
+        // Two columns, 20 pt rows ruled with horizontals alone, each line
+        // in two pieces; the third row is blank.
+        let fill = |x0: f64, x1: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0: 90.0,
+                    x1,
+                    y1: 230.0,
+                },
+                0,
+            )
+        };
+        let read = |ys: [f64; 7], under: f64, skip: Option<f64>, ground: &[crate::rule::Fill]| {
+            let mut rules = Vec::new();
+            for &y in ys.iter().filter(|&&y| Some(y) != skip) {
+                let at = if y > ys[2] { under } else { 200.0 };
+                rules.extend([h(100.0, at, y), h(at, 300.0, y)]);
+            }
+            let mut glyphs = Vec::new();
+            for r in [0, 1, 3, 4, 5] {
+                for x in [110.0, 260.0] {
+                    glyphs.push(gly(x, ys[r] + 14.0, 20.0, "cell"));
+                }
+            }
+            let mut g = Grid {
+                layout: None,
+                page: 0,
+                xs: vec![100.0, 200.0, 300.0],
+                ys: ys.to_vec(),
+                bbox: BBox {
+                    x0: 100.0,
+                    y0: ys[0],
+                    x1: 300.0,
+                    y1: ys[6],
+                },
+            };
+            g.trim_to_content_shaded(&glyphs, &rules, ground);
+            g.rows()
+        };
+        let even = [100.0, 120.0, 140.0, 160.0, 180.0, 200.0, 220.0];
+        let panel = [fill(96.0, 304.0)];
+        assert_eq!(read(even, 200.0, None, &panel), 6);
+        // No ground, or one wider than the table: a page's background, a
+        // panel behind more than the table.
+        assert_eq!(read(even, 200.0, None, &[]), 2);
+        assert_eq!(read(even, 200.0, None, &[fill(0.0, 600.0)]), 2);
+        // Two tables on one panel: the second parts at its own column, or
+        // a gap taller than a row stands between them.
+        assert_eq!(read(even, 240.0, None, &panel), 2);
+        let apart = [100.0, 120.0, 140.0, 175.0, 190.0, 205.0, 220.0];
+        assert_eq!(read(apart, 200.0, None, &panel), 2);
+        // Text under a table, no rule between it and the blank.
+        assert_eq!(read(even, 200.0, Some(160.0), &panel), 2);
+        // Nor one between the table and the blank.
+        assert_eq!(read(even, 200.0, Some(140.0), &panel), 2);
+    }
+
+    #[test]
     fn a_tall_row_ruled_with_horizontals_alone_is_a_row() {
         // Each rule broken at the column, over and under the tall band alike.
         let rules: Vec<Rule> = TALL_YS
@@ -11659,6 +13847,54 @@ mod header_tests {
     }
 
     #[test]
+    fn a_first_stripe_painted_as_the_body_is_data() {
+        let rows: Vec<Vec<String>> = [
+            ["CLIN", "Title", "Type", "Estimated Cost"],
+            ["00033-a", "Phase In", "CPAF", "$612,211,866"],
+            ["00033-b", "Site Usage Fees", "CR", "$2,473,358"],
+            [
+                "00033-c",
+                "Pension and Reservation Management",
+                "CR",
+                "$36,048,417",
+            ],
+            ["000341a", "Core Functions", "CPFF", "$251,387,408"],
+            ["000341b", "Site Usage Fees", "CR", "$49,940,727"],
+        ]
+        .iter()
+        .map(|r| r.iter().map(|t| t.to_string()).collect())
+        .collect();
+        assert!(!figures_row(&rows[1]));
+        let g = plain_grid(
+            vec![0.0, 100.0, 200.0, 300.0, 400.0],
+            (0..7).map(|k| k as f64 * 20.0).collect(),
+        );
+        let paint = |rgb: [u8; 3], y0: f64| crate::rule::Fill {
+            paint: Some(crate::rule::Paint::Solid([rgb[0], rgb[1], rgb[2], 255])),
+            ..fill(0.0, y0, 400.0, y0 + 20.0)
+        };
+        let (dark, pale) = ([20, 96, 130], [193, 228, 245]);
+        // A dark header, then the body striped pale from its first row.
+        let shaded = [
+            paint(dark, 0.0),
+            paint(pale, 20.0),
+            paint(pale, 60.0),
+            paint(pale, 100.0),
+        ];
+        assert_eq!(g.leading_fill_run(&shaded), 2);
+        assert_eq!(g.header_rows(&rows, &[], &[], &shaded), 1);
+        // The header painted as the stripes are: the run is two header rows,
+        // as it was.
+        let alike = [
+            paint(pale, 0.0),
+            paint(pale, 20.0),
+            paint(pale, 60.0),
+            paint(pale, 100.0),
+        ];
+        assert_eq!(g.header_rows(&rows, &[], &[], &alike), 2);
+    }
+
+    #[test]
     fn a_band_over_a_group_of_columns_is_the_tables_top_row() {
         // A label column and three columns under a band; the rule under
         // the band runs over the three alone, and the label column's rule
@@ -11844,6 +14080,305 @@ mod header_tests {
         ];
         rules.extend(xs.iter().map(|&x| v(100.0, 140.0, x)));
         (g, glyphs, rules)
+    }
+
+    /// A ruled box, columns at `xs`, one row from y=100 to y=200, each
+    /// line `(x, baseline, text)` set as glyphs.
+    fn entry_box(xs: &[f64], lines: &[(f64, f64, &str)]) -> (Grid, Vec<crate::glyph::Glyph>) {
+        let g = plain_grid(xs.to_vec(), vec![100.0, 200.0]);
+        let mut glyphs = Vec::new();
+        for &(x, y, t) in lines {
+            glyphs.extend(
+                t.chars()
+                    .enumerate()
+                    .map(|(i, c)| gly(x + 5.0 * i as f64, y, 5.0, &c.to_string())),
+            );
+        }
+        (g, glyphs)
+    }
+
+    /// Two invoice items under columns `Date | Item | Description | Qty |
+    /// Amount`: the first's description wrapped onto a second line and a
+    /// daily total under it, the second's onto a total.
+    const ITEMS: &[(f64, f64, &str)] = &[
+        (5.0, 112.0, "12/5"),
+        (55.0, 112.0, "K1"),
+        (105.0, 112.0, "Items by a third party -"),
+        (105.0, 122.0, "Lindsay Trucking"),
+        (105.0, 132.0, "Daily Total $ 2,599.67"),
+        (305.0, 112.0, "1"),
+        (355.0, 112.0, "2,438.15"),
+        (5.0, 152.0, "12/7"),
+        (55.0, 152.0, "14"),
+        (105.0, 152.0, "Pump truck travel"),
+        (105.0, 162.0, "Daily Total $ 200.00"),
+        (305.0, 152.0, "200"),
+        (355.0, 152.0, "200.00"),
+    ];
+    const ITEM_COLUMNS: &[f64] = &[0.0, 50.0, 100.0, 300.0, 350.0, 450.0];
+
+    #[test]
+    fn entries_with_wrapped_lines_part_where_each_opens() {
+        let (mut g, glyphs) = entry_box(ITEM_COLUMNS, ITEMS);
+        assert!(g.split_entry_row(&glyphs));
+        assert_eq!(g.rows(), 2);
+        let texts = g.cell_texts(&glyphs);
+        assert_eq!(
+            texts[2],
+            "Items by a third party - Lindsay Trucking Daily Total $ 2,599.67"
+        );
+        assert_eq!(texts[5 + 2], "Pump truck travel Daily Total $ 200.00");
+        assert_eq!(texts[5 + 4], "200.00");
+        // Parted by the same rule where the grid has more rows, and none of
+        // its columns read whole across them.
+        let (mut g, glyphs) = entry_box(ITEM_COLUMNS, ITEMS);
+        assert!(g.stacked_cuts(&glyphs, 100.0, 200.0).is_none());
+        assert_eq!(g.split_stacked_rows(&glyphs), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn lines_over_the_first_entry_and_under_the_last_are_rows_of_their_own() {
+        // The rest of the page before's last item over the first entry, and
+        // a note set off under the last.
+        let mut lines: Vec<(f64, f64, &str)> = ITEMS.to_vec();
+        lines.push((105.0, 104.0, "Daily Total: $ 9.00"));
+        lines.push((105.0, 185.0, "Credit to be applied"));
+        let (mut g, glyphs) = entry_box(ITEM_COLUMNS, &lines);
+        assert_eq!(g.split_stacked_rows(&glyphs), vec![(0, 3)]);
+        let texts = g.cell_texts(&glyphs);
+        let description = |r: usize| texts[r * 5 + 2].clone();
+        assert_eq!(description(0), "Daily Total: $ 9.00");
+        assert_eq!(
+            description(1),
+            "Items by a third party - Lindsay Trucking Daily Total $ 2,599.67"
+        );
+        assert_eq!(description(2), "Pump truck travel Daily Total $ 200.00");
+        assert_eq!(description(3), "Credit to be applied");
+        // A head with a line in a column of figures (a note's mark over the
+        // values) is no rest of an item.
+        let mut marked = lines.clone();
+        marked.push((355.0, 104.0, "2"));
+        let (g, glyphs) = entry_box(ITEM_COLUMNS, &marked);
+        assert!(g.entry_cuts(&glyphs, 100.0, 200.0).is_none());
+        // A note whose column's lines run on under it in another column is
+        // no tail: the last entry is not over.
+        lines.push((305.0, 190.0, "7"));
+        let (g, glyphs) = entry_box(ITEM_COLUMNS, &lines);
+        assert!(g.entry_cuts(&glyphs, 100.0, 200.0).is_none());
+    }
+
+    #[test]
+    fn rows_parted_into_entries_are_no_header() {
+        // A shaded header row ruled over the items' band, the band parted
+        // into the rest of the page before's last item (one line, on a
+        // shaded stripe) and two items, striped under every other line.
+        let mut lines: Vec<(f64, f64, &str)> = ITEMS.to_vec();
+        lines.push((105.0, 99.0, "Daily Total: $ 9.00"));
+        lines.extend_from_slice(&[
+            (5.0, 84.0, "Date"),
+            (55.0, 84.0, "Item"),
+            (305.0, 84.0, "Qty"),
+        ]);
+        let (mut g, glyphs) = entry_box(ITEM_COLUMNS, &lines);
+        g.ys = vec![74.0, 88.0, 200.0];
+        assert_eq!(g.split_stacked_rows(&glyphs), vec![(1, 2)]);
+        let rules = vec![
+            h(0.0, 450.0, 74.0),
+            h(0.0, 450.0, 88.0),
+            h(0.0, 450.0, 200.0),
+        ];
+        let fills = vec![
+            fill(0.0, 74.0, 450.0, 88.0),
+            fill(0.0, 90.0, 450.0, 101.0),
+            fill(0.0, 114.0, 450.0, 124.0),
+            fill(0.0, 134.0, 450.0, 144.0),
+        ];
+        let texts = g.cell_texts(&glyphs);
+        let rows: Vec<Vec<String>> = texts.chunks(5).map(|c| c.to_vec()).collect();
+        assert_eq!(rows[1][2], "Daily Total: $ 9.00");
+        assert_eq!(g.header_rows(&rows, &glyphs, &rules, &fills), 1);
+    }
+
+    /// An invoice's tax box (two rows) flush against the left of its totals
+    /// (four rows): their rules, as drawn, and a word in each cell.
+    fn flush_boxes() -> (Grid, Vec<Rule>, Vec<crate::glyph::Glyph>) {
+        let xs = vec![293.0, 377.0, 460.0, 570.0];
+        let ys = vec![636.0, 658.0, 680.0, 706.0, 733.0];
+        let g = plain_grid(xs, ys);
+        let mut rules = vec![
+            v(636.0, 680.0, 293.0),
+            v(636.0, 733.0, 377.0),
+            v(636.0, 733.0, 460.0),
+            v(636.0, 733.0, 570.0),
+            h(293.0, 570.0, 636.0),
+            h(293.0, 570.0, 658.0),
+            h(293.0, 570.0, 680.0),
+            h(377.0, 570.0, 706.0),
+            h(377.0, 570.0, 733.0),
+        ];
+        rules.sort_by(|a, b| a.axis_pos().total_cmp(&b.axis_pos()));
+        let glyphs = vec![
+            gly(300.0, 650.0, 5.0, "T"),
+            gly(300.0, 672.0, 5.0, "C"),
+            gly(380.0, 650.0, 5.0, "S"),
+            gly(465.0, 650.0, 5.0, "1"),
+            gly(380.0, 700.0, 5.0, "P"),
+            gly(465.0, 727.0, 5.0, "3"),
+        ];
+        (g, rules, glyphs)
+    }
+
+    #[test]
+    fn boxes_flush_side_by_side_are_grids_of_their_own() {
+        let (g, rules, glyphs) = flush_boxes();
+        let parts = g.split_flush_boxes(&rules, &glyphs);
+        assert_eq!(parts.len(), 2);
+        assert_eq!((parts[0].cols(), parts[0].rows()), (1, 2));
+        assert_eq!((parts[1].cols(), parts[1].rows()), (2, 4));
+        assert_eq!(parts[1].xs[0], 377.0);
+        // Set the other way round, the short box at the right.
+        let mirror = |x: f64| 863.0 - x;
+        let flipped: Vec<Rule> = rules
+            .iter()
+            .map(|r| match r.orientation {
+                Orientation::Vertical => v(r.bbox.y0, r.bbox.y1, mirror(r.axis_pos())),
+                Orientation::Horizontal => h(mirror(r.bbox.x1), mirror(r.bbox.x0), r.axis_pos()),
+            })
+            .collect();
+        let glyphs_flipped: Vec<crate::glyph::Glyph> = glyphs
+            .iter()
+            .map(|gl| gly(mirror(gl.origin.0) - 5.0, gl.origin.1, 5.0, &gl.text))
+            .collect();
+        let g = plain_grid(
+            vec![293.0, 403.0, 486.0, 570.0],
+            vec![636.0, 658.0, 680.0, 706.0, 733.0],
+        );
+        let parts = g.split_flush_boxes(&flipped, &glyphs_flipped);
+        assert_eq!(parts.len(), 2);
+        assert_eq!((parts[0].cols(), parts[0].rows()), (2, 4));
+        assert_eq!((parts[1].cols(), parts[1].rows()), (1, 2));
+    }
+
+    #[test]
+    fn a_grid_is_not_parted_without_a_shorter_box_framed_at_its_edge() {
+        let parts = |rules: &[Rule], glyphs: &[crate::glyph::Glyph]| {
+            let (g, _, _) = flush_boxes();
+            g.split_flush_boxes(rules, glyphs).len()
+        };
+        let (_, rules, glyphs) = flush_boxes();
+        assert_eq!(parts(&rules, &glyphs), 2);
+        // The outer vertical runs the full height: one box.
+        let mut full = rules.clone();
+        full.push(v(680.0, 733.0, 293.0));
+        assert_eq!(parts(&full, &glyphs), 1);
+        // The outer edge goes on below a rule under the column: the
+        // column is ruled on, a row more.
+        let mut on = rules.clone();
+        on.push(v(680.0, 733.0, 293.0));
+        on.push(h(293.0, 377.0, 706.0));
+        assert_eq!(parts(&on, &glyphs), 1);
+        // Something written under the short box: its column goes on.
+        let mut written = glyphs.clone();
+        written.push(gly(300.0, 720.0, 5.0, "x"));
+        assert_eq!(parts(&rules, &written), 1);
+        // A rule under the short box: its column is ruled on.
+        let mut ruled = rules.clone();
+        ruled.push(h(293.0, 377.0, 706.0));
+        assert_eq!(parts(&ruled, &glyphs), 1);
+        // The meeting vertical stops with the short box: no other box beside.
+        let short: Vec<Rule> = rules
+            .iter()
+            .filter(|r| {
+                !(r.orientation == Orientation::Vertical && (r.axis_pos() - 377.0).abs() < 1.0)
+            })
+            .cloned()
+            .chain([v(636.0, 680.0, 377.0)])
+            .collect();
+        let short_meet: Vec<Rule> = short
+            .into_iter()
+            .filter(|r| {
+                !(r.orientation == Orientation::Vertical && (r.axis_pos() - 460.0).abs() < 1.0)
+            })
+            .chain([v(636.0, 680.0, 460.0)])
+            .collect();
+        assert_eq!(parts(&short_meet, &glyphs), 1);
+        // Two columns ending short of the rest are the table's own (a block
+        // of a table set side by side, columns a note runs on under).
+        let mut two = rules.clone();
+        two.push(v(636.0, 680.0, 335.0));
+        let g = plain_grid(
+            vec![293.0, 335.0, 377.0, 460.0, 570.0],
+            vec![636.0, 658.0, 680.0, 706.0, 733.0],
+        );
+        assert_eq!(g.split_flush_boxes(&two, &glyphs).len(), 1);
+    }
+
+    #[test]
+    fn entries_are_not_parted_without_their_evidence() {
+        let without = |drop: &dyn Fn(&(f64, f64, &str)) -> bool,
+                       add: &[(f64, f64, &'static str)]| {
+            let mut lines: Vec<(f64, f64, &str)> =
+                ITEMS.iter().copied().filter(|l| !drop(l)).collect();
+            lines.extend_from_slice(add);
+            let (g, glyphs) = entry_box(ITEM_COLUMNS, &lines);
+            g.entry_cuts(&glyphs, 100.0, 200.0)
+        };
+        assert!(without(&|_| false, &[]).is_some());
+        // A line opening between the entries, not under a line of its own
+        // column: a note, not a wrap.
+        assert!(without(&|_| false, &[(55.0, 142.0, "see note")]).is_none());
+        // One column beside the figures alone (the item codes and dates gone).
+        assert!(without(&|l| l.0 < 100.0, &[]).is_none());
+        // A wrap two lines' pitch under the line over it is no wrap.
+        assert!(without(
+            &|l| l.2.starts_with("Daily Total $ 2"),
+            &[(105.0, 146.0, "Daily Total")]
+        )
+        .is_none());
+        // A label of two lines centred on its values: the second line sits
+        // a quarter of its size or more off their baseline, beside neither.
+        assert!(without(
+            &|l| l.2 == "Pump truck travel",
+            &[(105.0, 155.0, "Pump truck travel")]
+        )
+        .is_none());
+        // A note's mark, smaller, over a figure in each column of figures:
+        // no entry opens on a mark.
+        assert!(without(
+            &|l| l.0 >= 305.0,
+            &[
+                (305.0, 112.0, "1"),
+                (305.0, 152.0, "200"),
+                (355.0, 112.0, "2,438.15"),
+                (355.0, 152.0, "200.00"),
+            ]
+        )
+        .is_some());
+        let (g, mut glyphs) = entry_box(ITEM_COLUMNS, ITEMS);
+        for x in [305.0, 355.0] {
+            let mut mark = gly(x, 142.0, 3.0, "2");
+            mark.font_size = 5.0;
+            glyphs.push(mark);
+        }
+        assert!(g.entry_cuts(&glyphs, 100.0, 200.0).is_none());
+        // Figures carried on in brackets under the first (counts over their
+        // confidence intervals) are one value each, not two entries.
+        assert!(without(
+            &|l| l.0 >= 305.0,
+            &[
+                (305.0, 112.0, "104"),
+                (305.0, 152.0, "(7.47)"),
+                (355.0, 112.0, "100"),
+                (355.0, 152.0, "(7.33)"),
+            ]
+        )
+        .is_none());
+        // No line wraps: values stacked one a line, parted by `stacked_cuts`.
+        assert!(without(
+            &|l| l.2.starts_with("Lindsay") || l.2.starts_with("Daily"),
+            &[]
+        )
+        .is_none());
     }
 
     #[test]
@@ -14134,6 +16669,211 @@ mod tests {
     }
 
     #[test]
+    fn a_word_tables_edge_a_little_off_on_the_next_page_carries_its_columns_on() {
+        // A milestone table: its date column's right edge 12 pt further
+        // right on the next page's rows, in a column some 85 pt wide.
+        let first = [72.9, 256.9, 339.7, 434.4];
+        let next = [72.5, 256.0, 352.0, 434.6];
+        assert!(columns_carry_on(&first, &next, 3.0));
+        assert!(columns_carry_on(&next, &first, 3.0));
+        // Moved a third of the column, the edge parts other columns.
+        assert!(!columns_carry_on(&first, &[72.5, 256.0, 368.0, 434.6], 3.0));
+        // The table's outer edges stay where they were.
+        assert!(!columns_carry_on(&first, &[72.5, 256.0, 339.7, 446.0], 3.0));
+        assert!(!columns_carry_on(&first, &[72.5, 256.0, 434.6], 3.0));
+    }
+
+    #[test]
+    fn title_bars_over_a_head_at_the_page_foot_are_read_out() {
+        let letter = |x: f64, y: f64| crate::glyph::Glyph {
+            text: "a".into(),
+            bbox: Some(BBox {
+                x0: x,
+                y0: y,
+                x1: x + 5.0,
+                y1: y + 8.0,
+            }),
+            page: 0,
+            origin: (x, y + 8.0),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight: Some(700),
+            italic: false,
+            advance: Some(5.0),
+            draw_index: 0,
+            ocr: None,
+        };
+        // A run of letters a point apart, from `x0` to `x1`.
+        let run = |x0: f64, x1: f64, y: f64| -> Vec<crate::glyph::Glyph> {
+            (0..)
+                .map(|i| x0 + 6.0 * i as f64)
+                .take_while(|&x| x < x1)
+                .map(|x| letter(x, y))
+                .collect()
+        };
+        let grid = |xs: &[f64], ys: &[f64]| Grid {
+            page: 0,
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            bbox: BBox {
+                x0: xs[0],
+                y0: ys[0],
+                x1: xs[xs.len() - 1],
+                y1: ys[ys.len() - 1],
+            },
+            layout: None,
+        };
+        let bar = |y0: f64, y1: f64| crate::rule::Fill {
+            bbox: BBox {
+                x0: 73.0,
+                y0,
+                x1: 434.0,
+                y1,
+            },
+            page: 0,
+            paint: None,
+            stroked: false,
+        };
+        // Two title bars, each one line across the columns' cuts, over the
+        // header's names each in its column.
+        let xs = [73.0, 257.0, 340.0, 434.0];
+        let g = grid(&xs, &[458.0, 473.0, 488.0, 533.0]);
+        let names = |y: f64| {
+            let mut v = run(80.0, 140.0, y);
+            v.extend(run(265.0, 330.0, y));
+            v.extend(run(350.0, 420.0, y));
+            v
+        };
+        let mut glyphs = run(150.0, 360.0, 462.0);
+        glyphs.extend(run(200.0, 300.0, 477.0));
+        glyphs.extend(names(500.0));
+        let fills = [bar(458.0, 473.0), bar(473.0, 488.0)];
+        let head = head_under_title_bars(&g, &glyphs, &fills).expect("the bars over the head");
+        assert_eq!(head.ys, vec![488.0, 533.0]);
+        // Unshaded, the second row is the table's own.
+        assert!(head_under_title_bars(&g, &glyphs, &fills[..1]).is_none());
+        // Names each in its column are the header's, no bar.
+        let mut labels = names(462.0);
+        labels.extend(run(200.0, 300.0, 477.0));
+        labels.extend(names(500.0));
+        assert!(head_under_title_bars(&g, &labels, &fills).is_none());
+
+        // The next page's table, its columns set but drawn by no rule,
+        // read as its frame alone: its text in the head's columns carries
+        // them on.
+        let body = grid(&[72.5, 434.6], &[125.0, 530.0]);
+        let set = names(130.0);
+        assert!(opens_under(&head, &[body.clone()], &set, &[], 3.0));
+        // A run of words over an edge between the head's columns is
+        // another table's.
+        let mut over = names(130.0);
+        over.extend(run(200.0, 300.0, 160.0));
+        assert!(!opens_under(&head, &[body.clone()], &over, &[], 3.0));
+        // Lines over it the head's page sets at the same place are the
+        // pages' running head; others are text between the parts.
+        let mut headed = set.clone();
+        let running: Vec<_> = [40.0, 55.0, 70.0]
+            .iter()
+            .flat_map(|&y| run(300.0, 400.0, y))
+            .collect();
+        headed.extend(running.clone());
+        assert!(opens_under(&head, &[body.clone()], &headed, &running, 3.0));
+        assert!(!opens_under(&head, &[body], &headed, &[], 3.0));
+    }
+
+    #[test]
+    fn a_tables_head_stranded_at_the_page_foot_heads_the_next_pages_table() {
+        let glyph = |text: &str, x: f64, y: f64, weight: Option<u32>| crate::glyph::Glyph {
+            text: text.into(),
+            bbox: Some(BBox {
+                x0: x,
+                y0: y,
+                x1: x + (6.0 * text.len() as f64).min(100.0),
+                y1: y + 10.0,
+            }),
+            page: 0,
+            origin: (x, y + 10.0),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight,
+            italic: false,
+            advance: None,
+            draw_index: 0,
+            ocr: None,
+        };
+        let mk = |text: &str, x: f64, y: f64| glyph(text, x, y, None);
+        let bold = |text: &str, x: f64, y: f64| glyph(text, x, y, Some(700));
+        let xs = vec![68.0, 183.0, 297.0, 411.0];
+        let grid = |xs: &[f64], ys: &[f64]| Grid {
+            page: 0,
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            bbox: BBox {
+                x0: xs[0],
+                y0: ys[0],
+                x1: xs[xs.len() - 1],
+                y1: ys[ys.len() - 1],
+            },
+            layout: None,
+        };
+        // The arms ruled at the page's foot, a folio under them.
+        let head = grid(&xs, &[720.0, 750.0]);
+        let page = vec![
+            bold("Reaction", 72.0, 728.0),
+            bold("ArmA", 190.0, 728.0),
+            bold("ArmB", 300.0, 728.0),
+            mk("12", 300.0, 770.0),
+        ];
+        assert!(stranded_head(&head, 750.0, &page, &[]));
+        // A row set as a body's rows are is no head.
+        let plain = vec![
+            mk("Reaction", 72.0, 728.0),
+            mk("ArmA", 190.0, 728.0),
+            mk("ArmB", 300.0, 728.0),
+        ];
+        assert!(!stranded_head(&head, 750.0, &plain, &[]));
+        // A row of figures is a table's last row, not its head.
+        let figures = vec![
+            bold("Total", 72.0, 728.0),
+            bold("56", 190.0, 728.0),
+            bold("45", 300.0, 728.0),
+        ];
+        assert!(!stranded_head(&head, 750.0, &figures, &[]));
+        // Captions boxed side by side are sentences, no column's names.
+        let caption = "Figure 3 The artery lies in front of the vein. The image was taken a little below the ligament, and the artery has divided.";
+        let captions = vec![bold(caption, 72.0, 728.0), bold(caption, 190.0, 728.0)];
+        assert!(!stranded_head(&head, 750.0, &captions, &[]));
+        // Ruled on under the row to an empty box above the folio: the
+        // table ends on its page. Ruled on past the page's last line: the
+        // break cut it.
+        assert!(!stranded_head(&head, 765.0, &page, &[]));
+        assert!(stranded_head(&head, 792.0, &page, &[]));
+        // Prose under the row: the page goes on, and the row is no head.
+        let mut prose = page.clone();
+        prose.extend([
+            mk("text", 72.0, 760.0),
+            mk("text", 72.0, 774.0),
+            mk("text", 72.0, 788.0),
+        ]);
+        assert!(!stranded_head(&head, 750.0, &prose, &[]));
+        // The next page opens on the table, its columns drawn at the head's.
+        let body = grid(&xs, &[50.0, 66.0, 82.0, 98.0]);
+        let next = vec![mk("Nausea", 72.0, 52.0), mk("28", 190.0, 52.0)];
+        assert!(opens_under(&head, &[body.clone()], &next, &[], 3.0));
+        // A table at other columns is another table.
+        let other = grid(&[68.0, 240.0, 411.0], &[50.0, 66.0, 82.0]);
+        assert!(!opens_under(&head, &[other], &next, &[], 3.0));
+        // Prose over the table: the next page does not open on it.
+        let mut over = next.clone();
+        over.extend([
+            mk("text", 72.0, 10.0),
+            mk("text", 72.0, 22.0),
+            mk("text", 72.0, 34.0),
+        ]);
+        assert!(!opens_under(&head, &[body], &over, &[], 3.0));
+    }
+
+    #[test]
     fn content_below_an_empty_row_is_not_part_of_the_table() {
         use crate::geom::BBox as B;
         use crate::glyph::Glyph;
@@ -14220,6 +16960,31 @@ mod tests {
     }
 
     #[test]
+    fn a_forms_header_over_blank_ruled_rows_keeps_them() {
+        // Only the header holds text, and every column edge runs down
+        // through the four blank rows under it: a form's table to fill in.
+        let (g, rules, glyphs) = spacer_table(&[]);
+        let mut header: Vec<_> = glyphs.iter().take(2).cloned().collect();
+        header[0].text = "T".into();
+        header[1].text = "D".into();
+        let mut g2 = g.clone();
+        g2.trim_to_content_ruled(&header, &rules);
+        assert_eq!(g2.rows(), 5, "the header and its four blank rows");
+        // One name over each column, a swatch's over each swatch, names no
+        // columns: it ends at the line.
+        header[1].text = "T".into();
+        let mut same = g.clone();
+        same.trim_to_content_ruled(&header, &rules);
+        assert_eq!(same.rows(), 1);
+        // A line of one cell over ruled blank bands is no header, as a
+        // chart's title over its gridlines is not: it ends at the line.
+        let one: Vec<_> = glyphs.iter().take(1).cloned().collect();
+        let mut g3 = g.clone();
+        g3.trim_to_content_ruled(&one, &rules);
+        assert_eq!(g3.rows(), 1);
+    }
+
+    #[test]
     fn a_blank_row_ruled_as_the_tables_own_does_not_end_it() {
         let (mut g, rules, glyphs) = spacer_table(&[]);
         assert_eq!(g.rows(), 5);
@@ -14230,14 +16995,98 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_row_only_the_frame_runs_through_ends_the_table() {
+    fn a_blank_band_the_frame_runs_through_does_not_end_the_table() {
+        // A band merged across the columns, a group's separator: the box's
+        // two sides run down through it, its column rule stops at it.
         let (mut g, rules, glyphs) = spacer_table(&[2]);
         g.trim_to_content_ruled(&glyphs, &rules);
-        assert_eq!(g.rows(), 2, "the column rule stops at the blank row");
+        assert_eq!(g.rows(), 4, "the rows under the band are the table's");
+        // Nothing runs down through it: the table ends there.
+        let open: Vec<Rule> = rules
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.orientation != Orientation::Vertical || r.bbox.y1 <= 141.0 || r.bbox.y0 >= 159.0
+            })
+            .collect();
+        let (mut g, _, _) = spacer_table(&[2]);
+        g.trim_to_content_ruled(&glyphs, &open);
+        assert_eq!(g.rows(), 2, "no rule runs through the band");
         // Read without the page's rules, the table ends at its first blank
         // row, as it always has.
         let (mut g, _, glyphs) = spacer_table(&[]);
         g.trim_to_content(&glyphs);
+        assert_eq!(g.rows(), 2);
+    }
+
+    #[test]
+    fn a_name_centred_down_a_merged_cell_holds_its_rows() {
+        // Two columns, five 20 pt rows from y = 100, every edge drawn, a
+        // blank row between two groups; the second group's name is set in
+        // the first column across its two rows, whose line between them is
+        // drawn under the second column alone.
+        let xs = [68.0, 183.0, 297.0];
+        let ys = [100.0, 120.0, 140.0, 160.0, 180.0, 200.0];
+        let mut rules: Vec<Rule> = Vec::new();
+        for y in ys {
+            rules.push(if y == 180.0 {
+                h(183.0, 297.0, y)
+            } else {
+                h(68.0, 297.0, y)
+            });
+        }
+        for w in ys.windows(2) {
+            for x in xs {
+                rules.push(v(w[0], w[1], x));
+            }
+        }
+        let mk = |x: f64, y0: f64, y1: f64| crate::glyph::Glyph {
+            text: "x".into(),
+            bbox: Some(BBox {
+                x0: x,
+                y0,
+                x1: x + 6.0,
+                y1,
+            }),
+            page: 0,
+            origin: (x, y1),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight: None,
+            italic: false,
+            advance: None,
+            draw_index: 0,
+            ocr: None,
+        };
+        let mut glyphs = Vec::new();
+        for y in [105.0, 125.0] {
+            glyphs.extend([mk(80.0, y, y + 10.0), mk(200.0, y, y + 10.0)]);
+        }
+        // The name across the line at 180; a value in each of its rows.
+        glyphs.extend([
+            mk(80.0, 174.0, 190.0),
+            mk(200.0, 165.0, 175.0),
+            mk(200.0, 185.0, 195.0),
+        ]);
+        let grid = || Grid {
+            layout: None,
+            page: 0,
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            bbox: BBox {
+                x0: 68.0,
+                y0: 100.0,
+                x1: 297.0,
+                y1: 200.0,
+            },
+        };
+        let mut g = grid();
+        g.trim_to_content_ruled(&glyphs, &rules);
+        assert_eq!(g.rows(), 5, "the group under the blank row is the table's");
+        // Ruled across under the name too, the name runs out of its row.
+        rules[4] = h(68.0, 297.0, 180.0);
+        let mut g = grid();
+        g.trim_to_content_ruled(&glyphs, &rules);
         assert_eq!(g.rows(), 2);
     }
 
@@ -14408,6 +17257,127 @@ mod tests {
     }
 
     #[test]
+    fn a_field_grids_last_value_wrapped_under_it_is_its_own() {
+        // The grid's last row's value wraps onto a line under it; the next
+        // block starts a blank line further down.
+        let pairs = |r: usize, cells: [&str; 4], gl: &mut Vec<crate::glyph::Glyph>| {
+            for (k, t) in cells.iter().enumerate() {
+                gl.push(word([0.0, 120.0, 300.0, 420.0][k], r, t, None));
+            }
+        };
+        let mut gl = Vec::new();
+        pairs(
+            0,
+            ["Record name:", "Oak Trust", "Record ID:", "R1001"],
+            &mut gl,
+        );
+        pairs(
+            1,
+            ["Tax ID:", "XX-0001", "Source system:", "Brokerage"],
+            &mut gl,
+        );
+        pairs(2, ["Address:", "40 PINE RD", "Account:", "A2002"], &mut gl);
+        gl.push(word(120.0, 3, "RIVERTON, ST", None));
+        let (rows, cells) = aligned_rows(&gl);
+        let grids = aligned_runs(&rows, &cells, 0);
+        assert_eq!(grids.len(), 1);
+        let texts = grids[0].cell_texts(&gl);
+        assert_eq!(texts[2 * 4 + 1], "40 PINE RD RIVERTON, ST");
+        // A line a row's pitch and more under the grid is the next block's.
+        let mut gl = Vec::new();
+        pairs(
+            0,
+            ["Record name:", "Oak Trust", "Record ID:", "R1001"],
+            &mut gl,
+        );
+        pairs(
+            1,
+            ["Tax ID:", "XX-0001", "Source system:", "Brokerage"],
+            &mut gl,
+        );
+        pairs(2, ["Address:", "40 PINE RD", "Account:", "A2002"], &mut gl);
+        gl.push(word(120.0, 5, "RIVERTON, ST", None));
+        let (rows, cells) = aligned_rows(&gl);
+        let texts = aligned_runs(&rows, &cells, 0)[0].cell_texts(&gl);
+        assert_eq!(texts[2 * 4 + 1], "40 PINE RD");
+        // A signature block: three fields a line apart, two more a blank
+        // line apart, the last one's value wrapped. The wrapped line deepens
+        // the last row only; the rows a line apart stay rows of their own.
+        let mut gl = Vec::new();
+        for (r, label, value) in [
+            (0, "By:", "____________"),
+            (1, "Name:", "Jordan Lee"),
+            (2, "Title:", "Member"),
+            (4, "Email:", "jl@example.com"),
+            (6, "Address:", "12 Harbor Way"),
+        ] {
+            gl.push(word(0.0, r, label, None));
+            gl.push(word(60.0, r, value, None));
+        }
+        gl.push(word(60.0, 7, "Portland ME 04101", None));
+        let (rows, cells) = aligned_rows(&gl);
+        let grids = aligned_runs(&rows, &cells, 0);
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].ys.len(), 6);
+        let texts = grids[0].cell_texts(&gl);
+        assert_eq!(texts[1], "____________");
+        assert_eq!(texts[2 * 2], "Title:");
+        assert_eq!(texts[4 * 2 + 1], "12 Harbor Way Portland ME 04101");
+    }
+
+    #[test]
+    fn a_field_grid_goes_on_past_a_wrapped_value() {
+        // Two label:value pairs a row; one value wraps onto a line of its
+        // own under its first line; the grid goes on under it.
+        let mut gl = Vec::new();
+        for (r, cells) in [
+            (0, ["Message ref:", "REF01", "Message type:", "Outgoing"]),
+            (1, ["Amount:", "USD 10.00", "Value date:", "01/02/2030"]),
+            (
+                2,
+                [
+                    "Ordering account:",
+                    "A1001",
+                    "Ordering address:",
+                    "12 OAK ST",
+                ],
+            ),
+            (
+                4,
+                ["Beneficiary:", "J. DOE", "Beneficiary bank:", "FIRST BANK"],
+            ),
+        ] {
+            for (k, t) in cells.iter().enumerate() {
+                gl.push(word([0.0, 120.0, 300.0, 420.0][k], r, t, None));
+            }
+        }
+        gl.push(word(420.0, 3, "SPRINGFIELD, ST", None));
+        let (rows, cells) = aligned_rows(&gl);
+        let grids = aligned_runs(&rows, &cells, 0);
+        assert_eq!(grids.len(), 1, "one grid, not two around the wrap");
+        let g = &grids[0];
+        assert_eq!((g.rows(), g.cols()), (4, 4));
+        let texts = g.cell_texts(&gl);
+        assert_eq!(texts[2 * 4 + 3], "12 OAK ST SPRINGFIELD, ST");
+        assert_eq!(texts[3 * 4 + 3], "FIRST BANK");
+        // A line set where a value starts, under a row that is no field
+        // grid's (a schedule's figures), ends the run as it did.
+        let mut gl = Vec::new();
+        for (r, cells) in [
+            (0, ["0002", "1", "LN0001", "01 Feb 2023"]),
+            (1, ["0003", "1", "LN0001", "01 Feb 2023"]),
+            (3, ["0004", "1", "LN0001", "01 Feb 2023"]),
+        ] {
+            for (k, t) in cells.iter().enumerate() {
+                gl.push(word([0.0, 120.0, 300.0, 420.0][k], r, t, None));
+            }
+        }
+        gl.push(word(300.0, 2, "EXTENSION", None));
+        let (rows, cells) = aligned_rows(&gl);
+        assert!(aligned_runs(&rows, &cells, 0).iter().all(|g| g.rows() < 3));
+    }
+
+    #[test]
     fn a_cells_text_leaves_out_blank_glyphs_under_it() {
         // A date in a cell, glyph by glyph, and three spaces of the
         // description line under it the cell took in: read with them, the
@@ -14469,6 +17439,95 @@ mod tests {
             draw_index: 0,
             ocr: None,
         }
+    }
+
+    #[test]
+    fn a_part_that_restates_the_header_is_a_table_of_its_own() {
+        const BOLD: Option<u32> = Some(700);
+        const PLAIN: Option<u32> = Some(400);
+        type Row<'a> = (&'a [&'a str], Option<u32>);
+        // Two ruled parts, a row of 20pt to each, and a one-row gap between
+        // them holding a line of text from the left column.
+        let parts = |above: &[Row], below: &[Row]| {
+            let grid = |first: usize, rows: &[Row]| {
+                let cols = rows[0].0.len();
+                let xs: Vec<f64> = (0..=cols).map(|c| c as f64 * 150.0).collect();
+                let ys: Vec<f64> = (first..=first + rows.len())
+                    .map(|r| r as f64 * 20.0 - 5.0)
+                    .collect();
+                Grid {
+                    page: 0,
+                    bbox: BBox {
+                        x0: 0.0,
+                        y0: ys[0],
+                        x1: xs[cols],
+                        y1: ys[rows.len()],
+                    },
+                    xs,
+                    ys,
+                    layout: None,
+                }
+            };
+            let mut glyphs = vec![word(10.0, above.len() + 1, "Option period", BOLD)];
+            let start = above.len() + 2;
+            for (first, rows) in [(1, above), (start, below)] {
+                for (r, (cells, weight)) in rows.iter().enumerate() {
+                    for (c, t) in cells.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                        glyphs.push(word(c as f64 * 150.0 + 10.0, first + r, t, *weight));
+                    }
+                }
+            }
+            join_band_rows(vec![grid(1, above), grid(start, below)], &glyphs).len()
+        };
+        let above: &[Row] = &[
+            (&["Item", "Price", "Days"], BOLD),
+            (&["0003", "$ 10", "365"], PLAIN),
+        ];
+        let data: Row = (&["0005", "$ 12", "63"], PLAIN);
+
+        // Rows of data under a band are the table's.
+        assert_eq!(parts(above, &[data, data]), 1);
+        // The header set again, one label its own, and with a column more.
+        assert_eq!(
+            parts(above, &[(&["Item", "Price", "Months"], BOLD), data]),
+            2
+        );
+        let wider: &[Row] = &[
+            (&["Item", "Unit", "Price", "Days"], BOLD),
+            (&["0005", "each", "$ 12", "63"], PLAIN),
+        ];
+        assert_eq!(parts(above, wider), 2);
+        // Half of two labels.
+        let two: &[Row] = &[
+            (&["Difficulty", "Suggestions"], BOLD),
+            (&["No power", "Plug it in"], PLAIN),
+        ];
+        let own: &[Row] = &[
+            (&["Difficulties", "Suggestions"], BOLD),
+            (&["No paper", "Load it"], PLAIN),
+        ];
+        assert_eq!(parts(two, own), 2);
+        // Less than half: a bold row of the table's own.
+        assert_eq!(
+            parts(above, &[(&["World", "Price", "Share"], BOLD), data]),
+            1
+        );
+        // The same words set as the rows under them are: two models alike
+        // but for their codes, plain or bold throughout.
+        let models: &[Row] = &[
+            (&["24 V", "0.5 A", "CI541"], PLAIN),
+            (&["12 V", "0.5 A", "CI542"], PLAIN),
+        ];
+        let alike: &[Row] = &[
+            (&["24 V", "0.5 A", "CI581"], PLAIN),
+            (&["12 V", "0.5 A", "CI582"], PLAIN),
+        ];
+        assert_eq!(parts(models, alike), 1);
+        let bold: Vec<Row> = alike.iter().map(|(c, _)| (*c, BOLD)).collect();
+        assert_eq!(parts(models, &bold), 1);
+        // One label alone, and a row with none under it, head nothing.
+        assert_eq!(parts(above, &[(&["Item", "", ""], BOLD), data]), 1);
+        assert_eq!(parts(above, &[(&["Item", "Price", "Days"], BOLD)]), 1);
     }
 
     #[test]

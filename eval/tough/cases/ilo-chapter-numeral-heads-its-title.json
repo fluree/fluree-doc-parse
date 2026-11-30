@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "ilo-weso-trends-2025.pdf",
+    "url": "https://www.ilo.org/sites/default/files/2025-01/WESO25_Trends_EN_WEB5.pdf",
+    "sha256": "4db4247dcc3077829096d71946a042e56be3a25d957995d1132e9efb03e5b717",
+    "about": "ILO World Employment and Social Outlook: Trends 2025. Chapter 2 opens with a large numeral beside the chapter's title, set over two lines."
+  },
+  "notes": [
+    "2026-11-29: #647 L1. A numeral set as a drop cap, a single digit at 2.5 times the title's size or more beside two to four of its lines, heads the first line it stands beside, a word apart."
+  ],
+  "checks": [
+    {
+      "id": "chapter-two-title",
+      "found": "2026-11-29",
+      "issue": "A chapter's large numeral beside its two-line title was read as a paragraph of its own (`2`), apart from the title. The numeral heads its chapter's title.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "2 Employment and social trends by region"
+      },
+      "count": 1
+    }
+  ]
+}

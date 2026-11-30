@@ -95,6 +95,10 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
     // listing, a slide of 300,000 chart relationships listed 100 times
     // took 17 s, and the budget allows a million listings.
     let mut slide_charts: HashMap<String, HashMap<String, String>> = HashMap::new();
+    // Each slide's notes part, by the slide's own relationship to it
+    // (`notesSlide3` can be slide 4's), found with its charts.
+    let mut slide_notes: HashMap<String, Option<String>> = HashMap::new();
+    let mut notes = Vec::new();
     for (idx, name) in slides.iter().enumerate() {
         let Some(xml) = pkg.read_within(name, &mut budget)? else {
             continue;
@@ -103,7 +107,11 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
             // Charts live in their own parts; the slide only names a
             // relationship id, so resolve those before walking it.
             let mut by_id: HashMap<String, String> = HashMap::new();
+            let mut notes_part = None;
             for r in pkg.relationships(name).map_err(PptxError::Zip)? {
+                if notes_part.is_none() && r.is("notesSlide") && !r.external {
+                    notes_part = Some(r.target.clone());
+                }
                 if !r.is("chart") || r.external || by_id.contains_key(&r.id) {
                     continue;
                 }
@@ -121,11 +129,21 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
                 }
             }
             slide_charts.insert(name.clone(), by_id);
+            slide_notes.insert(name.clone(), notes_part);
+        }
+        // The slide's speaker notes, read within the deck's budget as the
+        // slide is, and spent as the slide's text is.
+        if let Some(part) = &slide_notes[name] {
+            if let Some(nx) = pkg.read_within(part, &mut budget)? {
+                notes.extend(parse_notes(&nx, idx, &mut budget)?);
+            }
         }
         let by_id = &slide_charts[name];
         let chart = |id: &str| parsed.get(by_id.get(id)?)?.as_ref();
         out.extend(parse_slide(&xml, idx, &chart, &mut budget)?);
     }
+    // After the last slide, in slide order: see `Element::notes_for`.
+    out.extend(notes);
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
     }
@@ -789,6 +807,83 @@ fn parse_slide<'c>(
         }
         (Some(s), None) => out[s].kind = "doco:Paragraph".into(),
         _ => {}
+    }
+    Ok(out)
+}
+
+/// Parse a slide's notes part into the elements of its speaker notes,
+/// tagged with the slide's index as `page` and `notes_for`.
+///
+/// The notes are the page's `body` placeholder: paragraphs, and list items
+/// where a paragraph carries a bullet or an outline level, as on a slide.
+/// The rest of a notes page is the slide's picture, its number, and the
+/// header, footer and date the notes master repeats on every page.
+pub fn parse_notes_xml(xml: &str, page: usize) -> Result<Vec<Element>, PptxError> {
+    parse_notes(xml, page, &mut Budget::default())
+}
+
+/// [`parse_notes_xml`], what the notes make spent from the deck's `budget`
+/// as it is made, as a slide's text is.
+fn parse_notes(xml: &str, page: usize, budget: &mut Budget) -> Result<Vec<Element>, PptxError> {
+    let mut r = Reader::from_str(xml);
+    r.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut out: Vec<Element> = Vec::new();
+    let mut text = String::new();
+    let mut in_text = false;
+    let mut in_body = false;
+    let mut para_level = 0usize;
+    let mut para_bullet = false;
+    loop {
+        match r.read_event_into(&mut buf) {
+            Err(e) => return Err(PptxError::Xml(e.to_string())),
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
+                "sp" => in_body = false,
+                "ph" => in_body = attr(&e, "type").as_deref() == Some("body"),
+                "t" => in_text = in_body,
+                "br" if in_body => text.push(' '),
+                "pPr" => {
+                    para_level = attr(&e, "lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
+                }
+                "buChar" | "buAutoNum" => para_bullet = true,
+                "buNone" => para_bullet = false,
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                if in_text {
+                    text.push_str(&t.unescape().unwrap_or_default());
+                }
+            }
+            Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                "t" => in_text = false,
+                "p" => {
+                    if in_body {
+                        let item = (para_bullet || para_level > 0).then_some(para_level);
+                        flush(
+                            &mut out,
+                            &mut text,
+                            (page, Shape::Body, item),
+                            &mut false,
+                            budget,
+                        )?;
+                    }
+                    text.clear();
+                    para_bullet = false;
+                    para_level = 0;
+                }
+                "sp" => {
+                    text.clear();
+                    in_body = false;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        buf.clear();
+    }
+    for e in &mut out {
+        e.notes_for = Some(page);
     }
     Ok(out)
 }
@@ -1520,6 +1615,96 @@ mod tests {
         assert_eq!(read, [(0, "moved to first"), (1, "moved to second")]);
     }
 
+    fn notes_page(body: &str) -> String {
+        format!("<p:notes {NS}><p:cSld><p:spTree>{body}</p:spTree></p:cSld></p:notes>")
+    }
+
+    #[test]
+    fn a_notes_page_is_read_from_its_body_placeholder() {
+        let x = notes_page(&format!(
+            "{}{}{}{}{}",
+            shape(Some("sldImg"), ""),
+            shape(
+                Some("body"),
+                &format!(
+                    "{}<a:p><a:pPr><a:buChar char=\"•\"/></a:pPr><a:r><a:t>A point</a:t></a:r></a:p>",
+                    para("What the presenter says.")
+                )
+            ),
+            shape(Some("sldNum"), &para("4")),
+            shape(Some("ftr"), &para("Footer")),
+            shape(None, &para("4")),
+        ));
+        let els = parse_notes_xml(&x, 3).unwrap();
+        let read: Vec<(&str, &str)> = els
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("doco:Paragraph", "What the presenter says."),
+                ("doc:ListItem", "A point")
+            ]
+        );
+        assert!(els.iter().all(|e| e.notes_for == Some(3) && e.page == 3));
+    }
+
+    #[test]
+    fn a_slides_notes_follow_the_last_slide_by_its_own_relationship() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let notes_rel = |target: &str| {
+            format!(
+                "<Relationships><Relationship Id=\"rId9\" Type=\"{base}/notesSlide\" \
+                 Target=\"../notesSlides/{target}\"/></Relationships>"
+            )
+        };
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    "<p:presentation {NS}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/>\
+                     <p:sldId id=\"257\" r:id=\"rId2\"/></p:sldIdLst></p:presentation>"
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{base}/slide\" Target=\"slides/slide1.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{base}/slide\" Target=\"slides/slide2.xml\"/></Relationships>"
+                ),
+            ),
+            ("ppt/slides/slide1.xml", slide(&shape(None, &para("Slide one")))),
+            ("ppt/slides/slide2.xml", slide(&shape(None, &para("Slide two")))),
+            // Named the other way round: the relationship says whose they are.
+            ("ppt/slides/_rels/slide1.xml.rels", notes_rel("notesSlide2.xml")),
+            ("ppt/slides/_rels/slide2.xml.rels", notes_rel("notesSlide1.xml")),
+            ("ppt/notesSlides/notesSlide2.xml", notes_page(&shape(Some("body"), &para("About one")))),
+            ("ppt/notesSlides/notesSlide1.xml", notes_page(&shape(Some("body"), &para("About two")))),
+        ] {
+            z.start_file(name, opts).unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let els = parse(buf.get_ref()).unwrap();
+        let read: Vec<(&str, Option<usize>)> =
+            els.iter().map(|e| (e.text.as_str(), e.notes_for)).collect();
+        assert_eq!(
+            read,
+            [
+                ("Slide one", None),
+                ("Slide two", None),
+                ("About one", Some(0)),
+                ("About two", Some(1))
+            ]
+        );
+    }
+
     #[test]
     fn nothing_claims_geometry() {
         let x = slide(&shape(Some("title"), &para("T")));
@@ -1602,12 +1787,18 @@ mod tests {
         assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
         // A table that ends is spent at its grid, what it was spent at as
         // it was read part of it, not on top: 3,000 cells and 1,000 rows
-        // read, a grid of 3,000, and the table's element.
+        // read, a grid of 3,000, the table's element, and the 2,997 empty
+        // cells under its header DoCO writes as nodes all the same.
         let rows = "<a:tr><a:tc></a:tc><a:tc></a:tc><a:tc></a:tc></a:tr>".repeat(1_000);
         let x = slide(&format!(
             "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
         ));
-        let mut fits = Budget::new(4_100 * cell, 0);
+        let node = fluree_doc_model::budget::ELEMENT_BYTES;
+        let mut fits = Budget::new(4_100 * cell + 3_000 * node, 0);
         parse_slide(&x, 0, &|_| None, &mut fits).unwrap();
+        // Those nodes are spent: a budget short of them refuses it.
+        let mut short = Budget::new(4_100 * cell + 2_000 * node, 0);
+        let err = parse_slide(&x, 0, &|_| None, &mut short).unwrap_err();
+        assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
     }
 }

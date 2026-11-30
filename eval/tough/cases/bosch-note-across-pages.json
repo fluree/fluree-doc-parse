@@ -1,0 +1,30 @@
+{
+  "document": {
+    "file": "bosch-cordless-catalogue-2022.pdf",
+    "url": "https://www.bosch-professional.com/gb/media/service_relaunch/downloads/kataloge/2022_t1/50714_bosch_cordless_catalogue_2022_final_lr.pdf",
+    "sha256": "a5ded96d41188416182a9c944a0bd98d4d95068ad1a5968f26e76642fb237fce",
+    "about": "Bosch Professional cordless catalogue 2022 (UK). Page 8's notes run at its foot in 5 pt type, the last cut by the page break mid-sentence; it goes on at page 9's foot, above that page's own notes."
+  },
+  "notes": [
+    "2026-11-29: #647 (footnotes across pp. 8–9). A note the page break cut, its page's last element ending mid-sentence, goes on in the first block of the next page's notes; the later part names the earlier (`doc:continues`). Read a page's foot apart, the two are linked without being joined in the text."
+  ],
+  "checks": [
+    {
+      "id": "note-carried-on",
+      "found": "2026-11-29",
+      "issue": "Note 6 (`… C30/37 using`) and its rest at page 9's foot (`ProCORE18V 8.0Ah. Tested by DEKRA …`) were two unrelated paragraphs.",
+      "continues": {
+        "paragraph": "ProCORE18V 8.0Ah. Tested by DEKRA",
+        "from": "drilling in concrete C30/37 using"
+      }
+    },
+    {
+      "id": "edge-label-carries-nothing",
+      "found": "2026-11-29",
+      "issue": "A guard: the page's edge label, set in the text's size, opening on its page number, is no note cut.",
+      "no_continues": {
+        "from": "3 18V SYSTEM"
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "siemens-s7-200-smart-catalogue.pdf",
+    "url": "https://assets.new.siemens.com/siemens/assets/api/uuid:05c63889-d3df-4b0b-b35e-8c6fd2bcc649/s7-200-smart-catalogue.pdf",
+    "sha256": "669652cc7ace40845c8bd6d9a34b4229aa3be8571446fe8e7741da47452580c2",
+    "about": "Siemens S7-200 SMART catalogue. Page 6's comparison table sets `6` with a small red New badge across the SR20…ST60 columns, one cell by its ruling."
+  },
+  "notes": [
+    "2026-11-29: #646 B2. A value set in a ruled span with a badge beside it, smaller, on its line (`6` and a small `New`), broke the span: the badge read as a value of its own in the next column. A short mark folded into the value keeps one value spanning its columns."
+  ],
+  "checks": [
+    {
+      "id": "first-model",
+      "found": "2026-11-29",
+      "issue": "`6 New` under SR20, the span's first column.",
+      "cell": {
+        "value": "6 New",
+        "column": "SR20",
+        "row": "High speed counter"
+      }
+    },
+    {
+      "id": "last-model",
+      "found": "2026-11-29",
+      "issue": "And under ST60, its last: one value spanning the eight.",
+      "cell": {
+        "value": "6 New",
+        "column": "ST60",
+        "row": "High speed counter"
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "fed-fsr-2023-05.pdf",
+    "url": "https://www.federalreserve.gov/publications/files/financial-stability-report-20230508.pdf",
+    "sha256": "bbb2db7c1ec620ebdbfeaea604a93451d95af2ff27fde29c72d6ea39b5d23c82",
+    "about": "Federal Reserve Financial Stability Report, May 2023. Table 1.1 (page 14 of the PDF), ruled with horizontals in a box, sets a ruled blank row before its Price growth (real) group."
+  },
+  "notes": [
+    "2026-11-29: #646 B3 (first part). A blank row in a table ruled with horizontals alone ended it: the Price growth (real) group read as a paragraph and a table with no header. A blank row is the table's own where a panel or box as wide as the table runs through it, a rule crosses the table over and under it, it is no taller than half again the usual row, and the rules above and below part at the same columns."
+  ],
+  "checks": [
+    {
+      "id": "real-estate-growth-under-growth",
+      "found": "2026-11-29",
+      "issue": "The row's values had no column names.",
+      "cell": {
+        "value": "−1.9",
+        "column": "Growth, 2021:Q4–2022:Q4 (percent)",
+        "row": "Commercial real estate**"
+      }
+    },
+    {
+      "id": "real-estate-average-under-average",
+      "found": "2026-11-29",
+      "issue": "The row's values had no column names.",
+      "cell": {
+        "value": "2.5",
+        "column": "Average annual growth, 1997–2022:Q4 (percent)",
+        "row": "Residential real estate***"
+      }
+    }
+  ]
+}
