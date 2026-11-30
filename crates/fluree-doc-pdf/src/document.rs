@@ -5339,8 +5339,18 @@ const TEXT_BODY_LINES: usize = 8;
 
 /// Fewest lines a page read whole by OCR needs to be sized by its own body
 /// ([`pages_read_at_text_body`]); a page of fewer (a signature, a slip) is
-/// sized with the document's other pages so read.
+/// sized with the document's other pages so read, and where they are fewer
+/// than this together (one page that says `APPENDIX B`), none is resized:
+/// so few lines say nothing of a body.
 const OCR_PAGE_BODY_LINES: usize = 8;
+
+/// How far a page's median may stand from the median of all the pages OCR
+/// read whole, as a share of it, and the page still be sized with them:
+/// pages of one scan differ by a point or two (10, 8 and 10 pt), and set
+/// apart they would set one heading's size, and its level, differently on
+/// each. A screenshot drawn at half size stands further off, at its own
+/// scale.
+const OCR_PAGE_OWN_SCALE: f32 = 0.25;
 
 /// The body of a document that has text of its own and pages an OCR engine
 /// read whole, and its blocks as heading detection is to see them: each such
@@ -5418,15 +5428,24 @@ fn pages_read_at_text_body(
         .filter(|&p| ocr_pages[p])
         .flat_map(read)
         .collect();
+    let all_lines: usize = all.iter().map(|(_, n)| n).sum();
     let document = median_of(all)?;
     let mut sized = pages.to_vec();
     for (p, blocks) in sized.iter_mut().enumerate().filter(|(p, _)| ocr_pages[*p]) {
         let own = read(p);
         let n: usize = own.iter().map(|(_, n)| n).sum();
         let median = if n >= OCR_PAGE_BODY_LINES {
-            median_of(own)
-        } else {
+            median_of(own).map(|m| {
+                if (m / document - 1.0).abs() > OCR_PAGE_OWN_SCALE {
+                    m
+                } else {
+                    document
+                }
+            })
+        } else if all_lines >= OCR_PAGE_BODY_LINES {
             Some(document)
+        } else {
+            None
         };
         let Some(median) = median.filter(|m| m.is_finite() && *m > 0.0) else {
             continue;
@@ -7917,6 +7936,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         .map(|h| {
             let mut info = h.level_info();
             info.inside = sized.is_some()
+                && !replaced(h.page)
                 && blocks_per_page[h.page][h.block_index].ocr()
                     == Some(crate::glyph::OcrSource::Page);
             ((h.page, h.block_index), info)
@@ -7936,7 +7956,6 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         .filter(|s| **s == GridSource::Ruled)
         .count();
 
-                && !replaced(h.page)
     let mut n = 0usize;
     // Each heading's block, by its element's id.
     let mut heading_block: std::collections::HashMap<String, (usize, usize)> = Default::default();
@@ -13138,6 +13157,70 @@ mod tests {
                 if table { "rules" } else { "layout" },
             )
         }
+    }
+
+    #[test]
+    fn pages_read_whole_share_a_scale_and_a_lone_line_keeps_its_size() {
+        // A block of `lines` lines at `fs`, read by OCR whole or the file's.
+        let block = |fs: f32, lines: usize, ocr: bool| -> Block {
+            let bbox = BBox {
+                x0: 50.0,
+                y0: 100.0,
+                x1: 400.0,
+                y1: 100.0 + fs as f64 * 1.2 * lines as f64,
+            };
+            let line = Line {
+                text: String::new(),
+                bbox,
+                page: 0,
+                rotation_bucket: 0,
+                glyphs: vec![],
+                font_size: fs,
+                bold: false,
+                opens_with_script: false,
+                italic: false,
+                ocr: ocr.then_some(crate::glyph::OcrSource::Page),
+                x_height: None,
+                compounds: Vec::new(),
+                opens_bold: false,
+                text_x0: None,
+            };
+            Block {
+                lines: vec![line; lines],
+                bbox,
+                page: 0,
+                font_size: fs,
+                bold: false,
+                gap_above: None,
+                marker: None,
+                marker_x: None,
+                stacked: false,
+                field: false,
+            }
+        };
+        let own = || vec![block(11.0, 10, false)];
+        let sizes = |pages: &[Vec<Block>]| -> Vec<Vec<f32>> {
+            let drawn: Vec<Vec<bool>> = pages.iter().map(|b| vec![false; b.len()]).collect();
+            let (_, sized) = pages_read_at_text_body(pages, &drawn).unwrap();
+            sized
+                .iter()
+                .map(|p| p.iter().map(|b| b.font_size).collect())
+                .collect()
+        };
+        // Three scanned pages whose bodies read at 10, 8 and 10: one scale,
+        // so a 14 pt heading on each comes out at one size.
+        let scan = |body: f32| vec![block(body, 20, true), block(14.0, 1, true)];
+        let pages = [own(), scan(10.0), scan(8.0), scan(10.0)];
+        let got = sizes(&pages);
+        assert_eq!(got[1][1], got[2][1]);
+        assert_eq!(got[1][1], got[3][1]);
+        // A screenshot drawn at half size keeps its own scale.
+        let pages = [own(), scan(10.0), scan(10.0), scan(5.0)];
+        let got = sizes(&pages);
+        assert_eq!(got[3][0], 11.0);
+        // The only page read whole says `APPENDIX B`: kept as large as read.
+        let pages = [own(), vec![block(40.0, 1, true)]];
+        assert_eq!(sizes(&pages)[1][0], 40.0);
     }
 
     #[test]
