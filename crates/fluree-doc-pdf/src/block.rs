@@ -449,9 +449,13 @@ fn is_marker(l: &Line, before: Option<&Line>, after: Option<&Line>, left_edge: f
     // above that line, its foot only reaching down into it, is a panel's
     // number over the panel's text: a poster's `8`, at twice the text's
     // size, over `When you re-use…`. Read as the item's number it was
-    // taken out of the text, and the panel read as a bullet.
+    // taken out of the text, and the panel read as a bullet. Only for a
+    // page read whole by OCR, whose boxes are sized by their letters: a
+    // file's glyphs report their font's line, and a pin number in a
+    // datasheet's drawing (`4` over `AGND`) still marks the line it heads.
     let mid = (l.bbox.y0 + l.bbox.y1) * 0.5;
     if worded
+        && l.ocr == Some(crate::glyph::OcrSource::Page)
         && l.font_size as f64 > nb.font_size as f64 * STACK_SIZE_RATIO
         && (mid < nb.bbox.y0 || mid > nb.bbox.y1)
     {
@@ -5587,6 +5591,7 @@ mod tests {
         let mut number = l("8", 934.0, 1517.7, 37.7);
         number.bbox.x1 = 973.6;
         number.bbox.y1 = 1557.3;
+        number.ocr = Some(crate::glyph::OcrSource::Page);
         let item = l(
             "When you re-use portions of someone else's work",
             1061.7,
@@ -5594,6 +5599,11 @@ mod tests {
             19.8,
         );
         assert!(!is_marker(&number, None, Some(&item), 924.0));
+        // Drawn by the file, its box is its font's line: the rule does not
+        // apply, and it marks its item as before.
+        number.ocr = None;
+        assert!(is_marker(&number, None, Some(&item), 924.0));
+        number.ocr = Some(crate::glyph::OcrSource::Page);
         // The same number on its item's baseline still marks it.
         let mut number = l("8", 1020.0, item.bbox.y1 - 37.7, 37.7);
         number.bbox.x1 = 1050.0;
