@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "bosch-cordless-catalogue-2022.pdf",
+    "url": "https://www.bosch-professional.com/gb/media/service_relaunch/downloads/kataloge/2022_t1/50714_bosch_cordless_catalogue_2022_final_lr.pdf",
+    "sha256": "a5ded96d41188416182a9c944a0bd98d4d95068ad1a5968f26e76642fb237fce",
+    "about": "Bosch Professional cordless catalogue 2022 (UK). Page 8 sets bulleted claims in narrow columns, each ending on a raised note number whose note is at the page's foot."
+  },
+  "notes": [
+    "2026-11-29: #647 F2. A raised mark set after a claim's last word, on a baseline another column's text shares at full size, was judged with that text and read as a line of its own: a one-character paragraph, the claim left without its mark. A raised figure or reference mark is judged on its own size and closes the words it follows."
+  ],
+  "checks": [
+    {
+      "id": "lightest-keeps-3",
+      "found": "2026-11-29",
+      "issue": "`Lightest tool in its class` read without its `3`, the `3` a paragraph of its own.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "Lightest tool in its class 3"
+      },
+      "count": 1
+    },
+    {
+      "id": "grinding-keeps-1",
+      "found": "2026-11-29",
+      "issue": "As above, `1`.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "Outperforms corded equivalent due to extremely high grinding speed 1"
+      },
+      "count": 1
+    }
+  ]
+}

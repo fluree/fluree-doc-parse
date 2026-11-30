@@ -1,0 +1,25 @@
+{
+  "document": {
+    "file": "nist-remote-time-calibrations.pdf",
+    "url": "https://tf.nist.gov/general/pdf/2170.pdf",
+    "sha256": "5c7a8a001590aa5892832add3e23409c7dc608b2c2bdf7e90e603f090e2de825",
+    "about": "NIST Time and Frequency publication 2170 (remote time calibrations). Its multiplication signs are set in MathTechnicalP04, a one-glyph CFF subset whose encoding, ToUnicode map and program all name the glyph numbersign; the glyph draws ×."
+  },
+  "notes": [
+    "2026-11-29: a number sign drawn as one straight-edged contour about as wide as tall is a multiplication sign: a real # has its middle square as a hole. The outline is the only part of the font that says so."
+  ],
+  "checks": [
+    {
+      "id": "matrix-times",
+      "found": "2026-11-29",
+      "issue": "`a 32 # 144 matrix` for `a 32 × 144 matrix`.",
+      "text": "a 32 × 144 matrix"
+    },
+    {
+      "id": "segments-times",
+      "found": "2026-11-29",
+      "issue": "As above, `144 segments # 10 minute`.",
+      "text": "segments × 10 minute"
+    }
+  ]
+}

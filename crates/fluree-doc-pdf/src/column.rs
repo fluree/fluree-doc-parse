@@ -613,6 +613,10 @@ pub fn detect_with_rules(
 /// line (bridged by its spaces, or with ink inside the stripe), or when
 /// most are and at least one is bridged.
 ///
+/// And a gutter that would cut a word, a letter running on into the next
+/// with no space or jump of the pen across it, is crossed, whatever the
+/// other rows say.
+///
 /// Both sides are judged by vertical overlap with a row's ink, not by a
 /// shared baseline: a sidebar's baselines sit a few points off the body's,
 /// and by baseline alone each side of it looked one-sided.
@@ -703,6 +707,30 @@ fn bridged(glyphs: &[Glyph], x0: f64, x1: f64) -> bool {
         {
             walked.push(a.origin.1);
         }
+    }
+    // A word the stripe would cut: a letter or figure before it, the next
+    // glyph drawn a letter or figure past it, on its baseline, the pen
+    // running on into it with no space between (`R-WBT FOR CONCRET` |
+    // `E (cont.)`). A column's line ends and the next column's starts with
+    // a jump of the pen; a word does not. Cut there, the text is garbled,
+    // so one such row is enough.
+    let word_cut = order.windows(2).any(|w| {
+        let (a, b) = (w[0], w[1]);
+        let (Some(ab), Some(bb)) = (a.bbox, b.bbox) else {
+            return false;
+        };
+        let alnum = |g: &Glyph| g.text.chars().all(char::is_alphanumeric) && !g.text.is_empty();
+        let fs = (a.font_size.max(b.font_size) as f64).max(1.0);
+        let pen = a.origin.0 + a.advance.unwrap_or(ab.x1 - a.origin.0);
+        alnum(a)
+            && alnum(b)
+            && ab.x1 <= x0 + 0.5
+            && bb.x0 >= x1 - 0.5
+            && (b.origin.1 - a.origin.1).abs() < fs * 0.3
+            && (b.origin.0 - pen).abs() <= fs * 0.15
+    });
+    if word_cut {
+        return true;
     }
     let crossing = two_sided
         .iter()
@@ -817,6 +845,34 @@ mod tests {
             cols[0].x1 > 250.0 && cols[0].x1 < 285.0,
             "cut in the gutter: {cols:?}"
         );
+    }
+
+    #[test]
+    fn a_stripe_that_cuts_a_word_is_no_gutter() {
+        // A stripe between x=200 and x=201 with ink both sides on every row,
+        // the rows' lines jumping across it (each glyph drawn on its own,
+        // no pen run between the two sides): a gutter.
+        let mut page: Vec<Glyph> = Vec::new();
+        for row in 0..10 {
+            let y = row as f64 * 12.0;
+            let mut a = g(190.0, y, 9.0);
+            a.draw_index = row * 10;
+            let mut b = g(230.0, y, 9.0);
+            b.draw_index = row * 10 + 5;
+            page.push(a);
+            page.push(b);
+        }
+        assert!(!bridged(&page, 200.0, 201.0));
+        // A title's word across it, the pen running from a letter on one
+        // side into a letter on the other: no gutter.
+        let mut t = g(191.0, 200.0, 9.0);
+        t.advance = Some(10.0);
+        t.draw_index = 1000;
+        let mut e = g(201.0, 200.0, 9.0);
+        e.draw_index = 1001;
+        page.push(t);
+        page.push(e);
+        assert!(bridged(&page, 200.0, 201.0));
     }
 
     #[test]

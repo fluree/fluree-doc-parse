@@ -1845,8 +1845,16 @@ fn lay_run(p: &mut Page, words: &[Level], run: &Run, start: f64, next: &mut usiz
             bbox: None,
             page: p.index,
             // At the next word when the two overlap, or the space sorts
-            // after that word's first character (`555-01811 1/06`).
-            origin: (x1.min(at(words[j].x0)), baseline),
+            // after that word's first character (`555-01811 1/06`). On its
+            // words' line: their letters' origins sit where `lay_along`
+            // puts them, [`BASELINE_FROM_TOP`] down the run's box, and a
+            // space set on the run's own baseline instead, a fraction of a
+            // point above, sorted outside the line its words are on (a
+            // table cell's words read run together: `To:J.Smith`).
+            origin: (
+                x1.min(at(words[j].x0)),
+                top + (bottom - top) * BASELINE_FROM_TOP,
+            ),
             rotation_deg: 0.0,
             font_size: font as f32,
             advance: Some((at(words[j].x0) - x1).max(0.0)),
@@ -4341,6 +4349,33 @@ mod tests {
         let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
         let all = texts(&mut doc, &r).join("\n");
         assert!(all.contains("555-0181 11/06/2025"), "{all}");
+    }
+
+    #[test]
+    fn the_space_between_two_words_sits_on_their_letters_line() {
+        // Two words boxed a tenth of an em apart: the space between them is
+        // all that parts them, and a table cell finds it only on their line.
+        let words = vec![
+            word("Valve", [100.0, 50.0, 125.0, 62.0]),
+            word("body", [126.0, 50.0, 146.0, 62.0]),
+        ];
+        let mut doc = blank_scan();
+        inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let gs = &doc.pages[0].glyphs;
+        let space = gs.iter().find(|g| g.text == " ").expect("a space glyph");
+        let letters: Vec<f64> = gs
+            .iter()
+            .filter(|g| g.bbox.is_some())
+            .map(|g| g.origin.1)
+            .collect();
+        assert!(!letters.is_empty());
+        for y in letters {
+            assert!(
+                (space.origin.1 - y).abs() < 1e-6,
+                "space at {} letters at {y}",
+                space.origin.1
+            );
+        }
     }
 
     #[test]

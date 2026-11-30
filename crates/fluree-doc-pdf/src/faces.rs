@@ -17,10 +17,11 @@ use std::collections::{HashMap, HashSet};
 
 use hayro_interpret::CacheKey;
 use hayro_syntax::object::dict::keys::{
-    BASE_ENCODING, BASE_FONT, DESCENDANT_FONTS, DIFFERENCES, ENCODING, FIRST_CHAR, FLAGS, FONT,
-    FONT_DESC, FONT_FILE, FONT_FILE3, FONT_WEIGHT, FORM, ITALIC_ANGLE, MAC_ROMAN_ENCODING,
-    MM_TYPE1, RESOURCES, STANDARD_ENCODING, STEM_V, SUBTYPE, TO_UNICODE, TRUE_TYPE, TYPE1, WIDTHS,
-    WIN_ANSI_ENCODING, XOBJECT,
+    BASE_ENCODING, BASE_FONT, CIDSYSTEMINFO, CID_FONT_TYPE0, CID_FONT_TYPE2, CID_TO_GID_MAP,
+    DESCENDANT_FONTS, DIFFERENCES, ENCODING, FIRST_CHAR, FLAGS, FONT, FONT_DESC, FONT_FILE,
+    FONT_FILE2, FONT_FILE3, FONT_WEIGHT, FORM, ITALIC_ANGLE, MAC_ROMAN_ENCODING, MM_TYPE1,
+    ORDERING, REGISTRY, RESOURCES, STANDARD_ENCODING, STEM_V, SUBTYPE, TO_UNICODE, TRUE_TYPE,
+    TYPE0, TYPE1, WIDTHS, WIN_ANSI_ENCODING, XOBJECT,
 };
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Page;
@@ -60,6 +61,61 @@ pub(crate) struct Faces<'a> {
     /// The text each program's glyph names give, by glyph ID, once read
     /// ([`program_texts`]).
     names: HashMap<u128, Vec<Option<String>>>,
+    /// The embedded TrueType program of each CID font set in one, by the
+    /// interpreter's key for the font, until a glyph drawn in it is read by
+    /// its program ([`Faces::mapped`]).
+    truetype: HashMap<u128, Stream<'a>>,
+    /// The character each such program's own Unicode cmap gives a glyph,
+    /// by glyph ID, once read ([`cmap_chars`]).
+    mapped: HashMap<u128, HashMap<u32, char>>,
+    /// The Type 1 program of each font whose name says it is one of TeX's
+    /// Computer Modern families, with that family's layout, until a glyph
+    /// drawn in it is read ([`Faces::tex`]).
+    tex_programs: HashMap<u128, (crate::tex::Layout, Program<'a>, bool)>,
+    /// What each such program's glyphs are, by glyph ID: the text its name
+    /// labels it with, and the text TeX's layout gives its code. Empty for
+    /// a program read by its names ([`tex_glyphs`]).
+    tex: HashMap<u128, Vec<Option<TexGlyph>>>,
+    /// Each simple Type 1 font set in one of WordPerfect's character sets
+    /// (its name says which, [`fluree_doc_model::symbols::pdf_font`]), with
+    /// its embedded program, until a glyph drawn in it is read
+    /// ([`Faces::wordperfect`]).
+    wp_programs: HashMap<u128, (&'static str, Stream<'a>)>,
+    /// What each such program's glyphs are, by glyph ID: the character its
+    /// code places in the font's set.
+    wp: HashMap<u128, Vec<Option<char>>>,
+    /// Each CID font with no ToUnicode map whose CIDs are an Adobe
+    /// character collection's (`Adobe-Japan1`), until a glyph drawn in it
+    /// is read by its collection ([`Faces::collection`]).
+    collected: HashMap<u128, CidSource<'a>>,
+    /// The text each such font's glyphs are, by glyph ID, once read
+    /// ([`collection_texts`]).
+    collection: HashMap<u128, HashMap<u32, String>>,
+}
+
+/// A CID font's program and the collection its CIDs are numbered in.
+struct CidSource<'a> {
+    family: hayro_interpret::hayro_cmap::CidFamily,
+    program: CidProgram<'a>,
+}
+
+/// How a CID font's glyphs are found from their CIDs.
+enum CidProgram<'a> {
+    /// A CID-keyed CFF program (`CIDFontType0`): its charset numbers each
+    /// glyph by its CID.
+    Cff(Stream<'a>),
+    /// A TrueType program (`CIDFontType2`): a glyph's ID is its CID, or the
+    /// `/CIDToGIDMap` stream maps CIDs to glyph IDs.
+    TrueType(Option<Stream<'a>>),
+}
+
+/// A glyph of a TeX font whose vector labels glyphs by their codes.
+#[derive(Debug, Clone)]
+struct TexGlyph {
+    /// The text its name gives, which the ToUnicode map, if any, repeats.
+    label: Option<String>,
+    /// The text TeX's layout gives its code.
+    text: &'static str,
 }
 
 /// A simple Type 1 font's embedded program: CFF (`/FontFile3`) or Type 1
@@ -121,6 +177,71 @@ impl<'a> Faces<'a> {
         self.names.get(&key)?.get(glyph as usize)?.clone()
     }
 
+    /// The character a CID font's embedded TrueType program maps to a glyph
+    /// in its own Unicode cmap, for a glyph the interpreter reads no text
+    /// for: a ToUnicode map that leaves out codes the page draws.
+    ///
+    /// A producer that subsets fonts again (`KYNVLZ+YIWYLX+Arial`) can write
+    /// a ToUnicode map short of the glyphs it keeps: an invoice's totals box
+    /// read `a ance Due` for `Balance Due`, its `(`, `%` and `)` lost, while
+    /// the program's cmap still maps each to its glyph. Where several
+    /// characters map to one glyph (a space and a no-break space), the
+    /// lowest is read; private-use and control characters are not.
+    pub(crate) fn mapped(&mut self, key: u128, glyph: u32) -> Option<char> {
+        if let Some(program) = self.truetype.remove(&key) {
+            self.mapped.insert(key, cmap_chars(&program));
+        }
+        self.mapped.get(&key)?.get(&glyph).copied()
+    }
+
+    /// The text a glyph drawn in one of TeX's fonts is, by TeX's layout for
+    /// the font's family, where the font's vector labels glyphs by their
+    /// codes and `read`, what the interpreter read for it, says no more than
+    /// the label: the label itself, U+FFFD or nothing. See [`crate::tex`].
+    /// A ToUnicode map that reads the glyph otherwise stands.
+    pub(crate) fn tex(&mut self, key: u128, glyph: u32, read: &str) -> Option<&'static str> {
+        if let Some((layout, program, win_ansi)) = self.tex_programs.remove(&key) {
+            self.tex.insert(key, tex_glyphs(layout, &program, win_ansi));
+        }
+        let g = self.tex.get(&key)?.get(glyph as usize)?.as_ref()?;
+        let unread = read.is_empty() || read == "\u{FFFD}";
+        (unread || g.label.as_deref() == Some(read)).then_some(g.text)
+    }
+
+    /// The character a glyph drawn in a WordPerfect font is, read by the
+    /// font's character set from the code its program's own vector gives the
+    /// glyph.
+    ///
+    /// WordPerfect embeds its fonts as Type 1 subsets under their builtin
+    /// encoding with no ToUnicode map, naming glyphs in no way the glyph list
+    /// reads: a µ set in WP Greek Helve at code `:` read as nothing, and
+    /// `190 µg/L` came out `190 g/L`. The code is the glyph's place in the
+    /// set ([`fluree_doc_model::symbols::char_for`]).
+    pub(crate) fn wordperfect(&mut self, key: u128, glyph: u32) -> Option<char> {
+        if let Some((set, program)) = self.wp_programs.remove(&key) {
+            self.wp.insert(key, wp_glyphs(set, &program));
+        }
+        *self.wp.get(&key)?.get(glyph as usize)?
+    }
+
+    /// The text a glyph drawn in a CID font with no ToUnicode map is, read
+    /// by the character collection its CIDs are numbered in: the glyph's
+    /// CID (its program's charset, or the CID-to-glyph map), and the
+    /// collection's own map of CIDs to Unicode (`Adobe-Japan1-UCS2`).
+    ///
+    /// A catalog set in a Japanese face for its symbols, `×` in
+    /// `1.76mm(Typ)×1.56mm(Typ)`, `±` in `0.8V±2.0%`, `−` in `−40 to
+    /// +85`, embeds the face with no ToUnicode map. Its CIDs are the
+    /// collection's (694 is ±, 695 ×), as its `/CIDSystemInfo` says, and
+    /// readers read them so. A glyph whose CID the map does not list, or
+    /// lists as a control or private-use character, reads as nothing.
+    pub(crate) fn collection(&mut self, key: u128, glyph: u32) -> Option<String> {
+        if let Some(source) = self.collected.remove(&key) {
+            self.collection.insert(key, collection_texts(&source));
+        }
+        self.collection.get(&key)?.get(&glyph).cloned()
+    }
+
     fn fonts(&mut self, fonts: &Dict<'a>) {
         if !self.read.insert(fonts.cache_key()) {
             return;
@@ -139,6 +260,26 @@ impl<'a> Faces<'a> {
                 if !self.names.contains_key(&key) && !self.programs.contains_key(&key) {
                     if let Some(program) = program(&font) {
                         self.programs.insert(key, program);
+                    }
+                }
+                if !self.mapped.contains_key(&key) && !self.truetype.contains_key(&key) {
+                    if let Some(program) = cid_truetype(&font) {
+                        self.truetype.insert(key, program);
+                    }
+                }
+                if !self.collection.contains_key(&key) && !self.collected.contains_key(&key) {
+                    if let Some(source) = cid_source(&font) {
+                        self.collected.insert(key, source);
+                    }
+                }
+                if !self.tex.contains_key(&key) && !self.tex_programs.contains_key(&key) {
+                    if let Some(tex) = tex_program(&font) {
+                        self.tex_programs.insert(key, tex);
+                    }
+                }
+                if !self.wp.contains_key(&key) && !self.wp_programs.contains_key(&key) {
+                    if let Some(wp) = wp_program(&font) {
+                        self.wp_programs.insert(key, wp);
                     }
                 }
             }
@@ -182,6 +323,340 @@ fn program<'a>(font: &Dict<'a>) -> Option<Program<'a>> {
         .get::<Stream<'a>>(FONT_FILE3)
         .map(Program::Cff)
         .or_else(|| descriptor.get::<Stream<'a>>(FONT_FILE).map(Program::Type1))
+}
+
+/// A CID font's embedded TrueType program (`/FontFile2` under a
+/// `CIDFontType2` descendant), if it has one.
+fn cid_truetype<'a>(font: &Dict<'a>) -> Option<Stream<'a>> {
+    if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE0) {
+        return None;
+    }
+    let descendant = font
+        .get::<Array<'a>>(DESCENDANT_FONTS)?
+        .iter::<Dict<'a>>()
+        .next()?;
+    if descendant.get::<Name<'_>>(SUBTYPE).as_deref() != Some(CID_FONT_TYPE2) {
+        return None;
+    }
+    descendant
+        .get::<Dict<'a>>(FONT_DESC)?
+        .get::<Stream<'a>>(FONT_FILE2)
+}
+
+/// A Type0 font with no ToUnicode map, its CIDs an Adobe collection's
+/// (`/CIDSystemInfo` `Adobe` / `Japan1`, `GB1`, `CNS1`, `Korea1`), and its
+/// program embedded.
+fn cid_source<'a>(font: &Dict<'a>) -> Option<CidSource<'a>> {
+    use hayro_interpret::hayro_cmap::CidFamily;
+    if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE0) || font.contains_key(TO_UNICODE) {
+        return None;
+    }
+    let descendant = font
+        .get::<Array<'a>>(DESCENDANT_FONTS)?
+        .iter::<Dict<'a>>()
+        .next()?;
+    let info = descendant.get::<Dict<'a>>(CIDSYSTEMINFO)?;
+    let registry = info.get::<hayro_syntax::object::String<'_>>(REGISTRY)?;
+    let ordering = info.get::<hayro_syntax::object::String<'_>>(ORDERING)?;
+    let family = CidFamily::from_registry_ordering(registry.as_bytes(), ordering.as_bytes());
+    let descriptor = descendant.get::<Dict<'a>>(FONT_DESC)?;
+    let program = match descendant.get::<Name<'_>>(SUBTYPE).as_deref() {
+        Some(CID_FONT_TYPE0) => CidProgram::Cff(descriptor.get::<Stream<'a>>(FONT_FILE3)?),
+        Some(CID_FONT_TYPE2) => {
+            descriptor.get::<Stream<'a>>(FONT_FILE2)?;
+            CidProgram::TrueType(descendant.get::<Stream<'a>>(CID_TO_GID_MAP))
+        }
+        _ => return None,
+    };
+    Some(CidSource { family, program })
+}
+
+/// The text each glyph of a [`CidSource`] is, by glyph ID: its CID read
+/// through the collection's map to Unicode.
+fn collection_texts(source: &CidSource<'_>) -> HashMap<u32, String> {
+    use hayro_interpret::hayro_cmap::{load_embedded, BfString, CMap};
+    let mut texts = HashMap::new();
+    let Some(cmap) = source
+        .family
+        .ucs2_cmap()
+        .and_then(load_embedded)
+        .and_then(|data| CMap::parse(data, load_embedded))
+    else {
+        return texts;
+    };
+    // Glyph ID to CID.
+    let mut cids: Vec<(u32, u32)> = Vec::new();
+    match &source.program {
+        CidProgram::Cff(stream) => {
+            let Ok(data) = stream.decoded() else {
+                return texts;
+            };
+            let Ok(font) = read_fonts::ps::cff::CffFontRef::new(&data, 0, None) else {
+                return texts;
+            };
+            let Some(charset) = font.charset().filter(|_| font.is_cid()) else {
+                return texts;
+            };
+            cids.extend(
+                charset
+                    .iter()
+                    .map(|(gid, sid)| (gid.to_u32(), u32::from(sid.to_u16()))),
+            );
+        }
+        CidProgram::TrueType(None) => {
+            // The glyph's ID is its CID; the collection's map says which.
+            cids.extend((0..=u16::MAX as u32).map(|c| (c, c)));
+        }
+        CidProgram::TrueType(Some(map)) => {
+            let Ok(data) = map.decoded() else {
+                return texts;
+            };
+            for (cid, pair) in data.chunks_exact(2).enumerate() {
+                let gid = u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+                if gid != 0 {
+                    cids.push((gid, cid as u32));
+                }
+            }
+        }
+    }
+    for (gid, cid) in cids {
+        if gid == 0 || texts.contains_key(&gid) {
+            continue;
+        }
+        let text: String = match cmap.lookup_bf_string(cid) {
+            Some(BfString::Char(c)) => c.to_string(),
+            Some(BfString::String(s)) => s,
+            None => continue,
+        };
+        let readable = !text.is_empty()
+            && text.chars().all(|c| {
+                !c.is_control() && !matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0x10FFFF)
+            });
+        if readable {
+            texts.insert(gid, text);
+        }
+    }
+    texts
+}
+
+/// The character a TrueType program's Unicode cmap subtables (Unicode, or
+/// Windows Unicode BMP or full) map to each glyph: the lowest, where
+/// several do, leaving out private-use and control characters.
+fn cmap_chars(program: &Stream<'_>) -> HashMap<u32, char> {
+    use read_fonts::TableProvider;
+    let mut chars: HashMap<u32, char> = HashMap::new();
+    let Ok(data) = program.decoded() else {
+        return chars;
+    };
+    let Ok(font) = read_fonts::FontRef::new(&data) else {
+        return chars;
+    };
+    let Ok(cmap) = font.cmap() else {
+        return chars;
+    };
+    let limits = read_fonts::tables::cmap::CmapIterLimits {
+        max_char: 0x10FFFF,
+        glyph_count: font
+            .maxp()
+            .map_or(u16::MAX as u32, |m| m.num_glyphs() as u32),
+    };
+    for record in cmap.encoding_records() {
+        let unicode = match record.platform_id() {
+            read_fonts::tables::cmap::PlatformId::Unicode => true,
+            read_fonts::tables::cmap::PlatformId::Windows => {
+                matches!(record.encoding_id(), 1 | 10)
+            }
+            _ => false,
+        };
+        let Some(subtable) = unicode
+            .then(|| record.subtable(cmap.offset_data()).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        for (code, gid) in subtable.iter_with_limits(limits) {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let private = matches!(code, 0xE000..=0xF8FF | 0xF0000..=0x10FFFF);
+            if c.is_control() || private || gid.to_u32() == 0 {
+                continue;
+            }
+            chars
+                .entry(gid.to_u32())
+                .and_modify(|k| *k = (*k).min(c))
+                .or_insert(c);
+        }
+    }
+    chars
+}
+
+/// A simple Type 1 font's embedded Type 1 program, with its layout, where
+/// the font's name says it is one of TeX's families ([`crate::tex::layout_of`]).
+///
+/// A program in CFF is read so where the font declares WinAnsiEncoding: its
+/// glyphs are reached by the names WinAnsi gives the codes, the ASCII names
+/// at their ASCII codes (`/equal` at 61), and the glyph so named stands
+/// where TeX's layout has the code (`TeXCMMathsItalic`'s slash at 61).
+fn tex_program<'a>(font: &Dict<'a>) -> Option<(crate::tex::Layout, Program<'a>, bool)> {
+    if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE1) {
+        return None;
+    }
+    let layout = crate::tex::layout_of(font.get::<Name<'_>>(BASE_FONT)?.as_str())?;
+    let descriptor = font.get::<Dict<'a>>(FONT_DESC)?;
+    if let Some(program) = descriptor.get::<Stream<'a>>(FONT_FILE) {
+        return Some((layout, Program::Type1(program), false));
+    }
+    let win_ansi = font.get::<Name<'_>>(ENCODING).as_deref() == Some(WIN_ANSI_ENCODING);
+    let program = descriptor.get::<Stream<'a>>(FONT_FILE3)?;
+    Some((layout, Program::Cff(program), win_ansi))
+}
+
+/// A simple Type 1 font's embedded program, with the WordPerfect set its
+/// name says it is set in.
+fn wp_program<'a>(font: &Dict<'a>) -> Option<(&'static str, Stream<'a>)> {
+    if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE1) {
+        return None;
+    }
+    let set = fluree_doc_model::symbols::pdf_font(font.get::<Name<'_>>(BASE_FONT)?.as_str())
+        .filter(|f| fluree_doc_model::symbols::plain_codes(f))?;
+    let program = font
+        .get::<Dict<'a>>(FONT_DESC)?
+        .get::<Stream<'a>>(FONT_FILE)?;
+    Some((set, program))
+}
+
+/// The character each glyph of a WordPerfect font's program is, by glyph
+/// ID: the one its code in the program's own vector places in the set.
+fn wp_glyphs(set: &str, program: &Stream<'_>) -> Vec<Option<char>> {
+    let Ok(data) = program.decoded() else {
+        return Vec::new();
+    };
+    let Ok(font) = read_fonts::ps::type1::Type1Font::new(&data) else {
+        return Vec::new();
+    };
+    let Some(vector) = font.encoding() else {
+        return Vec::new();
+    };
+    let mut glyphs = vec![None; font.num_glyphs() as usize];
+    for code in 0x21u8..=0x7E {
+        let (Some(gid), Some(c)) = (
+            vector.map(code),
+            fluree_doc_model::symbols::char_for(set, code as u32),
+        ) else {
+            continue;
+        };
+        if let Some(slot) = glyphs.get_mut(gid.to_u32() as usize) {
+            slot.get_or_insert(c);
+        }
+    }
+    glyphs
+}
+
+/// What each glyph of a TeX font's program is ([`TexGlyph`]), by glyph ID,
+/// where its own vector labels glyphs by their codes; else nothing. A
+/// predefined vector (StandardEncoding) is the names a program reached by
+/// name gives, not a TeX layout, and is never read so.
+fn tex_glyphs(
+    layout: crate::tex::Layout,
+    program: &Program<'_>,
+    win_ansi: bool,
+) -> Vec<Option<TexGlyph>> {
+    let program = match program {
+        Program::Type1(stream) => stream,
+        Program::Cff(stream) => return tex_cff_glyphs(layout, stream, win_ansi),
+    };
+    let Ok(data) = program.decoded() else {
+        return Vec::new();
+    };
+    let Ok(font) = read_fonts::ps::type1::Type1Font::new(&data) else {
+        return Vec::new();
+    };
+    let Some(vector) = font.encoding().filter(|e| e.predefined().is_none()) else {
+        return Vec::new();
+    };
+    if !crate::tex::labelled_by_codes(|code| vector.glyph_name(code)) {
+        return Vec::new();
+    }
+    let mut glyphs = vec![None; font.num_glyphs() as usize];
+    for code in 0u8..128 {
+        let (Some(gid), Some(text)) = (vector.map(code), crate::tex::text(layout, code)) else {
+            continue;
+        };
+        if let Some(slot) = glyphs.get_mut(gid.to_u32() as usize) {
+            if slot.is_none() {
+                *slot = Some(TexGlyph {
+                    label: font.glyph_name(gid).and_then(name_text),
+                    text,
+                });
+            }
+        }
+    }
+    glyphs
+}
+
+/// The layout code a generic glyph name gives: `C6` is code 6, for codes
+/// TeX's 7-bit layouts have (`C0`–`C127`); any other name gives none.
+fn generic_code(name: &str) -> Option<u8> {
+    name.strip_prefix('C')
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|&n| n < 128)
+}
+
+/// [`tex_glyphs`] for a CFF program. A glyph its charset names `C0`–`C127`
+/// is the one TeX's layout has at that code, whatever code the font draws
+/// it at: the generic vector some typesetters name TeX's glyphs by (`/C6`,
+/// the symbols' `±`, at code 29 under a `/Differences`, its ToUnicode map
+/// reading U+FFFD). Under WinAnsiEncoding, a glyph named with a code's
+/// WinAnsi name, the ASCII names (`quotesingle` at 39, `grave` at 96), is
+/// the one TeX's layout has at that code (`/equal`, a slash, at 61).
+fn tex_cff_glyphs(
+    layout: crate::tex::Layout,
+    program: &Stream<'_>,
+    win_ansi: bool,
+) -> Vec<Option<TexGlyph>> {
+    let Ok(data) = program.decoded() else {
+        return Vec::new();
+    };
+    let Ok(font) = read_fonts::ps::cff::CffFontRef::new(&data, 0, None) else {
+        return Vec::new();
+    };
+    let Some(charset) = font.charset().filter(|_| !font.is_cid()) else {
+        return Vec::new();
+    };
+    let mut glyphs = vec![None; font.num_glyphs() as usize];
+    for (gid, sid) in charset.iter() {
+        let Some(name) = font.string(sid).and_then(|b| std::str::from_utf8(b).ok()) else {
+            continue;
+        };
+        let generic = generic_code(name);
+        let code = match name {
+            _ if generic.is_some() => generic,
+            _ if !win_ansi => None,
+            "quotesingle" => Some(39u8),
+            "grave" => Some(96u8),
+            _ => {
+                let mut chars = read_fonts::ps::agl::name_to_chars(name);
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if ('!'..='~').contains(&c) && c != '\'' && c != '`' => {
+                        Some(c as u8)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let (Some(code), Some(slot)) = (code, glyphs.get_mut(gid.to_u32() as usize)) else {
+            continue;
+        };
+        if let Some(text) = crate::tex::text(layout, code) {
+            *slot = Some(TexGlyph {
+                label: name_text(name),
+                text,
+            });
+        }
+    }
+    glyphs
 }
 
 /// The text a glyph's name gives by the Adobe Glyph List's rules: the
@@ -524,6 +999,15 @@ fn tokens(style: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_generic_name_gives_its_layout_code() {
+        assert_eq!(super::generic_code("C6"), Some(6));
+        assert_eq!(super::generic_code("C0"), Some(0));
+        assert_eq!(super::generic_code("C138"), None);
+        assert_eq!(super::generic_code("Cacute"), None);
+        assert_eq!(super::generic_code("C"), None);
+    }
+
     use super::*;
 
     #[test]
@@ -717,5 +1201,269 @@ mod tests {
         // small capital) keeps the map's reading.
         let small_caps = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [70 /F.sc] >>";
         assert_eq!(read(pdf_drawing("Foreign", small_caps, fold)), "foreign");
+    }
+
+    /// A TrueType program of squares, one glyph per character given (glyph
+    /// 1 for the first), its Windows Unicode cmap mapping `cmap`'s
+    /// characters to those glyphs.
+    fn truetype(glyphs: usize, cmap: &[(u16, u16)]) -> Vec<u8> {
+        let be16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_be_bytes());
+        let be32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_be_bytes());
+        let n = glyphs as u16 + 1;
+        // A square: one contour of four on-curve points, word deltas.
+        let mut square = Vec::new();
+        for x in [1u16, 100, 0, 400, 300, 3, 0] {
+            be16(&mut square, x);
+        }
+        square.extend_from_slice(&[1, 1, 1, 1]);
+        for d in [100i16, 300, 0, -300, 0, 0, 300, 0] {
+            be16(&mut square, d as u16);
+        }
+        let mut glyf = Vec::new();
+        let mut loca = vec![0u8, 0];
+        for _ in 0..glyphs {
+            glyf.extend_from_slice(&square);
+            be16(&mut loca, (glyf.len() / 2) as u16);
+        }
+        loca.splice(2..2, [0u8, 0]); // .notdef is empty
+        let mut head = Vec::new();
+        for x in [0x0001_0000u32, 0x0001_0000, 0, 0x5F0F_3CF5] {
+            be32(&mut head, x);
+        }
+        be16(&mut head, 0);
+        be16(&mut head, 1000);
+        head.extend_from_slice(&[0; 16]);
+        for x in [0u16, 0, 400, 300, 0, 8, 2, 0, 0] {
+            be16(&mut head, x);
+        }
+        let mut hhea = Vec::new();
+        be32(&mut hhea, 0x0001_0000);
+        for x in [
+            800u16,
+            (-200i16) as u16,
+            0,
+            500,
+            0,
+            0,
+            400,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            n,
+        ] {
+            be16(&mut hhea, x);
+        }
+        let mut maxp = Vec::new();
+        be32(&mut maxp, 0x0001_0000);
+        for x in [n, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0] {
+            be16(&mut maxp, x);
+        }
+        let mut hmtx = Vec::new();
+        for _ in 0..n {
+            be16(&mut hmtx, 500);
+            be16(&mut hmtx, 100);
+        }
+        let mut post = Vec::new();
+        for x in [0x0003_0000u32, 0, 0, 0, 0, 0, 0, 0] {
+            be32(&mut post, x);
+        }
+        // cmap: one format 4 subtable, (3, 1), a segment per character.
+        let mut segs: Vec<(u16, u16)> = cmap.to_vec();
+        segs.sort();
+        let count = segs.len() as u16 + 1;
+        let mut sub = Vec::new();
+        for x in [4u16, 0, 0, count * 2, 0, 0, 0] {
+            be16(&mut sub, x);
+        }
+        for (c, _) in &segs {
+            be16(&mut sub, *c);
+        }
+        be16(&mut sub, 0xFFFF);
+        be16(&mut sub, 0);
+        for (c, _) in &segs {
+            be16(&mut sub, *c);
+        }
+        be16(&mut sub, 0xFFFF);
+        for (c, g) in &segs {
+            be16(&mut sub, g.wrapping_sub(*c));
+        }
+        be16(&mut sub, 1);
+        for _ in 0..count {
+            be16(&mut sub, 0);
+        }
+        let len = sub.len() as u16;
+        sub[2..4].copy_from_slice(&len.to_be_bytes());
+        let mut table_cmap = Vec::new();
+        for x in [0u16, 1, 3, 1] {
+            be16(&mut table_cmap, x);
+        }
+        be32(&mut table_cmap, 12);
+        table_cmap.extend(sub);
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"cmap", table_cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"post", post),
+        ];
+        let mut font = Vec::new();
+        be32(&mut font, 0x0001_0000);
+        for x in [tables.len() as u16, 128, 3, 0] {
+            be16(&mut font, x);
+        }
+        let mut offset = 12 + 16 * tables.len();
+        let mut body = Vec::new();
+        for (tag, data) in &mut tables {
+            while data.len() % 4 != 0 {
+                data.push(0);
+            }
+            font.extend_from_slice(*tag);
+            be32(&mut font, 0);
+            be32(&mut font, offset as u32);
+            be32(&mut font, data.len() as u32);
+            offset += data.len();
+            body.extend_from_slice(data);
+        }
+        font.extend(body);
+        font
+    }
+
+    /// The text of a page drawing CIDs 1..=glyphs in a CID TrueType font
+    /// with that program, a ToUnicode map of the entries given.
+    fn read_cid(program: Vec<u8>, glyphs: usize, to_unicode: &[(u16, char)]) -> String {
+        let codes: Vec<u16> = (1..=glyphs as u16).collect();
+        read_cid_with(program, &codes, Some(to_unicode), "Identity")
+    }
+
+    /// The text of a page drawing `codes` (Identity-H, each a CID and, with
+    /// no `/CIDToGIDMap` stream, a glyph ID) in a CID TrueType font with
+    /// that program, a ToUnicode map of the entries given or none, and its
+    /// CIDs numbered in Adobe's collection `ordering`.
+    fn read_cid_with(
+        program: Vec<u8>,
+        codes: &[u16],
+        to_unicode: Option<&[(u16, char)]>,
+        ordering: &str,
+    ) -> String {
+        let to_unicode_ref = if to_unicode.is_some() {
+            " /ToUnicode 8 0 R"
+        } else {
+            ""
+        };
+        let to_unicode = to_unicode.unwrap_or(&[]);
+        let mut cmap = String::from(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+             1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
+        );
+        cmap.push_str(&format!("{} beginbfchar\n", to_unicode.len()));
+        for (cid, c) in to_unicode {
+            cmap.push_str(&format!("<{cid:04X}> <{:04X}>\n", *c as u32));
+        }
+        cmap.push_str("endbfchar endcmap CMapName currentdict /CMap defineresource pop end end");
+        let codes: String = codes.iter().map(|g| format!("{g:04X}")).collect();
+        let content = format!("BT /F1 12 Tf 72 720 Td <{codes}> Tj ET");
+        let stream = |dict: &str, body: &[u8]| {
+            let mut s = format!("<< /Length {}{dict} >>\nstream\n", body.len()).into_bytes();
+            s.extend_from_slice(body);
+            s.extend_from_slice(b"\nendstream");
+            s
+        };
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] \
+              /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+                .to_vec(),
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Test /Encoding /Identity-H \
+                 /DescendantFonts [6 0 R]{to_unicode_ref} >>"
+            )
+            .into_bytes(),
+            stream("", content.as_bytes()),
+            format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Test \
+                 /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 4 >> \
+                 /DW 500 /CIDToGIDMap /Identity /FontDescriptor 7 0 R >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 \
+                 /FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+                 /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>"
+            )
+            .into_bytes(),
+            stream("", cmap.as_bytes()),
+            stream(&format!(" /Length1 {}", program.len()), &program),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for o in offsets {
+            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        read(pdf)
+    }
+
+    #[test]
+    fn a_glyph_the_tounicode_map_leaves_out_is_read_by_the_programs_cmap() {
+        // `B` (glyph 1) and `a` (glyph 2); the map lists `a` alone.
+        let program = truetype(2, &[(0x42, 1), (0x61, 2)]);
+        assert_eq!(read_cid(program.clone(), 2, &[(2, 'a')]), "Ba");
+        // A map that lists the glyph stands, whatever the cmap says.
+        assert_eq!(read_cid(program, 2, &[(1, 'X'), (2, 'a')]), "Xa");
+    }
+
+    #[test]
+    fn a_private_use_cmap_entry_is_not_read() {
+        // A symbol font's cmap maps its glyphs into the private-use area.
+        let program = truetype(2, &[(0xF042, 1), (0x61, 2)]);
+        assert_eq!(read_cid(program, 2, &[(2, 'a')]), "a");
+    }
+
+    #[test]
+    fn a_cid_font_with_no_tounicode_map_is_read_by_its_collection() {
+        // A face's glyphs at Adobe-Japan1's CIDs: 695 is ×, 694 ±, 693 −.
+        let program = truetype(700, &[]);
+        assert_eq!(
+            read_cid_with(program.clone(), &[695, 694, 693], None, "Japan1"),
+            "×±−"
+        );
+        // A ToUnicode map, where there is one, reads the glyphs.
+        assert_eq!(
+            read_cid_with(program.clone(), &[695], Some(&[(695, 'x')]), "Japan1"),
+            "x"
+        );
+        // A font with a ToUnicode map is read by its map: a CID it leaves
+        // out reads as nothing here.
+        assert_eq!(
+            read_cid_with(program.clone(), &[695], Some(&[(1, 'a')]), "Japan1"),
+            ""
+        );
+        // CIDs no collection numbers (`Adobe-Identity`) read as nothing.
+        assert_eq!(read_cid_with(program, &[695], None, "Identity"), "");
     }
 }
