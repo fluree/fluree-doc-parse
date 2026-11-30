@@ -320,6 +320,30 @@ fn render_routed_crops_a_docx_picture_as_media() {
 }
 
 #[test]
+fn render_routed_crops_a_picture_the_probe_rejects_for_ocr_only() {
+    // `convert --ocr` reads every placed picture whatever the pixel probe
+    // makes of it: an engine reading crops for `--ocr-words` is given the
+    // same, under a reason no model is sent.
+    let dir = scratch("untexty");
+    let input = dir.join("report.docx");
+    std::fs::write(&input, docx_with(1, "media/image1.jpeg", photo(600, 800))).unwrap();
+    let crops = dir.join("crops");
+    let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
+        .args(["dev", "render-routed"])
+        .arg(&input)
+        .arg(&crops)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let manifest = std::fs::read_to_string(crops.join("manifest.jsonl")).unwrap();
+    let rec: serde_json::Value = serde_json::from_str(manifest.lines().next().unwrap()).unwrap();
+    assert_eq!(rec["kind"], "media");
+    assert_eq!(rec["reason"], "untexty_image");
+    assert!(crops.join("report_m1.png").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_image_drawn_by_fifty_figures_is_cropped_and_read_once() {
     let dir = scratch("fifty");
     let input = dir.join("report.docx");

@@ -404,17 +404,28 @@ pub fn parse_with_quote_depth(src: &str) -> Result<(Vec<Element>, Vec<usize>), T
 /// The content ids of the images a message's HTML shows from its own parts
 /// (`<img src="cid:…">`), as [`parse_with_quote_depth`] reads them: the
 /// scheme in any case, percent signs decoded, an image the page does not
-/// draw left out, and so is one outside the content the page marks as its
-/// main, which the body is read for alone. What tells which of a message's
-/// files its HTML shows. A page too large to read shows none: reading it is
-/// refused.
-pub fn cid_ids(src: &str) -> Vec<String> {
+/// draw left out. A page too large to read shows none.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CidIds {
+    /// The images in what the body is read for: what tells which of a
+    /// message's files its HTML shows.
+    pub shown: Vec<String>,
+    /// The images the page draws outside the content it marks as its main
+    /// (a template's banner, its footer's logo), which the body is not read
+    /// for. The message cites them, so they are not images it carries
+    /// without showing; none of them is in `shown`.
+    pub around: Vec<String>,
+}
+
+/// The content ids of the images a message's HTML cites ([`CidIds`]).
+/// A page too large to read cites none: reading it is refused.
+pub fn cid_ids(src: &str) -> CidIds {
     cid_ids_within(src, &mut Budget::default()).unwrap_or_default()
 }
 
 /// [`cid_ids`], spending `budget` as [`parse_within`] does, and saying
 /// when the page is too large to read rather than showing none.
-pub fn cid_ids_within(src: &str, budget: &mut Budget) -> Result<Vec<String>, TooLarge> {
+pub fn cid_ids_within(src: &str, budget: &mut Budget) -> Result<CidIds, TooLarge> {
     shared(budget, |b| {
         let (dom, left) = build(src, b.clone())?;
         *b = left;
@@ -424,7 +435,7 @@ pub fn cid_ids_within(src: &str, budget: &mut Budget) -> Result<Vec<String>, Too
 
 /// What [`parse_message`] reads in a message's HTML body: its elements,
 /// how many quotations enclose each, and the content ids it shows.
-pub type MessageBody = (Vec<Element>, Vec<usize>, Vec<String>);
+pub type MessageBody = (Vec<Element>, Vec<usize>, CidIds);
 
 /// [`parse_with_quote_depth`] and [`cid_ids`] from one parse of the page:
 /// what a message's HTML body is read for.
@@ -442,15 +453,29 @@ pub fn parse_message_within(src: &str, budget: &mut Budget) -> Result<MessageBod
     })
 }
 
-fn ids_in(dom: &RcDom) -> Vec<String> {
+fn ids_in(dom: &RcDom) -> CidIds {
     let facts = Facts::of(&dom.document);
-    let mut found = Vec::new();
-    for root in read_roots(dom, &facts) {
-        for c in root.children.borrow().iter() {
-            cid_images(c, &facts, &mut found);
+    let in_roots = |roots: &[Handle]| {
+        let mut found = Vec::new();
+        for root in roots {
+            for c in root.children.borrow().iter() {
+                cid_images(c, &facts, &mut found);
+            }
         }
-    }
-    found.into_iter().map(|(id, _)| id).collect()
+        found.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let roots = read_roots(dom, &facts);
+    let shown = in_roots(&roots);
+    // Read whole, the page leaves nothing around what it is read for.
+    let around = if roots.len() == 1 && std::rc::Rc::ptr_eq(&roots[0], &dom.document) {
+        Vec::new()
+    } else {
+        let read: std::collections::HashSet<&str> = shown.iter().map(String::as_str).collect();
+        let mut around = in_roots(std::slice::from_ref(&dom.document));
+        around.retain(|id| !read.contains(id.as_str()));
+        around
+    };
+    CidIds { shown, around }
 }
 
 /// What a page is read for: the content it marks as its main, where some of
@@ -3433,7 +3458,11 @@ mod tests {
         // One parse for both, as a message's body is read.
         let (body, _, ids) = parse_message(src).unwrap();
         assert_eq!(body.len(), els.len());
-        assert_eq!(ids, ["shot1@example.org", "logo@x", "i@x", "j@x", "k@x"]);
+        assert_eq!(
+            ids.shown,
+            ["shot1@example.org", "logo@x", "i@x", "j@x", "k@x"]
+        );
+        assert!(ids.around.is_empty());
         assert_eq!(ids, cid_ids(src));
         // Read as a page, not a message, no image is anything.
         assert!(parse(src).iter().all(|e| e.kind != "doco:Figure"));
@@ -3451,11 +3480,15 @@ mod tests {
         let (els, _, ids) = parse_message(src).unwrap();
         let figures: Vec<&str> = els.iter().filter_map(|e| e.figure.as_deref()).collect();
         assert_eq!(figures, ["cid:shot@x"]);
-        assert_eq!(ids, ["shot@x"]);
-        assert_eq!(cid_ids(src), ["shot@x"]);
+        assert_eq!(ids.shown, ["shot@x"]);
+        // Cited around it, they are the template's, told from an image the
+        // message never cites.
+        assert_eq!(ids.around, ["banner@x", "logo@x"]);
+        assert_eq!(cid_ids(src), ids);
         // A main with no text is no main: the page is read whole.
         let src = "<main><img src=\"cid:shot@x\"></main><p>Hi <img src=\"cid:logo@x\"></p>";
-        assert_eq!(cid_ids(src), ["shot@x", "logo@x"]);
+        assert_eq!(cid_ids(src).shown, ["shot@x", "logo@x"]);
+        assert!(cid_ids(src).around.is_empty());
     }
 
     #[test]
