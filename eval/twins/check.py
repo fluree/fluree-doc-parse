@@ -163,6 +163,8 @@ def main():
               f"| {c['false']} / {t['false']} (born-digital {b['false']}) "
               f"| {c['other']} (born-digital {b['other']}) |")
     print(f"\n{len(rows)} runs in {time.monotonic() - t0:.0f} s")
+    if not rows:
+        sys.exit(f"no runs: {a.corpus} holds no set (write it with eval/twins/make_twins.py)")
     if a.write_baseline:
         a.write_baseline.write_text(json.dumps(
             {"about": "per set and dpi: headings read by OCR, one-word and longer, short lines read as "
@@ -183,6 +185,11 @@ def main():
             for k, what in (("false", "short lines read as headings"), ("other", "other headings read")):
                 if c[k] > b.get(k, 0):
                     fails.append(f"{key}: {c[k]} {what}, the baseline {b.get(k, 0)}")
+        # Every run the baseline holds, unless only some sets were asked for:
+        # a set gone from the corpus is a run not made, not one that passed.
+        if not a.sets:
+            for key in sorted(set(base) - set(results)):
+                fails.append(f"{key}: in the baseline, not run (its set is missing)")
         for f in fails:
             print("FAIL", f)
         print(f"against the baseline: {len(fails)} failures")
