@@ -14,8 +14,9 @@
 //!   named `Title` is the document's title.
 //! * **Lists**: a paragraph in a list (`\lsN`) that is no heading is a list
 //!   item, its level (`\ilvlN`) its depth; the number a list draws
-//!   (`\listtext`, `\pntext`) opens it, as a Word file's computed number
-//!   does, and a bullet adds nothing.
+//!   (`\listtext`, `\pntext`) opens it, or its cell, as a Word file's
+//!   computed number does, and a bullet adds nothing (`is_bullet`).
+//!   Each flow keeps its own label.
 //! * **Tables**: paragraphs in a table (`\intbl`) fill its cells, `\cell`
 //!   ends a cell and `\row` a row; nested tables are read flat. Where each
 //!   row states its cells' right edges (`\cellxN`), the columns are the
@@ -32,7 +33,7 @@
 //!   body, marked `header` and `footer`. One the file ends inside of is
 //!   read as far as it goes.
 //! * **Text boxes** (`\shptxt`) are read after the paragraph they are
-//!   anchored in.
+//!   anchored in; in a table's cell, into the cell.
 //! * **Encodings**: `\ansicpg` names the code page bytes and `\'hh` escapes
 //!   are in (Windows-1252 by default), and a font's character set
 //!   (`\fcharsetN` in the font table) the code page of text set in it;
@@ -67,6 +68,10 @@ pub const MAX_FLOWS: usize = 100_000;
 
 /// The most cells one row definition (`\trowd` … `\cellxN`) states.
 pub const MAX_TABLE_CELLS: usize = 1 << 22;
+
+/// The most of a font's name kept from the font table: names are a few
+/// words, and only a symbol font's is looked for.
+const MAX_FONT_NAME: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RtfError {
@@ -168,8 +173,14 @@ struct Flow {
     def: CellDef,
     out: Vec<Element>,
     /// The elements of the text boxes anchored in the paragraph being
-    /// read, put after it.
+    /// read, put after it; in a table's cell, into the cell.
     after: Vec<Element>,
+    /// The label the list draws for the flow's next paragraph
+    /// (`\listtext`), and the font it is set in: each flow its own, so a
+    /// note read inside a numbered paragraph neither takes its number nor
+    /// leaves its own.
+    list_label: String,
+    label_font: Option<i32>,
 }
 
 /// What a style in the style sheet makes a paragraph.
@@ -198,14 +209,14 @@ struct Reader<'a> {
     title: String,
     author: String,
     atn_author: String,
-    /// The label the list draws for the next paragraph (`\listtext`).
-    list_label: String,
     /// Notes read so far, by kind, for their numbers.
     footnotes: u32,
     endnotes: u32,
     /// Each font's code page, by its number, from its character set; the
     /// font being defined in the font table; the document's default font.
     fonts: HashMap<i32, &'static encoding_rs::Encoding>,
+    /// Each font's name, by its number, as the font table gives it.
+    font_names: HashMap<i32, String>,
     font_def: Option<i32>,
     deff: Option<i32>,
     /// The high half of a surrogate pair a `\uN` gave, waiting for its low
@@ -242,6 +253,28 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The flow a list's label is read for: the nearest one around the
+    /// `\listtext` group.
+    fn label_flow(&mut self) -> Option<&mut Flow> {
+        let i = self.groups.iter().rev().find_map(|g| match g.dest {
+            Dest::Flow(i) => Some(i),
+            _ => None,
+        })?;
+        self.flows.get_mut(i)
+    }
+
+    /// The label a list draws, taken from flow `i` for its paragraph or
+    /// cell: a number opens its text (`2.`), a bullet adds nothing.
+    fn take_label(&mut self, i: usize) -> Option<String> {
+        let f = self.flows.get_mut(i)?;
+        let label = tidy(&std::mem::take(&mut f.list_label));
+        let font = f.label_font.take();
+        let name = font
+            .and_then(|n| self.font_names.get(&n))
+            .map(String::as_str);
+        (label.chars().any(char::is_alphanumeric) && !is_bullet(&label, name)).then_some(label)
+    }
+
     /// Decode the pending bytes in the code page and add them where the
     /// group's text goes.
     fn flush_bytes(&mut self) {
@@ -267,13 +300,27 @@ impl<'a> Reader<'a> {
             Dest::Title => self.title.push_str(s),
             Dest::Author => self.author.push_str(s),
             Dest::AtnAuthor => self.atn_author.push_str(s),
-            Dest::ListText => self.list_label.push_str(s),
+            Dest::ListText => {
+                let font = self.group().font;
+                if let Some(f) = self.label_flow() {
+                    f.list_label.push_str(s);
+                    f.label_font = font.or(f.label_font);
+                }
+            }
+            Dest::Fonts => {
+                if let Some(n) = self.font_def {
+                    let name = self.font_names.entry(n).or_default();
+                    if name.len() < MAX_FONT_NAME {
+                        name.push_str(s);
+                    }
+                }
+            }
             Dest::Style => {
                 if let Some((_, st)) = self.defining.as_mut() {
                     st.name.push_str(s);
                 }
             }
-            Dest::Skip | Dest::Fonts => {}
+            Dest::Skip => {}
         }
     }
 
@@ -375,7 +422,10 @@ impl<'a> Reader<'a> {
             // The label a list draws: a number is the item's (`2.`), as a
             // Word file's computed number is; a bullet adds nothing.
             "listtext" | "pntext" => {
-                self.list_label.clear();
+                if let Some(f) = self.flow() {
+                    f.list_label.clear();
+                    f.label_font = None;
+                }
                 self.set_dest(Dest::ListText);
                 return;
             }
@@ -598,9 +648,20 @@ impl<'a> Reader<'a> {
             }
             "cell" | "nestcell" => {
                 self.flush_bytes();
+                let label = match self.group().dest {
+                    Dest::Flow(i) => self.take_label(i),
+                    _ => None,
+                };
                 if let Some(f) = self.flow() {
-                    let text = tidy(&std::mem::take(&mut f.para));
+                    let mut text = tidy(&std::mem::take(&mut f.para));
+                    if let (Some(label), false) = (label, text.is_empty()) {
+                        text = format!("{label} {text}");
+                    }
                     f.cell.push(text);
+                    // A text box anchored in the cell is the cell's text,
+                    // read after it, as its other paragraphs are.
+                    let boxes = std::mem::take(&mut f.after);
+                    f.cell.extend(boxes.into_iter().map(|e| e.text));
                     let cell = std::mem::take(&mut f.cell)
                         .into_iter()
                         .filter(|t| !t.is_empty())
@@ -635,17 +696,17 @@ impl<'a> Reader<'a> {
 
     fn paragraph(&mut self) {
         self.flush_bytes();
-        let styles = &self.styles;
         let Dest::Flow(i) = self.group().dest else {
             return;
         };
+        // The number its list draws, before it; a bullet, no.
+        let label = self.take_label(i);
+        let styles = &self.styles;
         let Some(f) = self.flows.get_mut(i) else {
             return;
         };
         let mut text = tidy(&std::mem::take(&mut f.para));
-        // The number its list draws, before it; a bullet, no.
-        let label = tidy(&std::mem::take(&mut self.list_label));
-        if !text.is_empty() && label.chars().any(char::is_alphanumeric) {
+        if let (Some(label), false) = (label, text.is_empty()) {
             text = format!("{label} {text}");
         }
         if f.in_table {
@@ -975,6 +1036,38 @@ impl Grid {
 }
 
 /// A paragraph's text tidied: each line's runs of whitespace one space.
+/// Whether a list's label is a bullet, which adds nothing to its item's
+/// text: one with no letter or figure (`•`, `-`), or one character set in a
+/// font of symbols (Symbol, Wingdings, Webdings), whose letters are
+/// pictures (Wingdings' `l` is a disc), or the `o` Word draws a second
+/// level's bullet with in Courier New. A letter in a text font is a
+/// list's number (`a.`, `b`), as is any label of two characters or more.
+fn is_bullet(label: &str, font: Option<&str>) -> bool {
+    let label = label.trim();
+    if !label.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let mut chars = label.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let font = font
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .to_ascii_lowercase();
+    let symbols = [
+        "symbol",
+        "wingdings",
+        "webdings",
+        "zapf dingbats",
+        "zapfdingbats",
+        "marlett",
+    ];
+    symbols.iter().any(|s| font.starts_with(s)) || (c == 'o' && font == "courier new")
+}
+
 fn tidy(s: &str) -> String {
     s.lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -1076,10 +1169,10 @@ fn parse_within(bytes: &[u8], budget: Budget) -> Result<(Vec<Element>, DocumentI
         title: String::new(),
         author: String::new(),
         atn_author: String::new(),
-        list_label: String::new(),
         footnotes: 0,
         endnotes: 0,
         fonts: HashMap::new(),
+        font_names: HashMap::new(),
         font_def: None,
         deff: None,
         high: None,

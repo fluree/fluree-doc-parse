@@ -311,6 +311,10 @@ struct Char {
     c: char,
     fc: u32,
     cp: u32,
+    /// A cell or row mark (`\x07`) that is hidden or deleted: kept, so the
+    /// cells after it keep their columns, and told apart, so a row hidden
+    /// whole is left out.
+    hidden: bool,
 }
 
 /// The characters at positions `cp0..cp1`, through the pieces, which
@@ -345,7 +349,12 @@ fn chars<'a>(
                     .chars()
                     .next()
                     .unwrap_or('\u{fffd}');
-                Some(Char { c, fc, cp: at })
+                Some(Char {
+                    c,
+                    fc,
+                    cp: at,
+                    hidden: false,
+                })
             } else {
                 let fc = p.fc.saturating_add(2 * k);
                 let u = u32::from(u16_at(wd, fc as usize)?);
@@ -368,6 +377,7 @@ fn chars<'a>(
                     c: c.unwrap_or('\u{fffd}'),
                     fc,
                     cp: at,
+                    hidden: false,
                 })
             }
         })
@@ -594,6 +604,8 @@ struct Para {
     /// The position of its first character, where a text box anchored in
     /// it goes after it.
     start: u32,
+    /// Its mark is a cell or row mark that is hidden or deleted.
+    hidden: bool,
 }
 
 /// The paragraphs of a run of characters, with fields shown by their
@@ -644,6 +656,7 @@ fn paragraphs(
                     mark: ch.c,
                     props: p,
                     start: para_start,
+                    hidden: ch.hidden,
                 };
                 out(para, budget)?;
                 fields.clear();
@@ -677,6 +690,7 @@ fn paragraphs(
             mark: '\r',
             props: ParaProps::default(),
             start: start.unwrap_or(0),
+            hidden: false,
         };
         out(para, budget)?;
     }
@@ -709,6 +723,8 @@ struct Layout {
     /// The cells spent for `rows`, padded to `width`, and for `row`.
     spent: u64,
     width: usize,
+    /// Every cell mark of `row` so far is hidden or deleted.
+    row_hidden: bool,
 }
 
 impl Layout {
@@ -723,6 +739,7 @@ impl Layout {
             table_start: None,
             spent: 0,
             width: 0,
+            row_hidden: true,
         }
     }
 
@@ -736,6 +753,7 @@ impl Layout {
     /// The row read so far is one of the table's, which spends the padding
     /// it and the rows above it take to the widest.
     fn end_row(&mut self, budget: &mut Budget) -> Result<(), TooLarge> {
+        self.row_hidden = true;
         if self.row.is_empty() {
             return Ok(());
         }
@@ -781,10 +799,18 @@ impl Layout {
             self.table_start.get_or_insert(p.start);
         }
         if p.mark == '\u{7}' && p.props.row_end {
+            // A row whose every mark is hidden or deleted is not shown: no
+            // row of empty cells.
+            if self.row_hidden && p.hidden {
+                self.row.clear();
+                self.cell.clear();
+                return Ok(());
+            }
             self.end_row(budget)?;
             return Ok(());
         }
         if p.mark == '\u{7}' {
+            self.row_hidden &= p.hidden;
             self.cell.push(text);
             budget.spend_cells(1)?;
             self.spent += 1;
@@ -892,7 +918,14 @@ impl<'a> Plc<'a> {
     /// Whether its positions never go backwards, so that the runs they
     /// bound lie apart and no character is read for two of them.
     fn ordered(&self) -> bool {
-        (0..self.n).all(|i| self.cp(i) <= self.cp(i + 1))
+        self.ordered_to(self.n)
+    }
+
+    /// Whether its positions up to the `last`th never go backwards: a PLC
+    /// whose last position is undefined (the `PlcfHdd`'s, as MS-DOC says)
+    /// is judged without it.
+    fn ordered_to(&self, last: usize) -> bool {
+        (0..last.min(self.n)).all(|i| self.cp(i) <= self.cp(i + 1))
     }
 }
 
@@ -950,14 +983,15 @@ fn title_page(wd: &[u8], fc: u32, walked: &mut usize) -> Option<bool> {
 /// leaves empty is the one before it carried on, read once already, and a
 /// story Word does not show is not read. `None` where the `PlcfHdd` does
 /// not read, or its positions go backwards, or the sections' properties are
-/// past [`MAX_SEPX_BYTES`].
+/// past [`MAX_SEPX_BYTES`]. Its last position is undefined and ignored:
+/// the stories end at the one before it.
 ///
 /// The `PlcfHdd` holds six stories for the notes' separators, then six for
 /// each section: even pages' header, odd pages' header, even pages' footer,
 /// odd pages' footer, first page's header, first page's footer.
 fn shown_headers(wd: &[u8], table: &[u8], fib: &Fib) -> Option<[Vec<(u32, u32)>; 2]> {
     let hdd = Plc::new(table, fib.hdd, 0)?;
-    if !hdd.ordered() {
+    if !hdd.ordered_to(hdd.n.saturating_sub(1)) {
         return None;
     }
     let ccp = fib.ccp[2];
@@ -1172,10 +1206,17 @@ fn read(bytes: &[u8], budget: &mut Budget) -> Result<Parsed, DocError> {
     // The characters at `cp0..cp1`, those a tracked deletion removed or
     // that are hidden left out, as Word shows the document: they are not
     // its text. A field's marks are kept, so its code and result stay told
-    // apart.
+    // apart, and so are cell and row marks, marked hidden: a hidden cell
+    // left out would move the cells after it a column left.
     let text = |cp0: u32, cp1: u32| {
-        chars(&wd, &pieces, cp0, cp1)
-            .filter(|c| matches!(c.c, '\u{13}'..='\u{15}') || !hidden_at(&hidden, c.fc))
+        chars(&wd, &pieces, cp0, cp1).filter_map(|c| match c.c {
+            '\u{13}'..='\u{15}' => Some(c),
+            '\u{7}' => Some(Char {
+                hidden: hidden_at(&hidden, c.fc),
+                ..c
+            }),
+            _ => (!hidden_at(&hidden, c.fc)).then_some(c),
+        })
     };
     let story = |i: usize| text(starts[i], starts[i + 1]);
     // Text boxes: each read once, with the elements of the story its shape

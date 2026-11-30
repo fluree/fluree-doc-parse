@@ -519,6 +519,7 @@ fn a_paragraph_finds_its_properties_by_search() {
             c: '\r',
             fc: 2 * i + 1,
             cp: 2 * i + 1,
+            hidden: false,
         })
         .collect();
     let mut paras = Vec::new();
@@ -538,7 +539,12 @@ fn a_paragraph_finds_its_properties_by_search() {
 fn para_texts(s: &str) -> Vec<String> {
     let mut got = Vec::new();
     paragraphs(
-        s.chars().map(|c| Char { c, fc: 0, cp: 0 }),
+        s.chars().map(|c| Char {
+            c,
+            fc: 0,
+            cp: 0,
+            hidden: false,
+        }),
         &[],
         None,
         &mut Budget::default(),
@@ -1005,6 +1011,14 @@ fn a_header_list_that_does_not_read_is_said_not_read() {
     }
     let p = read(&[(11, long)]);
     assert_eq!(texts(&p), ["Ref: QA-7", "Body", "Footer text"]);
+    // The last position is undefined (MS-DOC): whatever it holds, even 0,
+    // the stories before it are read.
+    let mut last = plcf_hdd.clone();
+    let n = last.len() / 4;
+    last[4 * (n - 1)..].copy_from_slice(&0u32.to_le_bytes());
+    let p = read(&[(11, last)]);
+    assert_eq!(texts(&p), ["Ref: QA-7", "Body", "Footer text"]);
+    assert_eq!(p.left_out, ["text boxes"]);
     // A text box list cut to a few bytes reads as none.
     let p = read(&[(11, plcf_hdd), (56, vec![1, 2, 3])]);
     assert_eq!(p.left_out, ["text boxes"]);
@@ -1111,4 +1125,98 @@ fn a_section_mark_ends_its_paragraph_and_a_page_break_does_not() {
         ["Last of one.", "First of two.", "Page\nbreak kept."]
     );
     assert_eq!(texts(&[(6, sed(&[0, 0, u32::MAX]))]), joined);
+}
+
+#[test]
+fn a_hidden_cell_keeps_its_column_and_a_row_hidden_whole_is_left_out() {
+    // Two rows of three cells, read as `lay_out` is given them once hidden
+    // text is left out: in the first, `B` and its cell mark are hidden; in
+    // the second, every mark is.
+    let (cell, end) = (
+        ParaProps {
+            in_table: true,
+            row_end: false,
+        },
+        ParaProps {
+            in_table: true,
+            row_end: true,
+        },
+    );
+    let mut chars = Vec::new();
+    let mut props = Vec::new();
+    let mut put = |c: char, hidden: bool, p: Option<ParaProps>| {
+        let fc = chars.len() as u32;
+        chars.push(Char {
+            c,
+            fc,
+            cp: fc,
+            hidden,
+        });
+        props.push((fc, fc + 1, p.unwrap_or(cell)));
+    };
+    put('A', false, None);
+    put('\u{7}', false, None);
+    put('\u{7}', true, None);
+    put('C', false, None);
+    put('\u{7}', false, None);
+    put('\u{7}', false, Some(end));
+    for _ in 0..3 {
+        put('\u{7}', true, None);
+    }
+    put('\u{7}', true, Some(end));
+    put('D', false, None);
+    put('\u{7}', false, None);
+    put('\u{7}', false, Some(end));
+    let laid = lay_out(chars, &props, None, "doc", &mut Budget::default()).unwrap();
+    let cells = laid.elements[0].cells.clone().unwrap();
+    assert_eq!(
+        cells,
+        [vec!["A", "", "C"], vec!["D", "", ""]]
+            .map(|r| r.into_iter().map(String::from).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_documents_hidden_cell_keeps_its_column() {
+    // A table of three rows: `B` and its cell mark hidden; the second row
+    // hidden whole; the third shown. Hidden as `sprmCFVanish` runs in a
+    // CHPX FKP over the main text's bytes.
+    let mut main = Vec::new();
+    for row in [["A", "B", "C"], ["X", "Y", "Z"], ["D", "E", "F"]] {
+        main.extend(row.map(|t| (t, Mark::Cell)));
+        main.push(("", Mark::Row));
+    }
+    let mut s = stories(&[]);
+    s.main = main;
+    s.main.push(("After", Mark::Plain));
+    let doc = doc_with(&s, 0x00C1, 0x0200);
+    let mut streams = streams_of(&doc);
+    let wd = streams.get_mut("/WordDocument").unwrap();
+    let at = |w: &[u8]| wd.windows(w.len()).position(|x| x == w).unwrap() as u32;
+    let (b, x) = (at(b"B\x07"), at(b"X\x07"));
+    while !wd.len().is_multiple_of(512) {
+        wd.push(0);
+    }
+    let pn = (wd.len() / 512) as u32;
+    let mut page = vec![0u8; 512];
+    let fcs = [b, b + 2, x, x + 7];
+    for (i, fc) in fcs.iter().enumerate() {
+        page[4 * i..4 * i + 4].copy_from_slice(&fc.to_le_bytes());
+    }
+    page[16..19].copy_from_slice(&[200, 0, 210]);
+    page[400..404].copy_from_slice(&[3, 0x3C, 0x08, 1]);
+    page[420..424].copy_from_slice(&[3, 0x3C, 0x08, 1]);
+    page[511] = 3;
+    wd.extend(page);
+    let table = streams.get("/1Table").unwrap().len() as u32;
+    let wd = streams.get_mut("/WordDocument").unwrap();
+    wd[0x9A + 8 * 12..0x9A + 8 * 12 + 4].copy_from_slice(&table.to_le_bytes());
+    wd[0x9A + 8 * 12 + 4..0x9A + 8 * 12 + 8].copy_from_slice(&12u32.to_le_bytes());
+    let t = streams.get_mut("/1Table").unwrap();
+    for v in [fcs[0], fcs[3], pn] {
+        t.extend(v.to_le_bytes());
+    }
+    let els = parse(&compound_of(&streams)).unwrap();
+    assert_eq!(els[0].text, "A |  | C\nD | E | F");
+    assert_eq!(els[1].text, "After");
 }
