@@ -268,8 +268,11 @@ figures (`1`, `I`, `J`), as an engine reads foliage, whose noise it may
 score as surely as a date stamped in a landscape; or one word is boxed
 over nine tenths of the region or more and is a fragment or read under
 0.8. A routed region is not judged by its fragments: a raster table of
-one- and two-digit cells is mostly fragments, and is kept however surely
-it is read over 0.5. A crop of one line of text, or a
+one- and two-digit cells is mostly fragments, and is kept when read over
+0.5. With `fdoc --ocr` or `--ocr-words`, that holds on a page with no text
+layer only: on a page with text of its own, a region read under 0.90 is
+set aside before this rule runs (see `docs/cli/convert.md`). A crop of one
+line of text, or a
 sign whose one word fills it, read surely, is kept. A reading scored on no
 scale, or with a score outside 0-1, is judged by its boxes alone. The
 region then stays listed. A reading of the whole page (`full`) is not
