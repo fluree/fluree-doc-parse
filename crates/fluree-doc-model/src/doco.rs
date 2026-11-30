@@ -987,6 +987,10 @@ fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Opt
     // not; each with its labels. The bands over a
     // row are joined from the top down, a group's over its sub-group's.
     let mut nodes = 0u64;
+    // The cells among those nodes that hold text of their own, which the
+    // reader spent as such: the header's, and the rows not written as
+    // cells (a band, a header restated), are not among them.
+    let mut filled = 0u64;
     let mut section = 0u64;
     for r in 0..n {
         if r < n_header {
@@ -1063,6 +1067,7 @@ fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Opt
             // An empty cell is a node too, named by its labels as any
             // other: a form's blank rows, a row with a value missing.
             nodes += 1;
+            filled += u64::from(raw[r].get(c).is_some_and(|t| !t.trim().is_empty()));
             let row_header = if c > first {
                 names.saturating_add(slash.saturating_mul(joins))
             } else {
@@ -1074,11 +1079,6 @@ fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Opt
             text = text.saturating_add(labels);
         }
     }
-    let filled = raw
-        .iter()
-        .flatten()
-        .filter(|t| !t.trim().is_empty())
-        .count() as u64;
     let copies = Copies {
         cells: nodes.saturating_sub(filled),
         text,
@@ -4942,12 +4942,15 @@ mod tests {
         assert_eq!(
             copies,
             Copies {
-                cells: 0,
+                // That empty cell: the header's cells and the band's are
+                // no nodes, so their text does not stand for it.
+                cells: 1,
                 text: row2 + row3 + row4,
                 // The band is one cell's text already: nothing is joined.
                 merged: 0
             }
         );
+        assert_eq!(written(&t).0, 6, "rows 2 to 4 are written as cells");
     }
 
     #[test]
@@ -5177,6 +5180,44 @@ mod tests {
         t.restated_headers = (next(4) == 0).then(|| (0..n).filter(|_| next(4) == 0).collect());
         t.header_rows = [None, Some(0), Some(1), Some(2), Some(3)][next(5) as usize];
         t
+    }
+
+    #[test]
+    fn labels_over_empty_cells_are_counted_in_a_part_and_the_one_after() {
+        // A header of two labels of 10,000 characters over 1,000 rows of
+        // empty cells: DoCO writes each empty cell as a node, its column's
+        // label on it. Counted, every one: the header's own text is spent
+        // with the table, and none of its cells is a node.
+        let label = "L".repeat(10_000);
+        let rows = 1_000;
+        let mut cells = vec![vec![label.clone(), label.clone()]];
+        cells.extend((0..rows).map(|_| vec![String::new(), String::new()]));
+        let mut first = el("doco:Table", "", None);
+        first.id = "t1".into();
+        first.cells = Some(cells);
+        first.header_rows = Some(1);
+        let copies = table_copies(&first);
+        let (nodes, text) = written(&first);
+        assert_eq!(nodes, 2 * rows as u64);
+        assert!(nodes <= copies.cells, "{nodes} nodes, {copies:?}");
+        assert!(text >= 2 * rows as u64 * 10_000, "{text} written");
+        assert!(copies.text >= text, "{text} written, {copies:?}");
+        // A part carrying it on past a page break, its own rows empty too
+        // and no header of its own: the labels it takes from the part
+        // before land on each of its cells, and are counted with it.
+        let mut next = el("doco:Table", "", None);
+        next.id = "t2".into();
+        next.cells = Some(vec![vec![String::new(), String::new()]; rows]);
+        next.header_rows = Some(0);
+        next.continues = Some("t1".into());
+        let mut tables = TableCopies::default();
+        tables.count(&first, u64::MAX);
+        let carried = tables.count(&next, u64::MAX);
+        assert!(carried.cells >= 2 * rows as u64, "{carried:?}");
+        assert!(carried.text >= 2 * rows as u64 * 10_000, "{carried:?}");
+        // A small file of them is refused as DoCO, before it is written.
+        let mut budget = crate::budget::Budget::new(64 << 20, 0);
+        assert!(budget.spend_copies(&first).is_err());
     }
 
     #[test]
