@@ -624,7 +624,7 @@ pub struct Copies {
 /// [`TableCopies`] counts those, given the parts in the order they are
 /// written.
 pub fn table_copies(e: &Element) -> Copies {
-    part_copies(e, None).0
+    part_copies(e, None, u64::MAX).0
 }
 
 /// What [`to_doco`] copies of a document's tables, counted table by table
@@ -650,10 +650,13 @@ pub struct TableCopies {
 
 impl TableCopies {
     /// The copies the table `e` makes, with what it takes from the part it
-    /// carries on, where that one was counted before it.
-    pub fn count(&mut self, e: &Element) -> Copies {
+    /// carries on, where that one was counted before it. `room` is the
+    /// text, at [`text_cost`](crate::budget::text_cost), the budget has
+    /// left: a header block past it is not copied to be counted, and is
+    /// given as its cost alone, which the budget refuses.
+    pub fn count(&mut self, e: &Element, room: u64) -> Copies {
         let before = e.continues.as_ref().and_then(|id| self.parts.get(id));
-        let (copies, end) = part_copies(e, before);
+        let (copies, end) = part_copies(e, before, room);
         // The writer keeps only tables for a later part to carry on.
         if let Some(end) = end.filter(|_| e.kind == "doco:Table") {
             self.parts.insert(e.id.clone(), end);
@@ -725,8 +728,10 @@ fn read_row(e: &Element, raw: &[Vec<String>], top: Option<&[String]>, s: usize) 
 }
 
 /// [`table_copies`] for a part carrying on `before` (the part it continues,
-/// counted before it), and what this part hands the next one.
-fn part_copies(e: &Element, before: Option<&PartEnd>) -> (Copies, Option<PartEnd>) {
+/// counted before it), and what this part hands the next one. The header
+/// block is copied to name the columns: where its text alone is past
+/// `room`, it is not, and its cost is the answer, past what is left.
+fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Option<PartEnd>) {
     use crate::budget::text_cost;
     use std::sync::Arc;
     let Some(raw) = &e.cells else {
@@ -858,6 +863,37 @@ fn part_copies(e: &Element, before: Option<&PartEnd>) -> (Copies, Option<PartEnd
     // The header block, as the writer takes it: this part's own, the part
     // before's where this one has none, or both where the break fell inside
     // it (the part before is nothing but header).
+    // What copying the header block costs, from the cells' costs once
+    // merged: a label spanning a thousand header rows is copied into each.
+    // Past what is left, it is not copied at all.
+    // A cell no merge joins is copied as the file has it, spaces and all.
+    let own_head = (0..n_header)
+        .flat_map(|r| {
+            let d = &d;
+            (0..raw[r].len().max(cols)).map(move |c| {
+                let merged = if c < cols { d[r * cols + c] } else { 0 };
+                merged.max(raw[r].get(c).map_or(0, |t| text_cost(t)))
+            })
+        })
+        .fold(0u64, |s, c| s.saturating_add(c));
+    let head_cost = match before {
+        Some(p) if p.header_only && n_header > 0 => own_head.saturating_add(
+            p.head
+                .iter()
+                .flatten()
+                .fold(0u64, |s, t| s.saturating_add(text_cost(t))),
+        ),
+        Some(_) if n_header == 0 => 0,
+        _ => own_head,
+    };
+    if head_cost > room {
+        let copies = Copies {
+            text: head_cost,
+            merged: head_cost,
+            ..Copies::default()
+        };
+        return (copies, None);
+    }
     let left = e.merged_left.as_deref().filter(|m| m.len() == n * cols);
     let own_left = left.map_or_else(
         || vec![false; n_header * cols],
@@ -5214,6 +5250,51 @@ mod tests {
     }
 
     #[test]
+    fn a_header_past_what_is_left_is_refused_before_it_is_copied() {
+        // The header block's cost, read from the cells' costs, is never under
+        // the block copied: with one unit less left than the copy, the count
+        // stops before copying it.
+        let mut next = rng();
+        for _ in 0..3000 {
+            let mut t = random_table(&mut next, None);
+            t.kind = "doco:Table".into();
+            let raw = t.cells.clone().unwrap();
+            let n = raw.len();
+            let n_header = t.header_rows.unwrap_or(1).min(n);
+            let subs = t.sub_header_rows(n);
+            let copied: u64 = header_block(&t, &raw, n_header, &subs)
+                .iter()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c))
+                .sum();
+            if copied == 0 {
+                continue;
+            }
+            let (copies, end) = part_copies(&t, None, copied - 1);
+            assert!(end.is_none(), "{t:?}: header copied past what is left");
+            assert!(copies.text >= copied, "{t:?}: {copies:?} < {copied}");
+            assert!(part_copies(&t, None, u64::MAX).1.is_some());
+        }
+        // A label 300 characters long down a thousand header rows: three
+        // hundred thousand to copy, refused with a few left.
+        let n = 1000;
+        let mut cells = vec![vec![String::new(), "Value".to_string()]; n + 1];
+        cells[0][0] = "x".repeat(300);
+        let mut down = vec![false; (n + 1) * 2];
+        for r in 1..n {
+            down[r * 2] = true;
+        }
+        let t = Element {
+            cells: Some(cells),
+            header_rows: Some(n),
+            merged_down: Some(down),
+            ..Element::new("doco:Table", "", "html", "html")
+        };
+        let mut tables = TableCopies::default();
+        assert!(tables.count(&t, 1000).text >= 300 * n as u64);
+    }
+
+    #[test]
     fn the_copies_counted_of_parts_carried_on_are_never_fewer_than_those_written() {
         // Tables split over two or three pages: each part carrying on the
         // one before takes its header (the part before all header, or this
@@ -5264,7 +5345,7 @@ mod tests {
             let mut counter = TableCopies::default();
             let (mut nodes_counted, mut text_counted) = (filled, raw);
             for t in &parts {
-                let copies = counter.count(t);
+                let copies = counter.count(t, u64::MAX);
                 nodes_counted += copies.cells;
                 text_counted += copies.text;
             }
@@ -5318,7 +5399,7 @@ mod tests {
             .collect();
         assert_eq!(b.len(), 3, "the copy, and the two rows it is carried onto");
         let mut counter = TableCopies::default();
-        let counted: u64 = parts.iter().map(|t| counter.count(t).text).sum();
+        let counted: u64 = parts.iter().map(|t| counter.count(t, u64::MAX).text).sum();
         let raw = 4 + 1 + 1 + 8 + 1000;
         let (_, text) = written_all(&parts);
         assert!(text <= raw + counted, "{text} written, {raw} + {counted}");
@@ -5362,7 +5443,7 @@ mod tests {
         assert_eq!(last["doc:sectionLabel"], "b".repeat(100));
         assert_eq!(cells[cells.len() - 2]["doc:columnHeader"], "h".repeat(100));
         let mut counter = TableCopies::default();
-        let counted: u64 = small.iter().map(|t| counter.count(t).text).sum();
+        let counted: u64 = small.iter().map(|t| counter.count(t, u64::MAX).text).sum();
         let raw: u64 = small
             .iter()
             .flat_map(|t| t.cells.iter().flatten().flatten())
@@ -5396,7 +5477,7 @@ mod tests {
             |ts| {
                 let mut counter = TableCopies::default();
                 for t in ts {
-                    std::hint::black_box(counter.count(t));
+                    std::hint::black_box(counter.count(t, u64::MAX));
                 }
             },
         );
