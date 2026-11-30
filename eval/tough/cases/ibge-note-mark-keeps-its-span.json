@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "ibge-sis-2024-apresentacao.pdf",
+    "url": "https://agenciadenoticias.ibge.gov.br/media/com_mediaibge/arquivos/00519957d12982f96a3101bff0234ffe.pdf",
+    "sha256": "aca2fefaf45cc476525a4e5e764c6c89c053d61f9bac937718d914d0a0e42109",
+    "about": "IBGE Síntese de Indicadores Sociais 2024. A header `Diferença` set across two columns with a smaller note mark `(1)` beside it."
+  },
+  "notes": [
+    "2026-11-29: #646 B2. A value set in a ruled span with a badge beside it, smaller, on its line (`6` and a small `New`), broke the span: the badge read as a value of its own in the next column. A short mark folded into the value keeps one value spanning its columns."
+  ],
+  "checks": [
+    {
+      "id": "header-span",
+      "found": "2026-11-29",
+      "issue": "`Diferença (1)` heads both columns it spans.",
+      "md_text": "<th colspan=\"2\">Diferença (1)</th>"
+    }
+  ]
+}

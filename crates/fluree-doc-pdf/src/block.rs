@@ -181,88 +181,10 @@ impl Block {
     }
 }
 
-/// Whether a line ending in a dash set closed, or in a web address broken
-/// at a slash, runs on into the next with no space: `restore—` over `D2D`,
-/// `10–` over `20`, `…TechnicalDocumentLibrary/` over its file's name.
-///
-/// A dash set closed against the word before it joins that word to the
-/// next, as the line's own hyphen does; one with a space before it was set
-/// apart, and keeps its space. A slash ending a word may have had a space
-/// after it on the line the break took (`fuego/ desprendimiento`), but an
-/// address holds none.
-pub(crate) fn closed_join(before: &str, next: &str) -> bool {
-    let mut tail = before.chars().rev();
-    let (Some(mark), Some(prev)) = (tail.next(), tail.next()) else {
-        return false;
-    };
-    if prev.is_whitespace() || !next.chars().next().is_some_and(|c| !c.is_whitespace()) {
-        return false;
-    }
-    match mark {
-        '—' | '–' => true,
-        '/' => {
-            let token = before.rsplit(char::is_whitespace).next().unwrap_or("");
-            token.contains("://") || token.to_ascii_lowercase().starts_with("www.")
-        }
-        _ => false,
-    }
-}
-
-/// What a hyphen ending a line is, and so how the line joins the next.
-#[derive(Debug, PartialEq)]
-pub(crate) enum HyphenJoin {
-    /// A break wrapping set inside a word (`microcom-` over `puter`):
-    /// dropped, and the word read whole.
-    Word,
-    /// The text's own, in a number, a code, a compound or a range
-    /// (`1-800-222-` over `1222`, `Polish-` over `German`, `(A)-` over
-    /// `(L)`): kept, the lines joined without a space.
-    Hyphen,
-    /// A dash, set apart from the word before it (`a pause -`), or a
-    /// compound's first half left hanging for the second it shares
-    /// (`wage-` over `and price-setting`): kept, the lines joined with a
-    /// space.
-    Dash,
-}
-
-impl HyphenJoin {
-    /// Read from the text before the hyphen and the next line.
-    ///
-    /// A typesetter breaks a word between two letters of one case, and
-    /// leaves at least two on each side. Anything else at the end of a line
-    /// was printed there: a figure beside it, a capital after a lowercase
-    /// letter or before one (`Fly-Casting`, `R-warfarin`), a single letter
-    /// (`e-mail`, `X-Forwarded`). An all-capital compound (`BY-PRODUCTS`)
-    /// cannot be told from an all-capital word broken (`SO-LAR`), and is
-    /// read as the word.
-    pub(crate) fn of(stem: &str, next: &str) -> HyphenJoin {
-        let Some(before) = stem.chars().next_back().filter(|c| !c.is_whitespace()) else {
-            return HyphenJoin::Dash;
-        };
-        let Some(after) = next.chars().next() else {
-            return HyphenJoin::Hyphen;
-        };
-        let left = stem.chars().rev().take_while(|c| c.is_alphabetic()).count();
-        let right = next.chars().take_while(|c| c.is_alphabetic()).count();
-        // A conjunction after the hyphen joins two compounds that share
-        // their second half: no typesetter's break leaves one of these
-        // words whole on the next line.
-        let first = next
-            .split(|c: char| !c.is_alphabetic())
-            .next()
-            .unwrap_or("");
-        if left >= 2 && matches!(first, "and" | "or" | "nor") {
-            return HyphenJoin::Dash;
-        }
-        let one_case = (before.is_lowercase() && after.is_lowercase())
-            || (before.is_uppercase() && after.is_uppercase());
-        if one_case && left >= 2 && right >= 2 {
-            HyphenJoin::Word
-        } else {
-            HyphenJoin::Hyphen
-        }
-    }
-}
+// How a line ending on a hyphen, a closed dash or a broken address joins
+// the next is the model's, shared with the writers that join a paragraph's
+// parts across a page break.
+pub(crate) use fluree_doc_model::join::{closed_join, HyphenJoin};
 
 /// Largest gap that can plausibly be *within* a paragraph. Gaps beyond this are
 /// paragraph or section breaks in any typography, and must not be mistaken for
@@ -1228,6 +1150,9 @@ fn assemble_lines(
     // Attach each marker to the block whose first line it sits nearest, by
     // vertical distance. A bullet belongs to the paragraph it introduces.
     let mut placed: Vec<(Line, usize, bool)> = Vec::new();
+    // Markers no block takes: each is a line of the page all the same, and
+    // is read as a block of its own where it stands, never dropped.
+    let mut orphans: Vec<Line> = Vec::new();
     for m in markers {
         let my = m.bbox.y0;
         // Containment first: a superscript footnote reference sits *inside* the
@@ -1256,7 +1181,10 @@ fn assemble_lines(
         // names mid-line read as a marker and turned the whole author
         // block into a list item. Vertical containment alone cannot tell
         // them apart.
-        let Some(i) = idx else { continue };
+        let Some(i) = idx else {
+            orphans.push(m);
+            continue;
+        };
         let first = &blocks[i].lines[0];
         if m.bbox.x1 <= blocks[i].bbox.x0 + MARKER_OUTDENT_TOLERANCE {
             placed.push((m, i, false));
@@ -1265,6 +1193,8 @@ fn assemble_lines(
             // however far left a later line of its block starts; it is kept
             // only as the note's number.
             placed.push((m, i, true));
+        } else {
+            orphans.push(m);
         }
     }
     // A footnote's number, raised at the margin before its text, is the
@@ -1345,7 +1275,13 @@ fn assemble_lines(
             b.lines.insert(0, m);
             continue;
         }
-        if !only_note && blocks[i].marker.is_none() {
+        if only_note || blocks[i].marker.is_some() {
+            // Its block has a marker already, or it was taken as a note's
+            // number and reads as none: a line of its own.
+            orphans.push(m);
+            continue;
+        }
+        {
             // A count set apart from its item (`2` beside `Transaction
             // reported to you…` on a form, `(b)`, `iv.`, `[37]`) is part of
             // what the item says, as a number set inline is: it stays in
@@ -1385,6 +1321,57 @@ fn assemble_lines(
                 }
             }
         }
+    }
+    // A lone stroke (`.`, `—`, `(`) says nothing on its own: it is a rule's
+    // or a drawing's leftover. One set above or below all the text it was
+    // read with is a page's label (`D-1` at the foot): it stays out, as the
+    // folio it is, or it would part a paragraph running on across the page.
+    // One level with a line that starts to its right opens that line, as
+    // printed: a reference list's number whose text the item above took in
+    // (`… Cephalalgia 31:1116–1130 3. Big …`), a note's `(2)` read into the
+    // note before.
+    let n = blocks.len();
+    for m in orphans {
+        if !m.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let middle = (m.bbox.y0 + m.bbox.y1) * 0.5;
+        let opens = blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(b, blk)| {
+                blk.lines
+                    .iter()
+                    .enumerate()
+                    .map(move |(l, line)| (b, l, line))
+            })
+            .filter(|(_, _, l)| {
+                let slack = MARKER_LEVEL * (l.font_size as f64).max(1.0);
+                middle >= l.bbox.y0 - slack
+                    && middle <= l.bbox.y1 + slack
+                    && l.bbox.x0 >= m.bbox.x1 - MARKER_OUTDENT_TOLERANCE
+            })
+            .min_by(|a, b| a.2.bbox.x0.total_cmp(&b.2.bbox.x0))
+            .map(|(b, l, _)| (b, l));
+        if let Some((b, l)) = opens {
+            let blk = &mut blocks[b];
+            blk.bbox = blk.bbox.union(&m.bbox);
+            let line = &mut blk.lines[l];
+            line.text = format!("{} {}", m.text.trim(), line.text);
+            line.bbox = line.bbox.union(&m.bbox);
+            let mut glyphs = m.glyphs.clone();
+            glyphs.extend(line.glyphs.iter().copied());
+            line.glyphs = glyphs;
+            continue;
+        }
+        let at = blocks
+            .iter()
+            .position(|b| b.bbox.y0 > m.bbox.y0)
+            .unwrap_or(blocks.len());
+        if n > 0 && (at == 0 || at == blocks.len()) {
+            continue;
+        }
+        blocks.insert(at, build(vec![m]));
     }
     blocks
 }
@@ -1613,7 +1600,9 @@ fn continues(prev: &Line, next: &Line, leading: f64, edge: &Edge, hang: bool) ->
     // Indentation change, but only when the previous line was *not* full. A
     // full line ended because it ran out of room, so the next line continues
     // the same paragraph however its left edge moves.
-    let indent = (next.bbox.x0 - prev.bbox.x0).abs() / fs;
+    // From where the line above's text starts: past a drop cap, whose
+    // lines under it line up with its text.
+    let indent = (next.bbox.x0 - prev.text_x0.unwrap_or(prev.bbox.x0)).abs() / fs;
     if indent > INDENT_TOLERANCE
         && !prev_full
         && !(hang && hangs_under(prev, next, fs, edge))
@@ -3535,6 +3524,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -3887,6 +3877,41 @@ mod tests {
         for c in ['\u{2212}', '\u{2219}', '\u{2022}'] {
             assert!(!says_something(c), "{c}");
         }
+    }
+
+    #[test]
+    fn a_number_whose_item_another_took_in_opens_its_line() {
+        let mark = |t: &str, y: f64| {
+            let mut m = l(t, 40.0, y, 10.0);
+            m.bbox.x1 = 40.0 + 6.0 * t.len() as f64;
+            m
+        };
+        // Item 3's line set on under item 2's, at the same leading: one
+        // block, and its number is no block's marker.
+        let lines = vec![
+            mark("2.", 0.0),
+            l(
+                "Natoli JL, Manack A. Global prevalence of chronic",
+                60.0,
+                0.0,
+                10.0,
+            ),
+            l("migraine. Cephalalgia 31:1116–1130", 60.0, 12.0, 10.0),
+            mark("3.", 24.0),
+            l(
+                "Bigal ME, Lipton RB. The epidemiology of chronic",
+                60.0,
+                24.0,
+                10.0,
+            ),
+        ];
+        let text: String = assemble(&lines, 1.2)
+            .iter()
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("3. Bigal ME"), "{text}");
+        assert!(text.contains("2."), "{text}");
     }
 
     #[test]

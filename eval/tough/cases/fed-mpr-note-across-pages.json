@@ -1,0 +1,22 @@
+{
+  "document": {
+    "file": "fed-mpr-2023-06.pdf",
+    "url": "https://www.federalreserve.gov/monetarypolicy/files/20230616_mprfullreport.pdf",
+    "sha256": "802da7277bbf874e0a5531999d9b1f8a7046211e63ab0a486beb92f59e674d81",
+    "about": "Federal Reserve Monetary Policy Report, June 2023. Note 14's citation runs past page 32's foot and goes on at page 33's, above that page's notes."
+  },
+  "notes": [
+    "2026-11-29: #647 (notes across pages), second producer. A note the page break cut goes on in the first block of the next page's notes; the later part names the earlier (`doc:continues`)."
+  ],
+  "checks": [
+    {
+      "id": "note-14-carried-on",
+      "found": "2026-11-29",
+      "issue": "Note 14 (`… Investment and Jobs Act, as Proposed on`) and its rest (`August 1, 2021,” August 9, https://www.cbo.gov/…`) were two unrelated paragraphs.",
+      "continues": {
+        "paragraph": "August 1, 2021,” August 9",
+        "from": "Investment and Jobs Act, as Proposed on"
+      }
+    }
+  ]
+}

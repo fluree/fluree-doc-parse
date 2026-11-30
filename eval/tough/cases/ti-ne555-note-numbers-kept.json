@@ -1,0 +1,25 @@
+{
+  "document": {
+    "file": "ti-ne555.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/ne555.pdf",
+    "sha256": "a3756e59fd06d0ba736edf9ffe71d99d2aae33fb7e49fedc86165a241179f4a6",
+    "about": "TI NE555 datasheet. Table notes numbered (1), (2), (3) at the margin, each note's number set left of its text."
+  },
+  "notes": [
+    "2026-11-29: #651. A marker line block assembly set apart and no block took (its block had a marker already, or it stood right of the block's start) was dropped. It now opens the line it is level with, or stands as a block of its own between blocks; a lone stroke, or a label above or below all the text, stays out."
+  ],
+  "checks": [
+    {
+      "id": "note-1",
+      "found": "2026-11-29",
+      "issue": "A note's number whose note the note before read in, or that no block took, was dropped: `For conditions shown as MIN or MAX …` lost its `(1)`, and `CONT pin open …` its `(2)`. The note's number stays in front of its note.",
+      "text": "(1) For conditions shown as MIN or MAX"
+    },
+    {
+      "id": "note-2",
+      "found": "2026-11-29",
+      "issue": "A note's number whose note the note before read in, or that no block took, was dropped: `For conditions shown as MIN or MAX …` lost its `(1)`, and `CONT pin open …` its `(2)`. A note's number set level with a line the note before took in opens that line.",
+      "text": "nominal. (2) CONT pin open"
+    }
+  ]
+}

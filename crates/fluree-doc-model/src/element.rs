@@ -211,6 +211,12 @@ pub struct Element {
     /// that column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues: Option<String>,
+    /// The part [`Element::continues`] names is read apart from this one,
+    /// not just before it: a foot note going on at the next page's foot,
+    /// that page's text between them. The writers link the two
+    /// (`doc:continues`) without joining their text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continues_apart: bool,
     /// What each cell holds, typed, where the source declares it: same
     /// shape as `cells`, and `None` for a cell the source holds as text.
     ///
@@ -269,6 +275,14 @@ pub struct Element {
     /// people the message discusses.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub signature: bool,
+    /// Part of a slide's speaker notes, on an element read from them: the
+    /// slide's index, its `page`. A deck's notes are what the presenter
+    /// says over a slide, not what the slide shows. A reader puts them after
+    /// the deck's last slide, in slide order, so the body reads as the
+    /// slides do and every body element keeps its place in the text; the
+    /// writers set them apart from the body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_for: Option<usize>,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -364,6 +378,7 @@ impl Element {
             merged_left: None,
             spread_left: None,
             continues: None,
+            continues_apart: false,
             datums: None,
             figure: None,
             links: None,
@@ -371,6 +386,7 @@ impl Element {
             message: None,
             resumes: None,
             signature: false,
+            notes_for: None,
             provenance,
             evidence,
         }

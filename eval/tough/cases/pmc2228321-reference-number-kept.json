@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "pmc2228321.pdf",
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC2228321/",
+    "sha256": "6033f9126d2b5350773cb27f7405443fe940e8e6272db9ad451afd7ee7abe8b4",
+    "about": "BMC Genomics article (PMC2228321). A numbered reference list whose item 7 runs on under item 6 at the same leading."
+  },
+  "notes": [
+    "2026-11-29: #651. A marker line block assembly set apart and no block took (its block had a marker already, or it stood right of the block's start) was dropped. It now opens the line it is level with, or stands as a block of its own between blocks; a lone stroke, or a label above or below all the text, stays out."
+  ],
+  "checks": [
+    {
+      "id": "number-kept",
+      "found": "2026-11-29",
+      "issue": "A reference's number, set level with a line the reference above read in, was no block's marker and was dropped. The number opens its line inside the item above.",
+      "text": "14:2045-2052. 7. Johansson Moller M"
+    }
+  ]
+}
