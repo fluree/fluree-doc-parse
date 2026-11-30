@@ -37,6 +37,20 @@ pub fn char_for(font: &str, code: u32) -> Option<char> {
         "symbol" => SYMBOL,
         "wingdings" => WINGDINGS,
         "wingdings 2" => WINGDINGS_2,
+        "wp matha" => {
+            return (0x21..=0x7E)
+                .contains(&code)
+                .then(|| WP_MATH_A[(code - 0x21) as usize]);
+        }
+        "wp greek" => {
+            return (0x21..=0x7E)
+                .contains(&code)
+                .then(|| WP_GREEK[(code - 0x21) as usize]);
+        }
+        "wp mathb" => WP_MATH_B,
+        "wp mathextendeda" => WP_MATH_EXTENDED_A,
+        "wp mathextendedb" => WP_MATH_EXTENDED_B,
+        "wp typographic" => WP_TYPOGRAPHIC,
         _ => return None,
     };
     table
@@ -50,6 +64,21 @@ pub fn is_symbol_font(font: &str) -> bool {
     matches!(
         font.trim().to_ascii_lowercase().as_str(),
         "symbol" | "wingdings" | "wingdings 2"
+    ) || plain_codes(font)
+}
+
+/// Whether a font's codes come as plain ASCII, not with Word's `0xF000`
+/// added: WordPerfect's fonts, which a PDF's text map, or its encoding,
+/// gives as the letters of their codes (`#6 EC` for `≤6 °C`).
+pub fn plain_codes(font: &str) -> bool {
+    matches!(
+        font.trim().to_ascii_lowercase().as_str(),
+        "wp matha"
+            | "wp greek"
+            | "wp mathb"
+            | "wp mathextendeda"
+            | "wp mathextendedb"
+            | "wp typographic"
     )
 }
 
@@ -75,9 +104,78 @@ pub fn pdf_font(name: &str) -> Option<&'static str> {
         "symbol" => Some("symbol"),
         "wingdings" => Some("wingdings"),
         "wingdings2" => Some("wingdings 2"),
+        "wpmatha" => Some("wp matha"),
+        // WordPerfect's Greek faces, one set in each: `WPGreekHelve`,
+        // `WP-GreekCentury`, `WPGreekCourier`.
+        n if n.starts_with("wpgreek") => Some("wp greek"),
+        "wpmathb" => Some("wp mathb"),
+        "wpmathextendeda" => Some("wp mathextendeda"),
+        "wpmathextendedb" => Some("wp mathextendedb"),
+        "wptypographicsymbols" => Some("wp typographic"),
         _ => None,
     }
 }
+
+/// WordPerfect's WP MathA: WordPerfect character set 6 (math and
+/// scientific), its characters 0–93 at codes `0x21`–`0x7E`, as libwpd maps
+/// the set. Code `#` is `≤`, `E` is `°`, `"` is `±`. Its dot operator
+/// (`@`) is read as the centred dot it is drawn as, `·`: WordPerfect
+/// documents set it as their lists' bullet.
+const WP_MATH_A: [char; 94] = [
+    '\u{2212}', '\u{00B1}', '\u{2264}', '\u{2265}', '\u{221D}', '\u{002F}', '\u{2215}', '\u{2216}',
+    '\u{00F7}', '\u{2223}', '\u{27E8}', '\u{27E9}', '\u{223C}', '\u{2248}', '\u{2261}', '\u{2208}',
+    '\u{2229}', '\u{2225}', '\u{2211}', '\u{221E}', '\u{00AC}', '\u{2192}', '\u{2190}', '\u{2191}',
+    '\u{2193}', '\u{2194}', '\u{2195}', '\u{25B8}', '\u{25C2}', '\u{25B4}', '\u{25BE}', '\u{00B7}',
+    '\u{00B7}', '\u{2218}', '\u{2219}', '\u{212B}', '\u{00B0}', '\u{00B5}', '\u{203E}', '\u{00D7}',
+    '\u{222B}', '\u{220F}', '\u{2213}', '\u{2207}', '\u{2202}', '\u{2032}', '\u{2033}', '\u{2192}',
+    '\u{212F}', '\u{2113}', '\u{210F}', '\u{2111}', '\u{211C}', '\u{2118}', '\u{21C4}', '\u{21C6}',
+    '\u{21D2}', '\u{21D0}', '\u{21D1}', '\u{21D3}', '\u{21D4}', '\u{21D5}', '\u{2197}', '\u{2198}',
+    '\u{2196}', '\u{2199}', '\u{222A}', '\u{2282}', '\u{2283}', '\u{2286}', '\u{2287}', '\u{220D}',
+    '\u{2205}', '\u{2308}', '\u{2309}', '\u{230A}', '\u{230B}', '\u{226A}', '\u{226B}', '\u{2220}',
+    '\u{2297}', '\u{2295}', '\u{2296}', '\u{2A38}', '\u{2299}', '\u{2227}', '\u{2228}', '\u{22BB}',
+    '\u{22A4}', '\u{22A5}', '\u{2312}', '\u{22A2}', '\u{22A3}', '\u{25A1}',
+];
+
+/// WordPerfect's Greek faces (WP Greek Helve, Century, Courier):
+/// WordPerfect character set 8, its characters 0–93 at codes `0x21`–`0x7E`,
+/// as libwpd maps the set. Code `:` is `μ` (U+03BC, the Greek letter the
+/// set names), `"` is `α`.
+const WP_GREEK: [char; 94] = [
+    '\u{0391}', '\u{03B1}', '\u{0392}', '\u{03B2}', '\u{0392}', '\u{03D0}', '\u{0393}', '\u{03B3}',
+    '\u{0394}', '\u{03B4}', '\u{0395}', '\u{03B5}', '\u{0396}', '\u{03B6}', '\u{0397}', '\u{03B7}',
+    '\u{0398}', '\u{03B8}', '\u{0399}', '\u{03B9}', '\u{039A}', '\u{03BA}', '\u{039B}', '\u{03BB}',
+    '\u{039C}', '\u{03BC}', '\u{039D}', '\u{03BD}', '\u{039E}', '\u{03BE}', '\u{039F}', '\u{03BF}',
+    '\u{03A0}', '\u{03C0}', '\u{03A1}', '\u{03C1}', '\u{03A3}', '\u{03C3}', '\u{03A3}', '\u{03C2}',
+    '\u{03A4}', '\u{03C4}', '\u{03A5}', '\u{03C5}', '\u{03A6}', '\u{03C6}', '\u{03A7}', '\u{03C7}',
+    '\u{03A8}', '\u{03C8}', '\u{03A9}', '\u{03C9}', '\u{0386}', '\u{03AC}', '\u{0388}', '\u{03AD}',
+    '\u{0389}', '\u{03AE}', '\u{038A}', '\u{03AF}', '\u{03AA}', '\u{03CA}', '\u{038C}', '\u{03CC}',
+    '\u{038E}', '\u{03CD}', '\u{03AB}', '\u{03CB}', '\u{038F}', '\u{03CE}', '\u{03B5}', '\u{03D1}',
+    '\u{03F0}', '\u{03D6}', '\u{03F1}', '\u{03C2}', '\u{03D2}', '\u{03D5}', '\u{03C9}', '\u{037E}',
+    '\u{0387}', '\u{0374}', '\u{0375}', '\u{0384}', '\u{00A8}', '\u{0385}', '\u{1FED}', '\u{1FEF}',
+    '\u{1FC0}', '\u{1FBD}', '\u{1FFE}', '\u{037A}', '\u{1FCE}', '\u{1FDE}',
+];
+
+/// WordPerfect's WP MathB: the codes whose glyphs the documents that set
+/// it were checked against, and no more. Its layout is no set's run in
+/// order, as MathA's is, so a code no glyph confirms is left as it reads.
+const WP_MATH_B: &[(u8, char)] = &[
+    (b'%', '+'),
+    (b'&', '\u{2212}'),
+    (b'\'', '='),
+    (b'(', '\u{2217}'),
+];
+
+/// WordPerfect's WP MathExtendedA, as checked against its glyphs: the
+/// summation sign, a tall bar, and the bar drawn over a letter (a mean's,
+/// `R‾F‾`), read as the overline it draws.
+const WP_MATH_EXTENDED_A: &[(u8, char)] = &[(b'&', '\u{203E}'), (b'/', '|'), (b'j', '\u{2211}')];
+
+/// WordPerfect's WP MathExtendedB, as checked against its glyphs.
+const WP_MATH_EXTENDED_B: &[(u8, char)] = &[(b'$', '\u{203E}')];
+
+/// WordPerfect's WP TypographicSymbols, as checked against its glyphs: the
+/// opening double quote its reference lists open titles with.
+const WP_TYPOGRAPHIC: &[(u8, char)] = &[(b'?', '\u{201C}')];
 
 /// Adobe's Symbol encoding.
 const SYMBOL: &[(u8, char)] = &[
@@ -421,7 +519,15 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_for_lookup() {
-        for t in [SYMBOL, WINGDINGS, WINGDINGS_2] {
+        for t in [
+            SYMBOL,
+            WINGDINGS,
+            WINGDINGS_2,
+            WP_MATH_B,
+            WP_MATH_EXTENDED_A,
+            WP_MATH_EXTENDED_B,
+            WP_TYPOGRAPHIC,
+        ] {
             assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
         }
     }
@@ -449,6 +555,10 @@ mod tests {
             ("Wingdings-Regular", "wingdings"),
             ("NXEDYI+Wingdings-Regular", "wingdings"),
             ("Wingdings2", "wingdings 2"),
+            ("WP-MathA", "wp matha"),
+            ("HNNOLL+WPMathA", "wp matha"),
+            ("WP-GreekHelve", "wp greek"),
+            ("ABCDEF+WPGreekHelve", "wp greek"),
         ] {
             assert_eq!(pdf_font(name), Some(font), "{name}");
         }
@@ -459,10 +569,42 @@ mod tests {
             "MT",
             "AdvMT_SY",
             "Symbola",
+            "WP-MathC",
         ] {
             assert_eq!(pdf_font(name), None, "{name}");
         }
         let micro = pdf_font("SymbolMT").and_then(|f| char_for(f, 0xF06D));
         assert_eq!(micro, Some('μ'));
+    }
+
+    #[test]
+    fn wordperfect_math_codes_are_its_characters() {
+        // WordPerfect's codes come plain: `#6 EC` set in WP MathA is `≤6 °C`.
+        assert_eq!(char_for("wp matha", '#' as u32), Some('≤'));
+        assert_eq!(char_for("wp matha", 'E' as u32), Some('°'));
+        assert_eq!(char_for("wp matha", '"' as u32), Some('±'));
+        assert_eq!(char_for("wp matha", '!' as u32), Some('−'));
+        // Past the set's first 94 characters, nothing is guessed.
+        assert_eq!(char_for("wp matha", 0x7F), None);
+        assert_eq!(char_for("wp matha", ' ' as u32), None);
+        assert!(plain_codes("wp matha"));
+        // WordPerfect's Greek: `:g/L` set in WP Greek Helve is `μg/L`.
+        assert_eq!(char_for("wp greek", ':' as u32), Some('μ'));
+        assert_eq!(char_for("wp greek", '"' as u32), Some('α'));
+        assert!(plain_codes("wp greek"));
+        // MathB's operators, as their glyphs draw them: `% dry weight ' g`
+        // is `% dry weight = g`.
+        assert_eq!(char_for("wp mathb", '\'' as u32), Some('='));
+        assert_eq!(char_for("wp mathb", '%' as u32), Some('+'));
+        assert_eq!(char_for("wp mathb", '&' as u32), Some('−'));
+        // A code no glyph confirmed is not guessed.
+        assert_eq!(char_for("wp mathb", 'a' as u32), None);
+        assert_eq!(char_for("wp mathextendeda", 'j' as u32), Some('∑'));
+        assert_eq!(char_for("wp typographic", '?' as u32), Some('“'));
+        assert_eq!(pdf_font("WP-MathB"), Some("wp mathb"));
+        assert_eq!(pdf_font("ABCDEF+WPMathExtendedA"), Some("wp mathextendeda"));
+        assert_eq!(pdf_font("WPTypographicSymbols"), Some("wp typographic"));
+        // Word's symbol fonts add 0xF000; their plain codes stay letters.
+        assert!(!plain_codes("symbol"));
     }
 }

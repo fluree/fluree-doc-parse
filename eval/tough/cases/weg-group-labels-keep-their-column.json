@@ -1,0 +1,68 @@
+{
+  "document": {
+    "file": "weg-lv-drives-catalog.pdf",
+    "url": "https://static.weg.net/medias/downloadcenter/h20/hc9/WEG-lv-variable-frequency-drives-and-soft-starters-50099431-en.pdf",
+    "sha256": "203da0d13a6b0f5ba6a4de7af06ce6ba6fd2bdea657493ac323b0a9d3be17ce9",
+    "about": "WEG Automation's catalogue of variable frequency drives and soft starters. Its technical data tables (pages 32 and 117) have three columns and no side rules. The first holds a label for each group of rows, and only the rules round a group reach it: the rules between a group's rows stop at the second column."
+  },
+  "notes": [
+    "2026-11-30: a regression from #670. A tall first row is left out, so the table's rows open partway down a group, at a rule that stops at the second column. #670 joins the parts below it. In the joined part, fewer than half the rules reach the labels' column, so its edge was lost: the labels stood loose after the table. The edge is kept where the first rule or the last stops at the rows' column and the other runs on, as do the rules round the groups, each broken at that column, with labels between them.",
+    "Not covered here: the tall first row is still left out on both pages, so the next row is read as the column headers."
+  ],
+  "checks": [
+    {
+      "id": "p117-digital-outputs-in-their-group",
+      "found": "2026-11-30",
+      "issue": "The group labels on page 117 stood loose after the table, so `Digital` and `Analog` were set under neither Inputs nor Outputs.",
+      "cell": {
+        "value": "3 NO/NC contact relays, 240 VAC, 1 A, programmable functions.",
+        "row": "Outputs / Digital"
+      }
+    },
+    {
+      "id": "p117-digital-inputs-in-their-group",
+      "found": "2026-11-30",
+      "issue": "The same, for Inputs.",
+      "cell": {
+        "value": "6 insulated digital inputs, 24 VDC, programmable functions",
+        "row": "Inputs / Digital"
+      }
+    },
+    {
+      "id": "p117-control-supply-frequency",
+      "found": "2026-11-30",
+      "issue": "The frequency rows of two groups were told apart by nothing.",
+      "cell": {
+        "value": "Frequency",
+        "row": "Control Supply"
+      }
+    },
+    {
+      "id": "p117-table-keeps-three-columns",
+      "found": "2026-11-30",
+      "issue": "The table on page 117 had two columns of three.",
+      "columns": {
+        "with": "UL 347B",
+        "count": 3
+      }
+    },
+    {
+      "id": "p32-protection-degree-in-its-group",
+      "found": "2026-11-30",
+      "issue": "`Protection Degree` on page 32 was read as a section title after the table.",
+      "cell": {
+        "value": "NEMA 1",
+        "row": "Protection Degree"
+      }
+    },
+    {
+      "id": "p32-keypad-in-its-group",
+      "found": "2026-11-30",
+      "issue": "`Operating Interface (keypad)` on page 32 stood loose after the table.",
+      "cell": {
+        "value": "Standard (Built in the CFW500)",
+        "row": "Operating Interface (keypad)"
+      }
+    }
+  ]
+}

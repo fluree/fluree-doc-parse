@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "nestle-financial-statements-2024.pdf",
+    "url": "https://www.nestle.com/sites/default/files/2025-02/2024-financial-statements-en.pdf",
+    "sha256": "9eb0aabc88b582ed12b93ab3cc2ae9b9cb7fe67ab657b663c448c7611d9a472b",
+    "about": "Nestlé Group financial statements 2024. The bonds tables (pp. 60-62) set their column names down a tall header band, crossed by one column rule drawn in two strokes end to end."
+  },
+  "notes": [
+    "2026-11-29: #646 A2. The tall header band was read as a gap over the table and its column names as loose paragraphs. The rule crossing it is complete, in two strokes."
+  ],
+  "checks": [
+    {
+      "id": "coupon-heads-its-column",
+      "found": "2026-11-29",
+      "issue": "`Coupon` was a paragraph and its column had no name.",
+      "cell": {
+        "value": "1.63%",
+        "column": "Coupon"
+      }
+    },
+    {
+      "id": "maturity-heads-its-column",
+      "found": "2026-11-29",
+      "issue": "The header's lines were separate paragraphs.",
+      "cell": {
+        "value": "2022–2026",
+        "column": "Year of issue/ maturity"
+      }
+    }
+  ]
+}

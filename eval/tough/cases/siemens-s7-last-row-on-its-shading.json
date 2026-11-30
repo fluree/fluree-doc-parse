@@ -1,0 +1,97 @@
+{
+  "document": {
+    "file": "siemens-s7-200-smart-catalogue.pdf",
+    "url": "https://assets.new.siemens.com/siemens/assets/api/uuid:05c63889-d3df-4b0b-b35e-8c6fd2bcc649/s7-200-smart-catalogue.pdf",
+    "sha256": "669652cc7ace40845c8bd6d9a34b4229aa3be8571446fe8e7741da47452580c2",
+    "about": "Siemens S7-200 SMART catalogue. Its tables are set in white rules on shaded rows, with no rule under the last row: the shading and the column rules end there together (pages 6, 21, 23, 24, 25 and 35)."
+  },
+  "notes": [
+    "2026-11-29: #646 A3. The rules alone end such a table a row early. Where the shading, as wide as the table, and a column rule or more run on past its last rule and end together, at most its tallest row further down, and the strip holds a label and a value, the strip is its last row. One producer: no second was found. The note under page 6's table stays out of it."
+  ],
+  "checks": [
+    {
+      "id": "p6-analogue-io",
+      "found": "2026-11-29",
+      "issue": "Page 6: the label and `49` were Figures.",
+      "cell": {
+        "value": "49",
+        "column": "SR20",
+        "row": "Maximum analogue I/O 3)"
+      }
+    },
+    {
+      "id": "p6-analogue-io-none",
+      "found": "2026-11-29",
+      "issue": "Page 6: the dash for the CR models was a paragraph.",
+      "cell": {
+        "value": "—",
+        "column": "CR40",
+        "row": "Maximum analogue I/O 3)"
+      }
+    },
+    {
+      "id": "p21-cable-length",
+      "found": "2026-11-29",
+      "issue": "The table's last row was outside it.",
+      "cell": {
+        "value": "Shielded: 500 m; non shielded: 150 m",
+        "column": "CPU SR40 AC/DC/RLY",
+        "row": "Cable length",
+        "section": "Digital output"
+      }
+    },
+    {
+      "id": "p23-cable-length",
+      "found": "2026-11-29",
+      "issue": "The table's last row was outside it.",
+      "cell": {
+        "value": "Shielded: 500 m; non shielded: 150 m",
+        "column": "CPU SR60 AC/DC/RLY",
+        "row": "Cable length",
+        "section": "Digital output"
+      }
+    },
+    {
+      "id": "p24-cable-length",
+      "found": "2026-11-29",
+      "issue": "The table's last row was outside it.",
+      "cell": {
+        "value": "Shielded: 500 m; non shielded: 300 m",
+        "column": "EM DR08",
+        "row": "cable length",
+        "section": "Digital output"
+      }
+    },
+    {
+      "id": "p25-cable-length",
+      "found": "2026-11-29",
+      "issue": "The table's last row was outside it.",
+      "cell": {
+        "value": "Shielded: 500 m; non shielded: 300 m",
+        "column": "EM DR16",
+        "row": "Cable length",
+        "section": "Digital output"
+      }
+    },
+    {
+      "id": "p35-cable-length",
+      "found": "2026-11-29",
+      "issue": "The table's last row was outside it.",
+      "cell": {
+        "value": "500m (shielded), 150m (unshielded)",
+        "column": "CPU CR20s AC/DC/RLY",
+        "row": "cable length",
+        "section": "Digital Output"
+      }
+    },
+    {
+      "id": "p6-note-stays-out",
+      "found": "2026-11-29",
+      "issue": "Guard: the note right under page 6's table is a paragraph, not a row (it is on main too).",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "3) The maximum I/O handling capacity is considering I/O expansion with Signal boards."
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "document": {
+    "file": "epa-sw846-8535.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8535.pdf",
+    "sha256": "950758ccef13b8f2ac9719eff9b4caa04ae41fe7528b5a883e17f3ce23cd7057",
+    "about": "US EPA SW-846 Method 8535 (WordPerfect). Units in µg/L throughout, the µ set in WPGreekHelve, a Type 1 subset with no ToUnicode map."
+  },
+  "notes": [
+    "2026-11-29: #659. WordPerfect's Greek faces set WordPerfect character set 8, a character a code (`:` is μ, U+03BC, entry 25 of the set). Embedded as Type 1 subsets under their builtin encoding with no ToUnicode map, their glyphs' names read as nothing, and the μ was dropped: `190 μg/L` read `190 g/L`. Read by the set from the code the program's vector gives each glyph."
+  ],
+  "checks": [
+    {
+      "id": "range-micro",
+      "found": "2026-11-29",
+      "issue": "`5 - 190 μg/L` read `5 - 190 g/L`.",
+      "text": "range of 5 - 190 μg/L of TCE"
+    },
+    {
+      "id": "table-header-micro",
+      "found": "2026-11-29",
+      "issue": "A table's header: `(μg/L)` read `(g/L)`.",
+      "md_text": "Semiquantitative Quick Test® Result (μg/L)"
+    },
+    {
+      "id": "all-micro",
+      "found": "2026-11-29",
+      "issue": "Each of the 44 μ the method sets.",
+      "text": "μ",
+      "count": 44
+    }
+  ]
+}
