@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "odl-bench-01030000000030.pdf",
+    "url": "https://raw.githubusercontent.com/opendataloader-project/opendataloader-bench/main/pdfs/01030000000030.pdf",
+    "sha256": "9c897807c023cf6c34295d03cccb262ed0cbef83bef63d4908ab6d3775b15597",
+    "about": "opendataloader-bench 030: the math italic's period at code 58, WinAnsi's `colon`."
+  },
+  "notes": [
+    "2026-11-29: TeX's Computer Modern math fonts embedded as CFF (`TeXCMMathsItalic`, `TeXCMMathsSymbols`) under WinAnsiEncoding, or under a /Differences naming glyphs by their layout code (`/C6`), with no ToUnicode map or one reading U+FFFD. Read by TeX's layout (OML, OMS) for the family, as #635 reads the Type 1 form."
+  ],
+  "checks": [
+    {
+      "id": "period",
+      "found": "2026-11-29",
+      "issue": "`PHH = p2NHH:` for `p2NHH.`.",
+      "text": "PHH = p2NHH."
+    }
+  ]
+}

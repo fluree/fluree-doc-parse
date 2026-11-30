@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "ilo-weso-trends-2025.pdf",
+    "url": "https://www.ilo.org/sites/default/files/2025-01/WESO25_Trends_EN_WEB5.pdf",
+    "sha256": "4db4247dcc3077829096d71946a042e56be3a25d957995d1132e9efb03e5b717",
+    "about": "ILO World Employment and Social Outlook: Trends 2025. A raised note number after a sentence in a two-column box."
+  },
+  "notes": [
+    "2026-11-29: #647 F2. A raised mark set after a claim's last word, on a baseline another column's text shares at full size, was judged with that text and read as a line of its own: a one-character paragraph, the claim left without its mark. A raised figure or reference mark is judged on its own size and closes the words it follows."
+  ],
+  "checks": [
+    {
+      "id": "remittances-mark",
+      "found": "2026-11-29",
+      "issue": "The note's mark after `(UN DESA 2020).` read as a paragraph of its own.",
+      "text": "remittances (UN DESA 2020).2 For"
+    }
+  ]
+}

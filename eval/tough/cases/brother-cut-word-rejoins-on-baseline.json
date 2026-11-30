@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "brother-dcp4110dw-basic-users-guide.pdf",
+    "url": "https://download.brother.com/welcome/doc003057/dcp4110dw_uke_busr_lek978004_a.pdf",
+    "sha256": "b978a7578fb7d8e78e460431fd1b7ecebd5978fd6838bfe9f25855748b88306a",
+    "about": "Brother DCP-4110DW Basic User's Guide. A column cut fell inside `can`, its `an` past the cut on the line's baseline but set beside a smaller step marker."
+  },
+  "notes": [
+    "2026-11-29: a fragment past a column cut, flush against it, rejoins the line it continues where its first glyph stands on that line's baseline, whatever the fragment's own size and top: a word's tail set beside smaller text (`E (cont.)`, `an b Press`) has its top apart from the line's."
+  ],
+  "checks": [
+    {
+      "id": "can-whole",
+      "found": "2026-11-29",
+      "issue": "`You c add three Shortcuts`: the cut word's tail `an` read with the next line.",
+      "text": "You can add three Shortcut"
+    }
+  ]
+}

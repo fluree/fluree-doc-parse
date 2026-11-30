@@ -1,0 +1,43 @@
+{
+  "document": {
+    "file": "moxa-mds-g4028-datasheet.pdf",
+    "url": "https://www.moxa.com/getmedia/87d01650-c9fe-4d56-a72e-4199bebf0712/moxa-mds-g4028-l3-4xgs-series-datasheet-v1.4.pdf",
+    "sha256": "b2184322209a1185f9a37c1c6992e97c69bb6238d69315d34a196d92c302cbe1",
+    "about": "Moxa MDS-G4028-L3-4XGS Series datasheet v1.4. Its words are set a quarter of an em apart, numbers too (`24 GbE + 4 10GbE`), with no space characters."
+  },
+  "notes": [
+    "2026-11-28 (#645): figures a word's space apart, measured pen to pen, read apart (`4 10GbE`, `Jul 22, 2025`, `Ohmura, 2012`); inside a number (a decimal point, a thousands comma, before `%` or a raised figure) the wide threshold stays."
+  ],
+  "checks": [
+    {
+      "id": "count-and-speed",
+      "found": "2026-11-28",
+      "issue": "`24 GbE + 4 10GbE` read `24 GbE + 410GbE`: the space between two numbers, a quarter em by the pens, fell under the threshold for figures.",
+      "text": "4 10GbE"
+    },
+    {
+      "id": "sfp-slots",
+      "found": "2026-11-28",
+      "issue": "`with 4 100/1000BaseSFP` read `with 4100/1000BaseSFP`.",
+      "text": "with 4 100/1000BaseSFP"
+    },
+    {
+      "id": "date",
+      "found": "2026-11-28",
+      "issue": "`Jul 22, 2025` read `Jul 22,2025`.",
+      "text": "Jul 22, 2025"
+    },
+    {
+      "id": "current",
+      "found": "2026-11-28",
+      "issue": "`Max. 0.38 A` read `Max.0.38 A`.",
+      "text": "Max. 0.38"
+    },
+    {
+      "id": "no-fused-count",
+      "found": "2026-11-28",
+      "issue": "No `410GbE`.",
+      "no_text": "410GbE"
+    }
+  ]
+}

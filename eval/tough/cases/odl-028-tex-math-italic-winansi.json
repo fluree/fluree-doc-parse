@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "odl-bench-01030000000028.pdf",
+    "url": "https://raw.githubusercontent.com/opendataloader-project/opendataloader-bench/main/pdfs/01030000000028.pdf",
+    "sha256": "ace262c34d2a1ad90acd6fce0e75610f64e96a8c35e03cd11505efd130953264",
+    "about": "opendataloader-bench 028: a physics essay set with TeX math fonts as CFF under WinAnsiEncoding."
+  },
+  "notes": [
+    "2026-11-29: TeX's Computer Modern math fonts embedded as CFF (`TeXCMMathsItalic`, `TeXCMMathsSymbols`) under WinAnsiEncoding, or under a /Differences naming glyphs by their layout code (`/C6`), with no ToUnicode map or one reading U+FFFD. Read by TeX's layout (OML, OMS) for the family, as #635 reads the Type 1 form."
+  ],
+  "checks": [
+    {
+      "id": "slash",
+      "found": "2026-11-29",
+      "issue": "`e1=kB` for `e1/kB`: the math italic's slash at code 61, WinAnsi's `equal`.",
+      "text": "W = e1/kB"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-8081b.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8081b.pdf",
+    "sha256": "6d2672fc973a3f7c32a58ad1ae68718c0781940465c5c8a915b651758ca87e06",
+    "about": "US EPA SW-846 Method 8081B (WordPerfect). Equals, plus and minus set in WP-MathB."
+  },
+  "notes": [
+    "2026-11-29: WordPerfect's WP MathB, MathExtendedA/B and TypographicSymbols set their operators and quotes at plain ASCII codes, read as the letters of their codes (`% dry weight ' g` for `= g`). Read by tables of the codes checked against each font's glyphs, and no more."
+  ],
+  "checks": [
+    {
+      "id": "equals",
+      "found": "2026-11-29",
+      "issue": "`% breakdown of DDT '` for `=`.",
+      "text": "% breakdown of DDT ="
+    }
+  ]
+}

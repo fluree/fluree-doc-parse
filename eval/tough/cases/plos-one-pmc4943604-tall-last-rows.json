@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "plos-one-pmc4943604.pdf",
+    "url": "https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0158738&type=printable",
+    "sha256": "7b1dfe076d69f339d0bde99a07345f6c6fdcbeee401784504fa0e1518332d75c",
+    "about": "PLoS ONE 2016, 11(7): e0158738, 'Impact of Chaos Functions on Modern Swarm Optimizers', PMC4943604. Table 1 (p3) has no side rules; its Delta row lists five classes beside the label."
+  },
+  "notes": [
+    "2026-11-29: #646 A2. One column rule crosses the tall Delta row, so it was read as the space after the table: the row and the Omega row under it were paragraphs and a list."
+  ],
+  "checks": [
+    {
+      "id": "omega-row-in-table",
+      "found": "2026-11-29",
+      "issue": "The table's last row was a paragraph.",
+      "cell": {
+        "value": "Babysitters in the pack and it is the last wolf allowed eating.",
+        "column": "Responsibility",
+        "row": "Omega"
+      }
+    }
+  ]
+}
