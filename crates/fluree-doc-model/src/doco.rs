@@ -886,7 +886,13 @@ fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Opt
         Some(_) if n_header == 0 => 0,
         _ => own_head,
     };
-    if head_cost > room {
+    // The header cells' own text is the table's, counted with it: only the
+    // copies past it (a label set down many header rows, written in each)
+    // must fit in what is left.
+    let own_text = (0..n_header)
+        .flat_map(|r| raw[r].iter().map(|t| text_cost(t.trim())))
+        .fold(0u64, |s, c| s.saturating_add(c));
+    if head_cost.saturating_sub(own_text) > room {
         let copies = Copies {
             text: head_cost,
             merged: head_cost,
@@ -5270,10 +5276,19 @@ mod tests {
             if copied == 0 {
                 continue;
             }
-            let (copies, end) = part_copies(&t, None, copied - 1);
+            // Past the header cells' own text, counted with the table.
+            let own: u64 = raw[..n_header]
+                .iter()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c.trim()))
+                .sum();
+            assert!(part_copies(&t, None, u64::MAX).1.is_some());
+            let Some(room) = copied.saturating_sub(own).checked_sub(1) else {
+                continue;
+            };
+            let (copies, end) = part_copies(&t, None, room);
             assert!(end.is_none(), "{t:?}: header copied past what is left");
             assert!(copies.text >= copied, "{t:?}: {copies:?} < {copied}");
-            assert!(part_copies(&t, None, u64::MAX).1.is_some());
         }
         // A label 300 characters long down a thousand header rows: three
         // hundred thousand to copy, refused with a few left.
