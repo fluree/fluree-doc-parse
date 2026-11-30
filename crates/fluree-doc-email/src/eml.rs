@@ -48,11 +48,14 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     // The images an HTML version the body is not shows: shown in the
     // message all the same (see `assemble`). One too large to read shows
     // images no one can name.
-    let mut shown = Vec::new();
+    let (mut shown, mut around) = (Vec::new(), Vec::new());
     let mut shown_unread = false;
     for h in &found.set_aside {
         match fluree_doc_html::cid_ids_within(h, &mut budget) {
-            Ok(ids) => shown.extend(ids),
+            Ok(ids) => {
+                shown.extend(ids.shown);
+                around.extend(ids.around);
+            }
             Err(_) => shown_unread = true,
         }
     }
@@ -64,6 +67,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         shown,
         shown_unread,
         budget,
+        around,
         provenance: "eml",
     })
 }
