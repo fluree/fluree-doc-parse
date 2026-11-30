@@ -1,0 +1,53 @@
+{
+  "document": {
+    "file": "brother-dcp4110dw-basic-users-guide.pdf",
+    "url": "https://download.brother.com/welcome/doc003057/dcp4110dw_uke_busr_lek978004_a.pdf",
+    "sha256": "b978a7578fb7d8e78e460431fd1b7ecebd5978fd6838bfe9f25855748b88306a",
+    "about": "Brother DCP-4110DW Basic User's Guide. Pages 77, 79 and 81 set its troubleshooting tables one under another, each under its own title and its own shaded header (`Difficulty | Suggestions`; on page 79, `Difficulties | Suggestions`)."
+  },
+  "notes": [
+    "2026-11-30: a regression from #668, which joins two ruled parts over the line of text between them. A title over a table with its own header was taken for such a band. A part whose first row is bold over a row that is not, with at least half its cells those of the first row above, is a table of its own."
+  ],
+  "checks": [
+    {
+      "id": "print-quality-title",
+      "found": "2026-11-30",
+      "issue": "The title on page 77 was read as a band row of the table above, and the header under it as a row of data.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "Print Quality Difficulties",
+        "count": 1
+      }
+    },
+    {
+      "id": "paper-handling-title",
+      "found": "2026-11-30",
+      "issue": "The title on page 79 was read as a band row of the table above, and the header under it as a row of data.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "Paper Handling Difficulties",
+        "count": 1
+      }
+    },
+    {
+      "id": "photocapture-title",
+      "found": "2026-11-30",
+      "issue": "The title on page 81 was read as a band row of the table above, and the header under it as a row of data.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "PhotoCapture Center™ Difficulties",
+        "count": 1
+      }
+    },
+    {
+      "id": "software-title",
+      "found": "2026-11-30",
+      "issue": "The title on page 81 was read as a band row of the table above, and the header under it as a row of data.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "Software Difficulties",
+        "count": 1
+      }
+    }
+  ]
+}
