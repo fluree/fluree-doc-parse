@@ -5431,6 +5431,8 @@ fn band_columns(ys: &[f64], rules: &[Rule], glyphs: &[crate::glyph::Glyph]) -> O
         boundaries(&v_lines, &h_lines, span_y, span_x),
         &h_lines,
         span_x,
+        &vs,
+        glyphs,
     );
     (xs.len() >= 2).then(|| with_partial_columns(xs, ys, &vs))
 }
@@ -5443,7 +5445,17 @@ fn band_columns(ys: &[f64], rules: &[Rule], glyphs: &[crate::glyph::Glyph]) -> O
 /// boundary by the rules' ends. The first and last rules ending together
 /// say where the table's box is. One table's rules only: across a page, the
 /// first and last are as often its running head and foot.
-fn with_outer_edges(xs: Vec<f64>, h_lines: &[GridLine], span_x: f64) -> Vec<f64> {
+///
+/// Where they end apart, the table's rows may open or close partway down a
+/// group, its label's cell begun above them or run on below: the rule there
+/// stops at the labels' column. See [`group_edge`].
+fn with_outer_edges(
+    xs: Vec<f64>,
+    h_lines: &[GridLine],
+    span_x: f64,
+    vs: &[&Rule],
+    glyphs: &[crate::glyph::Glyph],
+) -> Vec<f64> {
     let wide: Vec<&GridLine> = h_lines
         .iter()
         .filter(|g| (g.hi - g.lo) >= span_x * MIN_LINE_COVERAGE)
@@ -5461,7 +5473,85 @@ fn with_outer_edges(xs: Vec<f64>, h_lines: &[GridLine], span_x: f64) -> Vec<f64>
         }
     }
     out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    for left in [true, false] {
+        if let Some(edge) = group_edge(&out, &wide, left, vs, glyphs) {
+            out.insert(if left { 0 } else { out.len() }, edge);
+        }
+    }
     drop_degenerate(out, MIN_CELL_EXTENT)
+}
+
+/// Fewest groups labelled between the rules that reach past a table's first
+/// or last column for a column of labels to stand there ([`group_edge`]).
+/// One is as often a box beside the table.
+const MIN_LABELLED_GROUPS: usize = 2;
+
+/// The outer edge of a column of group labels, on the left or the right,
+/// that `xs` lacks because the table's rows open or close partway down a
+/// group. The first rule or the last stops at the outermost column of `xs`
+/// and the other runs on to the edge, as do the rules round each group, each
+/// broken at that column as the rows' own rules are. Between those rules the
+/// groups' labels stand, in two groups or more, a vertical drawn between
+/// each label and every row of its group. Rules run on past a table for
+/// other reasons. A page's divider breaks at no column of it. One table set
+/// in a cell of another has the outer one's rules, text beside it between
+/// them, and no vertical parting the two.
+fn group_edge(
+    xs: &[f64],
+    wide: &[&GridLine],
+    left: bool,
+    vs: &[&Rule],
+    glyphs: &[crate::glyph::Glyph],
+) -> Option<f64> {
+    let [first, .., last] = wide else {
+        return None;
+    };
+    let side = *if left { xs.first() } else { xs.last() }?;
+    let end = |g: &GridLine| if left { g.lo } else { g.hi };
+    let (a, b) = (end(first), end(last));
+    let (inner, edge) = if left == (a > b) { (a, b) } else { (b, a) };
+    let past = if left { side - edge } else { edge - side };
+    if (inner - side).abs() > 2.0 * EDGE_TOLERANCE || past < MIN_CELL_EXTENT {
+        return None;
+    }
+    let reaching: Vec<&&GridLine> = wide
+        .iter()
+        .filter(|g| (end(g) - edge).abs() <= EDGE_TOLERANCE)
+        .collect();
+    let broken = |g: &GridLine| {
+        g.ends
+            .iter()
+            .any(|e| (e - side).abs() <= 2.0 * EDGE_TOLERANCE)
+    };
+    if !reaching.iter().all(|g| broken(g)) {
+        return None;
+    }
+    let (lo, hi) = (edge.min(side), edge.max(side));
+    // Every row between two of those rules has the column's vertical.
+    let parted = |top: f64, bottom: f64| {
+        let within = |y: f64| y >= top && y <= bottom;
+        wide.windows(2)
+            .filter(|r| within(r[0].axis) && within(r[1].axis))
+            .all(|r| {
+                let mid = (r[0].axis + r[1].axis) / 2.0;
+                vs.iter().any(|v| {
+                    (v.axis_pos() - side).abs() <= EDGE_TOLERANCE
+                        && v.bbox.y0 <= mid
+                        && v.bbox.y1 >= mid
+                })
+            })
+    };
+    let labelled = reaching
+        .windows(2)
+        .filter(|w| parted(w[0].axis, w[1].axis))
+        .filter(|w| {
+            glyphs.iter().any(|g| {
+                let (x, y) = g.center();
+                !g.text.trim().is_empty() && x > lo && x < hi && y > w[0].axis && y < w[1].axis
+            })
+        })
+        .count();
+    (labelled >= MIN_LABELLED_GROUPS).then_some(edge)
 }
 
 /// `xs`, with the column boundaries a table rules in only some of its rows.
@@ -13262,6 +13352,153 @@ mod header_tests {
         assert_eq!(read(&label_rule, ground(300.0, 60.0), &row[..1]), None);
         let across = [row[0], row[1], (210.0, 64.0)];
         assert_eq!(read(&label_rule, ground(300.0, 60.0), &across), None);
+    }
+
+    #[test]
+    fn a_column_of_group_labels_stands_where_the_rows_open_inside_a_group() {
+        // Ten rows in five groups, 20pt a row. The rule under a group runs
+        // out to the labels' column, broken at `cut`; the rest stop at 100.
+        let drawn = |closed: &[usize],
+                     labels: &[(f64, f64, &str)],
+                     cut: Option<f64>,
+                     verticals: &[Rule]| {
+            let line = |y: f64, reaches: bool| {
+                let mut r = vec![h(100.0, 200.0, y), h(200.0, 300.0, y)];
+                if reaches {
+                    match cut {
+                        Some(x) => r.extend([h(0.0, x, y), h(x, 100.0, y)]),
+                        None => r[0] = h(0.0, 200.0, y),
+                    }
+                }
+                r
+            };
+            let ys: Vec<f64> = (0..=10).map(|k| k as f64 * 20.0).collect();
+            let rules: Vec<Rule> = ys
+                .iter()
+                .enumerate()
+                .flat_map(|(k, &y)| line(y, closed.contains(&k)))
+                .collect();
+            let glyphs: Vec<_> = labels
+                .iter()
+                .map(|&(x, y, text)| gly(x, y, 40.0, text))
+                .collect();
+            let hs: Vec<&Rule> = rules.iter().collect();
+            let wide = cluster(&hs);
+            let wide: Vec<&GridLine> = wide.iter().collect();
+            let xs = vec![100.0, 200.0, 300.0];
+            let vs: Vec<&Rule> = verticals.iter().collect();
+            let left = group_edge(&xs, &wide, true, &vs, &glyphs);
+            assert_eq!(group_edge(&xs, &wide, false, &vs, &glyphs), None);
+            left
+        };
+        // A vertical down each row at `x`, but for the rows in `gaps`.
+        let verticals = |x: f64, gaps: &[usize]| -> Vec<Rule> {
+            (0..10)
+                .filter(|k| !gaps.contains(k))
+                .map(|k| v(k as f64 * 20.0, (k + 1) as f64 * 20.0, x))
+                .collect()
+        };
+        let read_at = |closed: &[usize], labels: &[(f64, f64, &str)], cut: Option<f64>| {
+            drawn(closed, labels, cut, &verticals(100.0, &[]))
+        };
+        let read = |closed: &[usize], ys: &[f64], cut: Option<f64>| {
+            let labels: Vec<_> = ys.iter().map(|&y| (10.0, y, "group")).collect();
+            read_at(closed, &labels, cut)
+        };
+        let whole = Some(100.0);
+        // The first rule stops at the rows' column: the group began above.
+        let edge = read(&[2, 6, 10], &[90.0, 170.0], whole);
+        assert!(edge.is_some_and(|x| x.abs() < 1.0), "{edge:?}");
+        // The last one does: the group runs on below.
+        let edge = read(&[0, 4, 8], &[50.0, 130.0], whole);
+        assert!(edge.is_some_and(|x| x.abs() < 1.0), "{edge:?}");
+        // Both reach the edge or neither does: no group is cut.
+        assert_eq!(read(&[0, 4, 10], &[50.0, 130.0], whole), None);
+        assert_eq!(read(&[2, 4, 8], &[70.0, 130.0], whole), None);
+        // Two rules close one group alone.
+        assert_eq!(read(&[6, 10], &[130.0, 170.0], whole), None);
+        // Rules running on past the rows unbroken are no label cells'.
+        assert_eq!(read(&[2, 6, 10], &[90.0, 170.0], None), None);
+        // No vertical parts the labels from their rows, or one stands
+        // elsewhere: a table set in a cell of another. One row without it
+        // leaves its group unparted, and one group is too few.
+        let labels = [(10.0, 90.0, "group"), (10.0, 170.0, "group")];
+        for vs in [
+            vec![],
+            verticals(200.0, &[]),
+            verticals(100.0, &[3]),
+            verticals(100.0, &[9]),
+        ] {
+            assert_eq!(drawn(&[2, 6, 10], &labels, whole, &vs), None, "{vs:?}");
+        }
+        // A row outside the labelled groups needs none.
+        assert!(drawn(&[2, 6, 10], &labels, whole, &verticals(100.0, &[0])).is_some());
+        // One label is no column of them, nor is a blank strip.
+        assert_eq!(read(&[2, 6, 10], &[90.0], whole), None);
+        assert_eq!(read(&[2, 6, 10], &[], whole), None);
+        // Nor are the rows' own values, a note in the margin, or spaces.
+        for (x, text) in [(120.0, "value"), (-60.0, "note"), (10.0, " ")] {
+            let set = [(x, 90.0, text), (x, 170.0, text)];
+            assert_eq!(read_at(&[2, 6, 10], &set, whole), None, "{text:?}");
+        }
+
+        // The same on the right, labels after the rows they group.
+        let rules: Vec<Rule> = (0..=10)
+            .flat_map(|k| {
+                let y = k as f64 * 20.0;
+                let mut r = vec![h(0.0, 100.0, y), h(100.0, 200.0, y)];
+                if [2, 6, 10].contains(&k) {
+                    r.push(h(200.0, 300.0, y));
+                }
+                r
+            })
+            .collect();
+        let right = verticals(200.0, &[]);
+        let right: Vec<&Rule> = right.iter().collect();
+        let hs: Vec<&Rule> = rules.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        let glyphs = [
+            gly(210.0, 90.0, 40.0, "group"),
+            gly(210.0, 170.0, 40.0, "group"),
+        ];
+        let edge = group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &glyphs);
+        assert!(edge.is_some_and(|x| (x - 300.0).abs() < 1.0), "{edge:?}");
+        // One of the rules reaching the edge running on unbroken is enough
+        // to say they are no cells'.
+        let mut one: Vec<Rule> = rules
+            .iter()
+            .filter(|r| !(r.bbox.y0 == 120.0 && r.bbox.x0 >= 100.0))
+            .copied()
+            .collect();
+        one.push(h(100.0, 300.0, 120.0));
+        let hs: Vec<&Rule> = one.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        assert_eq!(
+            group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &glyphs),
+            None
+        );
+        // A strip too narrow for a cell is a stroke's overrun, whatever
+        // ink stands in it.
+        let short: Vec<Rule> = rules
+            .iter()
+            .map(|r| {
+                let mut r = *r;
+                if r.bbox.x0 >= 200.0 {
+                    r.bbox.x1 = 207.0;
+                }
+                r
+            })
+            .collect();
+        let hs: Vec<&Rule> = short.iter().collect();
+        let lines = cluster(&hs);
+        let wide: Vec<&GridLine> = lines.iter().collect();
+        let ink = [gly(201.0, 90.0, 4.0, "|"), gly(201.0, 170.0, 4.0, "|")];
+        assert_eq!(
+            group_edge(&[0.0, 100.0, 200.0], &wide, false, &right, &ink),
+            None
+        );
     }
 
     #[test]
