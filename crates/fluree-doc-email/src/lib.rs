@@ -236,7 +236,7 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailErr
     };
     if let Body::Html(html) = &read.body {
         match fluree_doc_html::cid_ids_within(html, &mut read.budget) {
-            Ok(ids) => read.shown.extend(ids),
+            Ok(ids) => read.shown.extend(ids.shown),
             Err(_) => read.shown_unread = true,
         }
     }
@@ -260,6 +260,10 @@ pub(crate) struct Read {
     /// The message's budget, which its HTML versions are read within, one
     /// after the other: what the reading of the message has left of it.
     pub budget: Budget,
+    /// The content ids of the images an HTML version draws only outside the
+    /// content it marks as its main: its template's (see
+    /// [`fluree_doc_html::CidIds`]).
+    pub around: Vec<String>,
     pub provenance: &'static str,
 }
 
@@ -324,7 +328,8 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
                 .map_err(|e| EmailError::TooLarge(e.to_string()))?;
-            read.shown.extend(ids);
+            read.shown.extend(ids.shown);
+            read.around.extend(ids.around);
             // A paragraph holding nothing but a zero-width character, as
             // Apple Mail and Outlook leave, is not text.
             let (els, depths): (Vec<Element>, Vec<usize>) = els
@@ -379,10 +384,26 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         Body::None => {}
     }
     mark_shown(&mut read);
+    // An image a version draws only around its main content is its
+    // template's, a banner or a footer's logo: the body is not read for it,
+    // and it is not drawn at the end of the message either, where a model
+    // could be sent it. One no version cites is still drawn there.
+    let shown_at: std::collections::HashSet<usize> = read
+        .shown
+        .iter()
+        .filter_map(|id| named(&read.attachments, id, true))
+        .collect();
+    let around: std::collections::HashSet<usize> = read
+        .around
+        .iter()
+        .filter_map(|id| named(&read.attachments, id, true))
+        .filter(|i| !shown_at.contains(i))
+        .collect();
     let own_end = own_end.unwrap_or(elements.len());
     let (media, media_at) = place_images(
         &mut elements,
         &read.attachments,
+        &around,
         own_end,
         prov,
         &mut resumes,
@@ -498,12 +519,15 @@ fn named(attachments: &[AttachedFile], want: &str, by_cid: bool) -> Option<usize
 /// number them `figure-0-<n>` in the order the body first shows them. A mark
 /// naming no image the message holds is dropped, as it was before images
 /// were placed: replies keep the `[cid:…]` of images their quoted messages
-/// no longer carry. An inline image no mark names is drawn at `own_end`.
+/// no longer carry. An inline image no mark names is drawn at `own_end`,
+/// unless the message cites it only around its main content (`around`, by
+/// index in `attachments`).
 /// Element indices in `resumes` follow the elements. Returns the images, and
 /// for each its index in `attachments`.
 fn place_images(
     elements: &mut Vec<Element>,
     attachments: &[AttachedFile],
+    around: &std::collections::HashSet<usize>,
     own_end: usize,
     provenance: &'static str,
     resumes: &mut [(usize, usize)],
@@ -535,7 +559,7 @@ fn place_images(
     // The inline images the body does not mark, in the message's order.
     let unmarked: Vec<usize> = (0..attachments.len())
         .filter(|i| attachments[*i].info.inline && is_image(&attachments[*i]))
-        .filter(|i| !number.contains_key(i))
+        .filter(|i| !number.contains_key(i) && !around.contains(i))
         .collect();
     for &i in &unmarked {
         order.push(i);
@@ -1581,6 +1605,44 @@ Content-ID: <pdf>\r\n\
                 .unwrap();
         assert!(plain.media.is_empty());
         assert_eq!(texts(&plain)[1..], ["Hi  there"]);
+    }
+
+    #[test]
+    fn an_image_cited_only_around_the_main_content_is_not_drawn_at_the_end() {
+        // The banner is cited outside `<main>`, by the template the body is
+        // not read for: it is not drawn at the end, where a model could be
+        // sent it. The scan no version cites is drawn there all the same,
+        // in a plain-text body (the HTML set aside) as in an HTML one.
+        let parts = "--rel\r\n\
+Content-Type: image/png\r\n\
+Content-ID: <banner@x>\r\n\
+\r\n\
+pixels\r\n\
+--rel\r\n\
+Content-Type: image/png\r\n\
+Content-ID: <scan@x>\r\n\
+\r\n\
+pixels\r\n\
+--rel--\r\n";
+        let html = "<div><img src=\"cid:banner@x\"></div><main><p>Totals below.</p></main>";
+        let as_html = format!(
+            "From: a@example.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"rel\"\r\n\r\n\
+--rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n{parts}"
+        );
+        let as_plain = format!(
+            "From: a@example.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"rel\"\r\n\r\n\
+--rel\r\nContent-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n\
+--alt\r\nContent-Type: text/plain\r\n\r\nTotals below.\r\n\
+--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--alt--\r\n{parts}"
+        );
+        for src in [as_html, as_plain] {
+            let email = parse(src.as_bytes()).unwrap();
+            let names: Vec<&str> = email.media.iter().map(|m| m.source.name()).collect();
+            assert_eq!(names, ["cid:scan@x"], "{src}");
+            assert_eq!(figures(&email).len(), 1);
+        }
     }
 
     #[test]

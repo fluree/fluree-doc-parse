@@ -57,6 +57,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         shown: Vec::new(),
         shown_unread: false,
         budget,
+        around: Vec::new(),
         provenance: "msg",
     })
 }
