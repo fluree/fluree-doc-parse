@@ -4357,7 +4357,11 @@ impl Grid {
     /// a block of facts on a panel, a blank row over each group's name
     /// (`Light Technical`).
     ///
-    /// One fill as wide as the table lies under the three rows, and a rule
+    /// One fill as wide as the table, a cell's padding past its rules at
+    /// most, lies under the three rows, a panel or a box drawn round them:
+    /// a page's background, or a panel behind more than the table, runs
+    /// wider. (A fill is known by its extent alone, so several rows shaded
+    /// in one path can stand for a panel.) And a rule
     /// runs the table's width over the blank row and under it: it is a row,
     /// half again the usual row's height at most, not the space between two
     /// tables on one panel. And the rules from it up and from it down part
@@ -4380,8 +4384,8 @@ impl Grid {
             return false;
         }
         let ground = fills.iter().any(|f| {
-            f.bbox.x0 <= x0 + EDGE_TOLERANCE
-                && f.bbox.x1 >= x1 - EDGE_TOLERANCE
+            (f.bbox.x0 - x0).abs() <= EDGE_TOLERANCE * 2.0
+                && (f.bbox.x1 - x1).abs() <= EDGE_TOLERANCE * 2.0
                 && f.bbox.y0 <= self.ys[r - 1] + EDGE_TOLERANCE
                 && f.bbox.y1 >= self.ys[r + 2] - EDGE_TOLERANCE
         });
@@ -13072,6 +13076,66 @@ mod header_tests {
         split(read(&[(60.0, 130.0, 150.0)], 1, 160.0));
         // A label on every line: rows never ruled.
         split(read(&[(60.0, 130.0, 100.0)], 4, 110.0));
+    }
+
+    #[test]
+    fn a_blank_row_on_the_tables_ground_is_its_own() {
+        // Two columns, 20 pt rows ruled with horizontals alone, each line
+        // in two pieces; the third row is blank.
+        let fill = |x0: f64, x1: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0: 90.0,
+                    x1,
+                    y1: 230.0,
+                },
+                0,
+            )
+        };
+        let read = |ys: [f64; 7], under: f64, skip: Option<f64>, ground: &[crate::rule::Fill]| {
+            let mut rules = Vec::new();
+            for &y in ys.iter().filter(|&&y| Some(y) != skip) {
+                let at = if y > ys[2] { under } else { 200.0 };
+                rules.extend([h(100.0, at, y), h(at, 300.0, y)]);
+            }
+            let mut glyphs = Vec::new();
+            for r in [0, 1, 3, 4, 5] {
+                for x in [110.0, 260.0] {
+                    glyphs.push(gly(x, ys[r] + 14.0, 20.0, "cell"));
+                }
+            }
+            let mut g = Grid {
+                layout: None,
+                page: 0,
+                xs: vec![100.0, 200.0, 300.0],
+                ys: ys.to_vec(),
+                bbox: BBox {
+                    x0: 100.0,
+                    y0: ys[0],
+                    x1: 300.0,
+                    y1: ys[6],
+                },
+            };
+            g.trim_to_content_shaded(&glyphs, &rules, ground);
+            g.rows()
+        };
+        let even = [100.0, 120.0, 140.0, 160.0, 180.0, 200.0, 220.0];
+        let panel = [fill(96.0, 304.0)];
+        assert_eq!(read(even, 200.0, None, &panel), 6);
+        // No ground, or one wider than the table: a page's background, a
+        // panel behind more than the table.
+        assert_eq!(read(even, 200.0, None, &[]), 2);
+        assert_eq!(read(even, 200.0, None, &[fill(0.0, 600.0)]), 2);
+        // Two tables on one panel: the second parts at its own column, or
+        // a gap taller than a row stands between them.
+        assert_eq!(read(even, 240.0, None, &panel), 2);
+        let apart = [100.0, 120.0, 140.0, 175.0, 190.0, 205.0, 220.0];
+        assert_eq!(read(apart, 200.0, None, &panel), 2);
+        // Text under a table, no rule between it and the blank.
+        assert_eq!(read(even, 200.0, Some(160.0), &panel), 2);
+        // Nor one between the table and the blank.
+        assert_eq!(read(even, 200.0, Some(140.0), &panel), 2);
     }
 
     #[test]
