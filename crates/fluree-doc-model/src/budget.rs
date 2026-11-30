@@ -674,6 +674,29 @@ impl Budget {
         self.spend_memory("text", cost, TEXT_BYTES)
     }
 
+    /// Whether text whose cost is `cost`, as [`text_cost`] counts it, would
+    /// fit in what is left, spending nothing: what
+    /// [`spend_text_cost`](Self::spend_text_cost) would answer, without
+    /// copying the budget to ask it. A budget holds the tables counted so
+    /// far, and a reader that asks before every cell would copy them for
+    /// each.
+    pub fn check_text_cost(&self, cost: u64) -> Result<(), TooLarge> {
+        if self.memory.saturating_add(cost.saturating_mul(TEXT_BYTES)) > self.max_memory {
+            return Err(TooLarge::new(Limit::Memory, self.max_memory, "text"));
+        }
+        Ok(())
+    }
+
+    /// [`check_text_cost`](Self::check_text_cost) for text about to be
+    /// decoded from its characters, as [`spend_chars`](Self::spend_chars)
+    /// counts it.
+    pub fn check_chars(&self, chars: impl IntoIterator<Item = char>) -> Result<(), TooLarge> {
+        let n = chars
+            .into_iter()
+            .fold(0u64, |n, c| n.saturating_add(char_cost(c)));
+        self.check_text_cost(n)
+    }
+
     /// Count what the output copies of the table `e`, once its cells are
     /// spent ([`table_copies`](crate::doco::table_copies)): for DoCO, each
     /// cell a merged value fills, a node of its own, and the text copied, a
@@ -690,7 +713,8 @@ impl Budget {
         if self.output == Output::Flat {
             return Ok(());
         }
-        let copies = self.tables.count(e);
+        let room = self.memory_left() / TEXT_BYTES;
+        let copies = self.tables.count(e, room);
         if self.output == Output::Text {
             return self.spend_memory(WHAT, copies.merged, TEXT_BYTES);
         }
@@ -816,6 +840,23 @@ mod tests {
         let mut b = Meter::new(10, "cells");
         assert!(b.spend(u64::MAX).is_err());
         assert!(b.spend_len(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn a_check_answers_as_spending_would_and_spends_nothing() {
+        let mut b = Budget::new(100 * TEXT_BYTES, 0);
+        b.spend_text_cost(60).unwrap();
+        let left = b.memory_left();
+        for cost in [0, 39, 40, 41, u64::MAX] {
+            let check = b.check_text_cost(cost).is_ok();
+            assert_eq!(check, b.clone().spend_text_cost(cost).is_ok(), "{cost}");
+            assert_eq!(b.memory_left(), left);
+        }
+        assert!(b.check_chars("x".repeat(40).chars()).is_ok());
+        assert!(b.check_chars("x".repeat(41).chars()).is_err());
+        // A character an output escapes costs what spending it would.
+        assert!(b.check_chars("<".repeat(10).chars()).is_ok());
+        assert!(b.check_chars("<".repeat(11).chars()).is_err());
     }
 
     #[test]

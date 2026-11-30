@@ -226,6 +226,10 @@ counts them on every cell they land on, with the part before
 (`fluree_doc_model::doco::TableCopies`, which the budget keeps across a
 document's tables): a band of 6,000 characters at the foot of one page,
 over 10,000 rows on the next, is 120 MB of labels from 6 KB, and is refused.
+To name the columns, the count copies the header block itself; where
+what it copies past the header cells' own text (a 300 KB label set down
+4,000 header rows is 1.2 GB) is past what the budget has left, the table
+is refused before the copy, from the cells' costs.
 The 5.3 GB above is 4.4 B a byte copied, under the 12 the budget counts;
 both files are refused as DoCO now, before a copy is made.
 
