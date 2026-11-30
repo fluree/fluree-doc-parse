@@ -13146,46 +13146,51 @@ mod header_tests {
     #[test]
     fn a_last_row_closed_by_its_ground_is_a_row() {
         // Three columns on a shaded ground, its rules stopping a row early.
-        let ground = |x1: f64, foot: f64| {
+        let panel = |x0: f64, y0: f64, x1: f64, foot: f64| {
             crate::rule::Fill::new(
                 BBox {
-                    x0: 0.0,
-                    y0: 5.0,
+                    x0,
+                    y0,
                     x1,
                     y1: foot,
                 },
                 0,
             )
         };
-        let read = |own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
-            let mut rules: Vec<Rule> = [0.0, 15.0, 30.0, 45.0]
-                .iter()
-                .map(|&y| h(0.0, 300.0, y))
-                .collect();
-            rules.extend([100.0, 200.0].map(|x| v(0.0, 45.0, x)));
-            rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
-            let mut glyphs = Vec::new();
-            for y in [11.0, 26.0, 41.0] {
-                for x in [10.0, 110.0, 210.0] {
-                    glyphs.push(gly(x, y, 30.0, "cell"));
+        let ground = |x1: f64, foot: f64| panel(0.0, 5.0, x1, foot);
+        let read_in =
+            |xs: &[f64], own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+                let mut rules: Vec<Rule> = [0.0, 15.0, 30.0, 45.0]
+                    .iter()
+                    .map(|&y| h(0.0, 300.0, y))
+                    .collect();
+                rules.extend([100.0, 200.0].map(|x| v(0.0, 45.0, x)));
+                rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
+                let mut glyphs = Vec::new();
+                for y in [11.0, 26.0, 41.0] {
+                    for x in [10.0, 110.0, 210.0] {
+                        glyphs.push(gly(x, y, 30.0, "cell"));
+                    }
                 }
-            }
-            for &(x, y) in texts {
-                glyphs.push(gly(x, y, 30.0, "last"));
-            }
-            let grid = Grid {
-                page: 0,
-                xs: vec![0.0, 100.0, 200.0, 300.0],
-                ys: vec![0.0, 15.0, 30.0, 45.0],
-                bbox: BBox {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 300.0,
-                    y1: 45.0,
-                },
-                layout: None,
+                for &(x, y) in texts {
+                    glyphs.push(gly(x, y, 30.0, "last"));
+                }
+                let grid = Grid {
+                    page: 0,
+                    xs: xs.to_vec(),
+                    ys: vec![0.0, 15.0, 30.0, 45.0],
+                    bbox: BBox {
+                        x0: 0.0,
+                        y0: 0.0,
+                        x1: 300.0,
+                        y1: 45.0,
+                    },
+                    layout: None,
+                };
+                with_shaded_foot(&grid, &rules, &[fill], &glyphs).map(|g| g.ys)
             };
-            with_shaded_foot(&grid, &rules, &[fill], &glyphs).map(|g| g.ys)
+        let read = |own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+            read_in(&[0.0, 100.0, 200.0, 300.0], own, fill, texts)
         };
         let row = [(10.0, 56.0), (110.0, 56.0)];
         let label_rule = [(45.0, 60.0, 100.0)];
@@ -13205,6 +13210,27 @@ mod header_tests {
         assert_eq!(read(&label_rule, ground(200.0, 60.0), &row), None);
         assert_eq!(
             read(&[(45.0, 90.0, 100.0)], ground(300.0, 90.0), &row),
+            None
+        );
+        // A ground run on past the table's left edge, or one of its own,
+        // starting under the last rule.
+        let wide = panel(-100.0, 5.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, wide, &row), None);
+        let under = panel(0.0, 45.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, under, &row), None);
+        // A strip too thin for a row, or a rule starting part way down it.
+        let thin = [(10.0, 52.0), (110.0, 52.0)];
+        assert_eq!(
+            read(&[(45.0, 50.0, 100.0)], ground(300.0, 50.0), &thin),
+            None
+        );
+        assert_eq!(
+            read(&[(52.0, 60.0, 100.0)], ground(300.0, 60.0), &row),
+            None
+        );
+        // Two columns: as often a box of text with its label beside it.
+        assert_eq!(
+            read_in(&[0.0, 100.0, 300.0], &label_rule, ground(300.0, 60.0), &row),
             None
         );
         // No label, no value, or text across the ground's end.
