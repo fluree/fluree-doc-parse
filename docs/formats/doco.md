@@ -639,6 +639,13 @@ This is what lets a query ask for "the Supply voltage row of the LM358B
 column" without the consumer reconstructing the grid. Merged cells are
 denormalized first, so every cell stands on its own.
 
+Every cell of the table's body is a node, an empty one too: its
+`doc:cellValue` is `""`, and its row and column name it as any cell's do. It
+cuts nothing from the text, so it has no offsets. A form's table left blank
+to be filled in, its header over empty rows, is expressed cell by cell. The
+header rows are no cells of their own: their text is each body cell's
+`doc:columnHeader`.
+
 A table with no header row has no `doc:columnHeader` on its cells, and
 `doc:rowIndex` counts from its first row. A list of fields set `Label |
 value` is one: each value's `doc:rowHeader` is its label. See [a list of
@@ -791,6 +798,29 @@ covers its elements' text in the projection. A place named in a signature
 is the signer's: an address under a name is that sender's office, not the
 office of a company the message talks about, and `doc:signer` is the join
 that keeps it there.
+
+## A slide's speaker notes are in the slide
+
+A deck's speaker notes are a `doc:SpeakerNotes` node for each slide, holding
+the notes' paragraphs and lists. The slide contains it, after its own content:
+the slide's `doco:Section`, or on a title slide, which opens no section, the
+body right after the slide's last element. `doc:notesFor` names the slide's
+node as well, and `doc:pageIndex` is the slide's.
+
+```json
+{
+  "@type": "doc:SpeakerNotes",
+  "doc:pageIndex": 3,
+  "doc:notesFor": { "@id": "…/element/41" },
+  "po:contains": ["…/element/88", "…/element/89"]
+}
+```
+
+The notes' text comes after every slide's in the [text
+projection](../concepts/text-projection.md), so the body's offsets are the
+same with notes as without. This is the one place where the graph's
+containment order and the text's order differ. Each element's offsets still
+cut exactly its string.
 
 ## Links are nodes
 

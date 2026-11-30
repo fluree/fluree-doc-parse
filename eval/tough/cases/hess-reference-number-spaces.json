@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "hess-28-781-2024.pdf",
+    "url": "https://hess.copernicus.org/articles/28/781/2024/hess-28-781-2024.pdf",
+    "sha256": "53bac97eeb151feed5a49057ef8d37018181e0e07a1089df331642190ddc2a1c",
+    "about": "Hydrology and Earth System Sciences 28, 781 (2024), set in two columns. A word hyphenated at a page's last line goes on at the head of the next page's first column."
+  },
+  "notes": [
+    "2026-11-28 (#645): figures a word's space apart, measured pen to pen, read apart (`4 10GbE`, `Jul 22, 2025`, `Ohmura, 2012`); inside a number (a decimal point, a thousands comma, before `%` or a raised figure) the wide threshold stays."
+  ],
+  "checks": [
+    {
+      "id": "citation-years",
+      "found": "2026-11-28",
+      "issue": "`al., 2017; Ohmura, 2012` read `al.,2017; Ohmura,2012`.",
+      "text": "al., 2017; Ohmura, 2012"
+    }
+  ]
+}

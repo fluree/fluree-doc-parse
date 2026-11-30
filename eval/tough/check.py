@@ -37,14 +37,32 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DOCS = HERE / "docs"
 # Conformance violations known per case, by format and class, until each
-# class is fixed: the tracked cases' here, other directories' in a `conform/`
-# of their own, out of the way of their case files.
-KNOWN = HERE / "conform-known.json"
+# class is fixed: a file per case, so that two changes to two cases' lists
+# never meet in one file. The tracked cases' are in `conform-known/`, other
+# directories' in a `conform/` of their own, out of the way of their case
+# files.
+KNOWN = HERE / "conform-known"
+# Before the split, each directory kept its cases' lists in one file. A case
+# with no file of its own reads its entry there; the file is no longer
+# written, and goes once its last entries have files of their own.
+SHARED_KNOWN = HERE / "conform-known.json"
 
 
 def known_path(case):
     d = case["_dir"]
-    return KNOWN if d == HERE / "cases" else d / "conform" / "known.json"
+    f = (KNOWN if d == HERE / "cases" else d / "conform") / f"{case['_id']}.json"
+    if f == shared_known_path(case):
+        raise SystemExit(f"case {case['_id']}: its known list would be the shared file {f}; rename the case")
+    return f
+
+
+def shared_known_path(case):
+    d = case["_dir"]
+    return SHARED_KNOWN if d == HERE / "cases" else d / "conform" / "known.json"
+
+
+def known_text(counts):
+    return json.dumps(dict(sorted(counts.items())), indent=1, ensure_ascii=False) + "\n"
 
 
 def norm(s):
@@ -157,7 +175,11 @@ class Reading:
                     continue
                 key = (first["@id"], c["doc:rowIndex"])
                 name = c.get("doc:columnHeader", f"#{c['doc:columnIndex']}")
-                self.rows[key][norm(name)] = norm(c["doc:cellValue"])
+                # Columns can share a name; an empty cell, a cell too, keeps
+                # the value one of them holds.
+                value = norm(c["doc:cellValue"])
+                if value or norm(name) not in self.rows[key]:
+                    self.rows[key][norm(name)] = value
         # Each section as (its title, its level, the title of the section
         # directly holding it), titles exactly as their `nif:isString`.
         title = lambda s: self.nodes.get(s.get("po:containsAsHeader"), {}).get("nif:isString")
@@ -256,6 +278,59 @@ def run_check(check, reading):
                 found.append(sorted({c["doc:columnIndex"] for c in cells}))
         ok = any(idx == list(range(want["count"])) for idx in found)
         return ok, None if ok else f"column indexes {found}"
+    if "continues" in check and "paragraph" in check["continues"]:
+        # The paragraph holding `paragraph` carries on, through
+        # `doc:continues`, the paragraph holding `from`: a paragraph a page
+        # break cut, read as one.
+        want = check["continues"]
+        has = lambda n, t: norm(t) in norm(n.get("nif:isString", ""))
+        paras = [n for n in reading.nodes.values() if n.get("@type") == "doco:Paragraph"]
+        for p in (p for p in paras if has(p, want["paragraph"])):
+            seen, part = set(), p
+            while part.get("doc:continues") and part.get("@id") not in seen:
+                seen.add(part.get("@id"))
+                part = reading.nodes.get(part["doc:continues"], {})
+                if has(part, want["from"]):
+                    return True, None
+        return False, "not carried on from that paragraph"
+    if "no_continues" in check:
+        # No paragraph carries on the one whose text is `from` (or, with
+        # `"match": "opens"`, opens on it): what a page break left at a
+        # page's foot that no paragraph runs on from, a folio, a label, a
+        # caption.
+        want = check["no_continues"]
+        exact = want.get("match", "exact") == "exact"
+        is_from = lambda n: (
+            norm(n.get("nif:isString", "")) == norm(want["from"])
+            if exact
+            else norm(n.get("nif:isString", "")).startswith(norm(want["from"]))
+        )
+        froms = {n.get("@id") for n in reading.nodes.values() if n.get("@type") == "doco:Paragraph" and is_from(n)}
+        if not froms:
+            return False, "no such paragraph"
+        on = [n for n in reading.nodes.values() if n.get("doc:continues") in froms]
+        return not on, None if not on else f"carried on by {norm(on[0].get('nif:isString', ''))[:60]!r}"
+    if "continues" in check:
+        # The table holding a cell of value `cell` carries on, through
+        # `doc:continues`, the table holding a cell of value `from`: a table
+        # a page break split, read as one.
+        want = check["continues"]
+
+        def holds(t, value):
+            return any(
+                norm(reading.nodes.get(c, {}).get("doc:cellValue", "")) == norm(value)
+                for c in t.get("po:contains", [])
+            )
+
+        tables = [n for n in reading.nodes.values() if n.get("@type") == "doco:Table"]
+        for t in (t for t in tables if holds(t, want["cell"])):
+            seen, part = set(), t
+            while part.get("doc:continues") and part.get("@id") not in seen:
+                seen.add(part.get("@id"))
+                part = reading.nodes.get(part["doc:continues"], {})
+                if holds(part, want["from"]):
+                    return True, None
+        return False, "not carried on from that table"
     if "no_table" in check:
         # No table on this page (its place in the file, from 1): a picture
         # whose drawing is no table's ruling, a diagram's boxes or a
@@ -401,13 +476,40 @@ def main():
     if not cases:
         raise SystemExit("no cases found")
 
-    known_files = {}
+    shared_files = {}
+
+    def shared_for(case):
+        f = shared_known_path(case)
+        if f not in shared_files:
+            shared_files[f] = json.loads(f.read_text()) if f.is_file() else {}
+        return shared_files[f]
 
     def known_for(case):
         f = known_path(case)
-        if f not in known_files:
-            known_files[f] = json.loads(f.read_text()) if f.is_file() else {}
-        return known_files[f]
+        if f.is_file():
+            return json.loads(f.read_text())
+        return shared_for(case).get(case["_id"], {})
+
+    # Known lists written or removed by --conform-update.
+    wrote, removed = [], []
+
+    def update_known(case, counts, now):
+        """Write a case's counts to its own file where they differ from what
+        it reads now, or where it has a file already. A case with none needs
+        no file, unless the shared file lists some for it: an empty file of
+        its own then says it has none."""
+        f = known_path(case)
+        if not f.is_file() and counts == now:
+            return
+        if counts or case["_id"] in shared_for(case):
+            text = known_text(counts)
+            if not f.is_file() or f.read_text() != text:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+                wrote.append(f)
+        elif f.is_file():
+            f.unlink()
+            removed.append(f)
 
     failed = missing = opened = fixed = passed = 0
     for case in cases:
@@ -447,11 +549,9 @@ def main():
         if got is not None:
             known = known_for(case)
             if args.conform_update:
-                if got[0]:
-                    known[case["_id"]] = dict(sorted(got[0].items()))
-                else:
-                    known.pop(case["_id"], None)
-            ok, detail, fewer = conform_check(got, known.get(case["_id"], {}))
+                update_known(case, got[0], known)
+                known = got[0]
+            ok, detail, fewer = conform_check(got, known)
             conform = {"id": "conform", "issue": "a projection, read back, says other than the element model"}
             results.append((conform, ok, detail))
             if fewer and not args.conform_update:
@@ -480,11 +580,11 @@ def main():
         for l in lines:
             print(l)
 
-    if args.conform_update:
-        for f, known in known_files.items():
-            f.parent.mkdir(exist_ok=True)
-            f.write_text(json.dumps(dict(sorted(known.items())), indent=1, ensure_ascii=False) + "\n")
-            print(f"wrote {f}")
+    shown = lambda f: f.relative_to(HERE) if f.is_relative_to(HERE) else f
+    for f in wrote:
+        print(f"wrote   {shown(f)}")
+    for f in removed:
+        print(f"removed {shown(f)}")
     print(
         f"\n{passed} passed, {failed} failed, {opened} open, {fixed} open now passing, "
         f"{missing} documents missing"

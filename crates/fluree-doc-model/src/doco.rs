@@ -171,9 +171,7 @@ pub fn slug(name: &str) -> String {
 pub fn to_text(elements: &[Element]) -> String {
     let mut out = String::new();
     for p in projection(elements) {
-        if !out.is_empty() {
-            out.push_str(SEPARATOR);
-        }
+        out.push_str(p.sep);
         out.push_str(&p.text);
     }
     if !out.is_empty() {
@@ -183,6 +181,11 @@ pub fn to_text(elements: &[Element]) -> String {
 }
 
 /// What the projection puts between one element's text and the next's.
+///
+/// But a paragraph a page break cut reads whole: its later part follows the
+/// earlier with a space, or with nothing where the break fell inside a word
+/// ([`crate::join::part_separator`]), so each part's offsets cut its own
+/// text out of the one paragraph.
 const SEPARATOR: &str = "\n\n";
 
 /// One element's place in the text projection.
@@ -191,6 +194,9 @@ pub struct Projected<'a> {
     /// The element's position in the slice walked.
     pub index: usize,
     pub element: &'a Element,
+    /// What the projection puts before it: nothing for the first,
+    /// [`SEPARATOR`] or a paragraph's part separator after that.
+    pub sep: &'static str,
     /// Its text as the projection holds it: [`projection_text`].
     pub text: String,
     /// Where that text begins and ends in the projection, in characters.
@@ -210,7 +216,7 @@ pub fn projection(elements: &[Element]) -> Projection<'_> {
     Projection {
         elements: elements.iter().enumerate(),
         cursor: 0,
-        first: true,
+        prev: None,
     }
 }
 
@@ -219,7 +225,8 @@ pub fn projection(elements: &[Element]) -> Projection<'_> {
 pub struct Projection<'a> {
     elements: std::iter::Enumerate<std::slice::Iter<'a, Element>>,
     cursor: usize,
-    first: bool,
+    /// The last element that put text into the projection.
+    prev: Option<&'a Element>,
 }
 
 impl<'a> Iterator for Projection<'a> {
@@ -231,15 +238,21 @@ impl<'a> Iterator for Projection<'a> {
             if text.is_empty() {
                 continue;
             }
-            if !self.first {
-                self.cursor += SEPARATOR.chars().count();
-            }
-            self.first = false;
+            let sep = match self.prev {
+                None => "",
+                Some(prev) if crate::join::continues_paragraph(prev, element) => {
+                    crate::join::part_separator(&prev.text, &element.text)
+                }
+                Some(_) => SEPARATOR,
+            };
+            self.cursor += sep.chars().count();
+            self.prev = Some(element);
             let begin = self.cursor;
             self.cursor += text.chars().count();
             return Some(Projected {
                 index,
                 element,
+                sep,
                 text,
                 begin,
                 end: self.cursor,
@@ -259,7 +272,7 @@ pub fn projection_text(e: &Element) -> String {
     match (projected_cells(e), e.kind.as_str()) {
         (Some(rows), "doco:Table") => table_projection(&rows).0,
         (None, "doco:Table") => strip_tags(&e.text).trim().to_string(),
-        _ => e.text.trim().to_string(),
+        _ => crate::join::part_text(e.text.trim()).to_string(),
     }
 }
 
@@ -572,9 +585,9 @@ fn column_headers(
 /// reader made: see [`table_copies`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Copies {
-    /// Cells left empty by a merge that a copy fills, each a `doc:TableCell`
-    /// node of its own: the nodes the output makes past the cells that hold
-    /// text of their own.
+    /// Cells with no text of their own, each a `doc:TableCell` node all the
+    /// same (a merge's copy fills it, or its value is empty): the nodes the
+    /// output makes past the cells that hold text of their own.
     pub cells: u64,
     /// Text copied, at [`text_cost`](crate::budget::text_cost): a merged
     /// value repeated into each cell it covers, and the labels each cell
@@ -928,8 +941,8 @@ fn part_copies(e: &Element, before: Option<&PartEnd>) -> (Copies, Option<PartEnd
     };
     let mut restated_now: Option<usize> = None;
     let mut nested_now: Vec<(usize, usize)> = Vec::new();
-    // The nodes: each cell below the header, outside a band, that holds
-    // text once the merges are read; each with its labels. The bands over a
+    // The nodes: each cell below the header, outside a band, empty or
+    // not; each with its labels. The bands over a
     // row are joined from the top down, a group's over its sub-group's.
     let mut nodes = 0u64;
     let mut section = 0u64;
@@ -1005,10 +1018,8 @@ fn part_copies(e: &Element, before: Option<&PartEnd>) -> (Copies, Option<PartEnd
                 }
                 names = names.saturating_add(cost(c - 1));
             }
-            let value = cost(c);
-            if value == 0 {
-                continue;
-            }
+            // An empty cell is a node too, named by its labels as any
+            // other: a form's blank rows, a row with a value missing.
             nodes += 1;
             let row_header = if c > first {
                 names.saturating_add(slash.saturating_mul(joins))
@@ -1198,6 +1209,21 @@ struct Emitter<'a> {
     open_sections: Vec<(usize, usize)>,
     /// The `doc:Message` node the current email message's elements go into.
     open_message: Option<usize>,
+    /// The slide whose speaker notes are open, and their
+    /// `doc:SpeakerNotes` node.
+    open_notes: Option<(usize, usize)>,
+    /// Each slide's own section, by its index: the one its first heading
+    /// opens.
+    slide_sections: HashMap<usize, usize>,
+    /// Where each slide's content ends, by its index: the node holding it,
+    /// its own section where it has one, and how many children that node
+    /// had then. A slide's notes go there.
+    slide_ends: HashMap<usize, (usize, usize)>,
+    /// Notes put into each node so far, which move the places after them.
+    notes_in: HashMap<usize, usize>,
+    /// Each slide's node, by its index: its first section, or on the title
+    /// slide the deck's title. A slide's notes point at it.
+    slide_nodes: HashMap<usize, String>,
     /// `doc:Message` nodes by the id of the element that opened them, for
     /// an element that goes back to one.
     messages: HashMap<String, usize>,
@@ -1210,6 +1236,9 @@ struct Emitter<'a> {
     /// Each table emitted so far, by element id, for a part that carries it
     /// on across a page break.
     tables: HashMap<String, TablePart>,
+    /// Each paragraph's node, by element id, for a part that carries it on
+    /// across a page break.
+    paragraphs: HashMap<String, String>,
     body_idx: usize,
 }
 
@@ -1292,6 +1321,9 @@ impl<'a> Emitter<'a> {
     /// The open signature, else the innermost open section, else the open
     /// message, else the body.
     fn current_parent(&self) -> usize {
+        if let Some((_, notes)) = self.open_notes {
+            return notes;
+        }
         self.open_signature
             .as_ref()
             .map(|s| s.node)
@@ -1306,6 +1338,50 @@ impl<'a> Emitter<'a> {
     /// can tell a place named in a signature from a place the message talks
     /// about, and keep it on `doc:signer`: the address under a name is that
     /// sender's office, not the office of the company the thread discusses.
+    /// Note where slide `slide`'s content ends, once: in its own section
+    /// where it opened one, else in the node its last element went into
+    /// (the body, on a title slide), after what that node holds so far.
+    fn end_slide(&mut self, slide: usize) {
+        if self.slide_ends.contains_key(&slide) {
+            return;
+        }
+        let at = self
+            .slide_sections
+            .get(&slide)
+            .copied()
+            .unwrap_or_else(|| self.current_parent());
+        self.slide_ends.insert(slide, (at, self.children[at].len()));
+    }
+
+    /// Open the `doc:SpeakerNotes` of a deck's slide: what the presenter
+    /// says over the slide. The slide holds them, after its own content:
+    /// its section, or on a title slide the body, right after the slide's
+    /// last element. Their text comes after every slide's in the text
+    /// projection, so the body's offsets stay as they are without them;
+    /// here alone the graph's order and the text's differ. They point at
+    /// the slide's node too (`doc:notesFor`).
+    fn open_notes(&mut self, slide: usize) {
+        let idx = self.node("notes", "doc:SpeakerNotes", Some("section"));
+        self.nodes[idx].insert("doc:pageIndex".into(), json!(slide));
+        if let Some(iri) = self.slide_nodes.get(&slide) {
+            // A node reference written out, so the context every document
+            // carries stays as it was.
+            self.nodes[idx].insert("doc:notesFor".into(), json!({ "@id": iri }));
+        }
+        let body = self.body_idx;
+        let (at, end) = self
+            .slide_ends
+            .get(&slide)
+            .copied()
+            .unwrap_or((body, self.children[body].len()));
+        let before = self.notes_in.entry(at).or_default();
+        let place = (end + *before).min(self.children[at].len());
+        *before += 1;
+        let iri = self.nodes[idx]["@id"].as_str().unwrap().to_string();
+        self.children[at].insert(place, iri);
+        self.open_notes = Some((slide, idx));
+    }
+
     fn open_signature(&mut self) {
         let parent = self.open_message.unwrap_or_else(|| self.current_parent());
         let idx = self.node("signature", "doc:Signature", None);
@@ -1602,10 +1678,16 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
         counter: 0,
         open_sections: Vec::new(),
         open_message: None,
+        open_notes: None,
+        slide_sections: HashMap::new(),
+        slide_ends: HashMap::new(),
+        notes_in: HashMap::new(),
+        slide_nodes: HashMap::new(),
         messages: HashMap::new(),
         open_signature: None,
         mailboxes: HashMap::new(),
         tables: HashMap::new(),
+        paragraphs: HashMap::new(),
         body_idx: 0,
     };
 
@@ -1694,17 +1776,44 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
 
     // Where each element's text sits in the `to_text` projection.
     let mut spans: Vec<Option<(usize, usize)>> = vec![None; elements.len()];
+    // Whether each element carries on the paragraph the projection read just
+    // before it, as one paragraph a page break cut.
+    let mut carried = vec![false; elements.len()];
+    let mut prev: Option<&Element> = None;
     for p in projection(elements) {
         spans[p.index] = Some((p.begin, p.end));
+        carried[p.index] = prev.is_some_and(|q| crate::join::continues_paragraph(q, p.element));
+        prev = Some(p.element);
     }
 
     // The lists open here, outermost first: each list's node, its items'
     // depth, and its last item, which holds a list one deeper.
     let mut open_lists: Vec<(usize, usize, Option<usize>)> = Vec::new();
     let mut titled = false;
+    // The slide the elements so far belong to: a deck's notes go where its
+    // content ends.
+    let notes = elements.iter().any(|e| e.notes_for.is_some());
+    let mut slide: Option<usize> = None;
     for (i, (e, &span)) in elements.iter().zip(&spans).enumerate() {
         if !open_lists.is_empty() && e.kind != "doc:ListItem" && !counted_across(elements, i) {
             open_lists.clear();
+        }
+        if notes && e.notes_for.is_none() && slide != Some(e.page) {
+            if let Some(s) = slide {
+                em.end_slide(s);
+            }
+            slide = Some(e.page);
+        }
+        if let Some(of) = e.notes_for {
+            if let Some(s) = slide.take() {
+                em.end_slide(s);
+            }
+            if em.open_notes.map(|(s, _)| s) != Some(of) {
+                open_lists.clear();
+                em.close_signature();
+                em.open_sections.clear();
+                em.open_notes(of);
+            }
         }
         if let Some(m) = &e.message {
             open_lists.clear();
@@ -1739,6 +1848,11 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 let start = span.map(|(s, _)| s);
                 em.set_links(title, e, start);
                 em.attach_header(doc_idx, title);
+                let iri = em.nodes[title]["@id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                em.slide_nodes.entry(e.page).or_insert(iri);
             }
             "doco:SectionTitle" | "doco:Title" => {
                 let level = match e.kind.as_str() {
@@ -1764,6 +1878,14 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 em.set_links(title, e, start);
                 em.attach_header(section, title);
                 em.open_sections.push((section, level));
+                let iri = em.nodes[section]["@id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                em.slide_nodes.entry(e.page).or_insert(iri);
+                if notes && e.notes_for.is_none() {
+                    em.slide_sections.entry(e.page).or_insert(section);
+                }
             }
             "doc:ListItem" => {
                 // Close the lists deeper than the item. The outermost takes
@@ -2302,10 +2424,30 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                     .join(" / ")
                             };
                             let own = row.get(k).map(|t| t.trim()).unwrap_or("");
+                            // Nor a value set as the next column's are, its
+                            // words and figures in the same places (`Run 1:
+                            // 74.8` beside `Run 1: 89.0`, a sample's run
+                            // under `Shrimp` beside `Tilapia`'s): that column
+                            // is the first of the values, not the rows' names.
+                            let shape = |t: &str| -> String {
+                                t.split_whitespace()
+                                    .map(|w| {
+                                        w.chars()
+                                            .map(|ch| if ch.is_ascii_digit() { '0' } else { ch })
+                                            .collect::<String>()
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            };
+                            let next = row.get(k + 1).map(|t| t.trim()).unwrap_or("");
+                            let valued = own.chars().any(|ch| ch.is_ascii_digit())
+                                && !next.is_empty()
+                                && shape(own) == shape(next);
                             let stacked = (c > k
                                 && !groups.is_empty()
                                 && !own.is_empty()
                                 && !figure(own)
+                                && !valued
                                 && groups.last().map(|g| g.1) != Some(own))
                             .then(|| format!("{} / {own}", left_of(k)));
                             // A cell among the groups is named by those left
@@ -2317,10 +2459,12 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                     left_of(c)
                                 }
                             });
+                            // An empty cell is a cell too, its value
+                            // empty: a form's blank rows, a row with a
+                            // value missing. Its row and column still name
+                            // it, and it cuts nothing from the text, so it
+                            // carries no offsets.
                             let value = cell.trim();
-                            if value.is_empty() {
-                                continue;
-                            }
                             let cell_idx = em.unstamped("cell", "doc:TableCell", None);
                             em.nodes[cell_idx]
                                 .insert("doc:rowIndex".into(), json!(rows_before + r - n_header));
@@ -2440,8 +2584,15 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                             (section_now.filter(|t| !t.is_empty() && !broken))
                                 .or_else(|| carried_band(rows.len()))
                         };
-                        // A last row holding its first cell alone, no band.
-                        let lone_end = (!subs[end]
+                        // A last row holding its first cell alone, no band,
+                        // in a table whose rows hold values beside their
+                        // labels. A list of names, one to a row, ends on one
+                        // like any other: no label cut by the break.
+                        let valued = (n_header..rows.len()).any(|r| {
+                            !subs[r] && rows[r].iter().skip(1).any(|t| !t.trim().is_empty())
+                        });
+                        let lone_end = (valued
+                            && !subs[end]
                             && rows[end].iter().skip(1).all(|t| t.trim().is_empty()))
                         .then(|| rows[end].first().map(|t| t.trim().to_string()))
                         .flatten()
@@ -2498,6 +2649,20 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
             _ => {
                 let parent = em.current_parent();
                 let p = em.node("element", &e.kind, Some("p"));
+                // The later part of a paragraph a page break cut links to
+                // the part it carries on, as a continued table's part does:
+                // read next to it, or a page's foot away, a note going on
+                // under the next page's text.
+                let goes_on = carried[i] || (e.continues_apart && e.kind == "doco:Paragraph");
+                if goes_on {
+                    if let Some(earlier) = e.continues.as_ref().and_then(|c| em.paragraphs.get(c)) {
+                        em.nodes[p].insert("doc:continues".into(), Value::String(earlier.clone()));
+                    }
+                }
+                if e.kind == "doco:Paragraph" {
+                    let iri = em.nodes[p]["@id"].as_str().unwrap_or_default().to_string();
+                    em.paragraphs.insert(e.id.clone(), iri);
+                }
                 let text = projection_text(e);
                 em.set_text(p, &text);
                 em.set_provenance(p, e);
@@ -2643,8 +2808,180 @@ mod tests {
         v["@graph"].as_array().unwrap().clone()
     }
 
+    /// The parts of a paragraph a page break cut, each on its page, and a
+    /// paragraph after them.
+    fn cut(before: &str, after: &str) -> Vec<Element> {
+        let mut a = el("doco:Paragraph", before, None);
+        a.id = "p1".into();
+        let mut b = el("doco:Paragraph", after, None);
+        b.id = "p2".into();
+        b.page = 1;
+        b.continues = Some("p1".into());
+        let mut c = el("doco:Paragraph", "Next paragraph.", None);
+        c.id = "p3".into();
+        c.page = 1;
+        vec![a, b, c]
+    }
+
+    /// Each paragraph node's text, the text its offsets cut from the
+    /// projection, and what it continues.
+    fn parts(els: &[Element]) -> Vec<(String, String, Option<String>)> {
+        let text: Vec<char> = to_text(els).chars().collect();
+        let g = graph(els);
+        let iri = |v: &Value| v["@id"].as_str().unwrap().to_string();
+        let paras: Vec<&Value> = g
+            .iter()
+            .filter(|n| n["@type"] == "doco:Paragraph")
+            .collect();
+        paras
+            .iter()
+            .map(|n| {
+                let (b, e) = (
+                    n["nif:beginIndex"].as_u64().unwrap() as usize,
+                    n["nif:endIndex"].as_u64().unwrap() as usize,
+                );
+                let continues = n.get("doc:continues").and_then(Value::as_str).map(|c| {
+                    let k = paras.iter().position(|p| iri(p) == c).unwrap();
+                    format!("part {k}")
+                });
+                (
+                    n["nif:isString"].as_str().unwrap().to_string(),
+                    text[b..e].iter().collect(),
+                    continues,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_paragraph_cut_at_a_word_end_reads_whole_in_the_projection() {
+        let els = cut("decisions and", "can affect inflation.");
+        assert_eq!(
+            to_text(&els),
+            "decisions and can affect inflation.\n\nNext paragraph.\n"
+        );
+        let p = parts(&els);
+        // Each part's offsets cut its own text, a space apart, and the later
+        // part links to the earlier.
+        assert_eq!(p[0], ("decisions and".into(), "decisions and".into(), None));
+        assert_eq!(
+            p[1],
+            (
+                "can affect inflation.".into(),
+                "can affect inflation.".into(),
+                Some("part 0".into())
+            )
+        );
+        assert_eq!(p[2].2, None);
+    }
+
+    #[test]
+    fn a_word_the_page_break_cut_reads_whole_in_the_projection() {
+        let els = cut(
+            &format!("a re{}", crate::join::PART_BREAK),
+            "strictive level.",
+        );
+        assert_eq!(to_text(&els), "a restrictive level.\n\nNext paragraph.\n");
+        let p = parts(&els);
+        assert_eq!(p[0].0, "a re");
+        assert_eq!(p[0].1, "a re");
+        assert_eq!(p[1].1, "strictive level.");
+        assert_eq!(p[1].2.as_deref(), Some("part 0"));
+    }
+
+    #[test]
+    fn a_compound_the_page_break_cut_keeps_its_hyphen_in_the_projection() {
+        let els = cut("a long-", "term view.");
+        assert_eq!(to_text(&els), "a long-term view.\n\nNext paragraph.\n");
+        assert_eq!(parts(&els)[0].1, "a long-");
+    }
+
+    #[test]
+    fn a_paragraph_not_linked_stays_apart() {
+        let mut els = cut("decisions and", "can affect inflation.");
+        els[1].continues = None;
+        assert_eq!(
+            to_text(&els),
+            "decisions and\n\ncan affect inflation.\n\nNext paragraph.\n"
+        );
+        assert!(parts(&els).iter().all(|p| p.2.is_none()));
+    }
+
     fn find<'a>(g: &'a [Value], ty: &str) -> Vec<&'a Value> {
         g.iter().filter(|n| n["@type"] == ty).collect()
+    }
+
+    #[test]
+    fn a_slides_speaker_notes_are_held_by_the_slide_after_its_content() {
+        let at = |kind: &str, text: &str, page: usize, level: Option<usize>| Element {
+            page,
+            level,
+            ..Element::new(kind, text, "pptx", "pptx")
+        };
+        // A title slide, then two slides with titles of their own.
+        let slides = vec![
+            at("doco:Title", "Deck", 0, None),
+            at("doco:Paragraph", "By the team", 0, None),
+            at("doco:SectionTitle", "One", 1, Some(1)),
+            at("doco:Paragraph", "Body one", 1, None),
+            at("doco:SectionTitle", "Two", 2, Some(1)),
+            at("doco:Paragraph", "Body two", 2, None),
+        ];
+        let mut deck = slides.clone();
+        for (slide, said) in [(0, "Welcome"), (2, "Said over two")] {
+            deck.push(Element {
+                notes_for: Some(slide),
+                ..at("doco:Paragraph", said, slide, None)
+            });
+        }
+        let g = graph(&deck);
+        let id = |n: &Value| n["@id"].as_str().unwrap().to_string();
+        let by_text = |t: &str| {
+            g.iter()
+                .find(|n| n["nif:isString"] == t)
+                .unwrap_or_else(|| panic!("{t}"))
+        };
+        let contains = |n: &Value| -> Vec<String> {
+            n["po:contains"]
+                .as_array()
+                .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+                .unwrap_or_default()
+        };
+        let notes = find(&g, "doc:SpeakerNotes");
+        assert_eq!(notes.len(), 2);
+        assert!(find(&g, "doco:BackMatter").is_empty());
+        // The second slide's notes: last in its section, after its body.
+        let sections = find(&g, "doco:Section");
+        let two = contains(sections[1]);
+        assert_eq!(two.last(), Some(&id(notes[1])), "{two:?}");
+        assert!(two.contains(&id(by_text("Body two"))));
+        assert_eq!(notes[1]["doc:notesFor"]["@id"], sections[1]["@id"]);
+        assert_eq!(contains(notes[1]), [id(by_text("Said over two"))]);
+        // The title slide's notes: in the body, right after the slide's last
+        // element and before the next slide's section.
+        let body = contains(find(&g, "doco:BodyMatter")[0]);
+        let place = |x: &str| body.iter().position(|b| b == x).unwrap();
+        assert_eq!(place(&id(notes[0])), place(&id(by_text("By the team"))) + 1);
+        assert!(place(&id(notes[0])) < place(&id(sections[0])));
+        // The body's offsets are what they were without the notes, and the
+        // notes' text comes after the body's.
+        let offsets = |g: &[Value]| -> Vec<(Value, Value)> {
+            g.iter()
+                .filter(|n| {
+                    n["nif:beginIndex"].is_u64()
+                        && !["Welcome", "Said over two"]
+                            .contains(&n["nif:isString"].as_str().unwrap_or(""))
+                })
+                .map(|n| (n["nif:beginIndex"].clone(), n["nif:endIndex"].clone()))
+                .collect()
+        };
+        assert_eq!(offsets(&g), offsets(&graph(&slides)));
+        let body_end = offsets(&g)
+            .iter()
+            .map(|(_, e)| e.as_u64().unwrap())
+            .max()
+            .unwrap();
+        assert!(by_text("Welcome")["nif:beginIndex"].as_u64().unwrap() > body_end);
     }
 
     #[test]
@@ -2830,8 +3167,14 @@ mod tests {
         ]);
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
-        // "Revenue" (no column header), "10" (both headers); empty cell dropped.
-        assert_eq!(cells.len(), 2);
+        // "Revenue" (no column header), "10" (both headers), and the empty
+        // cell under 2024, a cell with no value, named all the same.
+        assert_eq!(cells.len(), 3);
+        let empty = cells.iter().find(|c| c["doc:cellValue"] == "").unwrap();
+        assert_eq!(empty["doc:columnIndex"], json!(2));
+        assert_eq!(empty["doc:columnHeader"], "2024");
+        assert_eq!(empty["doc:rowHeader"], "Revenue");
+        assert!(empty.get("nif:beginIndex").is_none(), "it cuts nothing");
         let ten = cells.iter().find(|c| c["doc:cellValue"] == "10").unwrap();
         assert_eq!(ten["doc:rowIndex"], json!(0));
         assert_eq!(ten["doc:columnIndex"], json!(1));
@@ -3067,8 +3410,8 @@ mod tests {
         let projection = to_text(&els);
         let g = graph(&els);
         let cells = find(&g, "doc:TableCell");
-        assert_eq!(cells.len(), 5, "five non-empty data cells");
-        for cell in &cells {
+        assert_eq!(cells.len(), 6, "five data cells and an empty one");
+        for cell in cells.iter().filter(|c| c["doc:cellValue"] != "") {
             let s = cell["nif:beginIndex"].as_u64().unwrap() as usize;
             let e = cell["nif:endIndex"].as_u64().unwrap() as usize;
             let slice: String = projection.chars().skip(s).take(e - s).collect();
@@ -3224,6 +3567,48 @@ mod tests {
             let want = n.get("nif:isString").or(n.get("doc:cellValue")).unwrap();
             assert_eq!(&slice, want.as_str().unwrap());
         }
+    }
+
+    #[test]
+    fn a_column_of_values_beside_a_group_is_no_rows_own_label() {
+        // A recovery table: a spiking level set down the first column over
+        // its runs, each sample's run in its own column, `Run 1: 74.8`
+        // under `Shrimp` set as `Run 1: 89.0` under `Tilapia` is.
+        let mut t = el("doco:Table", "", None);
+        t.id = "elem-00001".into();
+        let row = |a: &str, b: &str, c: &str| vec![a.into(), b.into(), c.into()];
+        t.cells = Some(vec![
+            row("Sample", "Shrimp", "Tilapia"),
+            row("100 ppb", "Run 1: 74.8", "Run 1: 89.0"),
+            row("", "Run 2: 74.9", "Run 2: 84.5"),
+            row("Average", "75.5", "85.0"),
+        ]);
+        t.header_rows = Some(1);
+        let mut md = vec![false; 12];
+        md[2 * 3] = true; // `100 ppb` spans its runs
+        t.merged_down = Some(md);
+        let g = graph(&[t.clone()]);
+        let cell = |g: &[Value], value: &str| -> Value {
+            g.iter()
+                .find(|n| n["doc:cellValue"] == value)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(cell(&g, "Run 1: 89.0")["doc:rowHeader"], "100 ppb");
+        assert_eq!(cell(&g, "Run 2: 84.5")["doc:rowHeader"], "100 ppb");
+        // A row's own label beside the values is still its own.
+        let mut own = t;
+        own.cells = Some(vec![
+            row("Class", "Reaction", "Arm A"),
+            row("Gastrointestinal", "Nausea", "12 (3%)"),
+            row("", "Diarrhoea", "9 (2%)"),
+            row("Average", "", "10"),
+        ]);
+        let g = graph(&[own]);
+        assert_eq!(
+            cell(&g, "9 (2%)")["doc:rowHeader"],
+            "Gastrointestinal / Diarrhoea"
+        );
     }
 
     #[test]
@@ -3458,6 +3843,37 @@ mod tests {
         let urti = g.iter().find(|n| n["doc:cellValue"] == "13").unwrap();
         assert!(urti.get("doc:sectionLabel").is_none());
         assert_eq!(urti["doc:columnHeader"], "%");
+    }
+
+    #[test]
+    fn a_list_of_names_carries_its_band_over_the_break() {
+        // A list of subsidiaries, a name to a row under each country's band:
+        // a page ending on a name ends on a row like any other, and the next
+        // page's names are still that country's.
+        let r = |a: &str| vec![a.to_string(), String::new()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("United States of America"),
+            r("Bunge North America LLC"),
+            r("Viterra USA Investment LLC"),
+        ]);
+        a.header_rows = Some(0);
+        a.sub_headers = Some(vec![0]);
+        a.merged_left = Some(vec![false, true, false, true, false, true]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r(""), r("Bunge USA LLC")]);
+        b.header_rows = Some(0);
+        b.merged_left = Some(vec![false, true, false, true]);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let usa = g
+            .iter()
+            .find(|n| n["doc:cellValue"] == "Bunge USA LLC")
+            .unwrap();
+        assert_eq!(usa["doc:sectionLabel"], "United States of America");
     }
 
     #[test]
@@ -3988,8 +4404,9 @@ mod tests {
         t.header_rows = Some(0);
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
-        // Both non-empty cells of row 0 and row 1 materialise as data.
-        assert_eq!(cells.len(), 3);
+        // Every cell of row 0 and row 1 materialises as data, the empty one
+        // too.
+        assert_eq!(cells.len(), 4);
         let first = cells
             .iter()
             .find(|c| c["doc:cellValue"] == "6,785")
@@ -4475,8 +4892,9 @@ mod tests {
         ]);
         let copies = table_copies(&t);
         // Each cell under the band carries its column's header and the
-        // band's text, and each but the first its row's first cell.
-        let row2 = 4 + 100;
+        // band's text, and each but the first its row's first cell: the
+        // empty cell beside row 2's label too, a node all the same.
+        let row2 = (4 + 100) + (4 + 100 + 100);
         let row3 = (4 + 100) + (4 + 5 + 100);
         let row4 = (4 + 100) + (4 + 4 + 100);
         assert_eq!(

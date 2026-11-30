@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "hoshizaki-km515maj.pdf",
+    "url": "https://www.wasserstrom.com/wcsstore/WasserstromCatalogAssetStore/Attachment/HoshizakiKM515MAJspec.pdf",
+    "sha256": "f4aa4be1311eccce138c4ff4bcfd7c8bde18497a9abbb6a1e58b17e025e8dcb1",
+    "about": "Hoshizaki KM-515MAJ spec sheet. A dimension drawing's sizes carry a dagger, and its note sits inside the drawing."
+  },
+  "notes": [
+    "2026-11-29: #647 F1. A note set inside a figure's drawn shapes, opening with a key (`1)`, `(2)`, `*`, `†`) that another line on the page carries after a word, was typed doco:Figure with the figure's labels. It is the page's text."
+  ],
+  "checks": [
+    {
+      "id": "dagger-note",
+      "found": "2026-11-29",
+      "issue": "`† approximate size in inches, image not to scale` typed doco:Figure.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "† approximate size in inches, image not to scale"
+      },
+      "count": 1
+    }
+  ]
+}

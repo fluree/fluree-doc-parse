@@ -1,0 +1,15 @@
+{
+ "md table.grid": 2,
+ "md table.header_rows": 80,
+ "md table.restated_headers": 8,
+ "md table.spans": 1,
+ "md table.sub_headers": 126,
+ "xhtml table.grid": 14,
+ "xhtml table.header_rows": 80,
+ "xhtml table.restated_headers": 8,
+ "xhtml table.spans": 1,
+ "xhtml table.sub_headers": 126,
+ "xhtml text.changed": 1062,
+ "xhtml text.extra": 3,
+ "xhtml text.lost": 3
+}

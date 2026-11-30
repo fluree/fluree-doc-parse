@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "bosch-cordless-catalogue-2022.pdf",
+    "url": "https://www.bosch-professional.com/gb/media/service_relaunch/downloads/kataloge/2022_t1/50714_bosch_cordless_catalogue_2022_final_lr.pdf",
+    "sha256": "a5ded96d41188416182a9c944a0bd98d4d95068ad1a5968f26e76642fb237fce",
+    "about": "Bosch Professional cordless catalogue 2022 (UK). Page 5 numbers its points with a 68 pt numeral beside a title of two or three lines at 25 pt, the numeral's foot on the title's last baseline."
+  },
+  "notes": [
+    "2026-11-29: #647 L1. A numeral set as a drop cap, a single digit at 2.5 times the title's size or more beside two to four of its lines, heads the first line it stands beside, a word apart."
+  ],
+  "checks": [
+    {
+      "id": "three-year-guarantee",
+      "found": "2026-11-29",
+      "issue": "#647 L1: a large numeral beside a two-line title was read into the line its baseline is nearest, the bottom one, which took its top and sorted first: `3 GUARANTEE 3-YEAR`, `4 MOBILITY EASY`. Read top line first, the numeral heading it.",
+      "text": "3 3-YEAR GUARANTEE"
+    },
+    {
+      "id": "easy-mobility",
+      "found": "2026-11-29",
+      "issue": "#647 L1: a large numeral beside a two-line title was read into the line its baseline is nearest, the bottom one, which took its top and sorted first: `3 GUARANTEE 3-YEAR`, `4 MOBILITY EASY`. As above.",
+      "text": "4 EASY MOBILITY"
+    },
+    {
+      "id": "battery-partners",
+      "found": "2026-11-29",
+      "issue": "#647 L1: a large numeral beside a two-line title was read into the line its baseline is nearest, the bottom one, which took its top and sorted first: `3 GUARANTEE 3-YEAR`, `4 MOBILITY EASY`. A three-line title, the numeral's baseline on its middle line.",
+      "text": "5 UNIVERSAL BATTERY PARTNERS"
+    }
+  ]
+}
