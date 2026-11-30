@@ -325,7 +325,11 @@ says, wherever the message nests its `multipart/related` (inside the
 `attachment` for its file name. The `cid:` is read as the HTML body reads
 it (RFC 2392): `CID:` as `cid:`, `%40` as `@`, and an image the HTML hides
 shows nothing; it is matched to its part as a figure's is, so a message
-reads the same whichever version is its body. A mark
+reads the same whichever version is its body. An image an HTML version
+shows only outside the content it marks as its main (`<main>`: a
+template's banner, a logo in its footer) is the template's, not the
+message's: it is not drawn at the end either, where a model could be sent
+it. An inline image no version shows at all still is. A mark
 naming no image the message carries is dropped as before: a reply keeps the
 `[cid:…]` of images its quoted messages no longer hold. A message without
 images converts as it did.
