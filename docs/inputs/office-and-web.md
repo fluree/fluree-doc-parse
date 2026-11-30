@@ -94,7 +94,8 @@ which is not read a second time.
 **The text in a picture** — a screenshot pasted into the report — is read by
 the rules a [bare image](images.md) is read by. `fdoc dev render-routed`
 writes the image as `<stem>_m<n>.png`, reason `embedded_image` (`small_image`
-under the floor a model is sent, below), for the
+under the floor a model is sent, below; `untexty_image` where the pixel probe
+does not take it for text, for OCR only, as `convert --ocr` reads it), for the
 figure `figure-0-<n>`, and each reader takes it under that name.
 
 Each reader below is asked in turn. Only the last, the configured model,
@@ -107,9 +108,11 @@ is held to the pixel probe:
    nothing off the machine. What it reads is held to a noise
    rule instead, for a photograph or a gradient read for text it does not
    hold, as an OCR reading of a PDF's region is: words whose mean
-   confidence is under 0.5, or under 0.8 when most of them are fragments of
-   one or two letters or figures, or one fragment, or one word read under
-   0.8, boxed over nearly all of the picture. A line of text cropped close,
+   confidence is under 0.5, or, in a picture under the pixels a model is
+   sent, under 0.8 when most of them are fragments of one or two letters or
+   figures (a larger one may be a raster timetable of one- and two-digit
+   cells), or one fragment, or one word read under 0.8, boxed over nearly
+   all of the picture. A line of text cropped close,
    read surely, is kept. The picture is then not read: the configured model
    may read it, and otherwise it is listed in
    [`doc:unreadImages`](../formats/doco.md#images-nothing-read) as
@@ -173,7 +176,9 @@ by its first bytes, whatever is configured, it is listed there as
 are read one at a time, each at most 64 MiB decompressed and 128 million pixels
 decoded; one past either is reported and left as its figure. A document as a
 whole has at most 256 images read, holding 512 million pixels together, as
-their headers state them: a few kilobytes of archive can hold hundreds of
+their headers state them (`fdoc convert` charges an image a pixel per byte
+at the least, so one that does not decode, sent to a model all the same,
+costs what it sends): a few kilobytes of archive can hold hundreds of
 large images, and past that allowance the rest are counted among those not
 read, with a note saying why. In a library,
 `fluree_doc_docx::parse_with_ocr` (feature `ocr`) does it with an engine;
