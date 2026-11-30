@@ -4141,6 +4141,10 @@ fn coalesce(mut vals: Vec<f64>, tol: f64) -> Vec<f64> {
     out
 }
 
+/// Most a blank row a table sets on its ground stands, against its usual
+/// row: a row of its own, not a gap between two tables.
+const SPACER_ROW_RATIO: f64 = 1.5;
+
 impl Grid {
     /// Drop empty rows and columns at the edges of the grid.
     ///
@@ -4165,6 +4169,18 @@ impl Grid {
     /// sides of it, and the rows under it hold text. A footer's separator
     /// below a table is joined to it by no rule.
     pub fn trim_to_content_ruled(&mut self, glyphs: &[crate::glyph::Glyph], rules: &[Rule]) {
+        self.trim_to_content_shaded(glyphs, rules, &[]);
+    }
+
+    /// [`Grid::trim_to_content_ruled`], reading the page's `fills` too: a
+    /// blank row in a table ruled with horizontals alone is its own where
+    /// the table's ground runs on through it ([`Grid::spacer_on_ground`]).
+    pub fn trim_to_content_shaded(
+        &mut self,
+        glyphs: &[crate::glyph::Glyph],
+        rules: &[Rule],
+        fills: &[crate::rule::Fill],
+    ) {
         let (rows, cols) = (self.rows(), self.cols());
         if rows == 0 || cols == 0 {
             return;
@@ -4183,7 +4199,7 @@ impl Grid {
         // a footer separator — extend the grid, and taking the last populated
         // row would pull the page footer in as a final table row. A blank row
         // the table rules as its own is no end.
-        let r1 = self.last_row_through_spacers(&row_used, r0, rules, glyphs);
+        let r1 = self.last_row_through_spacers(&row_used, r0, rules, fills, glyphs);
         let c0 = col_used.iter().position(|x| *x).unwrap_or(0);
         let c1 = col_used.iter().rposition(|x| *x).unwrap_or(cols - 1);
 
@@ -4212,6 +4228,7 @@ impl Grid {
         used: &[bool],
         r0: usize,
         rules: &[Rule],
+        fills: &[crate::rule::Fill],
         glyphs: &[crate::glyph::Glyph],
     ) -> usize {
         let rows = used.len();
@@ -4248,6 +4265,10 @@ impl Grid {
         while r < rows {
             if used[r] {
                 last = r;
+                r += 1;
+                continue;
+            }
+            if self.spacer_on_ground(used, r, rules, fills) {
                 r += 1;
                 continue;
             }
@@ -4329,6 +4350,76 @@ impl Grid {
         } else {
             first
         }
+    }
+
+    /// Blank row `r`, between two rows holding text, is a spacer a table
+    /// ruled with horizontals alone sets between its groups, on its ground:
+    /// a block of facts on a panel, a blank row over each group's name
+    /// (`Light Technical`).
+    ///
+    /// One fill as wide as the table lies under the three rows, and a rule
+    /// runs the table's width over the blank row and under it: it is a row,
+    /// half again the usual row's height at most, not the space between two
+    /// tables on one panel. And the rules from it up and from it down part
+    /// at the same columns: a second table on the panel parts at its own.
+    fn spacer_on_ground(
+        &self,
+        used: &[bool],
+        r: usize,
+        rules: &[Rule],
+        fills: &[crate::rule::Fill],
+    ) -> bool {
+        if self.cols() < 2 || r == 0 || r + 1 >= used.len() || !used[r - 1] || !used[r + 1] {
+            return false;
+        }
+        let (x0, x1) = (self.xs[0], self.xs[self.cols()]);
+        let (top, bottom) = (self.ys[r], self.ys[r + 1]);
+        let mut heights: Vec<f64> = self.ys.windows(2).map(|w| w[1] - w[0]).collect();
+        heights.sort_by(f64::total_cmp);
+        if bottom - top > SPACER_ROW_RATIO * heights[heights.len() / 2] {
+            return false;
+        }
+        let ground = fills.iter().any(|f| {
+            f.bbox.x0 <= x0 + EDGE_TOLERANCE
+                && f.bbox.x1 >= x1 - EDGE_TOLERANCE
+                && f.bbox.y0 <= self.ys[r - 1] + EDGE_TOLERANCE
+                && f.bbox.y1 >= self.ys[r + 2] - EDGE_TOLERANCE
+        });
+        if !ground {
+            return false;
+        }
+        let on = |y: f64| -> Vec<(f64, f64)> {
+            rules
+                .iter()
+                .filter(|l| {
+                    l.orientation == Orientation::Horizontal
+                        && (l.axis_pos() - y).abs() <= EDGE_TOLERANCE
+                        && l.bbox.x1 > x0
+                        && l.bbox.x0 < x1
+                })
+                .map(|l| (l.bbox.x0, l.bbox.x1))
+                .collect()
+        };
+        let across =
+            |y: f64| span_coverage(on(y).into_iter(), x0, x1) >= FILL_ROW_COVERAGE * (x1 - x0);
+        let parts = |ys: &[f64]| -> Vec<f64> {
+            let ends = ys
+                .iter()
+                .flat_map(|&y| on(y))
+                .flat_map(|(a, b)| [a, b])
+                .filter(|&e| e > x0 + EDGE_TOLERANCE && e < x1 - EDGE_TOLERANCE)
+                .collect();
+            coalesce(ends, EDGE_TOLERANCE)
+        };
+        let (over, under) = (parts(&self.ys[..=r]), parts(&self.ys[r + 1..]));
+        across(top)
+            && across(bottom)
+            && !over.is_empty()
+            && over.len() == under.len()
+            && over
+                .iter()
+                .zip(&under)
+                .all(|(a, b)| (a - b).abs() <= EDGE_TOLERANCE)
     }
 
     /// Row `r` holds its text as a table's cells do: every glyph whose

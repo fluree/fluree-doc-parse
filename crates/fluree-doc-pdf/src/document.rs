@@ -6248,7 +6248,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             let grids = next_grids.get_or_init(|| {
                 let mut gs = table::detect_framed(&n.rules, &n.fills, &n.glyphs, n.index, &[]);
                 for g in gs.iter_mut() {
-                    g.trim_to_content_ruled(&n.glyphs, &n.rules);
+                    g.trim_to_content_shaded(&n.glyphs, &n.rules, &n.fills);
                 }
                 gs.retain(|g| g.rows() >= 2 && g.cols() >= 1);
                 gs
@@ -6262,7 +6262,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 .flat_map(|g| g.split_flush_boxes(&p.rules, &p.glyphs))
                 .filter_map(|mut g| {
                     let drawn_to = g.bbox.y1;
-                    g.trim_to_content_ruled(&p.glyphs, &p.rules);
+                    g.trim_to_content_shaded(&p.glyphs, &p.rules, &p.fills);
                     // One ruled row holding entries one under another, under
                     // ruled columns: a row each (`Grid::entry_cuts`).
                     g.split_entry_row(&p.glyphs);
