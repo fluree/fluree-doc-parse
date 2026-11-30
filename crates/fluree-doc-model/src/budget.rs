@@ -360,6 +360,12 @@ pub const LINE_BYTES: u64 = 48;
 /// budget and aborted the process under a 4 GB address space.
 pub const PAGE_GLYPH_BYTES: u64 = 192;
 
+/// What a PDF page keeps of each thing it paints while it is read: a
+/// path's box (32 bytes), and the paint of a path, image or glyph that
+/// shows (56 bytes), each with its vector's growth. Dropped with the page,
+/// so only the largest page's are spent.
+pub const PAGE_PAINT_BYTES: u64 = 64;
+
 /// What one byte of a part inflated whole costs: the part's own, and the
 /// copy a reader's event buffer makes of an event as long as the part (a
 /// run of text between two tags). A `.docx` whose main part is 1.9 GB of
@@ -671,6 +677,29 @@ impl Budget {
         self.spend_memory("text", cost, TEXT_BYTES)
     }
 
+    /// Whether text whose cost is `cost`, as [`text_cost`] counts it, would
+    /// fit in what is left, spending nothing: what
+    /// [`spend_text_cost`](Self::spend_text_cost) would answer, without
+    /// copying the budget to ask it. A budget holds the tables counted so
+    /// far, and a reader that asks before every cell would copy them for
+    /// each.
+    pub fn check_text_cost(&self, cost: u64) -> Result<(), TooLarge> {
+        if self.memory.saturating_add(cost.saturating_mul(TEXT_BYTES)) > self.max_memory {
+            return Err(TooLarge::new(Limit::Memory, self.max_memory, "text"));
+        }
+        Ok(())
+    }
+
+    /// [`check_text_cost`](Self::check_text_cost) for text about to be
+    /// decoded from its characters, as [`spend_chars`](Self::spend_chars)
+    /// counts it.
+    pub fn check_chars(&self, chars: impl IntoIterator<Item = char>) -> Result<(), TooLarge> {
+        let n = chars
+            .into_iter()
+            .fold(0u64, |n, c| n.saturating_add(char_cost(c)));
+        self.check_text_cost(n)
+    }
+
     /// Count what the output copies of the table `e`, once its cells are
     /// spent ([`table_copies`](crate::doco::table_copies)): for DoCO, each
     /// cell a merged value fills, a cell that holds text, and the text
@@ -692,7 +721,8 @@ impl Budget {
         if self.output == Output::Flat {
             return Ok(());
         }
-        let copies = self.tables.count(e);
+        let room = self.memory_left() / TEXT_BYTES;
+        let copies = self.tables.count(e, room);
         if self.output == Output::Text {
             return self.spend_memory(WHAT, copies.merged, TEXT_BYTES);
         }
@@ -733,6 +763,12 @@ impl Budget {
     /// before it held, at [`PAGE_GLYPH_BYTES`] each.
     pub fn spend_page_glyphs(&mut self, n: u64) -> Result<(), TooLarge> {
         self.spend_memory("glyphs", n, PAGE_GLYPH_BYTES)
+    }
+
+    /// Count `n` paths' boxes or paints the largest page holds past what
+    /// the largest page before it held, at [`PAGE_PAINT_BYTES`] each.
+    pub fn spend_page_paints(&mut self, n: u64) -> Result<(), TooLarge> {
+        self.spend_memory("paths", n, PAGE_PAINT_BYTES)
     }
 
     /// Count `n` bytes a PDF reader keeps beside a glyph to read it by
@@ -809,6 +845,23 @@ mod tests {
         let mut b = Meter::new(10, "cells");
         assert!(b.spend(u64::MAX).is_err());
         assert!(b.spend_len(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn a_check_answers_as_spending_would_and_spends_nothing() {
+        let mut b = Budget::new(100 * TEXT_BYTES, 0);
+        b.spend_text_cost(60).unwrap();
+        let left = b.memory_left();
+        for cost in [0, 39, 40, 41, u64::MAX] {
+            let check = b.check_text_cost(cost).is_ok();
+            assert_eq!(check, b.clone().spend_text_cost(cost).is_ok(), "{cost}");
+            assert_eq!(b.memory_left(), left);
+        }
+        assert!(b.check_chars("x".repeat(40).chars()).is_ok());
+        assert!(b.check_chars("x".repeat(41).chars()).is_err());
+        // A character an output escapes costs what spending it would.
+        assert!(b.check_chars("<".repeat(10).chars()).is_ok());
+        assert!(b.check_chars("<".repeat(11).chars()).is_err());
     }
 
     #[test]

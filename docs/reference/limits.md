@@ -240,6 +240,10 @@ counts them on every cell they land on, with the part before
 (`fluree_doc_model::doco::TableCopies`, which the budget keeps across a
 document's tables): a band of 6,000 characters at the foot of one page,
 over 10,000 rows on the next, is 120 MB of labels from 6 KB, and is refused.
+To name the columns, the count copies the header block itself; where
+what it copies past the header cells' own text (a 300 KB label set down
+4,000 header rows is 1.2 GB) is past what the budget has left, the table
+is refused before the copy, from the cells' costs.
 The 5.3 GB above is 4.4 B a byte copied, under the 12 the budget counts;
 both files are refused as DoCO now, before a copy is made. DoCO now writes
 its graph a node at a time, and holds the merged values while it writes a
@@ -255,7 +259,9 @@ read short, as it is past the budget while its pages are read: to the most
 pages whose glyphs and tables' copies fit together, the pages dropped
 giving back what their glyphs spent, the rest listed `PastMemoryLimit`. A
 table on a document's first page that does not fit alone, and an image
-(one page), leave nothing to read short and are refused.
+(one page), leave nothing to read short and are refused. The running
+header and footer are kept once the document is read short: the footer is
+the last page read's.
 
 What is made after, and may be left out without the document being
 wrong, is spent from what the pages and their tables left, all or
@@ -263,7 +269,8 @@ nothing, and never reads the document short:
 
 - the notes a PDF's readers left (`--comments`): past what is left, all
   of them are left out, with a warning (`warning: <stem>: notes left out:
-  …`), and the pages are kept whole. Spent before the tables' copies,
+  …`, said under `-q` too: no output says what it lacks), and the pages
+  are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
   `.docx`'s, an `.xlsx`'s, a `.ppt`'s, an e-mail's), by OCR or a model:
@@ -640,9 +647,9 @@ drew is kept:
 
 | What the page draws | Work | Memory |
 | --- | --- | --- |
-| a glyph | a step | 224 bytes, its text where a mapping gives it more than four bytes, 48 more where it starts a line, and 192 more for each glyph of the page that holds the most, once |
-| a path | a step a segment | a cell slot for each rule or fill kept |
-| an image | a step, and 4,096 where its probe decodes it (not for an image whose probe is off, nor one drawn again whose result is reused) | a cell slot for its placement |
+| a glyph | a step | 224 bytes, its text where a mapping gives it more than four bytes, 48 more where it starts a line, 192 more for each glyph of the page that holds the most, once, and 64 for its paint where it shows, likewise |
+| a path | a step a segment | a cell slot for each rule or fill kept, and 64 bytes each for its box and its paint, for the page that keeps the most of them, once |
+| an image | a step, and 4,096 where its probe decodes it (not for an image whose probe is off, nor one drawn again whose result is reused) | a cell slot for its placement, and 64 bytes for its paint, as a path's |
 
 Past the budget the page is stopped where it is (where the build unwinds;
 built to abort on a panic, the interpreter runs the page to its end with

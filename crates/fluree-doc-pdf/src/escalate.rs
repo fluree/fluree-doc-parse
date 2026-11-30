@@ -283,6 +283,10 @@ pub enum CropReason {
     /// side, 48 on its shorter: a logo, an icon, a one-line strip), which
     /// an OCR engine still reads.
     SmallImage,
+    /// Such an image the pixel probe does not take for text (a photograph,
+    /// a chart, a logo), which an OCR engine still reads, as `convert --ocr`
+    /// reads every placed image: a model is not sent it.
+    UntextyImage,
     /// A table the deterministic grid found but does not trust.
     Table,
     /// A table a layout detector found and no grid covered: text the grid
@@ -308,6 +312,7 @@ impl CropReason {
             CropReason::SmallRegion => "small_region",
             CropReason::EmbeddedImage => "embedded_image",
             CropReason::SmallImage => "small_image",
+            CropReason::UntextyImage => "untexty_image",
             CropReason::Table => "table",
             CropReason::TableMissing => "table_missing",
             CropReason::HeadingDoubt => "heading_doubt",

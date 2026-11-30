@@ -429,6 +429,7 @@ pub mod render;
 pub mod route;
 pub mod rule;
 pub mod table;
+pub(crate) mod tex;
 pub mod text;
 pub mod textart;
 pub mod textgrid;
@@ -1077,7 +1078,10 @@ mod copies_tests {
     /// it carries on from the part before.
     fn copies_cost(elements: &[Element]) -> u64 {
         let mut tables = TableCopies::default();
-        elements.iter().map(|e| cost(tables.count(e))).sum()
+        elements
+            .iter()
+            .map(|e| cost(tables.count(e, u64::MAX)))
+            .sum()
     }
 
     /// `elements` spent from a budget of `memory`, with what it left.
@@ -1119,7 +1123,7 @@ mod copies_tests {
             let mut tables = TableCopies::default();
             elements
                 .iter()
-                .map(|e| cost(tables.count(e)))
+                .map(|e| cost(tables.count(e, u64::MAX)))
                 .last()
                 .unwrap()
         };
@@ -1174,12 +1178,26 @@ mod copies_tests {
         assert_eq!((doc.pages.len(), doc.pages_past_limit), (1, 1));
     }
 
-    /// `pdf` read within a budget of half what its glyphs cost: cut short
-    /// while its pages are read.
+    /// `pdf` read within a byte past the least budget that keeps two of
+    /// its pages: cut short while its pages are read, with next to nothing
+    /// left.
     fn read_short(pdf: Vec<u8>) -> (Document, PageBudget) {
-        use fluree_doc_model::budget::GLYPH_BYTES;
-        let glyphs = extract_bytes(pdf.clone()).unwrap().glyph_count() as u64;
-        let mut budget = PageBudget::new(Budget::new(glyphs * GLYPH_BYTES / 2, u64::MAX));
+        let keeps_two = |memory: u64| {
+            let mut budget = PageBudget::new(Budget::new(memory, u64::MAX));
+            let raw = open(pdf.clone()).unwrap();
+            extract_pdf_within(&raw, &ExtractOptions::default(), &mut budget)
+                .is_ok_and(|d| d.pages.len() > 1)
+        };
+        let (mut lo, mut hi) = (0u64, 1u64 << 32);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if keeps_two(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let mut budget = PageBudget::new(Budget::new(hi + 1, u64::MAX));
         let raw = open(pdf).unwrap();
         let doc = extract_pdf_within(&raw, &ExtractOptions::default(), &mut budget).unwrap();
         assert!(doc.cut_short.is_some() && doc.pages.len() > 1);

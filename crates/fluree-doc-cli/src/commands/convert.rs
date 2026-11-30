@@ -1895,17 +1895,22 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
     }
 
     fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-        // An image whose size cannot be read is charged a pixel for each of
-        // its bytes: nothing tells what decoding it would cost, and a
-        // document of many such parts (a PNG's signature, then zeros) is
-        // bounded by its bytes, as one of many images is by their pixels.
-        // It is not refused here: a reading supplied for it, or OCR's words,
-        // may still read it; no model is sent it ([`declined_by_model`]).
-        Ok(
-            fluree_doc_image::header(image).map_or(image.len() as u64, |h| {
-                u64::from(h.width) * u64::from(h.height)
-            }),
-        )
+        // An image is charged a pixel for each of its bytes at the least.
+        // One whose size cannot be read: nothing tells what decoding it
+        // would cost, and a document of many such parts (a PNG's signature,
+        // then zeros) is bounded by its bytes, as one of many images is by
+        // their pixels. It is not refused here: a reading supplied for it,
+        // or OCR's words, may still read it; no model is sent it
+        // ([`declined_by_model`]). And one whose header states fewer pixels
+        // than it has bytes: one that does not decode is sent a model all
+        // the same, which may read what the decoder refuses, and two hundred
+        // parts of 64 MiB, each stating 400 × 400, would otherwise send it
+        // 12 GiB. A compressed image holds fewer bytes than pixels, and is
+        // charged its pixels as before.
+        let bytes = image.len() as u64;
+        Ok(fluree_doc_image::header(image).map_or(bytes, |h| {
+            (u64::from(h.width) * u64::from(h.height)).max(bytes)
+        }))
     }
 
     fn read(&mut self, picture: &fluree_doc_model::Picture, b: &[u8]) -> Result<Placed, String> {
@@ -2133,6 +2138,21 @@ fn declined_by_model(
         return Some(("Small", String::new()));
     }
     (texty() == Some(false)).then(|| ("NotTexty", String::new()))
+}
+
+/// The pages whose running header and footer are kept
+/// ([`keep_running`](fluree_doc_pdf::furniture::keep_running)): the first
+/// and last asked for, the last no further than the last page read, once
+/// the document is read short past its budget.
+fn running_pages(pages: Option<&[usize]>, doc: &fluree_doc_pdf::Document) -> (usize, usize) {
+    let read = doc.pages.last().map_or(0, |p| p.index);
+    match pages {
+        Some(keep) => (
+            keep.iter().copied().min().unwrap_or(0),
+            keep.iter().copied().max().unwrap_or(0).min(read),
+        ),
+        None => (0, read),
+    }
 }
 
 /// [`read_media_with`] for a source that holds its images' bytes in memory
@@ -2662,6 +2682,7 @@ fn render(
             notes,
             &fluree_doc_model::MarkdownOptions {
                 links: args.md_links.into(),
+                ..Default::default()
             },
         )),
         Format::Xhtml => text(fluree_doc_model::to_xhtml_with(&elements, notes)),
@@ -2939,31 +2960,17 @@ fn convert_bytes(
             },
         )?;
     }
-    // After the tiers, which replace whole pages; before the links, which a
-    // footer carries as often as the body does.
-    let (first, last) = match pages {
-        Some(keep) => (
-            keep.iter().copied().min().unwrap_or(0),
-            keep.iter().copied().max().unwrap_or(0),
-        ),
-        None => (0, doc.pages.len().saturating_sub(1)),
-    };
-    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
-    // After the tiers, whose splices keep their own provenance, and after the
-    // running lines kept once, which may be OCR's too.
-    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
-    // After the tiers: an escalated reading replaces the text an anchor has to
-    // be found in.
-    fluree_doc_pdf::link::attach(
-        &mut a.elements,
-        &fluree_doc_pdf::link::extract(&raw),
-        &doc.pages,
-    );
     // The files it embeds, described as an e-mail's attachments are, and
     // saved with them under `--attachments`.
     let (embedded, skipped) = fluree_doc_pdf::annot::embedded_files(&raw);
     if !quiet {
         for s in &skipped {
+            if s.reason == "PastAnnotations" {
+                eprintln!(
+                    "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them was not taken out"
+                );
+                continue;
+            }
             eprintln!(
                 "warning: {stem}: embedded file {} not taken out ({})",
                 s.name.as_deref().unwrap_or("(unnamed)"),
@@ -2985,6 +2992,21 @@ fn convert_bytes(
     // unread pages are told from `doc`.
     fluree_doc_pdf::spend_table_copies(&mut doc, &mut a.elements, &mut budget)
         .map_err(|e| common::refused(&fluree_doc_pdf::ExtractError::TooLarge(e)))?;
+    // After the tiers, which replace whole pages, and after the document is
+    // read short, so the footer kept is the last page read's; before the
+    // links, which a footer carries as often as the body does.
+    let (first, last) = running_pages(pages, &doc);
+    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
+    // After the tiers, whose splices keep their own provenance, and after the
+    // running lines kept once, which may be OCR's too.
+    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
+    // After the tiers: an escalated reading replaces the text an anchor has to
+    // be found in.
+    fluree_doc_pdf::link::attach(
+        &mut a.elements,
+        &fluree_doc_pdf::link::extract(&raw),
+        &doc.pages,
+    );
     // The notes a reader left on the pages read, when asked for
     // (`--comments`), after each page's own text, from what the document
     // left of its budget once its pages and their tables are final: past
@@ -3005,10 +3027,9 @@ fn convert_bytes(
                     fluree_doc_pdf::annot::elements(&annotations),
                 );
             }
-            Err(e) if !quiet => {
-                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e))
-            }
-            Err(_) => {}
+            // Said under `-q` too: notes asked for and left out are text
+            // the output cannot say it lacks, as a document read short is.
+            Err(e) => eprintln!("warning: {stem}: notes left out: {}", common::refused(&e)),
         }
     }
     // Page geometry travels with the graph: a bbox cannot be placed on a
@@ -3283,15 +3304,6 @@ fn convert_xps(
             }
         }
     }
-    let (first, last) = match pages {
-        Some(keep) => (
-            keep.iter().copied().min().unwrap_or(0),
-            keep.iter().copied().max().unwrap_or(0),
-        ),
-        None => (0, doc.pages.len().saturating_sub(1)),
-    };
-    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
-    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
     if pages.is_some() {
         a.elements.retain(|e: &Element| asked(e.page));
     }
@@ -3304,6 +3316,10 @@ fn convert_xps(
         &mut fluree_doc_pdf::PageBudget::default(),
     )
     .map_err(|e| common::refused(&fluree_doc_xps::XpsError::TooLarge(e)))?;
+    // Once the document is read short, as a PDF's.
+    let (first, last) = running_pages(pages, &doc);
+    fluree_doc_pdf::furniture::keep_running(&mut a.elements, &a.running, first, last);
+    fluree_doc_pdf::ocr::mark_provenance(&mut a.elements, &injected);
     let sizes = doc
         .pages
         .iter()
@@ -4133,6 +4149,46 @@ mod tests {
         assert!(p.send.is_none());
         assert_eq!(p.failure.map(|f| f.0), Some("Failed"));
         assert_eq!(reader.asked, 0);
+    }
+
+    #[test]
+    fn an_image_is_charged_its_bytes_when_they_pass_its_pixels() {
+        use fluree_doc_model::PictureReader;
+        // A PNG stating `w` × `h`, of one flat colour, then `padding`
+        // bytes past its end that nothing decodes: sent a model all the
+        // same, it is charged its bytes, so a document of many is bounded by
+        // what they would send. A compressed image of more pixels than bytes
+        // is charged its pixels.
+        let png = |w: u32, h: u32, padding: usize| {
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&vec![255u8; (w * h) as usize])
+                .unwrap();
+            out.extend(vec![0u8; padding]);
+            out
+        };
+        let cfg = TierConfig::default();
+        let mut head = |_: &str| Ok(Vec::new());
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let padded = png(400, 400, 1 << 20);
+        assert_eq!(reader.pixels(&padded), Ok(padded.len() as u64));
+        let compressed = png(2000, 1000, 1000);
+        assert_eq!(reader.pixels(&compressed), Ok(2_000_000));
     }
 
     #[test]

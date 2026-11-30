@@ -3138,10 +3138,27 @@ mod tests {
         assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
         // A table that ends is spent at its grid, what it was spent at as
         // it was read part of it, not on top: 3,000 cells and 1,000 rows
-        // read, a grid of 3,000, and the table's element.
+        // read, a grid of 3,000, the table's element, and the 2,997 empty
+        // cells under its header DoCO writes as nodes all the same, each
+        // written once made, at a cell's cost.
         let rows = "<w:tr><w:tc></w:tc><w:tc></w:tc><w:tc></w:tc></w:tr>".repeat(1_000);
         let closed = format!("<w:tbl>{rows}</w:tbl>");
-        read(&closed, &mut Budget::new(4_100 * cell, 0)).unwrap();
+        let (node, element) = (
+            fluree_doc_model::budget::FLAT_CELL_BYTES,
+            fluree_doc_model::budget::ELEMENT_BYTES,
+        );
+        read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 3_000 * node, 0),
+        )
+        .unwrap();
+        // Those nodes are spent: a budget short of them refuses it.
+        let err = read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 2_000 * node, 0),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
     }
 
     #[test]

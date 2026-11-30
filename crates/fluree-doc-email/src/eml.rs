@@ -45,25 +45,18 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         (None, Some(h)) => Body::Html(h),
         (None, None) => Body::None,
     };
-    // The images an HTML version the body is not shows: shown in the
-    // message all the same (see `assemble`). One too large to read shows
-    // images no one can name.
-    let mut shown = Vec::new();
-    let mut shown_unread = false;
-    for h in &found.set_aside {
-        match fluree_doc_html::cid_ids_within(h, &mut budget) {
-            Ok(ids) => shown.extend(ids),
-            Err(_) => shown_unread = true,
-        }
-    }
+    // The HTML versions the body is not are read for the images they
+    // show once the body is read (`read_set_aside`), from what it leaves.
     Ok(Read {
         own,
         header,
         body,
         attachments: found.attachments,
-        shown,
-        shown_unread,
+        set_aside: found.set_aside,
+        shown: Vec::new(),
+        shown_unread: false,
         budget,
+        around: Vec::new(),
         provenance: "eml",
     })
 }

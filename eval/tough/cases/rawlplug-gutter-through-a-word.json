@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "rawlplug-specification-design-guide-2022.pdf",
+    "url": "https://rawlplug.co.uk/wp-content/uploads/2022/09/Rawlplug-Specification-Design-Guide-2022.pdf",
+    "sha256": "94a4f560d91a4c264f9edf080046324e91b77256023caae040db40b6fc4d2bf1",
+    "about": "Rawlplug Specification Design Guide 2022, two-page spreads. A resin anchor's installation steps, numbered 1–7, beside pictograms; a word set in the steps' block put a gutter through it."
+  },
+  "notes": [
+    "2026-11-29: a column gutter that would cut a word (a letter running on into the next with no space and no jump of the pen) is no gutter. Cut, the steps read 4, 3, 2, 1, 5, 6, 7 and a title split mid-word."
+  ],
+  "checks": [
+    {
+      "id": "steps-in-order",
+      "found": "2026-11-29",
+      "issue": "The installation steps read 4, 3, 2, 1, 5, 6, 7, a column cut through the block.",
+      "text": "1. Drill hole to the required diameter and depth for stud size being used. 2. Solid substrates: clean the drill hole thoroughly"
+    }
+  ]
+}

@@ -70,11 +70,18 @@ const ROW_FACTOR: f64 = 1.0;
 /// memory holds, and such a page is not a page of columns.
 const MAX_GRID_CELLS: f64 = 16_777_216.0;
 
-/// Most rows of the occupancy grid one glyph fills: the height of type
-/// twice the body's size. A glyph taller than that fills this much about
-/// its middle, so a display line across a gutter counts as the heading
-/// [`MIN_EMPTY_ROW_FRACTION`] lets straddle it, not as ten of them. The
-/// body, and headings up to twice its size, fill the rows they always did.
+/// Most rows of the occupancy grid one glyph of a page read whole by OCR
+/// fills: the height of type twice the body's size. A glyph taller than
+/// that fills this much about its middle, so a display line across a
+/// gutter counts as the heading [`MIN_EMPTY_ROW_FRACTION`] lets straddle
+/// it, not as ten of them. The body, and headings up to twice its size,
+/// fill the rows they always did.
+///
+/// Only OCR's glyphs: sized by their letters, an engine's boxes lay a word
+/// set huge as tall as its box, where a file's glyphs report their font's
+/// line. On drawn text, the rows a tall glyph fills keep a display line
+/// set across a page (a catalogue's slogan, a report's large figure) from
+/// being split at a gutter the page does not have.
 const MAX_GLYPH_ROWS: f64 = 2.0;
 
 /// The vertical extent `y0..y1` a glyph fills in the occupancy grid of rows
@@ -153,7 +160,11 @@ impl Projection {
             // was clear down neither nine tenths of the rows nor an unbroken
             // three quarters of them, and the two columns of panels below
             // read as one, line across line.
-            let (y0, y1) = tall_held(b.y0, b.y1, row_h);
+            let (y0, y1) = if g.ocr == Some(crate::glyph::OcrSource::Page) {
+                tall_held(b.y0, b.y1, row_h)
+            } else {
+                (b.y0, b.y1)
+            };
             let r0 = (((y0 - min_y) / row_h).floor().max(0.0)) as usize;
             let r1 = (((y1 - min_y) / row_h).floor().max(0.0) as usize).min(n_rows - 1);
             let c0 = (((b.x0 - min_x) / BIN).floor().max(0.0)) as usize;
@@ -652,6 +663,10 @@ pub fn detect_with_rules(
 /// line (bridged by its spaces, or with ink inside the stripe), or when
 /// most are and at least one is bridged.
 ///
+/// And a gutter that would cut a word, a letter running on into the next
+/// with no space or jump of the pen across it, is crossed, whatever the
+/// other rows say.
+///
 /// Both sides are judged by vertical overlap with a row's ink, not by a
 /// shared baseline: a sidebar's baselines sit a few points off the body's,
 /// and by baseline alone each side of it looked one-sided.
@@ -742,6 +757,30 @@ fn bridged(glyphs: &[Glyph], x0: f64, x1: f64) -> bool {
         {
             walked.push(a.origin.1);
         }
+    }
+    // A word the stripe would cut: a letter or figure before it, the next
+    // glyph drawn a letter or figure past it, on its baseline, the pen
+    // running on into it with no space between (`R-WBT FOR CONCRET` |
+    // `E (cont.)`). A column's line ends and the next column's starts with
+    // a jump of the pen; a word does not. Cut there, the text is garbled,
+    // so one such row is enough.
+    let word_cut = order.windows(2).any(|w| {
+        let (a, b) = (w[0], w[1]);
+        let (Some(ab), Some(bb)) = (a.bbox, b.bbox) else {
+            return false;
+        };
+        let alnum = |g: &Glyph| g.text.chars().all(char::is_alphanumeric) && !g.text.is_empty();
+        let fs = (a.font_size.max(b.font_size) as f64).max(1.0);
+        let pen = a.origin.0 + a.advance.unwrap_or(ab.x1 - a.origin.0);
+        alnum(a)
+            && alnum(b)
+            && ab.x1 <= x0 + 0.5
+            && bb.x0 >= x1 - 0.5
+            && (b.origin.1 - a.origin.1).abs() < fs * 0.3
+            && (b.origin.0 - pen).abs() <= fs * 0.15
+    });
+    if word_cut {
+        return true;
     }
     let crossing = two_sided
         .iter()
@@ -885,6 +924,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stripe_that_cuts_a_word_is_no_gutter() {
+        // A stripe between x=200 and x=201 with ink both sides on every row,
+        // the rows' lines jumping across it (each glyph drawn on its own,
+        // no pen run between the two sides): a gutter.
+        let mut page: Vec<Glyph> = Vec::new();
+        for row in 0..10 {
+            let y = row as f64 * 12.0;
+            let mut a = g(190.0, y, 9.0);
+            a.draw_index = row * 10;
+            let mut b = g(230.0, y, 9.0);
+            b.draw_index = row * 10 + 5;
+            page.push(a);
+            page.push(b);
+        }
+        assert!(!bridged(&page, 200.0, 201.0));
+        // A title's word across it, the pen running from a letter on one
+        // side into a letter on the other: no gutter.
+        let mut t = g(191.0, 200.0, 9.0);
+        t.advance = Some(10.0);
+        t.draw_index = 1000;
+        let mut e = g(201.0, 200.0, 9.0);
+        e.draw_index = 1001;
+        page.push(t);
+        page.push(e);
+        assert!(bridged(&page, 200.0, 201.0));
+    }
+
+    #[test]
     fn partitions_glyphs_into_the_right_columns() {
         let page = two_column_page();
         let cols = detect(&page);
@@ -964,6 +1031,7 @@ mod tests {
                 }),
                 origin: (x, -70.0),
                 font_size: 190.0,
+                ocr: Some(crate::glyph::OcrSource::Page),
                 ..g(x, 0.0, 50.0)
             });
         }
@@ -973,6 +1041,12 @@ mod tests {
             2,
             "a huge word must not mask the gutter: {cols:?}"
         );
+        // Drawn by the file, its glyphs report their line: it fills the
+        // rows its height does, as before.
+        for g in v.iter_mut().filter(|g| g.font_size > 100.0) {
+            g.ocr = None;
+        }
+        assert_eq!(detect(&v).len(), 1, "drawn display type keeps its rows");
     }
 
     #[test]

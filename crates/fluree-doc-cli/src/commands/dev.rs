@@ -1670,7 +1670,7 @@ fn media_crops(
         drawings: std::collections::HashSet<String>,
     }
     impl PictureReader for Cropper<'_> {
-        type Reading = Option<serde_json::Value>;
+        type Reading = serde_json::Value;
         fn ready(&mut self, picture: &Picture) -> bool {
             self.current = picture.tag();
             true
@@ -1684,33 +1684,29 @@ fn media_crops(
                     }
                 })
         }
-        fn read(
-            &mut self,
-            picture: &Picture,
-            image: &[u8],
-        ) -> Result<Option<serde_json::Value>, String> {
+        fn read(&mut self, picture: &Picture, image: &[u8]) -> Result<serde_json::Value, String> {
             let mut decoded = fluree_doc_image::decode(image)?;
-            // One the pixel probe does not take for text is read by nothing:
-            // no crop for a reader.
-            if !fluree_doc_image::texty(&decoded) {
-                return Ok(None);
-            }
-            // One under the pixels a model is sent, as `convert` sends it
-            // none, is told apart: for OCR only.
+            // One under the pixels a model is sent, or one the pixel probe
+            // does not take for text, is told apart: for OCR only. `convert
+            // --ocr` reads every placed image whatever the probe makes of
+            // it, so an engine reading the crops for `--ocr-words` is given
+            // the same ones, and the probe's mistake costs no text.
             let (w, h) = (decoded.pixels.width, decoded.pixels.height);
             let reason = if fluree_doc_model::under_model_floor(w, h) {
                 fluree_doc_pdf::escalate::CropReason::SmallImage
+            } else if !fluree_doc_image::texty(&decoded) {
+                fluree_doc_pdf::escalate::CropReason::UntextyImage
             } else {
                 fluree_doc_pdf::escalate::CropReason::EmbeddedImage
             };
             let name = format!("{}_{}.png", self.stem, picture.tag());
             write_png(&self.outdir.join(&name), &mut decoded.pixels)?;
-            Ok(Some(serde_json::json!({
+            Ok(serde_json::json!({
                 "doc": self.stem, "kind": "media", "png": name,
                 "figure": picture.uses[0].figure, "figures": picture.figures(),
                 "part": picture.source.part(),
                 "reason": reason.as_str(), "scale": 1.0,
-            })))
+            }))
         }
     }
     let mut cropper = Cropper {
@@ -1743,7 +1739,7 @@ fn media_crops(
     if past > 0 {
         eprintln!("warning: {stem}: {past} image(s) past what one document may have read were not cropped");
     }
-    Ok(reads.read.into_iter().filter_map(|(_, rec)| rec).collect())
+    Ok(reads.read.into_iter().map(|(_, rec)| rec).collect())
 }
 
 /// Write an image as an 8-bit PNG in the layout it was decoded in, over

@@ -364,7 +364,7 @@ fn child(t: &Tree, id: usize, name: &str) -> Option<usize> {
 /// part can make a gigabyte. Checked, not spent: the text is spent once
 /// made, tidied, and no longer than this.
 fn room_for_text(t: &Tree, id: usize, budget: &Budget) -> Result<(), TooLarge> {
-    budget.clone().spend_chars(t.text_chars(id))
+    budget.check_chars(t.text_chars(id))
 }
 
 /// [`room_for_text`] for a block [`para_text`] reads: its text, not a

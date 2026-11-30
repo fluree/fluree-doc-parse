@@ -283,8 +283,11 @@ figures (`1`, `I`, `J`), as an engine reads foliage, whose noise it may
 score as surely as a date stamped in a landscape; or one word is boxed
 over nine tenths of the region or more and is a fragment or read under
 0.8. A routed region is not judged by its fragments: a raster table of
-one- and two-digit cells is mostly fragments, and is kept however surely
-it is read over 0.5. A crop of one line of text, or a
+one- and two-digit cells is mostly fragments, and is kept when read over
+0.5. With `fdoc --ocr` or `--ocr-words`, that holds on a page with no text
+layer only: on a page with text of its own, a region read under 0.90 is
+set aside before this rule runs (see `docs/cli/convert.md`). A crop of one
+line of text, or a
 sign whose one word fills it, read surely, is kept. A reading scored on no
 scale, or with a score outside 0-1, is judged by its boxes alone. The
 region then stays listed. A reading of the whole page (`full`) is not
@@ -371,7 +374,7 @@ one of eight:
 | `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` | yes |
 | `Missing` | the file does not hold it: a link to an outside file, a relationship the file does not define | yes |
 | `UnsupportedFormat` | not a PNG, JPEG or TIFF: a vector drawing kept as EMF or WMF, a GIF | no |
-| `PastAllowance` | past what one document may have read: 256 images, 512 million pixels as their headers state them (an image whose header does not parse is charged a pixel per byte) | yes |
+| `PastAllowance` | past what one document may have read: 256 images, 512 million pixels as their headers state them (an image is charged a pixel per byte at the least: one whose header does not parse, or that holds more bytes than its header states pixels) | yes |
 | `PastMemoryLimit` | read, but what its reading makes (its elements, their text, a table's cells and the copies DoCO writes of them) is past what the document, and the images read before it, left of the memory one document may take (`--max-memory`); the configured model is not sent it ([limits](../reference/limits.md#copies-of-a-tables-cells)) | yes |
 | `Small` | nothing else read it, and the configured model is not sent it: under 400 pixels on its longer side or 48 on its shorter | no |
 | `NotTexty` | nothing else read it, and the configured model is not sent it, as the pixel probe does not take it for text (a photograph, a chart, a logo); or OCR read it, and what it read was noise, as a photograph or a gradient read for text gives: the rule a [`NotTexty` region](#regions-nothing-read)'s reading is held to, and the reading is listed with `setAside: "noise"` ([OCR readings](#ocr-readings)) | no |
@@ -456,8 +459,14 @@ word read under 0.8, boxed over nearly all of it, is noise, set aside before
 it is taken ([regions](#regions-nothing-read), [images](#images-nothing-read)),
 and listed here with `setAside: "noise"`: `words`, `meanConfidence` and
 `minConfidence` are then those of the words it held, none of which is in the
-output, so the confidence that made it noise shows. A reading of a whole page (`full`) or of an
-image read as a file is not judged: a scan's lines are words. A consumer that wants a second reading where OCR
+output, so the confidence that made it noise shows. With `fdoc --ocr` or
+`--ocr-words`, a PDF region's reading on a page with text of its own is
+set aside earlier when its mean is under 0.90, as lettering in artwork
+(see `docs/cli/convert.md`): it never reaches this rule and is not listed
+here, so the rule above decides a region's reading on a page with no text
+layer, and a DOCX's, an XLSX's or an e-mail's picture's. A reading of a
+whole page (`full`) or of an image read as a file is not judged: a scan's
+lines are words. A consumer that wants a second reading where OCR
 may be wrong is better served by comparing two engines than by a cut on this
 number.
 
@@ -639,6 +648,13 @@ This is what lets a query ask for "the Supply voltage row of the LM358B
 column" without the consumer reconstructing the grid. Merged cells are
 denormalized first, so every cell stands on its own.
 
+Every cell of the table's body is a node, an empty one too: its
+`doc:cellValue` is `""`, and its row and column name it as any cell's do. It
+cuts nothing from the text, so it has no offsets. A form's table left blank
+to be filled in, its header over empty rows, is expressed cell by cell. The
+header rows are no cells of their own: their text is each body cell's
+`doc:columnHeader`.
+
 A table with no header row has no `doc:columnHeader` on its cells, and
 `doc:rowIndex` counts from its first row. A list of fields set `Label |
 value` is one: each value's `doc:rowHeader` is its label. See [a list of
@@ -791,6 +807,29 @@ covers its elements' text in the projection. A place named in a signature
 is the signer's: an address under a name is that sender's office, not the
 office of a company the message talks about, and `doc:signer` is the join
 that keeps it there.
+
+## A slide's speaker notes are in the slide
+
+A deck's speaker notes are a `doc:SpeakerNotes` node for each slide, holding
+the notes' paragraphs and lists. The slide contains it, after its own content:
+the slide's `doco:Section`, or on a title slide, which opens no section, the
+body right after the slide's last element. `doc:notesFor` names the slide's
+node as well, and `doc:pageIndex` is the slide's.
+
+```json
+{
+  "@type": "doc:SpeakerNotes",
+  "doc:pageIndex": 3,
+  "doc:notesFor": { "@id": "…/element/41" },
+  "po:contains": ["…/element/88", "…/element/89"]
+}
+```
+
+The notes' text comes after every slide's in the [text
+projection](../concepts/text-projection.md), so the body's offsets are the
+same with notes as without. This is the one place where the graph's
+containment order and the text's order differ. Each element's offsets still
+cut exactly its string.
 
 ## Links are nodes
 

@@ -1,0 +1,40 @@
+{
+  "document": {
+    "file": "rawlplug-specification-design-guide-2022.pdf",
+    "url": "https://rawlplug.co.uk/wp-content/uploads/2022/09/Rawlplug-Specification-Design-Guide-2022.pdf",
+    "sha256": "94a4f560d91a4c264f9edf080046324e91b77256023caae040db40b6fc4d2bf1",
+    "about": "Rawlplug Specification Design Guide 2022, two-page spreads. Its list of bonded anchors (pages 3 and 38) has a first column of labels set sideways, one to each group of anchors (`THREADED RODS`, `SOCKETS`, `REBAR`). A vertical rule stands between the labels and their anchors. Only the rules round a group reach the labels' column: the rules between its rows stop at the second."
+  },
+  "notes": [
+    "2026-11-30: wrong before #670 too. The list's rows open inside its first group, at a rule that stops at the second column. The edge of the labels' column was lost, and the labels stood loose beside the table. See weg-group-labels-keep-their-column."
+  ],
+  "checks": [
+    {
+      "id": "sockets-group",
+      "found": "2026-11-30",
+      "issue": "The group labels were loose paragraphs, so the anchors of each group were told apart by nothing.",
+      "cell": {
+        "value": "116",
+        "row": "SOCKETS / R-KEX-II with Sockets"
+      }
+    },
+    {
+      "id": "threaded-rods-group",
+      "found": "2026-11-30",
+      "issue": "The same, for the first group.",
+      "cell": {
+        "value": "82",
+        "row": "THREADED RODS / R-KEX-II with Threaded Rods"
+      }
+    },
+    {
+      "id": "list-has-three-columns",
+      "found": "2026-11-30",
+      "issue": "The list had two columns of three.",
+      "columns": {
+        "with": "R-KEX-II with Sockets",
+        "count": 3
+      }
+    }
+  ]
+}

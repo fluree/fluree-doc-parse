@@ -693,19 +693,23 @@ fn fragment(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() <= 2
 }
 
-/// Whether a reading of the one page of `page`, a picture read on its own,
-/// is noise ([`MIN_PICTURE_CONFIDENCE`], [`MIN_FRAGMENTS_CONFIDENCE`],
-/// [`NOISE_BOX_SHARE`]): a photograph or a chart read for text it does not
-/// hold. The rule an OCR reading of a region of a PDF page is held to, for
-/// the pictures of a DOCX, an XLSX or an e-mail: a net behind the pixel
-/// probe, which has taken the picture for text before it is read. Not for
-/// an image read as a file, read as a scan is. A reading that cannot be
-/// placed is not noise: [`inject`] says why it is refused. Nor is one it
-/// refuses for where its words land, none of them on the picture or under
-/// half of them: that is decided first, so a reading of the wrong origin or
-/// scale is listed as failed, not set aside as one of a picture with no
-/// text. No router sent the picture, so it is held to the small regions'
-/// rule, its fragments judged.
+/// Whether a reading of the one page of `page`, a picture read on its own
+/// (one unit a pixel), is noise ([`MIN_PICTURE_CONFIDENCE`],
+/// [`MIN_FRAGMENTS_CONFIDENCE`], [`NOISE_BOX_SHARE`]): a photograph or a
+/// chart read for text it does not hold. The rule an OCR reading of a
+/// region of a PDF page is held to, for the pictures of a DOCX, an XLSX or
+/// an e-mail: a net behind the pixel probe, which has taken the picture for
+/// text before it is read. Not for an image read as a file, read as a scan
+/// is. A reading that cannot be placed is not noise: [`inject`] says why it
+/// is refused. Nor is one it refuses for where its words land, none of them
+/// on the picture or under half of them: that is decided first, so a
+/// reading of the wrong origin or scale is listed as failed, not set aside
+/// as one of a picture with no text.
+///
+/// Its fragments are judged only in a picture under the pixels a model is
+/// sent ([`fluree_doc_model::under_model_floor`]), as only in a PDF's small
+/// region: a larger one can be a raster table of one- and two-digit cells
+/// (a timetable), mostly fragments however surely it is read.
 pub fn is_noise(page: &Page, reading: &WordReading) -> bool {
     noise_of(page, reading).is_some()
 }
@@ -728,8 +732,9 @@ pub fn noise_of(page: &Page, reading: &WordReading) -> Option<Noise> {
         return None;
     }
     let words: Vec<&Placed> = placed.iter().flatten().collect();
-    // Held to the small regions' rule, fragments judged: no router sent it.
-    noise(&words, page.width * page.height, true).then(|| Noise::of(&words))
+    let small =
+        fluree_doc_model::under_model_floor(page.width.round() as u32, page.height.round() as u32);
+    noise(&words, page.width * page.height, small).then(|| Noise::of(&words))
 }
 
 /// The words of `reading`, by their index among its words, that land in a
@@ -2326,8 +2331,16 @@ fn lay_run(p: &mut Page, words: &[Level], run: &Run, start: f64, next: &mut usiz
             bbox: None,
             page: p.index,
             // At the next word when the two overlap, or the space sorts
-            // after that word's first character (`555-01811 1/06`).
-            origin: (x1.min(at(words[j].x0)), baseline),
+            // after that word's first character (`555-01811 1/06`). On its
+            // words' line: their letters' origins sit where `lay_along`
+            // puts them, [`BASELINE_FROM_TOP`] down the run's box, and a
+            // space set on the run's own baseline instead, a fraction of a
+            // point above, sorted outside the line its words are on (a
+            // table cell's words read run together: `To:J.Smith`).
+            origin: (
+                x1.min(at(words[j].x0)),
+                top + (bottom - top) * BASELINE_FROM_TOP,
+            ),
             rotation_deg: 0.0,
             font_size: font as f32,
             advance: Some((at(words[j].x0) - x1).max(0.0)),
@@ -5459,6 +5472,33 @@ mod tests {
         let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
         let all = texts(&mut doc, &r).join("\n");
         assert!(all.contains("555-0181 11/06/2025"), "{all}");
+    }
+
+    #[test]
+    fn the_space_between_two_words_sits_on_their_letters_line() {
+        // Two words boxed a tenth of an em apart: the space between them is
+        // all that parts them, and a table cell finds it only on their line.
+        let words = vec![
+            word("Valve", [100.0, 50.0, 125.0, 62.0]),
+            word("body", [126.0, 50.0, 146.0, 62.0]),
+        ];
+        let mut doc = blank_scan();
+        inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let gs = &doc.pages[0].glyphs;
+        let space = gs.iter().find(|g| g.text == " ").expect("a space glyph");
+        let letters: Vec<f64> = gs
+            .iter()
+            .filter(|g| g.bbox.is_some())
+            .map(|g| g.origin.1)
+            .collect();
+        assert!(!letters.is_empty());
+        for y in letters {
+            assert!(
+                (space.origin.1 - y).abs() < 1e-6,
+                "space at {} letters at {y}",
+                space.origin.1
+            );
+        }
     }
 
     #[test]
