@@ -43,17 +43,18 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     // The images an HTML version the body is not shows: shown in the
     // message all the same (see `assemble`). Each version is parsed once,
     // here or as the body.
-    let shown = found
-        .set_aside
-        .iter()
-        .flat_map(|h| fluree_doc_html::cid_ids(h))
-        .collect();
+    let (mut shown, mut around) = (Vec::new(), Vec::new());
+    for ids in found.set_aside.iter().map(|h| fluree_doc_html::cid_ids(h)) {
+        shown.extend(ids.shown);
+        around.extend(ids.around);
+    }
     Ok(Read {
         own,
         header,
         body,
         attachments: found.attachments,
         shown,
+        around,
         provenance: "eml",
     })
 }

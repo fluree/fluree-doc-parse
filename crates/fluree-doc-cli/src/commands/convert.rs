@@ -1039,17 +1039,22 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
     }
 
     fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-        // An image whose size cannot be read is charged a pixel for each of
-        // its bytes: nothing tells what decoding it would cost, and a
-        // document of many such parts (a PNG's signature, then zeros) is
-        // bounded by its bytes, as one of many images is by their pixels.
-        // It is not refused here: a reading supplied for it, or OCR's words,
-        // may still read it; no model is sent it ([`declined_by_model`]).
-        Ok(
-            fluree_doc_image::header(image).map_or(image.len() as u64, |h| {
-                u64::from(h.width) * u64::from(h.height)
-            }),
-        )
+        // An image is charged a pixel for each of its bytes at the least.
+        // One whose size cannot be read: nothing tells what decoding it
+        // would cost, and a document of many such parts (a PNG's signature,
+        // then zeros) is bounded by its bytes, as one of many images is by
+        // their pixels. It is not refused here: a reading supplied for it,
+        // or OCR's words, may still read it; no model is sent it
+        // ([`declined_by_model`]). And one whose header states fewer pixels
+        // than it has bytes: one that does not decode is sent a model all
+        // the same, which may read what the decoder refuses, and two hundred
+        // parts of 64 MiB, each stating 400 × 400, would otherwise send it
+        // 12 GiB. A compressed image holds fewer bytes than pixels, and is
+        // charged its pixels as before.
+        let bytes = image.len() as u64;
+        Ok(fluree_doc_image::header(image).map_or(bytes, |h| {
+            (u64::from(h.width) * u64::from(h.height)).max(bytes)
+        }))
     }
 
     fn read(&mut self, picture: &fluree_doc_model::Picture, b: &[u8]) -> Result<Placed, String> {
@@ -2395,6 +2400,44 @@ mod tests {
         assert!(p.send.is_none());
         assert_eq!(p.failure.map(|f| f.0), Some("Failed"));
         assert_eq!(reader.asked, 0);
+    }
+
+    #[test]
+    fn an_image_is_charged_its_bytes_when_they_pass_its_pixels() {
+        use fluree_doc_model::PictureReader;
+        // A PNG stating `w` × `h`, of one flat colour, then `padding`
+        // bytes past its end that nothing decodes: sent a model all the
+        // same, it is charged its bytes, so a document of many is bounded by
+        // what they would send. A compressed image of more pixels than bytes
+        // is charged its pixels.
+        let png = |w: u32, h: u32, padding: usize| {
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&vec![255u8; (w * h) as usize])
+                .unwrap();
+            out.extend(vec![0u8; padding]);
+            out
+        };
+        let cfg = TierConfig::default();
+        let mut head = |_: &str| Ok(Vec::new());
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            verdicts: HashMap::new(),
+            quiet: true,
+        };
+        let padded = png(400, 400, 1 << 20);
+        assert_eq!(reader.pixels(&padded), Ok(padded.len() as u64));
+        let compressed = png(2000, 1000, 1000);
+        assert_eq!(reader.pixels(&compressed), Ok(2_000_000));
     }
 
     #[test]
