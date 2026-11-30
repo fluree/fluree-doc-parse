@@ -511,12 +511,24 @@ fn read_dom(
 /// and the tree as the parser makes it ([`Sink`]). Then set what nests past
 /// [`MAX_DEPTH`] beside its ancestor at that depth. The budget comes back
 /// with what is left of it.
-fn build(src: &str, mut budget: Budget) -> Result<(RcDom, Budget), TooLarge> {
+fn build(src: &str, budget: Budget) -> Result<(RcDom, Budget), TooLarge> {
+    build_to(src, budget, false)
+}
+
+/// [`build`], stopping, where `head_only`, once the parser has made the
+/// page's `<body>` (or `<frameset>`): its head is whole by then, as what
+/// the head may hold that comes later (a `<meta>`, a `<title>`) goes in
+/// the body. Its text and tags are then not parsed for nothing: [`info`]
+/// parsed a 4.6 MB page whole for its head alone, a third of the time
+/// converting it took.
+fn build_to(src: &str, mut budget: Budget, head_only: bool) -> Result<(RcDom, Budget), TooLarge> {
     budget.spend_work(attribute_steps(src))?;
     let sink = Sink {
         dom: RcDom::default(),
         budget: RefCell::new(budget),
         over: RefCell::new(None),
+        head_only,
+        body: Cell::new(false),
     };
     // What `html5ever::parse_document` puts together, with the tree builder
     // behind [`Tokens`].
@@ -528,7 +540,8 @@ fn build(src: &str, mut budget: Budget) -> Result<(RcDom, Budget), TooLarge> {
     // of what it was given, and a run of short blocks under many formatting
     // elements re-makes them all at each block.
     let mut rest = src;
-    while !rest.is_empty() && tokenizer.sink.builder.sink.live() {
+    let sink = &tokenizer.sink.builder.sink;
+    while !rest.is_empty() && sink.live() && !sink.body.get() {
         let mut at = rest.len().min(FEED_BYTES);
         while !rest.is_char_boundary(at) {
             at += 1;
@@ -620,6 +633,10 @@ struct Sink {
     budget: RefCell<Budget>,
     /// Why the page is refused, once its budget is spent.
     over: RefCell<Option<TooLarge>>,
+    /// Only the page's head is wanted ([`build_to`]).
+    head_only: bool,
+    /// The parser has made the page's body, where only its head is wanted.
+    body: Cell<bool>,
 }
 
 /// What finding `h` among its parent's children takes: a step for each
@@ -718,6 +735,9 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        if self.head_only && matches!(&*name.local, "body" | "frameset") {
+            self.body.set(true);
+        }
         if self.spend(|b| b.spend_cells(node_slots(0))) && self.spend_attrs(&attrs) {
             self.dom.create_element(name, attrs, flags)
         } else {
@@ -1303,11 +1323,13 @@ fn is_citation(h: &Handle) -> bool {
 /// An element node's lowercase tag name, or `None` for text and the rest.
 /// What a page declares about itself in its `<head>`: its `<title>` and a
 /// `<meta name="author">`. Read from the head alone, because a `<title>`
-/// in the body is an SVG drawing's. A page too large to read declares
-/// nothing.
+/// in the body is an SVG drawing's, and parsed no further than the head
+/// ([`build_to`]). A page whose head is too large to read, or whose tags
+/// pass the budget's work ([`attribute_steps`], counted over the whole
+/// page), declares nothing.
 pub fn info(src: &str) -> DocumentInfo {
     let mut info = DocumentInfo::default();
-    let Ok((dom, _)) = build(src, Budget::default()) else {
+    let Ok((dom, _)) = build_to(src, Budget::default(), true) else {
         return info;
     };
     let html = children_of(&dom.document)
@@ -2987,6 +3009,32 @@ mod tests {
         // A drawing's title is not the page's.
         let bare = super::info("<p>Text</p><svg><title>a chart</title></svg>");
         assert_eq!(bare.title, None);
+    }
+
+    #[test]
+    fn a_page_is_parsed_for_its_head_no_further() {
+        // What the head holds between `</head>` and the body is the head's.
+        let page = |paragraphs: usize| {
+            format!(
+                "<html><head><title>Annual report</title></head>\
+                 <meta name=\"author\" content=\"Ada Park\"><body>{}</body></html>",
+                "<p>Revenue grew.</p>".repeat(paragraphs)
+            )
+        };
+        let info = info(&page(100_000));
+        assert_eq!(info.title.as_deref(), Some("Annual report"));
+        assert_eq!(info.creators, ["Ada Park"]);
+        // The tree made, and so the parsing done, is the same however long
+        // the body: the head and the chunk the body starts in.
+        let spent = |paragraphs| {
+            let (_, left) =
+                build_to(&page(paragraphs), Budget::new(MAX_MEMORY, MAX_WORK), true).unwrap();
+            MAX_MEMORY - left.memory_left()
+        };
+        assert_eq!(spent(1_000), spent(100_000));
+        // Read whole, it is not.
+        let (_, left) = build(&page(1_000), Budget::new(MAX_MEMORY, MAX_WORK)).unwrap();
+        assert!(MAX_MEMORY - left.memory_left() > 10 * spent(1_000));
     }
 
     #[test]
