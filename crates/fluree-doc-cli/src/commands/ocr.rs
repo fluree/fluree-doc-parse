@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 /// The manifest reasons whose crops a page takes words from. A doubt page
 /// has all its text, and a table crop asks about structure.
-pub(crate) const OCR_REASONS: [&str; 7] = [
+pub(crate) const OCR_REASONS: [&str; 8] = [
     "scanned",
     "near_blank",
     "broken_text",
@@ -21,6 +21,7 @@ pub(crate) const OCR_REASONS: [&str; 7] = [
     "small_region",
     "embedded_image",
     "small_image",
+    "untexty_image",
 ];
 
 thread_local! {

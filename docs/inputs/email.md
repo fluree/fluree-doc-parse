@@ -323,7 +323,8 @@ Its text is read as a DOCX picture's is (see
 `<stem>_m<n>.json`) or by the configured model, and placed right after its
 figure. `fdoc dev render-routed` writes each
 image as `<stem>_m<n>.png`, `kind: "media"`, reason `embedded_image`
-(`small_image` under the floor a model is sent, below), with
+(`small_image` under the floor a model is sent, below; `untexty_image` where
+the pixel probe does not take it for text, for OCR only), with
 its `figure` and its `part`: the `cid:` URL the message names it by, or
 `attachment <n>` (its place in `doc:attachments`, from 1) where no
 Content-ID names that part alone. Each part is one image, whatever its file
@@ -364,7 +365,11 @@ says, wherever the message nests its `multipart/related` (inside the
 `attachment` for its file name. The `cid:` is read as the HTML body reads
 it (RFC 2392): `CID:` as `cid:`, `%40` as `@`, and an image the HTML hides
 shows nothing; it is matched to its part as a figure's is, so a message
-reads the same whichever version is its body. A mark
+reads the same whichever version is its body. An image an HTML version
+shows only outside the content it marks as its main (`<main>`: a
+template's banner, a logo in its footer) is the template's, not the
+message's: it is not drawn at the end either, where a model could be sent
+it. An inline image no version shows at all still is. A mark
 naming no image the message carries is dropped as before: a reply keeps the
 `[cid:…]` of images its quoted messages no longer hold. A message without
 images converts as it did.
