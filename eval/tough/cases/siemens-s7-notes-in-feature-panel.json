@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "siemens-s7-200-smart-catalogue.pdf",
+    "url": "https://assets.new.siemens.com/siemens/assets/api/uuid:05c63889-d3df-4b0b-b35e-8c6fd2bcc649/s7-200-smart-catalogue.pdf",
+    "sha256": "669652cc7ace40845c8bd6d9a34b4229aa3be8571446fe8e7741da47452580c2",
+    "about": "Siemens S7-200 SMART catalogue. Page 6 sets a feature panel of shaded bands, two of whose features carry note keys (`Real-time clock 1)`), and the notes at the panel's foot."
+  },
+  "notes": [
+    "2026-11-29: #647 F1. A note set inside a figure's drawn shapes, opening with a key (`1)`, `(2)`, `*`, `†`) that another line on the page carries after a word, was typed doco:Figure with the figure's labels. It is the page's text."
+  ],
+  "checks": [
+    {
+      "id": "note-1",
+      "found": "2026-11-29",
+      "issue": "`1) Only supports the standard type CPU module` typed doco:Figure.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "1) Only supports the standard type CPU module"
+      },
+      "count": 1
+    },
+    {
+      "id": "note-2",
+      "found": "2026-11-29",
+      "issue": "As above, `2) …`.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "2) Only supports the standard type transistor output;"
+      },
+      "count": 1
+    }
+  ]
+}

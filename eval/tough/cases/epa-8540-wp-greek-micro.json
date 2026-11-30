@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-8540.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8540.pdf",
+    "sha256": "3aaaf7f7064b8b052997c1f1940d730432294c0f61f0f1f4457cfaf5752473e2",
+    "about": "US EPA SW-846 Method 8540 (WordPerfect). A pipette's range in µL, the µ set in WPGreekHelve."
+  },
+  "notes": [
+    "2026-11-29: #659. WordPerfect's Greek faces set WordPerfect character set 8, a character a code (`:` is μ, U+03BC, entry 25 of the set). Embedded as Type 1 subsets under their builtin encoding with no ToUnicode map, their glyphs' names read as nothing, and the μ was dropped: `190 μg/L` read `190 g/L`. Read by the set from the code the program's vector gives each glyph."
+  ],
+  "checks": [
+    {
+      "id": "pipette-micro",
+      "found": "2026-11-29",
+      "issue": "`(200-1000-μL)` read `(200-1000-L)`.",
+      "text": "adjustable pipette (200-1000-μL)"
+    }
+  ]
+}

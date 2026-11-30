@@ -6,7 +6,8 @@
     "about": "Texas Instruments LM358 operational amplifier datasheet. Its tables' notes are numbered `(1)`, `(2)`, `(3)`, each number set apart, left of its note's text."
   },
   "notes": [
-    "2026-11-25: a note's number set apart from its text was taken as a list's marker and dropped from every output, the note left as a list item with no number; the notes the table's figures point to could not be told apart."
+    "2026-11-25: a note's number set apart from its text was taken as a list's marker and dropped from every output, the note left as a list item with no number; the notes the table's figures point to could not be told apart.",
+    "2026-11-29: note (2)'s number, level with a line note (1) read in, was dropped with it; it now opens that line (#651). Note (2) read as its own paragraph is open."
   ],
   "checks": [
     {
@@ -15,7 +16,7 @@
       "issue": "The note read `Stresses beyond those listed…` with its `(1)` dropped.",
       "element": {
         "type": "doco:Paragraph",
-        "text": "(1) Stresses beyond those listed under Absolute Maximum Ratings may cause permanent damage to the device. These are stress ratings only, and do not imply functional operation of the device at these or any other conditions beyond those indicated under Recommended Operating Conditions. Exposure to absolute-maximum-rated conditions for extended periods may affect device reliability. Differential voltages are at IN+, with respect to IN−."
+        "text": "(1) Stresses beyond those listed under Absolute Maximum Ratings may cause permanent damage to the device. These are stress ratings only, and do not imply functional operation of the device at these or any other conditions beyond those indicated under Recommended Operating Conditions. Exposure to absolute-maximum-rated conditions for extended periods may affect device reliability. (2) Differential voltages are at IN+, with respect to IN−."
       },
       "count": 1
     },
@@ -28,6 +29,17 @@
         "text": "(3) Short circuits from outputs to VS can cause excessive heating and eventual destruction."
       },
       "count": 1
+    },
+    {
+      "id": "note-2-own-paragraph",
+      "found": "2026-11-29",
+      "issue": "Note (2) is read into note (1)'s paragraph; its number is kept, in front of its line.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "(2) Differential voltages are at IN+, with respect to IN−."
+      },
+      "count": 1,
+      "status": "open"
     }
   ]
 }

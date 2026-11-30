@@ -1,0 +1,25 @@
+{
+  "document": {
+    "file": "odl-bench-01030000000029.pdf",
+    "url": "https://raw.githubusercontent.com/opendataloader-project/opendataloader-bench/main/pdfs/01030000000029.pdf",
+    "sha256": "b2cd33ed246c6dca7d94b8937a8abbc44eb870a5007e5c07fcfbd2845e9b1d07",
+    "about": "opendataloader-bench 029: the same essay; its symbols font names glyphs `/C6`, `/C0` under a /Differences, the ToUnicode map reading U+FFFD."
+  },
+  "notes": [
+    "2026-11-29: TeX's Computer Modern math fonts embedded as CFF (`TeXCMMathsItalic`, `TeXCMMathsSymbols`) under WinAnsiEncoding, or under a /Differences naming glyphs by their layout code (`/C6`), with no ToUnicode map or one reading U+FFFD. Read by TeX's layout (OML, OMS) for the family, as #635 reads the Type 1 form."
+  ],
+  "checks": [
+    {
+      "id": "plus-minus",
+      "found": "2026-11-29",
+      "issue": "`change by �1` for `change by ±1`: OMS 6 named `/C6`.",
+      "text": "change by ±1"
+    },
+    {
+      "id": "minus",
+      "found": "2026-11-29",
+      "issue": "`t  1` for `t − 1`: OMS 0 named `/C0`, read as nothing.",
+      "text": "time t − 1 and"
+    }
+  ]
+}
