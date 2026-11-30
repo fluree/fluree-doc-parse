@@ -363,7 +363,13 @@ fn ruled_tables_pdf(pages: usize) -> Vec<u8> {
 /// [`ruled_tables_pdf`], with `extra(i)` written in the dictionary of page
 /// `i`.
 fn ruled_tables_pdf_with(pages: usize, extra: impl Fn(usize) -> String) -> Vec<u8> {
-    let (rows, top, h) = (40, 720, 18);
+    pdf_of(&vec![ruled_table_page(40); pages], extra)
+}
+
+/// One page of [`ruled_tables_pdf`]: a ruled table of three columns and
+/// `rows` rows, from the top of the page down, 18 units a row.
+fn ruled_table_page(rows: usize) -> String {
+    let (top, h) = (720, 18);
     let x = [72, 222, 372, 522];
     let mut page = vec!["0.5 w".to_string()];
     for r in 0..=rows {
@@ -391,7 +397,7 @@ fn ruled_tables_pdf_with(pages: usize, extra: impl Fn(usize) -> String) -> Vec<u
         }
     }
     page.push("ET".into());
-    pdf_of(&vec![page.join("\n"); pages], extra)
+    page.join("\n")
 }
 
 /// A PDF of a page drawing each of `contents` in Helvetica (`/F1`), with
@@ -627,6 +633,30 @@ fn a_pdf_whose_tables_doco_copies_past_its_memory_is_read_short_as_doco() {
     );
 }
 
+#[test]
+fn a_pdf_read_short_keeps_its_running_footer() {
+    // The same footer on every page of tables: read short as DoCO, the
+    // footer kept is the last page read's, not lost with the pages cut.
+    let dir = scratch("footer");
+    let pdf = dir.join("tables.pdf");
+    let footer = "BT /F1 9 Tf 1 0 0 1 72 40 Tm (Uncontrolled copy QA-7) Tj ET";
+    let page = format!("{}\n{footer}", ruled_table_page(36));
+    std::fs::write(&pdf, pdf_of(&vec![page; 24], |_| String::new())).unwrap();
+    let pdf = pdf.to_str().unwrap();
+    let doco = |memory: &[&str]| {
+        let args = ["convert", pdf, "--no-escalate", "-f", "doco", "-q"];
+        let o = fdoc(&dir, &[&args[..], memory].concat(), &[]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let whole = doco(&[]);
+    assert!(whole.contains("Uncontrolled copy QA-7"), "{whole}");
+    let short = doco(&["--max-memory", "2"]);
+    assert!(short.contains("PastMemoryLimit"), "not read short");
+    let footer = |g: &str| g.matches("Uncontrolled copy QA-7").count();
+    assert_eq!(footer(&short), footer(&whole), "{short}");
+}
+
 /// An XPS document of `pages` pages, each a table of three columns and 40
 /// rows set out in aligned runs of text: a header of three names over rows
 /// of numbers. DoCO writes each name again on every cell under it, some
@@ -826,6 +856,10 @@ fn a_pdfs_notes_are_read_within_its_budget_or_left_out() {
         "warning: noted: notes left out: text past the 1 MiB of memory a document may take \
          (raise it with --max-memory)\n"
     );
+    // Quiet, still said: notes asked for and left out are text the output
+    // cannot say it lacks.
+    let o = convert(&["--max-memory", "1", "-q"]);
+    assert!(stderr(&o).contains("notes left out"), "{}", stderr(&o));
     // Within its budget, the notes are read.
     let o = convert(&[]);
     let out = String::from_utf8_lossy(&o.stdout);
