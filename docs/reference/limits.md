@@ -623,9 +623,9 @@ drew is kept:
 
 | What the page draws | Work | Memory |
 | --- | --- | --- |
-| a glyph | a step | 224 bytes, its text where a mapping gives it more than four bytes, 48 more where it starts a line, and 192 more for each glyph of the page that holds the most, once |
-| a path | a step a segment | a cell slot for each rule or fill kept |
-| an image | a step, and 4,096 where its probe decodes it (not for an image whose probe is off, nor one drawn again whose result is reused) | a cell slot for its placement |
+| a glyph | a step | 224 bytes, its text where a mapping gives it more than four bytes, 48 more where it starts a line, 192 more for each glyph of the page that holds the most, once, and 64 for its paint where it shows, likewise |
+| a path | a step a segment | a cell slot for each rule or fill kept, and 64 bytes each for its box and its paint, for the page that keeps the most of them, once |
+| an image | a step, and 4,096 where its probe decodes it (not for an image whose probe is off, nor one drawn again whose result is reused) | a cell slot for its placement, and 64 bytes for its paint, as a path's |
 
 Past the budget the page is stopped where it is (where the build unwinds;
 built to abort on a panic, the interpreter runs the page to its end with

@@ -476,6 +476,9 @@ struct Collector<'a, 'b> {
     /// The most glyphs a page read so far kept, this one included: what
     /// the largest page's layout is spent ([`Budget::spend_page_glyphs`]).
     largest_page: u64,
+    /// The most paths' boxes and paints a page read so far kept, this one
+    /// included ([`Collector::spend_paint`]).
+    largest_paints: u64,
     dots: Vec<BBox>,
     traces: Vec<rule::Trace>,
     ticks: Vec<Rule>,
@@ -982,10 +985,36 @@ impl<'a> Collector<'a, '_> {
 
     /// Note a path or image painted on the page, by the part of its box that
     /// shows, with its colour where it is a ground ([`Collector::ground_colour`]).
+    /// Spend one more of what the page keeps of each thing it paints, its
+    /// path's box ([`unkey_what_shows_more`]) or its paint
+    /// ([`Collector::note_paint`]), where the page holds more of them than
+    /// the largest page before it: the page's are dropped once it is read,
+    /// so only the largest page's are spent, as its glyphs' layout is
+    /// ([`Budget::spend_page_glyphs`]). Each call the interpreter makes is
+    /// otherwise only a step: the work a document is allowed, a path in a
+    /// form a small file draws again and again, is room for some 200
+    /// million paths, whose 88 bytes each come to 20 GB. `false` where the
+    /// page is past its budget.
+    fn spend_paint(&mut self) -> bool {
+        let held = (self.path_boxes.len() + self.hide.paints.len()) as u64 + 1;
+        if held <= self.largest_paints {
+            return true;
+        }
+        let more = held - self.largest_paints;
+        let spent = self.spend(|b| b.spend_page_paints(more));
+        if spent {
+            self.largest_paints = held;
+        }
+        spent
+    }
+
     fn note_paint(&mut self, b: BBox, kind: PaintKind, colour: Option<[u8; 4]>) {
         let seq = self.hide.seq;
         self.hide.seq += 1;
         if let Some(bbox) = self.visible(b) {
+            if !self.spend_paint() {
+                return;
+            }
             self.hide.paints.push(Painted {
                 seq,
                 bbox,
@@ -1527,6 +1556,9 @@ impl<'a> Device<'a> for Collector<'a, '_> {
         let r: Rect = path.bounding_box();
         let drawn = crate::geom::from_kurbo(r);
         if !self.page_box.intersects(&drawn) {
+            return;
+        }
+        if !self.spend_paint() {
             return;
         }
         self.path_boxes.push(drawn);
@@ -3189,6 +3221,7 @@ pub fn extract_pdf_within(
     let mut ink: Vec<PageInk> = Vec::new();
     let mut letters = crate::ligature::Letters::default();
     let mut largest_page = 0;
+    let mut largest_paints = 0;
     let mut unread: Vec<(usize, usize, String, kurbo::BezPath)> = Vec::new();
     let mut faces = crate::faces::Faces::default();
     let mut weights = std::collections::HashMap::new();
@@ -3224,6 +3257,7 @@ pub fn extract_pdf_within(
             ink: Vec::new(),
             letters: std::mem::take(&mut letters),
             largest_page,
+            largest_paints,
             unread: Vec::new(),
             marks: crate::marked::Marks::read(page),
             open: Vec::new(),
@@ -3338,6 +3372,7 @@ pub fn extract_pdf_within(
         }
         letters = std::mem::take(&mut dev.letters);
         largest_page = dev.largest_page;
+        largest_paints = dev.largest_paints;
         faces = std::mem::take(&mut dev.faces);
         weights = std::mem::take(&mut dev.weights);
         italics = std::mem::take(&mut dev.italics);
@@ -4327,6 +4362,7 @@ mod actual_text_tests {
             ink: Vec::new(),
             letters: crate::ligature::Letters::default(),
             largest_page: 0,
+            largest_paints: 0,
             unread: Vec::new(),
             marks: crate::marked::Marks::default(),
             open: Vec::new(),
@@ -4401,6 +4437,7 @@ mod actual_text_tests {
             path_boxes: Vec::new(),
             cased: Vec::new(),
             largest_page: 0,
+            largest_paints: 0,
             budget: &mut budget,
             over: None,
             faces: Default::default(),
@@ -4495,6 +4532,7 @@ mod actual_text_tests {
             path_boxes: Vec::new(),
             cased: Vec::new(),
             largest_page: 0,
+            largest_paints: 0,
             budget,
             over: None,
             faces: Default::default(),
@@ -4829,7 +4867,7 @@ mod lookalike_tests {
 mod budget_tests {
     use super::*;
     use fluree_doc_model::budget::{
-        limited_to, Limit, Limits, GLYPH_BYTES, LINE_BYTES, PAGE_GLYPH_BYTES,
+        limited_to, Limit, Limits, GLYPH_BYTES, LINE_BYTES, PAGE_GLYPH_BYTES, PAGE_PAINT_BYTES,
     };
 
     /// A one-page PDF drawing `content` in Helvetica.
@@ -4899,6 +4937,48 @@ mod budget_tests {
     /// line, and the glyphs of the largest page once.
     fn letters_cost(pages: u64) -> u64 {
         pages * (1000 * GLYPH_BYTES + 100 * LINE_BYTES) + 1000 * PAGE_GLYPH_BYTES
+    }
+
+    /// 20,000 small triangles on each of `n` pages, filled (`f`) or ended
+    /// unpainted (`n`): no rule, no fill a table is read from, only paths.
+    fn triangles_on(n: usize, paint: &str) -> Vec<u8> {
+        pages_of(
+            n,
+            &format!("10 10 m 15 10 l 10 15 l {paint} ").repeat(20_000),
+        )
+    }
+
+    /// The least memory `pdf` is read within.
+    fn least_memory(pdf: &[u8]) -> u64 {
+        let (mut lo, mut hi) = (0u64, 1u64 << 30);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if within(mid, 1 << 24, pdf.to_vec()).is_ok() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    }
+
+    #[test]
+    fn what_a_page_keeps_of_each_path_it_paints_is_spent() {
+        // Each triangle's box and its paint, 40,000 kept, past what the
+        // same page with its paths unpainted takes.
+        let paints = 40_000 * PAGE_PAINT_BYTES;
+        let one = least_memory(&triangles_on(1, "f")) - least_memory(&triangles_on(1, "n"));
+        assert!(one >= paints, "{one} < {paints}");
+        // Half of them is not room: refused, as too much memory.
+        let half = least_memory(&triangles_on(1, "n")) + paints / 2;
+        match within(half, 1 << 24, triangles_on(1, "f")) {
+            Err(ExtractError::TooLarge(e)) => assert_eq!(e.limit(), Limit::Memory),
+            other => panic!("{:?}", other.map(|d| d.glyph_count())),
+        }
+        // Dropped with their page: two such pages take no more for them
+        // than one.
+        let two = least_memory(&triangles_on(2, "f")) - least_memory(&triangles_on(2, "n"));
+        assert_eq!(two, one);
     }
 
     #[test]
@@ -5078,6 +5158,7 @@ mod budget_tests {
             ink: Vec::new(),
             letters: crate::ligature::Letters::default(),
             largest_page: 0,
+            largest_paints: 0,
             unread: Vec::new(),
             marks: crate::marked::Marks::default(),
             open: Vec::new(),
@@ -5166,7 +5247,8 @@ mod budget_tests {
             .collect();
         let doc = within(1 << 20, 1 << 20, page_of(&rules)).unwrap();
         assert_eq!(doc.pages[0].rules.len(), 100);
-        let cells = 100 * fluree_doc_model::budget::CELL_BYTES;
+        // A cell slot for each, and each one's box and paint.
+        let cells = 100 * fluree_doc_model::budget::CELL_BYTES + 200 * PAGE_PAINT_BYTES;
         assert!(within(cells, 1 << 20, page_of(&rules)).is_ok());
         match within(cells - 1, 1 << 20, page_of(&rules)) {
             Err(ExtractError::TooLarge(e)) => assert_eq!(e.limit(), Limit::Memory),
