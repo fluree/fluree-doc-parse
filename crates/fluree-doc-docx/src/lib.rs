@@ -926,6 +926,10 @@ fn parse_body(
     // Where in `following` the picture being read goes: before the content
     // of its own text boxes, which is read before the picture ends.
     let mut pic_at = 0usize;
+    // Where in `following` the cell being read starts: what its text boxes
+    // hold comes after it, and goes back into the cell when the cell has
+    // no text of its own (see [`Following::take_text`]).
+    let mut cell_following = 0usize;
     let mut figure_count = 0usize;
     let mut media: Vec<FigureImage> = Vec::new();
     // Each list item read, by its place in `out`: the level its number is
@@ -958,6 +962,7 @@ fn parse_body(
             std::mem::swap(&mut pic, &mut a.pic);
             std::mem::swap(&mut in_pic, &mut a.in_pic);
             std::mem::swap(&mut pic_at, &mut a.pic_at);
+            std::mem::swap(&mut cell_following, &mut a.cell_following);
         }};
     }
     // Leave the innermost text box: its last paragraph and what follows it
@@ -1191,6 +1196,7 @@ fn parse_body(
                             span: 1,
                             ..Default::default()
                         };
+                        cell_following = following.len();
                     }
                     _ => {}
                 }
@@ -1329,6 +1335,18 @@ fn parse_body(
                     }
                     "tc" => {
                         in_cell = false;
+                        // A cell whose only text is in a text box holds
+                        // that text: a label sheet's addresses, a form's
+                        // `42 bar` beside `Pressure`. Taken out, the cell
+                        // reads blank and the value leaves its label. Only
+                        // at the cell's end is it known: its own text may
+                        // come after the box. A cell with text of its own
+                        // keeps it alone, and its boxes follow the table.
+                        if cell.text.trim().is_empty() {
+                            if let Some(text) = following.take_text(cell_following) {
+                                cell.text = text;
+                            }
+                        }
                         row.cells.push(std::mem::take(&mut cell));
                     }
                     "tr" => rows.push(std::mem::take(&mut row)),
@@ -1537,6 +1555,56 @@ impl Following {
         self.elements.extend(elements);
     }
 
+    /// The text of the paragraphs from `start` on, taken out, joined as a
+    /// cell's paragraphs are; the figures among them stay. None when there
+    /// is no text, or a table is among them: a table has no place in a
+    /// cell's text, nor its text boxes' text away from it.
+    fn take_text(&mut self, start: usize) -> Option<String> {
+        let start = start.min(self.elements.len());
+        let text_kind = |e: &Element| {
+            matches!(
+                e.kind.as_str(),
+                "doco:Paragraph"
+                    | "doc:ListItem"
+                    | "doco:SectionTitle"
+                    | "doco:Title"
+                    | "doco:Subtitle"
+            )
+        };
+        let taken = &self.elements[start..];
+        if taken.iter().any(|e| e.kind == "doco:Table") || !taken.iter().any(text_kind) {
+            return None;
+        }
+        let mut texts: Vec<String> = Vec::new();
+        let mut kept: Vec<Element> = Vec::new();
+        // Each element's new place, for the outline: None for those taken.
+        let mut at: Vec<Option<usize>> = Vec::new();
+        for e in self.elements.drain(start..) {
+            if text_kind(&e) {
+                at.push(None);
+                let t = e.text.trim();
+                if !t.is_empty() {
+                    texts.push(t.to_string());
+                }
+            } else {
+                at.push(Some(start + kept.len()));
+                kept.push(e);
+            }
+        }
+        self.elements.extend(kept);
+        self.outline = std::mem::take(&mut self.outline)
+            .into_iter()
+            .filter_map(|(i, n)| {
+                if i < start {
+                    Some((i, n))
+                } else {
+                    at[i - start].map(|j| (j, n))
+                }
+            })
+            .collect();
+        Some(texts.join(" "))
+    }
+
     /// Place it all after `out`, leaving it empty.
     fn place(&mut self, out: &mut Vec<Element>, outline: &mut Vec<Outlined>) {
         let base = out.len();
@@ -1569,6 +1637,7 @@ struct Anchor {
     pic: Pic,
     in_pic: usize,
     pic_at: usize,
+    cell_following: usize,
 }
 
 /// A numbered paragraph, as the outline sees it.
@@ -3795,6 +3864,116 @@ mod tests {
         assert_eq!(els[1].text, "Boxed note");
         assert_eq!(els[2].text, "Second line");
         assert_eq!(els[3].text, "After.");
+    }
+
+    /// A two-column table of `rows`, each cell's runs as given.
+    fn table_of(rows: &[[&str; 2]]) -> String {
+        let cell = |c: &str| format!("<w:tc><w:p>{c}</w:p></w:tc>");
+        let rows: String = rows
+            .iter()
+            .map(|[a, b]| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b)))
+            .collect();
+        format!("<w:tbl>{rows}</w:tbl>")
+    }
+
+    fn run(t: &str) -> String {
+        format!("<w:r><w:t>{t}</w:t></w:r>")
+    }
+
+    #[test]
+    fn a_cell_whose_only_text_is_in_a_text_box_keeps_it() {
+        for boxed in [
+            drawing_box(&para(None, "42 bar")),
+            vml_box(&para(None, "42 bar")),
+        ] {
+            let els = read(&format!(
+                "{}{}",
+                table_of(&[[&run("Pressure"), &boxed], [&run("Flow"), &run("3 l/min")]]),
+                para(None, "After.")
+            ));
+            assert_eq!(
+                kinds_and_texts(&els)
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>(),
+                ["doco:Table", "doco:Paragraph"],
+                "{boxed}"
+            );
+            let cells = els[0].cells.as_ref().unwrap();
+            assert_eq!(cells[0], ["Pressure", "42 bar"], "{boxed}");
+            assert_eq!(els[1].text, "After.");
+        }
+    }
+
+    #[test]
+    fn a_cell_with_several_text_boxes_and_no_text_keeps_them_all() {
+        // An address label: each line its own box, and a box of two
+        // paragraphs.
+        let boxes = drawing_box(&para(None, "J. Smith"))
+            + &vml_box(&format!(
+                "{}{}",
+                para(None, "1 High Street"),
+                para(None, "Leeds")
+            ));
+        let els = read(&table_of(&[[&boxes, &run("Label 2")]]));
+        assert_eq!(els.len(), 1, "{:?}", kinds_and_texts(&els));
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0],
+            ["J. Smith 1 High Street Leeds", "Label 2"]
+        );
+    }
+
+    #[test]
+    fn a_cell_with_text_after_its_text_box_keeps_its_own_text_only() {
+        // The cell's own text comes after the box: only at the cell's end
+        // is it known the cell has text of its own.
+        let cell = drawing_box(&para(None, "checked")) + &run("42 bar");
+        let els = read(&table_of(&[[&run("Pressure"), &cell]]));
+        assert_eq!(
+            kinds_and_texts(&els),
+            [
+                ("doco:Table", els[0].text.as_str()),
+                ("doco:Paragraph", "checked")
+            ]
+        );
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
+        // A box of an earlier cell with text stays after the table: a later
+        // cell takes only its own boxes.
+        let first = run("Pressure") + &drawing_box(&para(None, "checked"));
+        let els = read(&table_of(&[[&first, &drawing_box(&para(None, "42 bar"))]]));
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
+        assert_eq!(els[1].text, "checked");
+        assert_eq!(els.len(), 2);
+    }
+
+    #[test]
+    fn a_text_box_holding_a_table_follows_the_table_it_sits_in() {
+        // A table has no place in a cell's text: the box follows the
+        // table, its text with it.
+        let inner = format!(
+            "{}{}",
+            para(None, "Readings"),
+            table_of(&[[&run("Min"), &run("2")]])
+        );
+        let els = read(&table_of(&[[&run("Pressure"), &drawing_box(&inner)]]));
+        let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["doco:Table", "doco:Paragraph", "doco:Table"]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", ""]);
+        assert_eq!(els[1].text, "Readings");
+    }
+
+    #[test]
+    fn a_cell_keeps_its_text_box_text_but_not_its_picture() {
+        // A picture grouped with the box still follows the table.
+        let group = "<w:r><w:drawing><wp:anchor>\
+             <wp:docPr id=\"1\" name=\"Group\" descr=\"A gauge\"/><a:graphic><a:graphicData><wpg:wgp>\
+             <wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>42 bar</w:t></w:r></w:p>\
+             </w:txbxContent></wps:txbx></wps:wsp><pic:pic/></wpg:wgp>\
+             </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
+        let els = read(&table_of(&[[&run("Pressure"), group]]));
+        let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["doco:Table", "doco:Figure"]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
     }
 
     #[test]
