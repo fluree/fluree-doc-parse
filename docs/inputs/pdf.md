@@ -1108,7 +1108,9 @@ filters inflates each pass within what is left of it. The files are found
 as the notes are: each node of the `/EmbeddedFiles` name tree read once
 however many nodes list it as a kid, at most 10,000 of them, and each page's
 annotation list once however many pages share it, at most 200,000 entries
-in all. A file encoded otherwise than
+in all, links and form fields included. Past them, a warning says the
+pages were looked through for attached files only in part (`PastAnnotations`
+among the files skipped). A file encoded otherwise than
 with Flate (or not encoded), one past a bound, or one that does not inflate
 is named in a warning, once, and left out. In a library, `fluree_doc_pdf::annot::annotations` and
 `embedded_files` return both.

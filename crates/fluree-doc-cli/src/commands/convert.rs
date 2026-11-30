@@ -2336,6 +2336,12 @@ fn convert_bytes(
     let (embedded, skipped) = fluree_doc_pdf::annot::embedded_files(&raw);
     if !quiet {
         for s in &skipped {
+            if s.reason == "PastAnnotations" {
+                eprintln!(
+                    "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them was not taken out"
+                );
+                continue;
+            }
             eprintln!(
                 "warning: {stem}: embedded file {} not taken out ({})",
                 s.name.as_deref().unwrap_or("(unnamed)"),
