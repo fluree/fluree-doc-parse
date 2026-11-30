@@ -358,6 +358,38 @@ fn marker_shaped(text: &str) -> bool {
         .all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'))
 }
 
+/// Largest roman numeral a list's marker reads as without more evidence:
+/// `xx`. Lists count `i`, `ii`, `iii` to a score or so all the time.
+const PLAIN_ROMAN: u32 = 20;
+
+/// Whether `text`, a marker's (see [`marker_shaped`]), may be its item's
+/// marker given `romans`, the roman numerals the region's markers count
+/// (see [`count_values`]): anything but a roman numeral of two letters or
+/// more may; such a numeral may when it is a small one, up to
+/// [`PLAIN_ROMAN`], or when another marker counts one less or one more.
+///
+/// Past those, a roman numeral is as often a word or an abbreviation as a
+/// number: `CC` read off a Creative Commons logo set beside a poster's
+/// panel spells 200, and as the panel's marker it was taken out of the
+/// text, turning the panel into a list's item; `CD`, `MD`, `MIX`, `CIV`,
+/// `LIV` read the same way. A list that numbers so far numbers the items
+/// around it in the same scheme: `xl.` comes after `xxxix.` and before
+/// `xli.`. `D` and `M` count nothing here, so `MD` or `DC` never marks.
+fn counts_as_roman(text: &str, romans: &[u32]) -> bool {
+    // A marker of two letters or more spells a roman numeral.
+    if text.chars().filter(|c| c.is_alphabetic()).count() < 2 {
+        return true;
+    }
+    count_values(text)
+        .into_iter()
+        .filter_map(|(kind, n)| (kind == 2).then_some(n))
+        .any(|n| {
+            n <= PLAIN_ROMAN
+                || romans.contains(&(n + 1))
+                || n.checked_sub(1).is_some_and(|p| romans.contains(&p))
+        })
+}
+
 /// A character that is content, not a bullet's shape: a letter or digit, a
 /// sign that stands for letters or digits — `™` for `TM`, `℃`, `№`, `㎡` —
 /// which line text keeps as printed and which spelled out was content, or a
@@ -1140,6 +1172,13 @@ fn assemble_lines(
     // Markers no block takes: each is a line of the page all the same, and
     // is read as a block of its own where it stands, never dropped.
     let mut orphans: Vec<Line> = Vec::new();
+    // The roman numerals the markers count, for those that must count on
+    // from another to be one (see [`counts_as_roman`]).
+    let romans: Vec<u32> = markers
+        .iter()
+        .flat_map(|m| count_values(&m.text))
+        .filter_map(|(kind, n)| (kind == 2).then_some(n))
+        .collect();
     for m in markers {
         let my = m.bbox.y0;
         // Containment first: a superscript footnote reference sits *inside* the
@@ -1291,10 +1330,16 @@ fn assemble_lines(
                 let slack = MARKER_LEVEL * (l.font_size as f64).max(1.0);
                 middle >= l.bbox.y0 - slack && middle <= l.bbox.y1 + slack
             });
+            // A roman numeral that counts nothing here is a word set apart
+            // beside its text (`CC` off a licence's logo), marking nothing:
+            // it stays in front of the text, as printed.
+            let word = !counts_as_roman(&m.text, &romans);
             let b = &mut blocks[i];
-            b.marker = Some(m.text.clone());
-            b.marker_x = Some(m.bbox.x0);
-            if counts_on && level && !raised_mark {
+            if !word {
+                b.marker = Some(m.text.clone());
+                b.marker_x = Some(m.bbox.x0);
+            }
+            if word || counts_on && level && !raised_mark {
                 // Set on the item's first line, as printed, and in its size:
                 // a line of its own would count as text of the marker's size
                 // wherever the body's size is measured.
@@ -4834,6 +4879,73 @@ mod tests {
         let b = assemble(&[num, text], 1.5);
         assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
         assert!(b.iter().any(|x| x.text() == "III."));
+    }
+
+    /// A short line set apart left of its item, at `y`.
+    fn mark_at(t: &str, x: f64, y: f64) -> Line {
+        let mut m = l(t, x, y, 10.0);
+        m.bbox.x1 = x + 6.0 * t.len() as f64;
+        m
+    }
+
+    #[test]
+    fn a_logo_spelling_a_roman_numeral_is_no_marker() {
+        // A licence logo read as `CC` beside a panel's text, level with its
+        // second line: 200 in roman numerals, with nothing around it
+        // counting 199 or 201. It is the panel's word, kept in front of the
+        // panel's text, and the panel is one paragraph, no list's item.
+        let lines = vec![
+            l("Share your work under an open licence.", 70.0, 0.0, 10.0),
+            mark_at("CC", 40.0, 12.0),
+            l("Others may then reuse it freely.", 70.0, 12.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
+        let texts: Vec<String> = b.iter().map(|x| x.text()).collect();
+        assert_eq!(
+            texts,
+            ["CC Share your work under an open licence. Others may then reuse it freely."],
+            "{b:?}"
+        );
+        // The same for the other numerals that spell words or
+        // abbreviations.
+        for word in ["CD", "MD", "DC", "MIX", "CIV", "LIV", "XL"] {
+            let lines = vec![
+                mark_at(word, 40.0, 0.0),
+                l("Share your work under an open licence.", 70.0, 0.0, 10.0),
+            ];
+            let b = assemble(&lines, 1.2);
+            assert!(b.iter().all(|x| x.marker.is_none()), "{word}: {b:?}");
+            let text = b.iter().map(|x| x.text()).collect::<Vec<_>>().join(" | ");
+            assert!(text.starts_with(&format!("{word} Share")), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_roman_numbered_list_keeps_its_markers() {
+        // `i.`, `ii.`, `iii.` set apart left of their items mark them.
+        let lines = vec![
+            mark_at("i.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("ii.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+            mark_at("iii.", 40.0, 60.0),
+            l("Lift the unit from its bracket.", 70.0, 60.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        let marks: Vec<_> = b.iter().filter_map(|x| x.marker.as_deref()).collect();
+        assert_eq!(marks, ["i.", "ii.", "iii."], "{b:?}");
+        // A long list numbered past `xx` marks its items too, where the
+        // items around one count on in the same scheme.
+        let lines = vec![
+            mark_at("xl.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("xli.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        let marks: Vec<_> = b.iter().filter_map(|x| x.marker.as_deref()).collect();
+        assert_eq!(marks, ["xl.", "xli."], "{b:?}");
     }
 
     #[test]
