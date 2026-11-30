@@ -94,7 +94,8 @@ which is not read a second time.
 **The text in a picture** — a screenshot pasted into the report — is read by
 the rules a [bare image](images.md) is read by. `fdoc dev render-routed`
 writes the image as `<stem>_m<n>.png`, reason `embedded_image` (`small_image`
-under the floor a model is sent, below), for the
+under the floor a model is sent, below; `untexty_image` where the pixel probe
+does not take it for text, for OCR only, as `convert --ocr` reads it), for the
 figure `figure-0-<n>`, and each reader takes it under that name.
 
 Each reader below is asked in turn. Only the last, the configured model,

@@ -283,7 +283,8 @@ Its text is read as a DOCX picture's is (see
 `<stem>_m<n>.json`) or by the configured model, and placed right after its
 figure. `fdoc dev render-routed` writes each
 image as `<stem>_m<n>.png`, `kind: "media"`, reason `embedded_image`
-(`small_image` under the floor a model is sent, below), with
+(`small_image` under the floor a model is sent, below; `untexty_image` where
+the pixel probe does not take it for text, for OCR only), with
 its `figure` and its `part`: the `cid:` URL the message names it by, or
 `attachment <n>` (its place in `doc:attachments`, from 1) where no
 Content-ID names that part alone. Each part is one image, whatever its file
