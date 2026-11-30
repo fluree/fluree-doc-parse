@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-8315a.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8315a.pdf",
+    "sha256": "6e59210ee92c827ec7e72ba468ebf2e308576a446725bc93d8ce646b5f0a529a",
+    "about": "US EPA SW-846 Method 8315A (WordPerfect). WPMathB as a TrueType subset, its `'` read through its name as `’`."
+  },
+  "notes": [
+    "2026-11-29: WordPerfect's WP MathB, MathExtendedA/B and TypographicSymbols set their operators and quotes at plain ASCII codes, read as the letters of their codes (`% dry weight ' g` for `= g`). Read by tables of the codes checked against each font's glyphs, and no more."
+  ],
+  "checks": [
+    {
+      "id": "equals",
+      "found": "2026-11-29",
+      "issue": "`Concentration (mg/L) ’` for `Concentration (mg/L) =`.",
+      "text": "Concentration (mg/L) ="
+    }
+  ]
+}

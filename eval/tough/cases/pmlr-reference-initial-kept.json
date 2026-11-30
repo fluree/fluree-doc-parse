@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "pmlr-v139-radford21a.pdf",
+    "url": "https://proceedings.mlr.press/v139/radford21a/radford21a.pdf",
+    "sha256": "2a4952960f350e50a3a4a847371b80b8aaa09ba82d1c2a8f6b30450e392a1fe4",
+    "about": "Radford et al., ICML 2021 (PMLR). Two-column reference list, an author's initial at the end of a line."
+  },
+  "notes": [
+    "2026-11-29: #651. A marker line block assembly set apart and no block took (its block had a marker already, or it stood right of the block's start) was dropped. It now opens the line it is level with, or stands as a block of its own between blocks; a lone stroke, or a label above or below all the text, stays out."
+  ],
+  "checks": [
+    {
+      "id": "initial-kept",
+      "found": "2026-11-29",
+      "issue": "An author's initial set alone at a line's start (`A.`) reads as a list marker; with no block taking it, it was dropped: `Alemi, Inception-v4`. An initial no block takes as its marker stays in the line it opens.",
+      "text": "Alemi, A. Inception-v4"
+    }
+  ]
+}

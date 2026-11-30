@@ -1,0 +1,58 @@
+{
+  "document": {
+    "file": "doe-wcs-tru-gtcc-mod1-section-b.pdf",
+    "url": "https://www.energy.gov/sites/default/files/2024-10/WCS_89203424FEM400022_TRU%20GTCC%20Storage_Modification%201_Section%20B%20Update_Fully%20Executed_10072024.pdf",
+    "sha256": "a484738eed54a057d14f3560dea1fb3db0d0d73a871d44098a2fea10223d688b",
+    "about": "A DOE task order modification (Section B update, 6 pages). Pages 3 and 5 price each period in a table of its own, under its own bold title and its own shaded header. The option period's table counts months where the tables above it count days."
+  },
+  "notes": [
+    "2026-11-30: a regression from #668, which joins two ruled parts over the line of text between them. A title over a table with its own header was taken for such a band. A part whose first row is bold over a row that is not, with at least half its cells those of the first row above, is a table of its own."
+  ],
+  "checks": [
+    {
+      "id": "page-3-title-is-no-band",
+      "found": "2026-11-30",
+      "issue": "The option period's title on page 3 was read as a band row of the table above.",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "OPTION PERIOD 1: MONTHS: 25 to 36 (October 1, 2026 to December 2, 2026)",
+        "count": 1
+      }
+    },
+    {
+      "id": "page-5-title-is-no-band",
+      "found": "2026-11-30",
+      "issue": "The option period's title on page 5 was read as a band row of the table above.",
+      "element": {
+        "type": "doco:SectionTitle",
+        "text": "OPTION PERIOD 1: October 1, 2026 to December 2, 2026",
+        "count": 1
+      }
+    },
+    {
+      "id": "months-header-is-a-header",
+      "found": "2026-11-30",
+      "issue": "In Markdown, the option period's header was a row of data under TOTAL ESTIMATED DAYS on both pages, so its 63 months read as days.",
+      "md_text": "<th>TOTAL ESTIMATED MONTHS</th>",
+      "count": 2
+    },
+    {
+      "id": "days-keep-their-column",
+      "found": "2026-11-30",
+      "issue": "The base period's 365 stays under TOTAL ESTIMATED DAYS.",
+      "cell": {
+        "value": "365",
+        "column": "TOTAL ESTIMATED DAYS"
+      }
+    },
+    {
+      "id": "months-keep-their-column",
+      "found": "2026-11-30",
+      "issue": "The option period's 63 stays under TOTAL ESTIMATED MONTHS.",
+      "cell": {
+        "value": "63",
+        "column": "TOTAL ESTIMATED MONTHS"
+      }
+    }
+  ]
+}

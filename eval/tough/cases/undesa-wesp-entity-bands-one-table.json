@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "undesa-wesp-2025.pdf",
+    "url": "https://desapublications.un.org/file/20954/download",
+    "sha256": "3ca8c48a8a2c88293450ddf576406b0560ec9dd2ddfde655109dc4216289d890",
+    "about": "UN DESA World Economic Situation and Prospects 2025. A table of standards bodies under Entity / Description / Standards/guidelines, with band rows Multi-stakeholder, Industry and non-governmental organizations, Intergovernmental."
+  },
+  "notes": [
+    "2026-11-29: #646 A1. A spec table's banner rows, set across it in rows no vertical rule crosses, parted its ruling into parts read as tables of their own, the banners lifted out between them as headings; only the first part had the model columns. Stacked parts one row apart on the same left edge, ruling the same columns (one fewer at most), with one line of text from the left column between them, are one table, the line its band row."
+  ],
+  "checks": [
+    {
+      "id": "eiti-under-its-band",
+      "found": "2026-11-29",
+      "issue": "`EITI Standard` under Standards/guidelines, in the Multi-stakeholder band.",
+      "cell": {
+        "value": "EITI Standard",
+        "column": "Standards/guidelines",
+        "section": "Multi-stakeholder"
+      }
+    }
+  ]
+}

@@ -357,6 +357,12 @@ pub const LINE_BYTES: u64 = 48;
 /// budget and aborted the process under a 4 GB address space.
 pub const PAGE_GLYPH_BYTES: u64 = 192;
 
+/// What a PDF page keeps of each thing it paints while it is read: a
+/// path's box (32 bytes), and the paint of a path, image or glyph that
+/// shows (56 bytes), each with its vector's growth. Dropped with the page,
+/// so only the largest page's are spent.
+pub const PAGE_PAINT_BYTES: u64 = 64;
+
 /// What one byte of a part inflated whole costs: the part's own, and the
 /// copy a reader's event buffer makes of an event as long as the part (a
 /// run of text between two tags). A `.docx` whose main part is 1.9 GB of
@@ -728,6 +734,12 @@ impl Budget {
     /// before it held, at [`PAGE_GLYPH_BYTES`] each.
     pub fn spend_page_glyphs(&mut self, n: u64) -> Result<(), TooLarge> {
         self.spend_memory("glyphs", n, PAGE_GLYPH_BYTES)
+    }
+
+    /// Count `n` paths' boxes or paints the largest page holds past what
+    /// the largest page before it held, at [`PAGE_PAINT_BYTES`] each.
+    pub fn spend_page_paints(&mut self, n: u64) -> Result<(), TooLarge> {
+        self.spend_memory("paths", n, PAGE_PAINT_BYTES)
     }
 
     /// Count `n` bytes a PDF reader keeps beside a glyph to read it by

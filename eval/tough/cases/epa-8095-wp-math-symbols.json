@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "epa-sw846-8095.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/8095.pdf",
+    "sha256": "8bc7e00710d5edda934e8a05bc5089960bd5b3a815f247a801def36663f78326",
+    "about": "US EPA SW-846 Method 8095 (WordPerfect). Storage limits set in WP-MathA, a CID TrueType font not embedded, whose ToUnicode map gives # and E for ≤ and °."
+  },
+  "notes": [
+    "2026-11-29: #652. WordPerfect's WP MathA font sets WordPerfect character set 6, its codes given as plain ASCII: the ToUnicode map (8095) or WinAnsi (8151A) reads them as the letters of their codes. Read by the set, as libwpd maps it."
+  ],
+  "checks": [
+    {
+      "id": "le-degrees",
+      "found": "2026-11-29",
+      "issue": "`≤6 °C` read `#6 EC`.",
+      "text": "refrigerate the vials to ≤6 °C"
+    },
+    {
+      "id": "le-minus",
+      "found": "2026-11-29",
+      "issue": "`≤ -10 °C` read `# -10 EC`.",
+      "text": "stored in a freezer at ≤ -10 °C"
+    },
+    {
+      "id": "hash-in-text-font",
+      "found": "2026-11-29",
+      "issue": "A guard: a `#` set in the text's own font stays `#`.",
+      "text": "Restek #20964"
+    }
+  ]
+}

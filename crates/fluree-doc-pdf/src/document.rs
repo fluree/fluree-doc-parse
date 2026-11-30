@@ -12,7 +12,7 @@
 //!    blocks or a footer is absorbed into the last paragraph.
 //! 5. **headings** — over blocks, using the outline tree where present.
 
-use crate::block::{self, Block};
+use crate::block::{self, Block, HyphenJoin};
 use crate::dedup;
 use crate::extract::Document as RawDoc;
 use crate::extract::Page;
@@ -606,6 +606,7 @@ fn group_label(rows: &[Vec<String>], r: usize) -> bool {
 
 /// A table's frame on its page: where its columns are drawn, and whether
 /// its first row is set apart the way a header is.
+#[derive(Clone)]
 struct TableFrame {
     page: usize,
     bbox: crate::geom::BBox,
@@ -867,6 +868,191 @@ fn is_splice_anchor(e: &Element) -> bool {
     matches!(e.evidence, "route" | "table-confidence" | "table-missing")
 }
 
+/// How far apart, in points, two copies of a page's running line may stand
+/// and still be its template's: a template sets them to the point.
+const RUNNING_PLACE: f64 = 1.5;
+
+/// Which elements are the page's running head over a table's part carried
+/// on from the page before: blocks between the two parts, on the second
+/// part's page and over it, each set word for word at the same place on
+/// another page.
+///
+/// The reading of furniture finds a running head by its repeating on most
+/// pages, or, in a short document, on every page or every page but one. A
+/// document whose head is left off some pages (a schedule's page of rows
+/// carried on with no head, between two pages with one) falls short of
+/// both, and its head was read as text between the parts, which ended the
+/// link. Text that repeats elsewhere does not land at the same place to the
+/// point, as a template's does.
+fn running_over_parts(elements: &[Element]) -> Vec<bool> {
+    let mut running = vec![false; elements.len()];
+    let content: Vec<usize> = (0..elements.len())
+        .filter(|&i| !is_splice_anchor(&elements[i]))
+        .collect();
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let at_place = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        (a.x0 - b.x0).abs() <= RUNNING_PLACE
+            && (a.x1 - b.x1).abs() <= RUNNING_PLACE
+            && (a.y0 - b.y0).abs() <= RUNNING_PLACE
+            && (a.y1 - b.y1).abs() <= RUNNING_PLACE
+    };
+    // Inside another page's copy: its words a run of the copy's, set in a
+    // box holding its own, at the same place. A template's line read in
+    // two pieces on one page (`Location:` and `Lawton State #001`) and
+    // whole on the other, or its box read into the table beside it.
+    let within = |a: &crate::geom::BBox, o: &crate::geom::BBox| {
+        o.x0 <= a.x0 + RUNNING_PLACE
+            && o.y0 <= a.y0 + RUNNING_PLACE
+            && o.x1 >= a.x1 - RUNNING_PLACE
+            && o.y1 >= a.y1 - RUNNING_PLACE
+    };
+    let words_of = |t: &str| {
+        t.split_whitespace()
+            .filter(|w| *w != "|")
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let repeated = |i: usize| {
+        let e = &elements[i];
+        let (Some(b), t) = (e.bbox, norm(&e.text)) else {
+            return false;
+        };
+        let w = words_of(&e.text);
+        !t.is_empty()
+            && elements.iter().any(|o| {
+                o.page != e.page
+                    && o.bbox.is_some_and(|ob| {
+                        (o.kind != "doco:Table" && at_place(&ob, &b) && norm(&o.text) == t)
+                            || (within(&b, &ob)
+                                && words_of(&o.text).windows(w.len()).any(|run| run == w))
+                    })
+            })
+    };
+    let table = |i: usize| elements[i].kind == "doco:Table";
+    for (k, &j) in content.iter().enumerate() {
+        if !table(j) {
+            continue;
+        }
+        // The next table after this one, and the blocks between them.
+        let Some(m) = content[k + 1..].iter().position(|&n| table(n)) else {
+            continue;
+        };
+        let between = &content[k + 1..k + 1 + m];
+        let next = content[k + 1 + m];
+        let (a, b) = (&elements[j], &elements[next]);
+        if between.is_empty() || b.page != a.page + 1 {
+            continue;
+        }
+        // Over the second part on its page, or under the first on its own:
+        // the page's head, or its foot (a form's box set under the items on
+        // every page).
+        let over = |n: usize| {
+            (elements[n].page == b.page
+                && elements[n]
+                    .bbox
+                    .zip(b.bbox)
+                    .is_some_and(|(r, t)| r.y1 <= t.y0 + RUNNING_PLACE))
+                || (elements[n].page == a.page
+                    && elements[n]
+                        .bbox
+                        .zip(a.bbox)
+                        .is_some_and(|(r, t)| r.y0 >= t.y1 - RUNNING_PLACE))
+        };
+        // A page that sets its head as another page does, over a part
+        // opening as the part before it opened, on the label its first row
+        // opens with (`Form Factor` over each page's list of drives, a
+        // form's `1 a Form 8949 …` box by box), prints its own copy of the
+        // block, and the head is the copy's. Only a header repeated whole
+        // opens the rest of the table.
+        fn words(t: &String) -> Vec<&str> {
+            t.split_whitespace().collect()
+        }
+        let opens_alike = match (a.cells.as_deref(), b.cells.as_deref()) {
+            (Some([x, ..]), Some([y, ..])) => x.first().zip(y.first()).is_some_and(|(p, q)| {
+                !p.trim().is_empty() && !table::is_numeric_cell(p.trim()) && words(p) == words(q)
+            }),
+            _ => false,
+        };
+        let n = a.header_rows.unwrap_or(0);
+        let head_again = n > 0
+            && a.cells
+                .as_ref()
+                .zip(b.cells.as_ref())
+                .is_some_and(|(x, y)| {
+                    x.len() >= n
+                        && y.len() > n
+                        && x[..n]
+                            .iter()
+                            .zip(&y[..n])
+                            .all(|(p, q)| p.iter().map(words).eq(q.iter().map(words)))
+                });
+        // A part with a header of its own that is not that one again (a
+        // title band set into the first page's grid, read out as text over
+        // the next) is a table set on the page in its own right: the link
+        // over a page's head is for a part carried on as rows alone, or
+        // under its header repeated whole.
+        let headless = b.header_rows.unwrap_or(0) == 0;
+        // Or it opens on the rest of the names the break cut in a head
+        // that is all the part before it holds.
+        let cut = a.header_only()
+            && n > 0
+            && a.cells
+                .as_ref()
+                .zip(b.cells.as_ref())
+                .is_some_and(|(x, y)| {
+                    x.len() >= n && !y.is_empty() && rest_of_names(&x[n - 1], &y[0])
+                });
+        if (opens_alike || !headless) && !head_again && !cut {
+            continue;
+        }
+        // A caption over the second part that says the table goes on
+        // (`Table 3 (continued)`, `(2 of 3)`) carries it on too, where the
+        // part sets the header again whole: panels of a table, each under
+        // a header of its own, are tables of their own.
+        let caption = |n: usize| says_continued(&elements[n].text);
+        let carried = between.iter().all(|&n| over(n) && repeated(n))
+            || (head_again
+                && between.iter().any(|&n| caption(n))
+                && between
+                    .iter()
+                    .all(|&n| over(n) && (repeated(n) || caption(n))));
+        if carried {
+            for &n in between {
+                running[n] = true;
+            }
+        }
+    }
+    running
+}
+
+/// Most words a caption saying a table goes on may hold.
+const CONTINUED_CAPTION_WORDS: usize = 25;
+
+/// A caption saying the table over it goes on from the page before: a
+/// line of few words that says it is continued (`Table 3 (continued)`,
+/// `cont'd`, `contd.`), or numbers the part after the first (`(2 of 3)`).
+fn says_continued(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() || words.len() > CONTINUED_CAPTION_WORDS {
+        return false;
+    }
+    let said = words.iter().any(|w| {
+        matches!(
+            *w,
+            "continued" | "cont" | "contd" | "cont'd" | "cont’d" | "continuation"
+        )
+    });
+    let part = words.windows(3).any(|w| {
+        let (n, m) = (w[0].parse::<u32>(), w[2].parse::<u32>());
+        matches!((n, m), (Ok(n), Ok(m)) if w[1] == "of" && n >= 2 && n <= m)
+    });
+    said || part
+}
+
 /// Link a table the page break split to its part on the page before.
 ///
 /// A table that fills the foot of one page and goes on at the head of the
@@ -892,7 +1078,11 @@ fn is_splice_anchor(e: &Element) -> bool {
 /// table's anchor goes in just before the table, so with anchors on the
 /// second part follows its own anchor, not the first part, and comparing
 /// neighbours alone lost the link on every run that minted anchors.
+///
+/// Nor is the page's running head over the second part
+/// ([`running_over_parts`]).
 fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
+    let running = running_over_parts(elements);
     let frame = |e: &Element| {
         frames
             .iter()
@@ -912,7 +1102,7 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
     let mut table_heads: std::collections::HashMap<String, Vec<Vec<String>>> =
         std::collections::HashMap::new();
     for i in 0..elements.len() {
-        if is_splice_anchor(&elements[i]) {
+        if is_splice_anchor(&elements[i]) || running[i] {
             continue;
         }
         let Some(p) = last.replace(i) else {
@@ -929,7 +1119,7 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
             }
             continue;
         }
-        let (prev, next) = (&before[p], &mut after[0]);
+        let (prev, next) = (&mut before[p], &mut after[0]);
         if prev.kind != "doco:Table" || next.kind != "doco:Table" || next.page != prev.page + 1 {
             continue;
         }
@@ -939,21 +1129,51 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
         let (Some(prev_cells), Some(rows)) = (prev.cells.as_ref(), next.cells.as_ref()) else {
             continue;
         };
-        let aligned = a.xs.len() == b.xs.len()
-            && a.xs
-                .iter()
-                .zip(&b.xs)
-                .all(|(x, y)| (x - y).abs() <= CONTINUED_EDGE_TOLERANCE);
-        if !aligned {
+        if !table::columns_carry_on(&a.xs, &b.xs, CONTINUED_EDGE_TOLERANCE) {
             continue;
         }
+        // Edges a little off carry on a part that reads as the rest: rows
+        // with no header of their own, or under the header repeated whole.
+        // A part opening on a head of its own there is a table set on its
+        // page alike (a budget's next function under its title and years).
+        let shifted = a.xs.len() != b.xs.len()
+            || a.xs
+                .iter()
+                .zip(&b.xs)
+                .any(|(x, y)| (x - y).abs() > CONTINUED_EDGE_TOLERANCE);
+        let headless = next.header_rows.unwrap_or(0) == 0;
         // A second part that is the first one over again, every row, is
         // the next copy of a form printed box after box down the pages, not
         // the rest of the first: no table carries on by repeating its body.
         if prev_cells.len() == rows.len() && prev_cells.iter().zip(rows).all(|(a, b)| same(a, b)) {
             continue;
         }
-        let own = prev.header_rows.unwrap_or(0).min(prev_cells.len());
+        // A part with no header of its own that opens on a section's band
+        // (`Base Period 2: …` across the columns) carries on a table set in
+        // bands: one whose body holds them, or whose header ends on one. The
+        // band heads its section's rows and names no column.
+        //
+        // A header ending on a band set as this one is, its label alone in
+        // the first cell, ended on the table's first band (`Base Period 1:
+        // …` under `CLIN | Funding Amount | Date`). The header's reading
+        // tells a first band from a second header row by a band further
+        // down ([`table::Grid::header_rows`]), and the break put that one
+        // on this page.
+        let lone = |row: &[String]| {
+            row.first().is_some_and(|t| !t.trim().is_empty())
+                && row.iter().skip(1).all(|t| t.trim().is_empty())
+        };
+        let opens_band = next.sub_headers.as_ref().is_some_and(|s| s.contains(&0));
+        let mut own = prev.header_rows.unwrap_or(0).min(prev_cells.len());
+        let band_head = own >= 2 && lone(&prev_cells[own - 1]) && lone(&rows[0]);
+        let in_bands = opens_band
+            && next.header_rows == Some(0)
+            && rows.len() > 1
+            && (band_head || prev.sub_headers.as_ref().is_some_and(|s| !s.is_empty()));
+        let first_band = in_bands && band_head;
+        if first_band {
+            own -= 1;
+        }
         let head: Vec<Vec<String>> = if own > 0 {
             prev_cells[..own].to_vec()
         } else {
@@ -996,13 +1216,58 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
             })
             && !runs_on.is_empty();
         let repeats = repeats || repeats_run_on;
+        // Edges a little off, a part that sets the header again and then
+        // starts its body over, on the label the part before opens its
+        // body with and other values (`Terrains | 524` under the next
+        // year's opening balances, `Terrains | 503` the year before), is
+        // the table's next copy, not its rest. The same row whole, every
+        // value again, is more of the header repeated, a row of it read as
+        // the body's.
+        let starts_over = shifted
+            && repeats
+            && own < prev_cells.len()
+            && rows.len() > n
+            && prev_cells[own].len() == rows[n].len()
+            && prev_cells[own]
+                .first()
+                .zip(rows[n].first())
+                .is_some_and(|(p, q)| {
+                    !p.trim().is_empty()
+                        && !table::is_numeric_cell(p.trim())
+                        && p.split_whitespace().eq(q.split_whitespace())
+                })
+            && !same(&prev_cells[own], &rows[n]);
+        if starts_over {
+            continue;
+        }
+        // A part opening on a section's band under a part that is all
+        // header (`Monotherapy` across the columns under `Indication |
+        // Recommended Dosage | Duration`) carries on under that header: the
+        // band heads its section's rows and names no column.
+        let under_head = prev.header_only() && opens_band;
+        // A column's name the break cut: the rest of its words open the
+        // next part, set as the head is, under the names they finish
+        // (`Estimated Completion Date (for` over `information only)`), each
+        // going on in lowercase or closing a bracket the name leaves open.
+        // The row is neither a header row nor data: it is the head's.
+        let cut_head = prev.header_only()
+            && b.bold
+            && own > 0
+            && rows.len() > 1
+            && rest_of_names(&prev_cells[own - 1], &rows[0]);
+        let rest_of_head: Option<Vec<String>> = cut_head.then(|| rows[0].clone());
         let finishes_header = prev.header_only()
+            && !cut_head
+            && !opens_band
             && rows.len() > 1
             && b.bold
             && rows[0]
                 .iter()
                 .all(|t| t.trim().is_empty() || !table::is_numeric_cell(t.trim()));
-        if b.styled && !repeats && !finishes_header {
+        if b.styled && !repeats && !finishes_header && !under_head && !in_bands && !cut_head {
+            continue;
+        }
+        if shifted && !headless && !repeats && !cut_head {
             continue;
         }
         let heads: Vec<(usize, usize, String, String)> = runs_on
@@ -1010,7 +1275,18 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
             .filter(|_| repeats_run_on)
             .map(|(r, c, rest)| (r, c, head[r][c].clone(), rest))
             .collect();
+        if first_band {
+            prev.header_rows = Some(own);
+            let mut subs = prev.sub_headers.take().unwrap_or_default();
+            subs.push(own);
+            subs.sort_unstable();
+            subs.dedup();
+            prev.sub_headers = Some(subs);
+        }
         next.continues = Some(prev.id.clone());
+        if let Some(rest) = rest_of_head {
+            finish_cut_head(prev, own - 1, next, &rest);
+        }
         if let Some(cells) = next.cells.as_mut() {
             let cols = cells.first().map_or(0, Vec::len);
             for (r, c, h, rest) in heads {
@@ -1058,6 +1334,97 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
             }
             table_heads.insert(next.id.clone(), head);
         }
+    }
+}
+
+/// Row `first`, opening a part, holds the rest of the names in `names`,
+/// the last row of the head before it, that the page break cut: some of
+/// them, each finishing the name over it ([`finishes_name`]).
+fn rest_of_names(names: &[String], first: &[String]) -> bool {
+    let filled = |r: &[String]| r.iter().filter(|t| !t.trim().is_empty()).count();
+    names.len() == first.len()
+        && filled(first) > 0
+        && filled(first) < filled(names)
+        && first
+            .iter()
+            .zip(names)
+            .all(|(rest, name)| rest.trim().is_empty() || finishes_name(name, rest))
+}
+
+/// Most words a line cut by the page break and printed on both pages may
+/// repeat at the next page's head.
+const MAX_CUT_OVERLAP_WORDS: usize = 4;
+
+/// `rest` finishes the column's name `name` the page break cut: it goes on
+/// in lowercase, or closes a bracket the name leaves open, and is no
+/// figure.
+fn finishes_name(name: &str, rest: &str) -> bool {
+    let (name, rest) = (name.trim(), rest.trim());
+    !name.is_empty()
+        && !table::is_numeric_cell(rest)
+        && (rest.starts_with(char::is_lowercase)
+            || (name.matches('(').count() > name.matches(')').count() && rest.contains(')')))
+}
+
+/// The rest of a head's names, cut by the page break, joined to the names
+/// in row `row` of the head part `head`, and taken out of the part `body`
+/// that opened on it.
+fn finish_cut_head(head: &mut Element, row: usize, body: &mut Element, rest: &[String]) {
+    let table_text = |cells: &[Vec<String>]| {
+        cells
+            .iter()
+            .map(|r| r.join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if let Some(cells) = head.cells.as_mut() {
+        for (name, more) in cells[row].iter_mut().zip(rest) {
+            if more.trim().is_empty() {
+                continue;
+            }
+            // A line the break cut through prints on both pages: the rest
+            // opening on the words the name ends with (`… with or without
+            // bevacizumab` over `bevacizumab n=275`) says them once.
+            let head: Vec<&str> = name.split_whitespace().collect();
+            let tail: Vec<&str> = more.split_whitespace().collect();
+            let overlap = (1..=head.len().min(tail.len()).min(MAX_CUT_OVERLAP_WORDS))
+                .rev()
+                .find(|&k| head[head.len() - k..] == tail[..k])
+                .unwrap_or(0);
+            *name = head
+                .iter()
+                .chain(&tail[overlap..])
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        head.text = table_text(cells);
+    }
+    let Some(cells) = body.cells.as_mut() else {
+        return;
+    };
+    let cols = cells.first().map_or(0, Vec::len);
+    cells.remove(0);
+    body.text = table_text(cells);
+    for flags in [
+        body.merged_down.as_mut(),
+        body.merged_left.as_mut(),
+        body.spread_left.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        flags.drain(..cols.min(flags.len()));
+    }
+    for rows in [
+        body.sub_headers.as_mut(),
+        body.section_breaks.as_mut(),
+        body.restated_headers.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *rows = rows.iter().filter_map(|r| r.checked_sub(1)).collect();
     }
 }
 
@@ -3269,6 +3636,13 @@ fn drop_blank_rows(e: &mut Element) {
         return;
     }
     let down = |r: usize, c: usize| e.merged_down.as_ref().is_some_and(|m| m[r * cols + c]);
+    // A form's table to fill in, its header over rows that are all blank,
+    // keeps them: they are its rows ([`table::Grid::trim_to_content_ruled`]).
+    let holds = |r: usize| rows[r].iter().any(|t| !t.trim().is_empty());
+    let head = e.header_rows.unwrap_or(0).max(1);
+    if (head..n).all(|r| !holds(r)) {
+        return;
+    }
     let blank: Vec<usize> = (1..n - 1)
         .filter(|&r| {
             rows[r].iter().all(|t| t.trim().is_empty())
@@ -3926,6 +4300,9 @@ struct PageLayout {
     /// ([`picture_table`]): the page's text, as a picture read as text is,
     /// and no figure.
     picture_tables: Vec<crate::geom::BBox>,
+    /// The ruled rows kept as the head of the table the next page opens
+    /// on ([`table::stranded_head`]).
+    stranded_heads: Vec<crate::geom::BBox>,
 }
 
 /// A picture's lettering, read by OCR inside it and assembled on its own:
@@ -5345,6 +5722,322 @@ fn side_of(
     (cut.rows() >= 2 && held >= 2 && ruled).then_some(cut)
 }
 
+/// Fewest icons in a row of them ([`icon_rows`]): two shapes side by side
+/// are as often a pair of logos or a chart's legend.
+const ICON_ROW: usize = 3;
+
+/// How far two icons of one row may differ in size, as a share of the size:
+/// one shape drawn again, its outline's width aside.
+const ICON_SIZE_SPREAD: f64 = 0.15;
+
+/// Farthest, in a label's line height, an icon's foot stands over its
+/// label's first line; a label's lines stand a line's leading apart.
+const ICON_LABEL_REACH: f64 = 1.5;
+
+/// Most words in a line of an icon's label: a name, not a sentence.
+const ICON_LABEL_WORDS: usize = 5;
+
+/// A row of icons, each with its label set under it.
+struct IconRow {
+    /// Where the labels stand: from the icons' feet to the lowest label's.
+    band: crate::geom::BBox,
+    /// Each icon's label's box: its slot's width, from the icon's foot to
+    /// the label's.
+    boxes: Vec<crate::geom::BBox>,
+    /// The most lines any label runs to.
+    lines: usize,
+}
+
+impl IconRow {
+    /// Where its labels' lines are cut: at each edge between two icons'
+    /// slots, from the icons' feet to the labels'.
+    fn cuts(&self) -> Vec<(f64, f64, f64)> {
+        self.boxes
+            .windows(2)
+            .map(|w| (w[0].x1, self.band.y0, self.band.y1))
+            .collect()
+    }
+
+    /// Is `g`, a grid read from alignment, the row's labels: within the
+    /// band they stand in, rows no more than the labels' lines?
+    fn labels_grid(&self, g: &Grid) -> bool {
+        let slack = 2.0;
+        g.bbox.y0 >= self.band.y0 - slack
+            && g.bbox.y1 <= self.band.y1 + slack
+            && g.bbox.x0 >= self.band.x0 - slack
+            && g.bbox.x1 <= self.band.x1 + slack
+            && g.rows() <= self.lines
+    }
+}
+
+/// Do words of one line close up across `cut`: a glyph left of it and one
+/// right of it, level, less than an em apart, as a word's space sets them?
+/// Labels side by side stand farther apart than that.
+fn closes_across(glyphs: &[crate::geom::BBox], cut: f64) -> bool {
+    glyphs.iter().any(|a| {
+        (a.x0 + a.x1) / 2.0 < cut
+            && glyphs.iter().any(|b| {
+                let em = a.height().max(b.height());
+                let level = ((a.y0 + a.y1) - (b.y0 + b.y1)).abs() / 2.0 <= em / 2.0;
+                (b.x0 + b.x1) / 2.0 >= cut && level && b.x0 - a.x1 < em
+            })
+    })
+}
+
+/// The page's rows of icons with their labels: [`ICON_ROW`] drawn shapes
+/// or more of one size ([`ICON_SIZE_SPREAD`]), level with each other, side
+/// by side and apart, each larger than the text and with a label of a
+/// word or a few set under it: a fact sheet's `HOW THE DATA IS USED`, five
+/// round icons over `FISHERY AND / PROTECTED / SPECIES STOCK /
+/// ASSESSMENTS`, `ECOSYSTEM / MODELING`, ….
+///
+/// Read across, alignment lined the labels' lines up into a table, and the
+/// page read them row by row: `FISHERY AND ECOSYSTEM PROTECTED MODELING`.
+/// A label is the lines under its icon, within its slot (to halfway to
+/// each neighbour), the first within [`ICON_LABEL_REACH`] of its lines of
+/// the icon's foot and each next within a line's leading, none of more
+/// than [`ICON_LABEL_WORDS`] words, one word of two letters or more. Every
+/// icon of the row has one, and each ends under its icon.
+///
+/// Not a row: shapes holding words (a flowchart's steps), shapes with text
+/// level between them (an outlined title's letters), labels whose words
+/// close up across a slot's edge (a paragraph run on under shapes), or a
+/// column of text run on under each icon (a list per icon).
+///
+/// The labels are read from `glyphs`, the page's prose; what stands on and
+/// between the shapes is weighed over all the page's glyphs, `page_glyphs`,
+/// a chart's axis numbers read into a grid among them.
+fn icon_rows(
+    fills: &[crate::rule::Fill],
+    glyphs: &[Glyph],
+    page_glyphs: &[Glyph],
+    page_width: f64,
+) -> Vec<IconRow> {
+    let inked: Vec<&Glyph> = glyphs
+        .iter()
+        .filter(|g| g.bbox.is_some() && g.is_horizontal() && !g.text.trim().is_empty())
+        .collect();
+    let all = || glyphs.iter().chain(page_glyphs);
+    let page_ink: Vec<crate::geom::BBox> = all()
+        .filter(|g| g.bbox.is_some() && !g.text.trim().is_empty())
+        .map(|g| g.bbox.unwrap())
+        .collect();
+    if inked.is_empty() || fills.len() < ICON_ROW {
+        return Vec::new();
+    }
+    let mut sizes: Vec<f64> = inked.iter().map(|g| g.font_size as f64).collect();
+    sizes.sort_by(f64::total_cmp);
+    let text = sizes[sizes.len() / 2].max(1.0);
+    // Shapes larger than the text, narrower than a quarter of the page,
+    // about as tall as wide, and not inside another such shape.
+    let shapes: Vec<crate::geom::BBox> = fills
+        .iter()
+        .map(|f| f.bbox)
+        .filter(|b| {
+            let (w, h) = (b.width(), b.height());
+            w >= 2.0 * text
+                && h >= 2.0 * text
+                && w <= page_width / 4.0
+                && w <= 2.0 * h
+                && h <= 2.0 * w
+        })
+        .collect();
+    let inside = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        a != b
+            && a.x0 >= b.x0 - 0.5
+            && a.x1 <= b.x1 + 0.5
+            && a.y0 >= b.y0 - 0.5
+            && a.y1 <= b.y1 + 0.5
+    };
+    // An icon is a picture, holding no words: a box with words in it is a
+    // flowchart's step or a card, and the text under it is the next one's.
+    // A mark set on the icon, a `$` or a `?`, is its own lettering.
+    let holds_text = |b: &crate::geom::BBox| {
+        all()
+            .filter(|g| {
+                let Some(gb) = g.bbox else {
+                    return false;
+                };
+                let (cx, cy) = ((gb.x0 + gb.x1) / 2.0, (gb.y0 + gb.y1) / 2.0);
+                cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1
+            })
+            .flat_map(|g| g.text.chars())
+            .filter(|c| c.is_alphabetic())
+            .count()
+            >= 2
+    };
+    let mut shapes: Vec<crate::geom::BBox> = shapes
+        .iter()
+        .filter(|a| !shapes.iter().any(|b| inside(a, b)) && !holds_text(a))
+        .copied()
+        .collect();
+    shapes.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+    shapes.dedup_by(|a, b| a == b);
+    let alike = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        (a.width() - b.width()).abs() <= ICON_SIZE_SPREAD * a.width()
+            && (a.height() - b.height()).abs() <= ICON_SIZE_SPREAD * a.height()
+            && (a.y0 - b.y0).abs() <= ICON_SIZE_SPREAD * a.height()
+    };
+    let mut used = vec![false; shapes.len()];
+    let mut out = Vec::new();
+    for i in 0..shapes.len() {
+        if used[i] {
+            continue;
+        }
+        let mut row: Vec<usize> = (i..shapes.len())
+            .filter(|&j| !used[j] && alike(&shapes[i], &shapes[j]))
+            .collect();
+        row.sort_by(|&a, &b| shapes[a].x0.total_cmp(&shapes[b].x0));
+        // Side by side and apart: none overlaps the next.
+        let apart = row.windows(2).all(|w| shapes[w[0]].x1 < shapes[w[1]].x0);
+        if row.len() < ICON_ROW || !apart {
+            continue;
+        }
+        let icons: Vec<crate::geom::BBox> = row.iter().map(|&k| shapes[k]).collect();
+        // A row of icons stands alone in its band: text level with the
+        // icons, between them, makes them a line's letters (an outlined
+        // title's O's) or pictures set in running text.
+        let top = icons.iter().map(|b| b.y0).fold(f64::MAX, f64::min);
+        let foot = icons.iter().map(|b| b.y1).fold(f64::MIN, f64::max);
+        let (left, right) = (icons[0].x0, icons[icons.len() - 1].x1);
+        let level = page_ink.iter().any(|b| {
+            let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            cy > top
+                && cy < foot
+                && cx > left
+                && cx < right
+                && !icons.iter().any(|i| cx >= i.x0 && cx <= i.x1)
+        });
+        if level {
+            continue;
+        }
+        // Each icon's slot: to halfway to each neighbour, and as far out at
+        // the row's ends.
+        let slot = |k: usize| {
+            let a = &icons[k];
+            let half = |b: &crate::geom::BBox, c: &crate::geom::BBox| (c.x0 - b.x1) / 2.0;
+            let lo = if k == 0 {
+                a.x0 - half(a, &icons[1])
+            } else {
+                (icons[k - 1].x1 + a.x0) / 2.0
+            };
+            let hi = if k + 1 == icons.len() {
+                a.x1 + half(&icons[k - 1], a)
+            } else {
+                (a.x1 + icons[k + 1].x0) / 2.0
+            };
+            (lo, hi)
+        };
+        let mut boxes = Vec::new();
+        let mut most = 0;
+        for (k, icon) in icons.iter().enumerate() {
+            let (lo, hi) = slot(k);
+            // The glyphs under the icon in its slot, as lines of their own.
+            let under: Vec<Glyph> = inked
+                .iter()
+                .filter(|g| {
+                    let b = g.bbox.unwrap();
+                    let cx = (b.x0 + b.x1) / 2.0;
+                    cx >= lo && cx < hi && b.y0 >= icon.y1 - 1.0 && b.y0 <= icon.y1 + 8.0 * text
+                })
+                .map(|g| (*g).clone())
+                .collect();
+            let mut lines = crate::line::assemble(&under);
+            lines.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+            let mut label: Vec<&Line> = Vec::new();
+            for l in &lines {
+                let fs = (l.font_size as f64).max(1.0);
+                let reach = match label.last() {
+                    None => icon.y1 + ICON_LABEL_REACH * fs,
+                    Some(prev) => prev.bbox.y1 + fs,
+                };
+                if l.bbox.y0 > reach {
+                    break;
+                }
+                label.push(l);
+            }
+            // A label names its picture in words: a few to a line, one of
+            // two letters or more. Lone letters under shapes are a
+            // diagram's symbols.
+            let named = !label.is_empty()
+                && label
+                    .iter()
+                    .all(|l| l.text.split_whitespace().count() <= ICON_LABEL_WORDS)
+                && label.iter().any(|l| {
+                    l.text
+                        .split_whitespace()
+                        .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+                });
+            if !named {
+                boxes.clear();
+                break;
+            }
+            most = most.max(label.len());
+            let foot = label.iter().map(|l| l.bbox.y1).fold(f64::MIN, f64::max);
+            // A label ends under its icon: a line following it in the slot
+            // as close as a label stands under its icon makes it the head of
+            // a column of text, a list set under each icon. A paragraph
+            // running on across the slot's edges, under the whole row, is
+            // the page's text after it.
+            let leading = label.last().map_or(text, |l| (l.font_size as f64).max(1.0));
+            let next: Vec<crate::geom::BBox> = inked
+                .iter()
+                .map(|g| g.bbox.unwrap())
+                .filter(|b| b.y0 > foot && b.y0 <= foot + ICON_LABEL_REACH * leading)
+                .collect();
+            let in_slot = |b: &crate::geom::BBox| {
+                let cx = (b.x0 + b.x1) / 2.0;
+                cx >= lo && cx < hi
+            };
+            let across = [lo, hi].iter().any(|&cut| closes_across(&next, cut));
+            if next.iter().any(in_slot) && !across {
+                boxes.clear();
+                break;
+            }
+            boxes.push(crate::geom::BBox {
+                x0: lo,
+                y0: icon.y1 - 1.0,
+                x1: hi,
+                y1: foot + 0.5,
+            });
+        }
+        if boxes.len() != icons.len() {
+            continue;
+        }
+        // Each label reads whole in its slot: across a slot's edge, the
+        // words either side stand an em or more apart, wider than a word's
+        // space. Words closing up across it are a line of text running on
+        // under the row, its columns not the icons'.
+        let (lo_y, hi_y) = (foot, boxes.iter().map(|b| b.y1).fold(f64::MIN, f64::max));
+        let under_row: Vec<crate::geom::BBox> = inked
+            .iter()
+            .map(|g| g.bbox.unwrap())
+            .filter(|b| b.y0 >= lo_y - 1.0 && b.y1 <= hi_y + 0.5)
+            .collect();
+        let closes_up = boxes[1..]
+            .iter()
+            .any(|slot| closes_across(&under_row, slot.x0));
+        if closes_up {
+            continue;
+        }
+        for &k in &row {
+            used[k] = true;
+        }
+        let band = crate::geom::BBox {
+            x0: boxes[0].x0,
+            y0: icons.iter().map(|b| b.y1).fold(f64::MAX, f64::min),
+            x1: boxes[boxes.len() - 1].x1,
+            y1: boxes.iter().map(|b| b.y1).fold(f64::MIN, f64::max),
+        };
+        out.push(IconRow {
+            band,
+            boxes,
+            lines: most,
+        });
+    }
+    out
+}
+
 /// Fewest items a column of aligned rows holds to be a list ([`list_boxes`]):
 /// one bullet is an item, not a list.
 const LIST_COLUMN_ITEMS: usize = 2;
@@ -5603,7 +6296,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     // The ruled table ending the page before, its last row perhaps printed
     // at the head of this one ([`table::continued_row`]).
     let mut tail: Option<Grid> = None;
-    for p in raw.pages.iter_mut() {
+    for i in 0..raw.pages.len() {
+        // The page, and the page after it: a table's head stranded at this
+        // page's foot is the head of the table opening the next.
+        let (pages, after) = raw.pages.split_at_mut(i + 1);
+        let p = &mut pages[i];
+        let next = after.first();
         // A picture's lettering is read apart from the page's text, before
         // any reader of the page's text sees it.
         let (lettering, picture_tables) = take_lettering(p);
@@ -5635,12 +6333,55 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // handful of cells after it, which is exactly what happens on a form
         // of separate labelled boxes. Whichever survives trimming with more
         // populated cells is the one that explains the page.
-        let trim = |mut gs: Vec<Grid>| -> Vec<Grid> {
-            for g in gs.iter_mut() {
-                g.trim_to_content_ruled(&p.glyphs, &p.rules);
-            }
-            gs.retain(|g| g.rows() >= 2 && g.cols() >= 1);
-            gs
+        //
+        // One ruled row is no table, unless it is the head of the table the
+        // next page opens on, stranded at this page's foot
+        // ([`table::stranded_head`]). The next page's ruled tables are read
+        // for it only then.
+        let next_grids = std::cell::OnceCell::new();
+        let opens_next = |g: &Grid| -> bool {
+            let Some(n) = next else {
+                return false;
+            };
+            let grids = next_grids.get_or_init(|| {
+                let mut gs = table::detect_framed(&n.rules, &n.fills, &n.glyphs, n.index, &[]);
+                for g in gs.iter_mut() {
+                    g.trim_to_content_shaded(&n.glyphs, &n.rules, &n.fills);
+                }
+                gs.retain(|g| g.rows() >= 2 && g.cols() >= 1);
+                gs
+            });
+            table::opens_under(g, grids, &n.glyphs, &p.glyphs, CONTINUED_EDGE_TOLERANCE)
+        };
+        let trim = |gs: Vec<Grid>| -> Vec<Grid> {
+            // Boxes set flush side by side are grids of their own
+            // (`Grid::split_flush_boxes`).
+            gs.into_iter()
+                .flat_map(|g| g.split_flush_boxes(&p.rules, &p.glyphs))
+                .filter_map(|mut g| {
+                    let drawn_to = g.bbox.y1;
+                    g.trim_to_content_shaded(&p.glyphs, &p.rules, &p.fills);
+                    // One ruled row holding entries one under another, under
+                    // ruled columns: a row each (`Grid::entry_cuts`).
+                    g.split_entry_row(&p.glyphs);
+                    // A head under its title bars at the page's foot: the
+                    // bars are text over the table, the head its next
+                    // page's.
+                    if g.rows() >= 2 {
+                        if let Some(h) = table::head_under_title_bars(&g, &p.glyphs, &p.fills) {
+                            if table::stranded_head(&h, drawn_to, &p.glyphs, &p.fills)
+                                && opens_next(&h)
+                            {
+                                return Some(h);
+                            }
+                        }
+                    }
+                    ((g.rows() >= 2 && g.cols() >= 1)
+                        || (table::stranded_head(&g, drawn_to, &p.glyphs, &p.fills)
+                            && opens_next(&g)))
+                    .then_some(g)
+                })
+                .collect()
         };
         let filled = |gs: &[Grid]| -> usize {
             gs.iter()
@@ -5679,6 +6420,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 grid_sources = vec![GridSource::Ruled; grids.len()];
             }
         }
+        // The ruled rows kept as the heads of the next page's table: one
+        // row is kept only as that.
+        let stranded_heads: Vec<crate::geom::BBox> = grids
+            .iter()
+            .filter(|g| g.rows() == 1)
+            .map(|g| g.bbox)
+            .collect();
 
         if grids.is_empty() {
             let mut fill_grids = timed(&mut timings.tables, || {
@@ -6219,8 +6967,16 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 crate::column::detect(&glyphs_outside_grids(&p.glyphs, &elsewhere))
             }
         });
+        // Rows of icons with their labels under them: no table, each label
+        // read whole, its lines cut at the edges of the icons' slots
+        // ([`icon_rows`]).
+        let icons = icon_rows(&p.fills, &prose, &p.glyphs, p.width);
+        let slot_cuts: Vec<(f64, f64, f64)> = icons.iter().flat_map(IconRow::cuts).collect();
         let mut cols = timed(&mut timings.columns, || {
             line::assemble_columns_in(&prose, &p.rules, p.index, &prose_cols)
+                .into_iter()
+                .map(|col| line::part_at(col, &prose, &slot_cuts))
+                .collect::<Vec<_>>()
         });
 
         // Second table strategy: alignment, for the 14 corpus documents whose
@@ -6244,6 +7000,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 && !table::walled_in(&g.bbox, &walls)
                 && !lists_its_rows(g, &prose)
                 && !lists_side_by_side(g, &prose, &p.rules)
+                && !icons.iter().any(|row| row.labels_grid(g))
         });
         // Field lists set without rules, found between the page's gutters
         // where a row across the page holds more than a label and its
@@ -6306,6 +7063,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 } else {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
                 }
+                .into_iter()
+                .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                .collect()
             });
             grid_sources.extend(std::iter::repeat_n(GridSource::Aligned, aligned.len()));
             grids.extend(aligned);
@@ -6343,6 +7103,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 let remaining = glyphs_outside_grids(&p.glyphs, &grids);
                 cols = timed(&mut timings.columns, || {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
+                        .into_iter()
+                        .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                        .collect()
                 });
             }
         }
@@ -6370,6 +7133,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 let remaining = glyphs_outside_grids(&p.glyphs, &grids);
                 cols = timed(&mut timings.columns, || {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
+                        .into_iter()
+                        .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                        .collect()
                 });
             }
         }
@@ -6460,13 +7226,18 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             })
             .map(|f| f.bbox)
             .collect();
-        let groups = crate::region::read_order_with_panels(
+        let label_boxes: Vec<crate::geom::BBox> = icons
+            .iter()
+            .flat_map(|row| row.boxes.iter().copied())
+            .collect();
+        let groups = crate::region::read_order_with_labels(
             cols,
             &p.rules,
             &table_boxes,
             &pictures,
             &frames,
             &panels,
+            &label_boxes,
         );
         let prose_sources: Vec<(usize, bool)> =
             groups.iter().map(|g| (g.column, g.own_measure)).collect();
@@ -6558,6 +7329,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             demoted_tables: demoted,
             lettering,
             picture_tables,
+            stranded_heads,
         });
     }
 
@@ -6681,6 +7453,27 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         }
     }
     let mut running: Vec<furniture::Running> = Vec::new();
+    // Furniture lines that key symbols their page uses (`• Standard`): read
+    // as running, and the page's too (see `keyed_lines`).
+    let mut keyed: Vec<furniture::Running> = Vec::new();
+    for (pi, m) in marks.iter().enumerate() {
+        let (lines, height) = &flat_lines[pi];
+        let mut at: Vec<usize> = m
+            .keys()
+            .copied()
+            .filter(|&li| furniture::keys_page_symbol(lines, li))
+            .collect();
+        at.sort_unstable();
+        for li in at {
+            let l = &lines[li];
+            keyed.push(furniture::Running {
+                page: pi,
+                bbox: l.bbox,
+                text: l.text.clone(),
+                top: (l.bbox.y0 + l.bbox.y1) / 2.0 < height / 2.0,
+            });
+        }
+    }
     for (pi, m) in marks.iter().enumerate() {
         let (lines, height) = &flat_lines[pi];
         let mut at: Vec<usize> = m
@@ -6813,13 +7606,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     };
     let bare: Vec<Vec<Line>> = flat_lines.iter().map(|(l, _)| l.clone()).collect();
     let leading = block::modal_leading(&bare);
-    {
+    let compounds = {
         let mut lines: Vec<&mut Line> = layouts
             .iter_mut()
             .flat_map(|l| l.prose_columns.iter_mut().flatten())
             .collect();
-        crate::line::mark_compounds(&mut lines);
-    }
+        crate::line::mark_compounds(&mut lines)
+    };
 
     let mut blocks_per_page: Vec<Vec<Block>> = Vec::new();
     let mut furniture_removed = 0usize;
@@ -7211,8 +8004,20 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 heading_yields_to_figure(*ev, figure_idx.is_some(), in_drawing)
                     && !documents_heading
             });
+            // A note set inside a figure's shapes is the page's text: its
+            // key is carried by a line elsewhere (`Real-time clock 1)` over
+            // `1) Only supports the standard type CPU module`), and the
+            // limit it sets on the claim is read with the claim.
+            let keyed_note = figure_idx.is_some()
+                && note_key(&text).is_some_and(|key| {
+                    blocks
+                        .iter()
+                        .enumerate()
+                        .any(|(j, o)| j != block_idx && carries_key(&o.text(), key))
+                });
             let figure_of = figure_idx
                 .filter(|_| heading.is_none() || weak_heading_in_figure)
+                .filter(|_| !keyed_note)
                 .map(|fi| format!("figure-{pi}-{fi}"));
             let (kind, level, evidence) = match heading {
                 Some((l, ev)) if !weak_heading_in_figure => (
@@ -7783,6 +8588,11 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             if first_band {
                 header_rows = 0;
             }
+            // A table's head stranded at the page's foot is all head, its
+            // body on the next page.
+            if rows.len() == 1 && layout.stranded_heads.contains(&g.bbox) {
+                header_rows = 1;
+            }
             // A merged cell is read whole, into its top-left cell. Its words
             // were dealt out by the grid's cuts through it, which split a
             // centred header across the row boundary under it (`time` above,
@@ -7959,8 +8769,65 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                         })
                                     })
                                 };
+                                // A badge set beside a value, smaller on its
+                                // line (`6` and a small `New` in a lozenge):
+                                // the value's annotation, not a value of its
+                                // own in the next column.
+                                let badge_of = |i: usize, p: usize, k: usize| {
+                                    let at = |cell: usize| {
+                                        glyphs.iter().zip(&homes).filter(move |(gl, h)| {
+                                            **h == Some(cell)
+                                                && gl.bbox.is_some()
+                                                && !gl.text.trim().is_empty()
+                                        })
+                                    };
+                                    let mid = |b: &crate::geom::BBox| (b.y0 + b.y1) / 2.0;
+                                    let value_size = at(i * cols + p)
+                                        .map(|(a, _)| a.font_size as f64)
+                                        .fold(0.0, f64::max);
+                                    let value = at(i * cols + p)
+                                        .map(|(a, _)| a.bbox.unwrap())
+                                        .reduce(|x, y| x.union(&y));
+                                    let mark = at(i * cols + k)
+                                        .map(|(b, _)| (b.bbox.unwrap(), b.font_size as f64))
+                                        .reduce(|(x, fx), (y, fy)| (x.union(&y), fx.max(fy)));
+                                    match (value, mark) {
+                                        (Some(v), Some((m, mfs))) => {
+                                            mfs <= value_size * 0.8
+                                                && (mid(&v) - mid(&m)).abs() < 0.5 * value_size
+                                                && v.x1 <= m.x0 + 0.5
+                                                && m.x0 - v.x1 <= 1.5 * value_size
+                                        }
+                                        _ => false,
+                                    }
+                                };
                                 let mut apart: Vec<usize> = Vec::new();
                                 for i in r..r_end {
+                                    // One value in the span, a badge beside it
+                                    // folded in: the span holds it whole, set
+                                    // where it stands (centred across it).
+                                    let texted: Vec<usize> = (c..c_end)
+                                        .filter(|&k| !rows[i][k].trim().is_empty())
+                                        .collect();
+                                    // A badge is a mark, a word or two on one
+                                    // line: a label's description set smaller
+                                    // beside it is a value of its own.
+                                    let short = |t: &str| {
+                                        t.chars().count() <= 12 && t.split_whitespace().count() <= 2
+                                    };
+                                    if texted.len() == 2
+                                        && short(rows[i][texted[1]].trim())
+                                        && badge_of(i, texted[0], texted[1])
+                                    {
+                                        let t = format!(
+                                            "{} {}",
+                                            rows[i][texted[0]].trim(),
+                                            rows[i][texted[1]].trim()
+                                        );
+                                        rows[i][c..c_end].iter_mut().for_each(String::clear);
+                                        rows[i][c] = t;
+                                        continue;
+                                    }
                                     let mut start: Option<usize> = None;
                                     for k in c..c_end {
                                         if rows[i][k].trim().is_empty() {
@@ -8308,6 +9175,30 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         .filter_map(|p| figure::doubt(&elements, p))
         .collect();
 
+    // A paragraph the page break cut is linked across it, in each page's
+    // reading frame, where a column's left edge is the same on both pages.
+    let part_lines = |e: &Element| -> Vec<PartLine> {
+        let (Some(b), Some((lines, _))) = (e.bbox, flat_lines.get(e.page)) else {
+            return Vec::new();
+        };
+        let mut v: Vec<PartLine> = lines
+            .iter()
+            .filter(|l| {
+                let (x, y) = ((l.bbox.x0 + l.bbox.x1) / 2.0, (l.bbox.y0 + l.bbox.y1) / 2.0);
+                x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
+            })
+            .map(|l| PartLine {
+                bbox: l.bbox,
+                size: l.font_size,
+                chars: l.text.trim().chars().count(),
+            })
+            .collect();
+        v.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        v
+    };
+    link_continued_paragraphs(&mut elements, &part_lines, &compounds);
+    link_continued_notes(&mut elements, &part_lines);
+
     // Everything above worked in each page's reading frame. The output's
     // boxes are in the display frame — the one a page render has — so a
     // page that was turned to be read has its boxes turned back here, once,
@@ -8319,11 +9210,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             }
         }
     }
-    for r in running.iter_mut() {
+    for r in running.iter_mut().chain(keyed.iter_mut()) {
         if let Some(p) = raw.pages.get(r.page).filter(|p| p.rotation != 0) {
             r.bbox = p.to_display(r.bbox);
         }
     }
+    keyed_lines(&mut elements, &keyed);
 
     // A symbol the font mapped to a control character is no character a
     // reader can show: a list's mark set as 0x17 has been read as one by
@@ -8362,6 +9254,423 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         tables,
         timings,
     }
+}
+
+/// Put back on its page each furniture line that keys symbols the page
+/// uses ([`furniture::keys_page_symbol`]): a paragraph read as the page's
+/// foot or head, its mark kept, after the page's last element set over it.
+///
+/// The key repeats on every page with such tables, so the reading of
+/// furniture takes it for the running foot, and the whole document lost
+/// what every `•` and `o` in them means; a page read alone kept it (see
+/// `furniture::keep_running`). Read as a list, its first line's mark would
+/// be a bullet and gone with the meaning it gives.
+fn keyed_lines(elements: &mut Vec<Element>, keyed: &[furniture::Running]) {
+    if keyed.is_empty() {
+        return;
+    }
+    for k in keyed {
+        let at = elements
+            .iter()
+            .rposition(|e| e.page == k.page && e.bbox.is_some_and(|b| b.y0 <= k.bbox.y0))
+            .map(|i| i + 1)
+            .or_else(|| elements.iter().position(|e| e.page >= k.page))
+            .unwrap_or(elements.len());
+        let e = Element {
+            page: k.page,
+            bbox: Some(k.bbox),
+            ..Element::new(
+                "doco:Paragraph",
+                k.text.trim(),
+                "rust",
+                if k.top { "header" } else { "footer" },
+            )
+        };
+        elements.insert(at, e);
+    }
+    renumber(elements);
+}
+
+/// Share of a type size by which the reported sizes of two lines set in one
+/// face may differ: rounding, and a size scaled by a page's own transform.
+/// A page's foot notes are set a point or more smaller than its text, 10 on
+/// 11 at the closest.
+const SAME_SIZE_SHARE: f32 = 0.05;
+
+/// How far, in ems, a paragraph's part may stand from its column's left
+/// edge, and two columns' measures differ, and still be one column: a first
+/// line's indent, where a part is that one line, and a ragged right edge.
+const CONTINUED_INDENT_EMS: f64 = 2.0;
+
+/// A line of a paragraph's part, as [`link_continued_paragraphs`] reads it:
+/// its box, its type size and how many characters it holds.
+struct PartLine {
+    bbox: crate::geom::BBox,
+    size: f32,
+    chars: usize,
+}
+
+/// Links each foot note a page break cut: the block at the foot of the
+/// next page that carries it on (`continues`), as a paragraph's part does
+/// ([`link_continued_paragraphs`]).
+///
+/// A catalogue's notes run at the foot of each page in a small size, and
+/// one too long for its page goes on at the foot of the next, above that
+/// page's own notes (`… drilling in concrete C30/37 using` over the page
+/// break, then `ProCORE18V 8.0Ah. Tested by DEKRA …`). A note counts as cut
+/// where all of these hold:
+/// - it is its page's last element, a paragraph of two lines or more
+///   opening on a note's mark, set smaller than most of its page's text;
+/// - it ends mid-sentence: in a word, a comma, or a hyphen after a letter,
+///   on a full line, the later part's first word having no room on it;
+/// - the later part is the first block of the next page's notes: in the
+///   note's size, smaller than the text above it on its page, nothing but
+///   note-sized text under it, and opening on no mark of its own.
+fn link_continued_notes(elements: &mut [Element], lines: impl Fn(&Element) -> Vec<PartLine>) {
+    let size = |e: &Element| -> Option<f32> {
+        let mut sizes: Vec<f32> = lines(e).iter().map(|l| l.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied()
+    };
+    let Some(last_page) = elements.iter().map(|e| e.page).max() else {
+        return;
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); last_page + 1];
+    for (i, e) in elements.iter().enumerate() {
+        on[e.page].push(i);
+    }
+    let paragraph = |e: &Element| e.kind == "doco:Paragraph" && !e.text.trim().is_empty();
+    let note_mark = |t: &str| {
+        t.trim_start().chars().next().is_some_and(|c| {
+            c.is_ascii_digit()
+                || fluree_doc_model::marks::raised_figure(c).is_some()
+                || matches!(c, '*' | '†' | '‡' | '§' | '¶')
+        })
+    };
+    // It ends in a word, not a web address, a code or a figure: a note
+    // cut short stops in its sentence (`… concrete C30/37 using`), and a
+    // reference's address (`…/ORNL_TM-2020_1566.pdf`) or a column of tyre
+    // sizes ends its own line.
+    let mid_sentence = |t: &str| {
+        let last = t.split_whitespace().next_back().unwrap_or("");
+        let word = last.trim_end_matches([',', '-']);
+        !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '-')
+    };
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for n in 0..last_page {
+        let Some(&p) = on[n].last() else {
+            continue;
+        };
+        let a = &elements[p];
+        let Some(sa) = size(a) else {
+            continue;
+        };
+        // Two lines or more: a running line at the page's foot, a folio and
+        // a title (`420 | Appendix A`, `5 Product handling`), is one, and a
+        // note the page break cut has run on to a line of its own already.
+        if !paragraph(a) || !note_mark(&a.text) || !mid_sentence(&a.text) || lines(a).len() < 2 {
+            continue;
+        }
+        // Set smaller than its page's text, as a note is: a label at the
+        // page's edge in the text's own size (`3 18V SYSTEM`) is none.
+        let mut text_sizes: Vec<f32> = on[n]
+            .iter()
+            .filter(|&&i| i != p)
+            .map(|&i| &elements[i])
+            .filter(|e| matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem"))
+            .filter_map(size)
+            .collect();
+        text_sizes.sort_by(f32::total_cmp);
+        let Some(&page_size) = text_sizes.get(text_sizes.len() / 2) else {
+            continue;
+        };
+        if sa > page_size * (1.0 - SAME_SIZE_SHARE) {
+            continue;
+        }
+        let same = |s: f32| (s - sa).abs() <= SAME_SIZE_SHARE * s.max(sa);
+        let next = &on[n + 1];
+        // The next page's notes: its blocks in the note's size with nothing
+        // larger under them, the topmost first.
+        let foot: Vec<usize> = next
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let e = &elements[i];
+                let (Some(b), Some(s)) = (e.bbox, size(e)) else {
+                    return false;
+                };
+                same(s)
+                    && !next.iter().any(|&j| {
+                        let o = &elements[j];
+                        o.bbox.is_some_and(|ob| ob.y0 > b.y0)
+                            && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+                    })
+            })
+            .collect();
+        let Some(&q) = foot.iter().min_by(|&&x, &&y| {
+            let (bx, by) = (elements[x].bbox.unwrap(), elements[y].bbox.unwrap());
+            bx.y0.total_cmp(&by.y0)
+        }) else {
+            continue;
+        };
+        let b = &elements[q];
+        let qb = b.bbox.unwrap();
+        // The page break cut a line: the note's last line had no room for
+        // the next part's first word, as a paragraph's part ([`link_continued_paragraphs`]).
+        let la = lines(a);
+        let full = la.last().is_some_and(|last| {
+            let right = la.iter().map(|l| l.bbox.x1).fold(f64::MIN, f64::max);
+            let per_char = (last.bbox.x1 - last.bbox.x0) / last.chars.max(1) as f64;
+            let word = b
+                .text
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
+            last.bbox.x1 + (word + 1) as f64 * per_char
+                > right - CONTINUED_INDENT_EMS * f64::from(sa)
+        });
+        if !full {
+            continue;
+        }
+        // Smaller than the page's text above it: a note, not the page's
+        // own text set small.
+        let under_text = next.iter().any(|&j| {
+            let o = &elements[j];
+            o.bbox.is_some_and(|ob| ob.y1 <= qb.y0 + 0.5)
+                && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+        });
+        if paragraph(b) && b.continues.is_none() && !note_mark(&b.text) && under_text {
+            links.push((p, q));
+        }
+    }
+    for (p, q) in links {
+        elements[q].continues = Some(elements[p].id.clone());
+        elements[q].continues_apart = true;
+    }
+}
+
+/// Links each paragraph a page break cut: the part at the head of the next
+/// page carries on the part at the foot of this one (`continues`), and the
+/// writers read the two as one paragraph.
+///
+/// A page break counts as cutting a paragraph where all of these hold:
+/// - the earlier part is the page's last element but its foot notes, and a
+///   paragraph;
+/// - it ends mid-sentence: in a word, a comma, or a hyphen after a letter,
+///   not in sentence-final punctuation, a figure or a leader;
+/// - it is set in a column of text (two lines or more, or other text on its
+///   page set from its left edge), and its last line is full: the next
+///   part's first word would not have fitted on it. A folio or a label is
+///   neither;
+/// - the later part is the next page's first element, and a paragraph
+///   opening in lower case;
+/// - both are set in one type size, and the text flows on from one to the
+///   other: the earlier part stands in its page's last column, the later in
+///   the next page's first, and the two columns have one measure. On pages
+///   of one column that is the same column.
+///
+/// The page's foot notes, set under the earlier part in a smaller size and
+/// each opening on its mark, move to after the paragraph: a note belongs to
+/// its page, and the sentence its mark sits in reads whole before it. A
+/// table of contents' last line, ending on its page number, and a
+/// two-column paper's foot line, set under its first column while the text
+/// goes on in the second, are no paragraph cut.
+///
+/// A hyphen ending the earlier part joins the two as a line's end does
+/// ([`HyphenJoin`]): a typesetter's inside a word, which the document does
+/// not set whole as a compound elsewhere ([`crate::line::Compounds`]),
+/// becomes [`PART_BREAK`] for the writers to drop; any other stays.
+///
+/// [`PART_BREAK`]: fluree_doc_model::join::PART_BREAK
+fn link_continued_paragraphs(
+    elements: &mut Vec<Element>,
+    lines: impl Fn(&Element) -> Vec<PartLine>,
+    compounds: &crate::line::Compounds,
+) {
+    // An element's type size: its lines' median.
+    let size = |e: &Element| -> Option<f32> {
+        let mut sizes: Vec<f32> = lines(e).iter().map(|l| l.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied()
+    };
+    let Some(last_page) = elements.iter().map(|e| e.page).max() else {
+        return;
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); last_page + 1];
+    for (i, e) in elements.iter().enumerate() {
+        on[e.page].push(i);
+    }
+    // A caption the page break cut goes on in its own size, and text after
+    // it is set in the text's: the size tells the two apart.
+    let plain = |e: &Element| {
+        e.kind == "doco:Paragraph"
+            && e.turn.is_none()
+            && e.message.is_none()
+            && e.notes_for.is_none()
+            && !e.text.trim().is_empty()
+    };
+    let note_mark = |t: &str| {
+        t.trim_start().chars().next().is_some_and(|c| {
+            c.is_ascii_digit()
+                || fluree_doc_model::marks::raised_figure(c).is_some()
+                || matches!(c, '*' | '†' | '‡' | '§' | '¶')
+        })
+    };
+    let mid_sentence = |t: &str| {
+        let mut tail = t.trim_end().chars().rev();
+        match (tail.next(), tail.next()) {
+            (Some('-'), Some(c)) => c.is_alphabetic(),
+            (Some(c), _) => c.is_alphabetic() || c == ',',
+            _ => false,
+        }
+    };
+    // (earlier part, later part, the earlier page's notes between them)
+    let mut links: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for n in 0..last_page {
+        let Some(&q) = on[n + 1].first() else {
+            continue;
+        };
+        let here = &on[n];
+        let Some(k) = here.iter().rposition(|&i| !note_mark(&elements[i].text)) else {
+            continue;
+        };
+        let (p, notes) = (here[k], here[k + 1..].to_vec());
+        let (a, b) = (&elements[p], &elements[q]);
+        let (Some(sa), Some(sb), Some(ba), Some(bb)) = (size(a), size(b), a.bbox, b.bbox) else {
+            continue;
+        };
+        let em = f64::from(sa.max(sb));
+        let slack = CONTINUED_INDENT_EMS * em;
+        // The text a page's columns hold: its paragraphs and items, its foot
+        // notes aside.
+        let text_boxes = |page: &[usize]| -> Vec<crate::geom::BBox> {
+            page.iter()
+                .filter(|i| !notes.contains(i))
+                .map(|&i| &elements[i])
+                .filter(|e| matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem"))
+                .filter_map(|e| e.bbox)
+                .collect()
+        };
+        let (boxes_a, boxes_b) = (text_boxes(here), text_boxes(&on[n + 1]));
+        // The widest text set from a left edge: the column's measure.
+        let measure = |boxes: &[crate::geom::BBox], x0: f64| {
+            boxes
+                .iter()
+                .filter(|b| (b.x0 - x0).abs() <= slack)
+                .map(|b| b.x1 - b.x0)
+                .fold(0.0, f64::max)
+        };
+        // The text flows on from the page's last column into the next page's
+        // first: no text stands in a column right of the earlier part, none
+        // in a column left of the later, and the two columns have one
+        // measure. On pages of one column, the same column, a quote set in
+        // from it included.
+        let flows_on = !boxes_a.iter().any(|b| b.x0 > ba.x1)
+            && !boxes_b.iter().any(|b| b.x1 < bb.x0)
+            && (measure(&boxes_a, ba.x0) - measure(&boxes_b, bb.x0)).abs() <= slack;
+        // The page break cut a line of running text: the earlier part is set
+        // in a column, and its last line had no room for the next word.
+        let la = lines(a);
+        let column = la.len() >= 2
+            || boxes_a
+                .iter()
+                .filter(|x| (x.x0 - ba.x0).abs() <= slack)
+                .count()
+                >= 2;
+        let full = la.last().is_some_and(|last| {
+            // The column's right edge: the part's own, where it has lines
+            // enough to show it, else the text's set from its left edge.
+            let right = if la.len() >= 2 {
+                ba.x1
+            } else {
+                boxes_a
+                    .iter()
+                    .filter(|x| (x.x0 - ba.x0).abs() <= slack)
+                    .map(|x| x.x1)
+                    .fold(ba.x1, f64::max)
+            };
+            let per_char = (last.bbox.x1 - last.bbox.x0) / last.chars.max(1) as f64;
+            let word = b
+                .text
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
+            // The word's width is read at the line's average character's,
+            // give or take the slack.
+            last.bbox.x1 + (word + 1) as f64 * per_char > right - slack
+        });
+        let cut = plain(a)
+            && plain(b)
+            && b.continues.is_none()
+            && mid_sentence(&a.text)
+            && column
+            && full
+            && b.text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(char::is_lowercase)
+            && (sa - sb).abs() <= SAME_SIZE_SHARE * sa.max(sb)
+            && flows_on;
+        // What follows the earlier part on its page is its foot notes, each
+        // set under it and smaller.
+        let foot_notes = notes.iter().all(|&i| {
+            let e = &elements[i];
+            matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem")
+                && e.bbox.is_some_and(|b| b.y0 >= ba.y1 - 0.5 * em)
+                && size(e).is_some_and(|s| s < sa * (1.0 - SAME_SIZE_SHARE))
+        });
+        if cut && foot_notes {
+            links.push((p, q, notes));
+        }
+    }
+    if links.is_empty() {
+        return;
+    }
+    for (p, q, _) in &links {
+        let id = elements[*p].id.clone();
+        let next = elements[*q].text.trim_start().to_string();
+        let a = &mut elements[*p];
+        let t = a.text.trim_end().to_string();
+        if let Some(stem) = t.strip_suffix('-') {
+            if HyphenJoin::of(stem, &next) == HyphenJoin::Word && !compounds.keeps(stem, &next) {
+                a.text = format!("{stem}{}", fluree_doc_model::join::PART_BREAK);
+            }
+        }
+        elements[*q].continues = Some(id);
+    }
+    // Each page's notes go after the paragraph its last part carries on, at
+    // the end of a chain of parts over several pages.
+    use std::collections::{HashMap, HashSet};
+    let next_of: HashMap<usize, usize> = links.iter().map(|(p, q, _)| (*p, *q)).collect();
+    let mut after: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut moved: HashSet<usize> = HashSet::new();
+    for (_, q, notes) in &links {
+        if notes.is_empty() {
+            continue;
+        }
+        let mut end = *q;
+        while let Some(&r) = next_of.get(&end) {
+            end = r;
+        }
+        after.entry(end).or_default().extend(notes);
+        moved.extend(notes);
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let mut order = Vec::with_capacity(elements.len());
+    for i in 0..elements.len() {
+        if moved.contains(&i) {
+            continue;
+        }
+        order.push(i);
+        if let Some(ns) = after.get(&i) {
+            order.extend(ns);
+        }
+    }
+    let mut taken: Vec<Option<Element>> = std::mem::take(elements).into_iter().map(Some).collect();
+    *elements = order.into_iter().filter_map(|i| taken[i].take()).collect();
 }
 
 /// Settles each hyphen a table cell set down at a line's end as
@@ -8504,8 +9813,64 @@ fn furniture_key(text: &str, digits_vary: bool) -> String {
     }
 }
 
+/// The key a note opens with: a number closed by a parenthesis, or in a
+/// pair of them (`1)`, `(2)`), or a run of reference marks (`*`, `††`),
+/// then the note's words, two or more.
+fn note_key(text: &str) -> Option<&str> {
+    let t = text.trim_start();
+    let first = t.split_whitespace().next()?;
+    let digits = |s: &str| (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit());
+    let key = if let Some(n) = first.strip_suffix(')') {
+        (digits(n.strip_prefix('(').unwrap_or(n))).then_some(first)?
+    } else {
+        let marks = first.chars().take_while(|c| "*†‡§".contains(*c)).count();
+        (marks > 0 && marks <= 4 && marks == first.chars().count()).then_some(first)?
+    };
+    (t[first.len()..].split_whitespace().count() >= 2).then_some(key)
+}
+
+/// Whether a line carries a note's key after a word, as a claim does that
+/// a note limits: `Real-time clock 1)`, `capacity 3)`, `output*`.
+fn carries_key(text: &str, key: &str) -> bool {
+    text.match_indices(key).any(|(at, _)| {
+        let before = text[..at].trim_end_matches(' ');
+        let gap = text[..at].len() - before.len();
+        let last = before.chars().next_back();
+        // Set close against a digit, a numbered key is that number's own
+        // last figures (`11)`).
+        let in_number = gap == 0
+            && key.starts_with(|c: char| c.is_ascii_digit())
+            && last.is_some_and(|c| c.is_ascii_digit());
+        gap <= 1
+            && !in_number
+            && last.is_some_and(|c| c.is_alphanumeric() || c == ')')
+            && text[at + key.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_note_opens_with_its_key_and_a_claim_carries_it() {
+        use super::{carries_key, note_key};
+        assert_eq!(note_key("1) Only supports the standard type"), Some("1)"));
+        assert_eq!(note_key("(2) Values specified for a device"), Some("(2)"));
+        assert_eq!(note_key("† approximate size in inches"), Some("†"));
+        assert_eq!(note_key("** Energy use per cycle"), Some("**"));
+        // A key alone, or with one word, is no note: a list's `1) Yes`.
+        assert_eq!(note_key("1) Yes"), None);
+        assert_eq!(note_key("2024) report of the year"), None);
+        assert!(carries_key("Real-time clock 1)", "1)"));
+        assert!(carries_key("High speed pulse output 2) and more", "2)"));
+        assert!(carries_key("Provisional figures*", "*"));
+        // The key opening a line is not carried, nor one inside a number.
+        assert!(!carries_key("1) Only supports", "1)"));
+        assert!(!carries_key("11) Other", "1)"));
+    }
+
     #[test]
     fn a_running_string_leaves_only_cells_at_its_place() {
         let key = furniture_key("ORDER 0019", false);
@@ -9425,6 +10790,117 @@ mod tests {
         // of the table.
         let (g, page) = table(60.0);
         assert!(table_title(&g, &page, &[], false).is_none());
+    }
+
+    #[test]
+    fn labels_under_a_row_of_icons_are_no_table() {
+        let glyph = |x0: f64, y: f64, t: &str| Glyph {
+            text: t.into(),
+            bbox: Some(BBox {
+                x0,
+                y0: y - 6.0,
+                x1: x0 + 4.5 * t.chars().count() as f64,
+                y1: y,
+            }),
+            page: 0,
+            origin: (x0, y),
+            rotation_deg: 0.0,
+            font_size: 7.0,
+            weight: None,
+            italic: false,
+            advance: Some(4.5 * t.chars().count() as f64),
+            draw_index: 0,
+            ocr: None,
+        };
+        let fill = |x0: f64, y0: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0,
+                    x1: x0 + 70.0,
+                    y1: y0 + 70.0,
+                },
+                0,
+            )
+        };
+        // Five round icons in a row, a label of a line or two under each.
+        let xs = [220.0, 298.0, 376.0, 454.0, 532.0];
+        let fills: Vec<crate::rule::Fill> = xs.iter().map(|&x| fill(x, 376.0)).collect();
+        let labels = [
+            ["FISHERY AND", "PROTECTED"],
+            ["ECOSYSTEM", "MODELING"],
+            ["INTEGRATED", "ECOSYSTEM"],
+            ["SCIENTIFIC", "RESEARCH"],
+            ["CLIMATE", "SCIENCE"],
+        ];
+        let mut glyphs = Vec::new();
+        for (x, label) in xs.iter().zip(labels) {
+            for (k, t) in label.iter().enumerate() {
+                glyphs.push(glyph(x + 8.0, 460.0 + 9.0 * k as f64, t));
+            }
+        }
+        let rows = icon_rows(&fills, &glyphs, &glyphs, 612.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].boxes.len(), 5);
+        assert_eq!(rows[0].cuts().len(), 4);
+        // A grid alignment reads over the labels is theirs; one running on
+        // past them, rows of values under icons heading its columns, is a
+        // table.
+        let grid = |y1: f64, rows: usize| Grid {
+            layout: None,
+            page: 0,
+            bbox: BBox {
+                x0: 226.0,
+                y0: 454.0,
+                x1: 590.0,
+                y1,
+            },
+            xs: vec![226.0, 400.0, 590.0],
+            ys: (0..=rows)
+                .map(|r| 454.0 + (y1 - 454.0) * r as f64 / rows as f64)
+                .collect(),
+        };
+        assert!(rows[0].labels_grid(&grid(469.0, 2)));
+        assert!(!rows[0].labels_grid(&grid(560.0, 8)));
+        // Icons stacked down a column, a table's status marks: no row.
+        let stacked: Vec<crate::rule::Fill> = (0..5)
+            .map(|k| fill(60.0, 100.0 + 80.0 * k as f64))
+            .collect();
+        assert!(icon_rows(&stacked, &glyphs, &glyphs, 612.0).is_empty());
+        // An outlined title's round letters, the line's other words set
+        // level between them: letters, no icons.
+        let mut titled = glyphs.clone();
+        for x in [292.0, 370.0, 448.0, 526.0] {
+            let mut g = glyph(x, 420.0, "A");
+            g.font_size = 40.0;
+            titled.push(g);
+        }
+        assert!(icon_rows(&fills, &titled, &titled, 612.0).is_empty());
+        // So are a chart's plots, its axis numbers between them read into a
+        // grid and out of the prose.
+        assert!(icon_rows(&fills, &glyphs, &titled, 612.0).is_empty());
+        // A paragraph run on under the row, its words closing up across the
+        // slots' edges: text with columns of its own, no labels.
+        let running: Vec<Glyph> = (0..17)
+            .map(|k| glyph(216.0 + 22.0 * k as f64, 460.0, "abcd"))
+            .collect();
+        assert!(icon_rows(&fills, &running, &running, 612.0).is_empty());
+        // A `$` set on an icon is its lettering: the row stands.
+        let mut marked = glyphs.clone();
+        marked.push(glyph(250.0, 420.0, "$"));
+        assert_eq!(icon_rows(&fills, &marked, &marked, 612.0).len(), 1);
+        // A list run on under each icon, its next item a little over a
+        // leading under the first: no labels, a column of text per icon.
+        let mut listed = glyphs.clone();
+        for x in xs {
+            listed.push(glyph(x + 8.0, 484.0, "item"));
+        }
+        assert!(icon_rows(&fills, &listed, &listed, 612.0).is_empty());
+        // The page's paragraph under the row, running across the slots'
+        // edges: the row stands.
+        let mut over_text = glyphs.clone();
+        over_text.extend((0..17).map(|k| glyph(216.0 + 22.0 * k as f64, 484.0, "abcd")));
+        assert_eq!(icon_rows(&fills, &over_text, &over_text, 612.0).len(), 1);
     }
 
     #[test]
@@ -10455,6 +11931,27 @@ mod tests {
         assert!(t.text.starts_with("Mode | Constant flow\nHeadspace | "));
     }
 
+    #[test]
+    fn a_forms_blank_rows_to_its_foot_are_kept() {
+        // A header over four blank rows, to be filled in: no text comes
+        // after them, and they are the table's.
+        let blank = ["", "", ""];
+        let rows = grid(&[
+            &["Task", "Date due", "Cost"],
+            &blank,
+            &blank,
+            &blank,
+            &blank,
+        ]);
+        let mut t = Element {
+            cells: Some(rows.clone()),
+            header_rows: Some(1),
+            ..Element::new("doco:Table", "", "rust", "rules")
+        };
+        drop_blank_rows(&mut t);
+        assert_eq!(t.cells, Some(rows));
+    }
+
     /// A list of fields: two read as a table over a gradient table set as
     /// the next field's value, its label `label` (text, box) beside it, and
     /// a last field's label and value as paragraphs under it.
@@ -11223,6 +12720,376 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_forms_foot_box_and_its_head_read_in_pieces_are_not_between_the_parts() {
+        // An invoice's items at one page's foot and on at the next page's
+        // head, under the header repeated whole. The form's box under the
+        // items on the first page is set again, at the same place, inside
+        // the totals box on the second; the form's head line is read whole
+        // on the first page and in two pieces on the second.
+        let on = |e: Element, page: usize| Element { page, ..e };
+        let rows: &[&[&str]] = &[&["Date", "Item", "Amount"], &["12/5", "K1", "2,438.15"]];
+        let again: &[&[&str]] = &[&["Date", "Item", "Amount"], &["12/28", "K1", "5,255.25"]];
+        let linked = |foot: &str, piece_dx: f64| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, again, 1, &XS, true, true);
+            let els = vec![
+                on(
+                    element(
+                        "Location: Lawton State #001",
+                        295.0,
+                        40.0,
+                        421.0,
+                        50.0,
+                        false,
+                    ),
+                    0,
+                ),
+                a,
+                on(element(foot, 310.0, 730.0, 360.0, 740.0, false), 0),
+                on(element("Location:", 295.0, 40.0, 337.0, 50.0, false), 1),
+                on(
+                    element(
+                        "Lawton State #001",
+                        349.0 + piece_dx,
+                        40.0,
+                        421.0 + piece_dx,
+                        50.0,
+                        false,
+                    ),
+                    1,
+                ),
+                b,
+                on(
+                    element(
+                        "Tax Location Subtotal $48,842.76",
+                        293.0,
+                        725.0,
+                        571.0,
+                        760.0,
+                        true,
+                    ),
+                    1,
+                ),
+            ];
+            let mut els = els;
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[5].continues.clone()
+        };
+        assert_eq!(linked("Tax Location", 0.0).as_deref(), Some("elem-00001"));
+        // A line under the first part that the other page does not set is
+        // the page's own text between them.
+        assert_eq!(linked("Payment terms", 0.0), None);
+        // A head piece set somewhere else is the page's own.
+        assert_eq!(linked("Tax Location", 30.0), None);
+    }
+
+    #[test]
+    fn a_parts_page_head_set_as_on_another_page_is_not_between_the_parts() {
+        // A schedule's header and rows at one page's foot, its rows going on
+        // at the next page's head, under the page's running head: the
+        // document's two lines set as on the first page, which the reading
+        // of furniture missed.
+        let on = |e: Element, page: usize| Element { page, ..e };
+        let head = |page: usize, dx: f64, text: &str| {
+            [
+                on(
+                    element(
+                        "Task Order 0001 Attachment J-8",
+                        381.0 + dx,
+                        20.0,
+                        540.0 + dx,
+                        40.0,
+                        false,
+                    ),
+                    page,
+                ),
+                on(
+                    element(text, 205.0 + dx, 45.0, 407.0 + dx, 55.0, false),
+                    page,
+                ),
+            ]
+        };
+        let rows: &[&[&str]] = &[
+            &["Category", "Hours", "Rate"],
+            &["Analyst I", "940", "$48.03"],
+        ];
+        let parts = || {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, &rows[1..], 0, &XS, false, false);
+            (a, b, [fa, fb])
+        };
+        let linked = |second_head: [Element; 2]| {
+            let (a, b, frames) = parts();
+            let mut els: Vec<Element> = head(0, 0.0, "PRICING SCHEDULE").into();
+            els.push(a);
+            els.extend(second_head);
+            els.push(b);
+            link_continued_tables(&mut els, &frames);
+            els[5].continues.clone()
+        };
+        assert_eq!(
+            linked(head(1, 0.0, "PRICING SCHEDULE")).as_deref(),
+            Some("elem-00001")
+        );
+        // Set somewhere else, the same words are the page's own text.
+        assert_eq!(linked(head(1, 20.0, "PRICING SCHEDULE")), None);
+        // Words of the page's own over the second table are between them.
+        assert_eq!(linked(head(1, 0.0, "RATES FOR OPTION YEAR 1")), None);
+
+        // Under the head, a part that repeats the header whole carries on.
+        let with_second = |second: &[&[&str]], header: usize| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, second, header, &XS, false, false);
+            let mut els: Vec<Element> = head(0, 0.0, "PRICING SCHEDULE").into();
+            els.push(a);
+            els.extend(head(1, 0.0, "PRICING SCHEDULE"));
+            els.push(b);
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[5].continues.clone()
+        };
+        let again: &[&[&str]] = &[
+            &["Category", "Hours", "Rate"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(again, 1).as_deref(), Some("elem-00001"));
+        // One with a header of its own is a table set on its page.
+        let own: &[&[&str]] = &[
+            &["Labor", "Hours", "Rate"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(own, 1), None);
+        // So is one opening on the label the first part opens with: the
+        // page's copy of a block printed page after page.
+        let copy: &[&[&str]] = &[
+            &["Category", "Days", "Price"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(copy, 0), None);
+    }
+
+    #[test]
+    fn a_caption_saying_the_table_goes_on_is_not_between_its_parts() {
+        let rows: &[&[&str]] = &[&["Element", "Mean", "RSD"], &["Arsenic", "13.4", "4"]];
+        let linked = |caption: &str, second: &[&[&str]]| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, second, 1, &XS, true, true);
+            let over = Element {
+                page: 1,
+                ..element(caption, 200.0, 40.0, 500.0, 52.0, false)
+            };
+            let mut els = vec![a, over, b];
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[2].continues.clone()
+        };
+        let again: &[&[&str]] = &[&["Element", "Mean", "RSD"], &["Barium", "3.9", "3"]];
+        assert_eq!(
+            linked("Table 2. Reference results (continued)", again).as_deref(),
+            Some("elem-00001")
+        );
+        assert_eq!(
+            linked("Table 2. Reference results (2 of 3)", again).as_deref(),
+            Some("elem-00001")
+        );
+        // A caption of its own is a new table's.
+        assert_eq!(linked("Table 3. Recoveries", again), None);
+        // A panel under a header of its own, its caption numbering it, is a
+        // table of its own.
+        let panel: &[&[&str]] = &[
+            &["Element", "Mean (Orchard)", "RSD"],
+            &["Barium", "44.4", "1"],
+        ];
+        assert_eq!(linked("Table 2. Reference results (2 of 3)", panel), None);
+        assert!(!says_continued("Table 2. Reference results (1 of 3)"));
+    }
+
+    #[test]
+    fn a_part_whose_edge_is_a_little_off_carries_on_only_as_rows() {
+        // The next page's rows draw the date column's edge 12 pt right of
+        // the first page's.
+        let first = [72.0, 257.0, 340.0, 434.0];
+        let off = [72.0, 256.0, 352.0, 434.0];
+        let rows: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (a, fa) = part("elem-00001", 0, rows, 1, &first, true, true);
+        let link = |second: &[&[&str]], header: usize| {
+            let (b, fb) = part("elem-00002", 1, second, header, &off, false, false);
+            let mut els = vec![a.clone(), b];
+            link_continued_tables(&mut els, &[fa.clone(), fb]);
+            els[1].continues.clone()
+        };
+        // Rows alone, or under the header repeated whole: the rest.
+        let more: &[&[&str]] = &[&["Piping replaced", "11/14/2028", "$1,563,730"]];
+        assert_eq!(link(more, 0).as_deref(), Some("elem-00001"));
+        let again: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Piping replaced", "11/14/2028", "$1,563,730"],
+        ];
+        assert_eq!(link(again, 1).as_deref(), Some("elem-00001"));
+        // Under a head of its own, a table set on its page alike.
+        let own: &[&[&str]] = &[&["Program", "2025", "2026"], &["Housing", "320", "280"]];
+        assert_eq!(link(own, 1), None);
+        // Under the header again, a body starting over on the first part's
+        // first label is the table's next copy (the next year's).
+        let over: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Report complete", "3/26/2026", "$298,000"],
+        ];
+        assert_eq!(link(over, 1), None);
+    }
+
+    #[test]
+    fn a_columns_name_the_break_cut_is_finished_by_the_next_parts_first_line() {
+        // The head alone at the foot, a name cut by the break; the next
+        // page opens on the rest of it, bold as the head is.
+        let head: &[&[&str]] = &[&["Milestone", "Completion Date (for", "Fee"]];
+        let next: &[&[&str]] = &[
+            &["", "information only)", ""],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (a, fa) = part("elem-00001", 0, head, 1, &XS, true, true);
+        let (b, fb) = part("elem-00002", 1, next, 1, &XS, true, true);
+        let mut els = vec![a.clone(), b.clone()];
+        link_continued_tables(&mut els, &[fa.clone(), fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0][1],
+            "Completion Date (for information only)"
+        );
+        assert_eq!(els[1].header_rows, Some(0));
+        assert_eq!(
+            els[1].cells.as_ref().unwrap().len(),
+            1,
+            "the rest is the head's"
+        );
+        assert!(els[1].text.starts_with("Report complete"));
+        // A first line set plain is the body's.
+        let (c, fc) = part("elem-00002", 1, next, 0, &XS, false, false);
+        let mut els = vec![a.clone(), c];
+        link_continued_tables(&mut els, &[fa.clone(), fc]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0][1], "Completion Date (for");
+        // A row of the head's names again, in full, is no rest of one.
+        let whole: &[&[&str]] = &[
+            &["Milestone", "Completion Date", "Fee"],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (d, fd) = part("elem-00002", 1, whole, 1, &XS, true, true);
+        let mut els = vec![a, d];
+        link_continued_tables(&mut els, &[fa, fd]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0][1], "Completion Date (for");
+        // A line the break printed on both pages is said once.
+        let cut: &[&[&str]] = &[&["Endpoint", "Placebo with or without bevacizumab", "Fee"]];
+        let twice: &[&[&str]] = &[&["", "bevacizumab n=275", ""], &["OS", "16.3", "$312,746"]];
+        let (h, fh) = part("elem-00001", 0, cut, 1, &XS, true, true);
+        let (t, ft) = part("elem-00002", 1, twice, 1, &XS, true, true);
+        let mut els = vec![h, t];
+        link_continued_tables(&mut els, &[fh, ft]);
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0][1],
+            "Placebo with or without bevacizumab n=275"
+        );
+    }
+
+    #[test]
+    fn a_band_under_a_head_stranded_by_the_break_opens_its_first_section() {
+        // The head alone at one page's foot; the next page opens on the
+        // first section's band, bold across the columns.
+        let (a, fa) = part(
+            "elem-00001",
+            0,
+            &[&["Indication", "Dosage", "Duration"]],
+            1,
+            &XS,
+            false,
+            true,
+        );
+        let (mut b, fb) = part(
+            "elem-00002",
+            1,
+            &[
+                &["Monotherapy", "", ""],
+                &["Melanoma", "200 mg", "Until progression"],
+            ],
+            1,
+            &XS,
+            true,
+            true,
+        );
+        b.sub_headers = Some(vec![0]);
+        let mut els = vec![a, b];
+        link_continued_tables(&mut els, &[fa, fb]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(
+            els[1].header_rows,
+            Some(0),
+            "the band names no column: the head is the first part's"
+        );
+    }
+
+    #[test]
+    fn a_part_opening_on_a_band_carries_on_a_table_set_in_bands() {
+        // A funding table: its header, its first period's band and that
+        // period's rows at one page's foot. The next page opens on the next
+        // period's band, shaded as the first is, and names no column.
+        let foot: &[&[&str]] = &[
+            &["CLIN", "Funding Amount", "Estimated Date"],
+            &["Period 1: May 1 to April 30", "", ""],
+            &["0001 – Storage", "$1,000.00", "05/01/2024"],
+            &["0002 – Support", "TBD", "TBD"],
+        ];
+        let next: &[&[&str]] = &[
+            &["Period 2: May 1 to April 30", "", ""],
+            &["0003 – Storage", "TBD", "TBD"],
+        ];
+        let (a, fa) = part("elem-00001", 0, foot, 2, &XS, true, true);
+        let (mut b, fb) = part("elem-00002", 1, next, 0, &XS, true, true);
+        b.sub_headers = Some(vec![0]);
+        let mut els = vec![a.clone(), b.clone()];
+        link_continued_tables(&mut els, &[fa.clone(), fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(els[1].header_rows, Some(0));
+        assert_eq!(
+            (els[0].header_rows, els[0].sub_headers.clone()),
+            (Some(1), Some(vec![1])),
+            "the first period's band is a band, as the next is, not the header's second row"
+        );
+
+        // The first part's body holds the bands, its header one row deep.
+        let (mut a2, fa2) = part("elem-00001", 0, foot, 1, &XS, true, true);
+        a2.sub_headers = Some(vec![1]);
+        let mut els = vec![a2, b.clone()];
+        link_continued_tables(&mut els, &[fa2, fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(els[0].sub_headers, Some(vec![1]));
+
+        // A table set in no bands is not carried on by a part opening on
+        // one, styled as a new table's head is: that part is a table of its
+        // own, under a band of its own.
+        let plain: &[&[&str]] = &[
+            &["CLIN", "Funding Amount", "Estimated Date"],
+            &["0001 – Storage", "$1,000.00", "05/01/2024"],
+            &["0002 – Support", "TBD", "TBD"],
+        ];
+        let (c, fc) = part("elem-00001", 0, plain, 1, &XS, true, true);
+        let mut els = vec![c, b.clone()];
+        link_continued_tables(&mut els, &[fc, fb.clone()]);
+        assert_eq!(els[1].continues, None);
+
+        // Nor is a part with a header of its own under its band.
+        let mut headed = b.clone();
+        headed.header_rows = Some(1);
+        let mut els = vec![a.clone(), headed];
+        link_continued_tables(&mut els, &[fa.clone(), fb]);
+        assert_eq!(els[1].continues, None);
+        assert_eq!(
+            els[0].header_rows,
+            Some(2),
+            "unlinked, the first part's header is as read"
+        );
+    }
+
     fn line(x: f64, y: f64) -> Line {
         Line {
             text: "line".into(),
@@ -11243,6 +13110,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -11287,6 +13155,7 @@ mod tests {
                 x_height: None,
                 compounds: Vec::new(),
                 opens_bold: false,
+                text_x0: None,
             };
             Block {
                 lines: vec![line; lines],
@@ -12210,5 +14079,430 @@ mod tests {
         assert!(!inline_image(&banner, &[own(127.8, 130.3, 309.9, 5.3)]));
         // Nor is a word with no text of the page's on its row near it.
         assert!(!inline_image(&mark, &[own(40.0, 43.0, 309.9, 5.3)]));
+    }
+
+    /// A paragraph `id` on `page`, from `x0` to `x1`, its top at `y`, of
+    /// `lines` lines.
+    fn cut_part(
+        id: &str,
+        page: usize,
+        text: &str,
+        x0: f64,
+        x1: f64,
+        y: f64,
+        lines: usize,
+    ) -> Element {
+        Element {
+            id: id.into(),
+            page,
+            ..element(text, x0, y, x1, y + 14.0 * lines as f64, false)
+        }
+    }
+
+    /// An element's lines: one every 14 points down its box, each across it,
+    /// in a type size by its id: a note (`n…`) 10 points, a caption (`c…`)
+    /// 9, a heading's size (`h…`) 14, the text 11.
+    fn cut_lines(e: &Element) -> Vec<PartLine> {
+        let size = match e.id.chars().next() {
+            Some('n') => 10.0,
+            Some('c') => 9.0,
+            Some('h') => 14.0,
+            _ => 11.0,
+        };
+        let b = e.bbox.unwrap();
+        let n = (((b.y1 - b.y0) / 14.0).round() as usize).max(1);
+        let chars = (e.text.chars().count() / n).max(1);
+        (0..n)
+            .map(|k| PartLine {
+                bbox: BBox {
+                    x0: b.x0,
+                    y0: b.y0 + 14.0 * k as f64,
+                    x1: b.x1,
+                    y1: b.y0 + 14.0 * (k + 1) as f64,
+                },
+                size,
+                chars,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_note_the_page_break_cut_goes_on_at_the_next_pages_foot() {
+        // Page 0: text, then its notes at the foot, the last cut off.
+        // Page 1: text, then the cut note's rest above the page's own notes.
+        let els = vec![
+            cut_part(
+                "t0",
+                0,
+                "Lightest tool in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n0",
+                0,
+                "1 Corded tool vs. cordless tool, tested at 25 mm drilling in concrete using",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+            cut_part(
+                "t1",
+                1,
+                "Best drilling distance in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n1",
+                1,
+                "ProCORE18V 8.0Ah. Tested by an independent laboratory. 7 Corded vs. cordless.",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+        ];
+        let mut els = els;
+        link_continued_notes(&mut els, cut_lines);
+        assert_eq!(els[3].continues.as_deref(), Some("n0"));
+        // A note that ends its sentence is not cut.
+        let mut els2 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("n0", 0, "1 Tested in 2021.", 60.0, 500.0, 700.0, 1),
+            cut_part("t1", 1, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part(
+                "n1",
+                1,
+                "Tested by an independent laboratory.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els2, cut_lines);
+        assert!(els2[3].continues.is_none());
+        // A label at the page's edge, in the text's own size, opening on a
+        // number: no note, and the next page's last block carries nothing on.
+        let mut els3 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("t9", 0, "3 18V SYSTEM", 60.0, 500.0, 700.0, 1),
+            cut_part("h1", 1, "Heading", 60.0, 500.0, 100.0, 1),
+            cut_part(
+                "t1",
+                1,
+                "Our high-performance tools go on.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els3, cut_lines);
+        assert!(els3[3].continues.is_none());
+    }
+
+    fn cut_linked(mut els: Vec<Element>) -> Vec<Element> {
+        link_continued_paragraphs(&mut els, cut_lines, &crate::line::Compounds::default());
+        els
+    }
+
+    fn cut_ids(els: &[Element]) -> Vec<&str> {
+        els.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    /// A page's last paragraph ending `before`, and the next page's first
+    /// opening `after`, one column on both.
+    fn page_break(before: &str, after: &str) -> Vec<Element> {
+        vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, before, 72.0, 540.0, 600.0, 4),
+            cut_part("e3", 1, after, 72.0, 540.0, 72.0, 2),
+            cut_part("e4", 1, "Another paragraph.", 72.0, 540.0, 120.0, 2),
+        ]
+    }
+
+    #[test]
+    fn a_paragraph_the_page_break_cut_is_linked_and_its_notes_follow_it() {
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els.insert(
+            2,
+            cut_part(
+                "n1",
+                0,
+                "1 Source: https://example.org/a",
+                72.0,
+                300.0,
+                700.0,
+                1,
+            ),
+        );
+        els.insert(
+            3,
+            cut_part(
+                "n2",
+                0,
+                "2 Source: https://example.org/b",
+                72.0,
+                300.0,
+                715.0,
+                1,
+            ),
+        );
+        let els = cut_linked(els);
+        assert_eq!(cut_ids(&els), ["e1", "e2", "e3", "n1", "n2", "e4"]);
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        assert_eq!(els[1].text, "as electric vehicle adoption");
+    }
+
+    #[test]
+    fn a_cut_with_nothing_between_is_linked() {
+        let els = cut_linked(page_break(
+            "matter for economic decisions and",
+            "can affect inflation.",
+        ));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        assert_eq!(els[3].continues, None);
+        // At a comma too.
+        let els = cut_linked(page_break("on balance, in turn,", "the rate held."));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+    }
+
+    #[test]
+    fn a_hyphen_at_the_page_break_joins_as_at_a_lines_end() {
+        use fluree_doc_model::join::PART_BREAK;
+        // A word the typesetter broke: its hyphen becomes the break mark.
+        let els = cut_linked(page_break("rates held at a re-", "strictive level."));
+        assert_eq!(els[1].text, format!("rates held at a re{PART_BREAK}"));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        // A compound the document sets whole elsewhere keeps its hyphen.
+        let mut els = page_break("over the long-", "term the view held.");
+        let compounds = crate::line::Compounds::of(["a long-term view"].into_iter());
+        link_continued_paragraphs(&mut els, cut_lines, &compounds);
+        assert_eq!(els[1].text, "over the long-");
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        // Without that evidence, the same letters read as a word broken.
+        let els = cut_linked(page_break("over the long-", "term the view held."));
+        assert_eq!(els[1].text, format!("over the long{PART_BREAK}"));
+        // A hyphen after a figure is no paragraph cut mid-word: the part
+        // ends on a figure's hyphen, not a word's.
+        let els = cut_linked(page_break("call 1-800-", "222-1222 today."));
+        assert_eq!(els[2].continues, None);
+    }
+
+    #[test]
+    fn a_two_column_paper_flows_from_the_last_column_to_the_first() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "Left column text.", 50.0, 300.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "the right column ends on a word and",
+                320.0,
+                560.0,
+                100.0,
+                40,
+            ),
+            cut_part(
+                "e3",
+                1,
+                "goes on at the head of the left one.",
+                50.0,
+                300.0,
+                72.0,
+                30,
+            ),
+            cut_part("e4", 1, "Right column text.", 320.0, 560.0, 72.0, 40),
+        ]);
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+    }
+
+    #[test]
+    fn what_no_paragraph_cut_is_not_linked() {
+        let none = |els: Vec<Element>| cut_linked(els).iter().all(|e| e.continues.is_none());
+        // A sentence ended, a page number, a capital after the break.
+        assert!(none(page_break(
+            "demands for storage grow.",
+            "and then more."
+        )));
+        assert!(none(page_break("Outlook ................ 48", "ii")));
+        assert!(none(page_break(
+            "as electric vehicle adoption",
+            "Demands grew."
+        )));
+        // Another size: a heading's line.
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els[2].id = "h3".into();
+        assert!(none(els));
+        // A two-column paper's foot line, under its first column, while the
+        // text goes on in the second.
+        assert!(none(vec![
+            cut_part("e1", 0, "Right column text.", 320.0, 560.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "Association for Computational",
+                50.0,
+                300.0,
+                740.0,
+                1
+            ),
+            cut_part("e3", 1, "the left column goes on.", 50.0, 300.0, 72.0, 30),
+        ]));
+        // A folio the furniture pass left, ending on a letter, over the next
+        // page's: no column of text.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, "v", 300.0, 305.0, 760.0, 1),
+            cut_part("e3", 1, "vi", 300.0, 307.0, 760.0, 1),
+        ]));
+        // A label set from the column's edge, its line far short of the
+        // measure: no line the page break cut.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, "ANNEX TABLES", 72.0, 142.0, 760.0, 1),
+            cut_part(
+                "e3",
+                1,
+                "table A.3 sets out the figures.",
+                72.0,
+                540.0,
+                72.0,
+                2
+            ),
+        ]));
+        // A paragraph in a page's first column, text set in a column to its
+        // right: the page's text does not end in it.
+        assert!(none(vec![
+            cut_part("e1", 0, "A sidebar read first.", 320.0, 560.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "the left column ends on a word and",
+                50.0,
+                300.0,
+                100.0,
+                40
+            ),
+            cut_part(
+                "e3",
+                1,
+                "goes on at the head of the next page.",
+                50.0,
+                300.0,
+                72.0,
+                30
+            ),
+        ]));
+        // A narrow sidebar at the page's foot, and the next page's text set
+        // to the full measure: no one column.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 30),
+            cut_part(
+                "e2",
+                0,
+                "a sidebar's quote ends on a word and",
+                420.0,
+                540.0,
+                600.0,
+                8
+            ),
+            cut_part(
+                "e3",
+                1,
+                "the next page's text goes on.",
+                72.0,
+                540.0,
+                72.0,
+                30
+            ),
+        ]));
+        // A caption at the page's foot, set smaller, and the text at the
+        // head of the next page: the caption is no part of it.
+        let mut els = page_break(
+            "Figure 2: Rates by region and",
+            "and demands for storage grow.",
+        );
+        els[1].id = "c2".into();
+        assert!(none(els));
+        // Text after the paragraph in its own size is no foot note, even
+        // opening on a figure.
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els.insert(
+            2,
+            cut_part("e9", 0, "2024 was a year of change.", 72.0, 540.0, 700.0, 1),
+        );
+        assert!(none(els));
+    }
+
+    #[test]
+    fn a_caption_the_page_break_cut_goes_on_in_its_own_size() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part(
+                "c2",
+                0,
+                "Figure 2. (D) Amastigotes per 100 macrophages. Amastigotes",
+                72.0,
+                540.0,
+                700.0,
+                3,
+            ),
+            cut_part(
+                "c3",
+                1,
+                "enumerated by direct microscopy.",
+                72.0,
+                540.0,
+                72.0,
+                1,
+            ),
+            cut_part("e4", 1, "Body text goes on.", 72.0, 540.0, 100.0, 3),
+        ]);
+        assert_eq!(els[2].continues.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn a_paragraph_over_three_pages_keeps_its_parts_together_before_the_notes() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "it began on one page and", 72.0, 540.0, 100.0, 40),
+            cut_part(
+                "n1",
+                0,
+                "1 A note on the first page.",
+                72.0,
+                300.0,
+                700.0,
+                1,
+            ),
+            cut_part(
+                "e2",
+                1,
+                "filled the whole of the next, and",
+                72.0,
+                540.0,
+                72.0,
+                45,
+            ),
+            cut_part("e3", 2, "ended on the third.", 72.0, 540.0, 72.0, 2),
+        ]);
+        assert_eq!(cut_ids(&els), ["e1", "e2", "e3", "n1"]);
+        assert_eq!(els[1].continues.as_deref(), Some("e1"));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
     }
 }

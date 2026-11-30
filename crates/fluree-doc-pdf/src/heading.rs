@@ -4591,6 +4591,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         };
         Block {
             lines: vec![l; lines.max(1)],
