@@ -70,11 +70,18 @@ const ROW_FACTOR: f64 = 1.0;
 /// memory holds, and such a page is not a page of columns.
 const MAX_GRID_CELLS: f64 = 16_777_216.0;
 
-/// Most rows of the occupancy grid one glyph fills: the height of type
-/// twice the body's size. A glyph taller than that fills this much about
-/// its middle, so a display line across a gutter counts as the heading
-/// [`MIN_EMPTY_ROW_FRACTION`] lets straddle it, not as ten of them. The
-/// body, and headings up to twice its size, fill the rows they always did.
+/// Most rows of the occupancy grid one glyph of a page read whole by OCR
+/// fills: the height of type twice the body's size. A glyph taller than
+/// that fills this much about its middle, so a display line across a
+/// gutter counts as the heading [`MIN_EMPTY_ROW_FRACTION`] lets straddle
+/// it, not as ten of them. The body, and headings up to twice its size,
+/// fill the rows they always did.
+///
+/// Only OCR's glyphs: sized by their letters, an engine's boxes lay a word
+/// set huge as tall as its box, where a file's glyphs report their font's
+/// line. On drawn text, the rows a tall glyph fills keep a display line
+/// set across a page (a catalogue's slogan, a report's large figure) from
+/// being split at a gutter the page does not have.
 const MAX_GLYPH_ROWS: f64 = 2.0;
 
 /// The vertical extent `y0..y1` a glyph fills in the occupancy grid of rows
@@ -153,7 +160,11 @@ impl Projection {
             // was clear down neither nine tenths of the rows nor an unbroken
             // three quarters of them, and the two columns of panels below
             // read as one, line across line.
-            let (y0, y1) = tall_held(b.y0, b.y1, row_h);
+            let (y0, y1) = if g.ocr == Some(crate::glyph::OcrSource::Page) {
+                tall_held(b.y0, b.y1, row_h)
+            } else {
+                (b.y0, b.y1)
+            };
             let r0 = (((y0 - min_y) / row_h).floor().max(0.0)) as usize;
             let r1 = (((y1 - min_y) / row_h).floor().max(0.0) as usize).min(n_rows - 1);
             let c0 = (((b.x0 - min_x) / BIN).floor().max(0.0)) as usize;
@@ -1020,6 +1031,7 @@ mod tests {
                 }),
                 origin: (x, -70.0),
                 font_size: 190.0,
+                ocr: Some(crate::glyph::OcrSource::Page),
                 ..g(x, 0.0, 50.0)
             });
         }
@@ -1029,6 +1041,12 @@ mod tests {
             2,
             "a huge word must not mask the gutter: {cols:?}"
         );
+        // Drawn by the file, its glyphs report their line: it fills the
+        // rows its height does, as before.
+        for g in v.iter_mut().filter(|g| g.font_size > 100.0) {
+            g.ocr = None;
+        }
+        assert_eq!(detect(&v).len(), 1, "drawn display type keeps its rows");
     }
 
     #[test]
