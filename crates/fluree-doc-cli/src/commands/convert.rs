@@ -2640,9 +2640,29 @@ impl Rendered {
         }
     }
 
-    /// Write it to the file `path`, created or truncated.
+    /// Write it to the file `path`, whole or not at all: into a file of its
+    /// own beside `path`, then renamed over it. A DoCO graph is written as
+    /// it is made, so a write that fails partway (a full disk) would leave
+    /// half a graph where the previous output was; it leaves that output.
     fn write_file(&self, path: &Path) -> std::io::Result<()> {
-        self.write_to(std::fs::File::create(path)?)
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
+        let written = std::fs::File::create(&tmp).and_then(|f| {
+            self.write_to(&f)?;
+            f.sync_all()
+        });
+        match written.and_then(|()| std::fs::rename(&tmp, path)) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 
     /// It as one string, for a caller that holds the output.
@@ -4101,6 +4121,28 @@ mod tests {
         );
         assert!(placed[0].read.as_ref().is_some_and(Vec::is_empty));
         assert!(placed[0].failure.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_file_is_written_whole_or_left_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fdoc-write-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.md");
+        std::fs::write(&path, "previous").unwrap();
+        // Written whole, over the previous output, nothing left beside it.
+        Rendered::Text("new".into()).write_file(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A write that cannot be made leaves the previous output.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let failed = Rendered::Text("lost".into()).write_file(&path);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
