@@ -297,3 +297,48 @@ fn header_rows_text_boxes_and_a_note_left_open_are_read() {
     );
     assert_eq!(els[0].header_rows, Some(1));
 }
+
+#[test]
+fn a_lists_number_stays_with_its_own_paragraph() {
+    // A numbered cell: its number opens the cell, and the paragraph after
+    // the table is not numbered.
+    let doc = br"{\rtf1\trowd\cellx3000\cellx6000\pard\intbl\ls1{\listtext 1.\tab}Check seal\cell Daily\cell\row\pard After the table.\par}";
+    let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();
+    assert_eq!(got, ["1. Check seal | Daily", "After the table."]);
+    // A footnote read inside a numbered paragraph: the paragraph keeps its
+    // number, and the note takes none.
+    let doc = br"{\rtf1\pard\ls1{\listtext 1.\tab}Inspect{\footnote\pard{\super\chftn} See QA-7.} daily.\par}";
+    let got: Vec<(String, &str)> = parse(doc)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.text, e.evidence))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("1. Inspect daily.".to_string(), "rtf"),
+            ("1 See QA-7.".to_string(), "footnote"),
+        ]
+    );
+}
+
+#[test]
+fn a_letter_set_as_a_bullet_adds_nothing_and_a_lettered_item_keeps_it() {
+    // Word's second level's bullet, an `o` in Courier New, and a disc in
+    // Wingdings (`l`): bullets. A letter in a text font numbers its item.
+    let doc =
+        br"{\rtf1{\fonttbl{\f1 Arial;}{\f2\fmodern Courier New;}{\f3\fnil\fcharset2 Wingdings;}}
+\pard\ls1\ilvl1{\listtext\f2 o\tab}Nested\par
+\pard\ls1\ilvl0{\listtext\f3 l\tab}Disc\par
+\pard\ls2\ilvl0{\listtext\f1 a\tab}Lettered\par
+\pard\ls2\ilvl0{\listtext\f1 b.\tab}Second\par}";
+    let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();
+    assert_eq!(got, ["Nested", "Disc", "a Lettered", "b. Second"]);
+}
+
+#[test]
+fn a_text_box_in_a_cell_is_read_in_its_cell() {
+    let doc = br"{\rtf1\trowd\cellx3000\pard\intbl {\shp{\*\shpinst{\shptxt Box\par}}}A\cell\row\pard Next\par}";
+    let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();
+    assert_eq!(got, ["A Box", "Next"]);
+}

@@ -21,8 +21,12 @@ is, with no geometry and nothing to escalate. Provenance and evidence are
 - **Lists**: a paragraph in a list (`\lsN`) that is no heading is a list
   item, its level (`\ilvlN`) its `depth`. The number a list draws
   (`\listtext`, `\pntext`, as Word wrote it) opens the paragraph, as a Word
-  file's computed number does (`2. Nuts`, `1. Introduction`); a bullet adds
-  nothing.
+  file's computed number does (`2. Nuts`, `1. Introduction`), or the cell
+  it is drawn in; a bullet adds nothing. A bullet is a label with no letter
+  or figure, or one character in a font of symbols (Symbol, Wingdings,
+  Webdings), or the `o` Word draws in Courier New; a letter in a text font
+  numbers its item (`a Lettered`). Each flow keeps its own label, so a note
+  read inside a numbered paragraph neither takes its number nor leaves one.
 - **Tables**: paragraphs in a table (`\intbl`) fill its cells, `\cell` ends
   a cell and `\row` a row. Each row states its cells' right edges
   (`\cellxN`); the table's columns are the edges all its rows state, so a
@@ -53,7 +57,8 @@ is, with no geometry and nothing to escalate. Provenance and evidence are
   a picture Word also writes for older readers (`\nonshppict`) is not a
   second one. A field shows its result, not its instruction.
 - **Text boxes**: a shape's text (`\shptxt`) is read after the paragraph
-  it is anchored in, as an OpenDocument frame's is.
+  it is anchored in, as an OpenDocument frame's is; in a table's cell, it
+  is the cell's text, after the cell's own.
 - **Skipped**: the colour, list and revision tables, the font table's and
   the style sheet's own text, document variables, shapes' drawing data,
   embedded objects, and any destination marked ignorable (`\*`) not named
