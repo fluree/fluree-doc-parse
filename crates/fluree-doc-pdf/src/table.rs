@@ -6514,6 +6514,7 @@ pub fn detect_framed(
         .map(|g| cut_page_head(g, rules, glyphs))
         .collect();
     let grids = with_column_bands(with_header_band_edges(grids, fills, glyphs), rules, glyphs);
+    let grids = with_shaded_feet(grids, rules, fills, glyphs);
     join_band_rows(grids, glyphs)
 }
 
@@ -8244,6 +8245,110 @@ fn with_header_band_edge(
     wider.xs.insert(0, band.x0);
     wider.bbox.x0 = band.x0;
     Some(wider)
+}
+
+/// `grids`, each carried down to the foot of its shading where its last row
+/// is closed by no rule (see [`with_shaded_foot`]); not onto another grid.
+fn with_shaded_feet(
+    mut grids: Vec<Grid>,
+    rules: &[Rule],
+    fills: &[crate::rule::Fill],
+    glyphs: &[crate::glyph::Glyph],
+) -> Vec<Grid> {
+    for i in 0..grids.len() {
+        let Some(longer) = with_shaded_foot(&grids[i], rules, fills, glyphs) else {
+            continue;
+        };
+        if !grids
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != i && overlaps(&o.bbox, &longer.bbox))
+        {
+            grids[i] = longer;
+        }
+    }
+    grids
+}
+
+/// `g` with one more row, where its shading and its column rules run on
+/// past its last rule and end together.
+///
+/// A table set in white rules on a shaded ground needs none under its last
+/// row: the ground ends there (`Maximum analogue I/O` under `Maximum I/O
+/// handling capacity`). The rules alone end the grid a row early. The
+/// ground runs from one of the table's edges to the other and on past its
+/// last rule by its tallest row at most. A column rule of its own runs from
+/// that rule to the ground's end (one alone where the row's value spans
+/// the rest), none stands there off its columns or runs on past it, and
+/// the strip holds a label in the first column and text in another, none
+/// of it across the ground's end.
+fn with_shaded_foot(
+    g: &Grid,
+    rules: &[Rule],
+    fills: &[crate::rule::Fill],
+    glyphs: &[crate::glyph::Glyph],
+) -> Option<Grid> {
+    if g.layout.is_some() || g.ys.len() < 3 || g.xs.len() < 4 {
+        return None;
+    }
+    let (x0, x1) = (g.xs[0], g.xs[g.xs.len() - 1]);
+    let bottom = g.ys[g.ys.len() - 1];
+    let tallest = g.ys.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    let foot = join_bands(fills)
+        .into_iter()
+        .map(|f| f.bbox)
+        .find(|b| {
+            (b.x0 - x0).abs() <= EDGE_TOLERANCE * 2.0
+                && (b.x1 - x1).abs() <= EDGE_TOLERANCE * 2.0
+                && b.y0 < bottom - EDGE_TOLERANCE
+                && b.y1 - bottom >= MIN_CELL_EXTENT
+                && b.y1 - bottom <= tallest + EDGE_TOLERANCE
+        })?
+        .y1;
+    let inner = &g.xs[1..g.xs.len() - 1];
+    let in_strip: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| {
+            r.orientation == Orientation::Vertical
+                && r.axis_pos() > x0 + EDGE_TOLERANCE
+                && r.axis_pos() < x1 - EDGE_TOLERANCE
+                && r.bbox.y0 < foot - EDGE_TOLERANCE
+                && r.bbox.y1 > bottom + EDGE_TOLERANCE
+        })
+        .collect();
+    let closes = |r: &Rule| {
+        inner
+            .iter()
+            .any(|x| (r.axis_pos() - x).abs() <= EDGE_TOLERANCE)
+            && r.bbox.y0 <= bottom + EDGE_TOLERANCE
+            && (r.bbox.y1 - foot).abs() <= EDGE_TOLERANCE
+    };
+    if in_strip.is_empty() || !in_strip.iter().all(|r| closes(r)) {
+        return None;
+    }
+    let mut labelled = false;
+    let mut valued = false;
+    for gl in glyphs.iter().filter(|gl| !gl.text.trim().is_empty()) {
+        let Some(b) = gl.bbox else { continue };
+        let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+        if cx <= x0 || cx >= x1 {
+            continue;
+        }
+        if b.y0 < foot - EDGE_TOLERANCE && b.y1 > foot + EDGE_TOLERANCE {
+            return None;
+        }
+        if cy > bottom && cy < foot {
+            labelled |= cx < g.xs[1];
+            valued |= cx > g.xs[1];
+        }
+    }
+    if !labelled || !valued {
+        return None;
+    }
+    let mut longer = g.clone();
+    longer.ys.push(foot);
+    longer.bbox.y1 = foot;
+    Some(longer)
 }
 
 /// `grids`, each raised to the top of the band its ruling opens over a
@@ -13036,6 +13141,103 @@ mod header_tests {
                 .all(|g| !g.ys.iter().any(|&y| (y - 23.5).abs() < 0.5)),
             "got {grids:?}"
         );
+    }
+
+    #[test]
+    fn a_last_row_closed_by_its_ground_is_a_row() {
+        // Three columns on a shaded ground, its rules stopping a row early.
+        let panel = |x0: f64, y0: f64, x1: f64, foot: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0,
+                    x1,
+                    y1: foot,
+                },
+                0,
+            )
+        };
+        let ground = |x1: f64, foot: f64| panel(0.0, 5.0, x1, foot);
+        let read_in =
+            |xs: &[f64], own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+                let mut rules: Vec<Rule> = [0.0, 15.0, 30.0, 45.0]
+                    .iter()
+                    .map(|&y| h(0.0, 300.0, y))
+                    .collect();
+                rules.extend([100.0, 200.0].map(|x| v(0.0, 45.0, x)));
+                rules.extend(own.iter().map(|&(top, bottom, x)| v(top, bottom, x)));
+                let mut glyphs = Vec::new();
+                for y in [11.0, 26.0, 41.0] {
+                    for x in [10.0, 110.0, 210.0] {
+                        glyphs.push(gly(x, y, 30.0, "cell"));
+                    }
+                }
+                for &(x, y) in texts {
+                    glyphs.push(gly(x, y, 30.0, "last"));
+                }
+                let grid = Grid {
+                    page: 0,
+                    xs: xs.to_vec(),
+                    ys: vec![0.0, 15.0, 30.0, 45.0],
+                    bbox: BBox {
+                        x0: 0.0,
+                        y0: 0.0,
+                        x1: 300.0,
+                        y1: 45.0,
+                    },
+                    layout: None,
+                };
+                with_shaded_foot(&grid, &rules, &[fill], &glyphs).map(|g| g.ys)
+            };
+        let read = |own: &[(f64, f64, f64)], fill: crate::rule::Fill, texts: &[(f64, f64)]| {
+            read_in(&[0.0, 100.0, 200.0, 300.0], own, fill, texts)
+        };
+        let row = [(10.0, 56.0), (110.0, 56.0)];
+        let label_rule = [(45.0, 60.0, 100.0)];
+        // Its label's rule alone, the value spanning the rest.
+        assert_eq!(
+            read(&label_rule, ground(300.0, 60.0), &row),
+            Some(vec![0.0, 15.0, 30.0, 45.0, 60.0])
+        );
+        // No column rule in the strip.
+        assert_eq!(read(&[], ground(300.0, 60.0), &row), None);
+        // One off the table's columns beside it, or running on past.
+        let off = [(45.0, 60.0, 100.0), (45.0, 60.0, 150.0)];
+        assert_eq!(read(&off, ground(300.0, 60.0), &row), None);
+        let past = [(45.0, 60.0, 100.0), (45.0, 75.0, 200.0)];
+        assert_eq!(read(&past, ground(300.0, 60.0), &row), None);
+        // A ground short of the table's edge, or much taller than its rows.
+        assert_eq!(read(&label_rule, ground(200.0, 60.0), &row), None);
+        assert_eq!(
+            read(&[(45.0, 90.0, 100.0)], ground(300.0, 90.0), &row),
+            None
+        );
+        // A ground run on past the table's left edge, or one of its own,
+        // starting under the last rule.
+        let wide = panel(-100.0, 5.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, wide, &row), None);
+        let under = panel(0.0, 45.0, 300.0, 60.0);
+        assert_eq!(read(&label_rule, under, &row), None);
+        // A strip too thin for a row, or a rule starting part way down it.
+        let thin = [(10.0, 52.0), (110.0, 52.0)];
+        assert_eq!(
+            read(&[(45.0, 50.0, 100.0)], ground(300.0, 50.0), &thin),
+            None
+        );
+        assert_eq!(
+            read(&[(52.0, 60.0, 100.0)], ground(300.0, 60.0), &row),
+            None
+        );
+        // Two columns: as often a box of text with its label beside it.
+        assert_eq!(
+            read_in(&[0.0, 100.0, 300.0], &label_rule, ground(300.0, 60.0), &row),
+            None
+        );
+        // No label, no value, or text across the ground's end.
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &row[1..]), None);
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &row[..1]), None);
+        let across = [row[0], row[1], (210.0, 64.0)];
+        assert_eq!(read(&label_rule, ground(300.0, 60.0), &across), None);
     }
 
     #[test]
