@@ -108,9 +108,11 @@ is held to the pixel probe:
    nothing off the machine. What it reads is held to a noise
    rule instead, for a photograph or a gradient read for text it does not
    hold, as an OCR reading of a PDF's region is: words whose mean
-   confidence is under 0.5, or under 0.8 when most of them are fragments of
-   one or two letters or figures, or one fragment, or one word read under
-   0.8, boxed over nearly all of the picture. A line of text cropped close,
+   confidence is under 0.5, or, in a picture under the pixels a model is
+   sent, under 0.8 when most of them are fragments of one or two letters or
+   figures (a larger one may be a raster timetable of one- and two-digit
+   cells), or one fragment, or one word read under 0.8, boxed over nearly
+   all of the picture. A line of text cropped close,
    read surely, is kept. The picture is then not read: the configured model
    may read it, and otherwise it is listed in
    [`doc:unreadImages`](../formats/doco.md#images-nothing-read) as

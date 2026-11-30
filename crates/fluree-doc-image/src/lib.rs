@@ -912,10 +912,15 @@ mod tests {
     /// A reading of a 600 × 400 picture: `words`, in its pixels, each
     /// scored `conf`.
     fn reading(words: &[(&str, [f64; 4])], conf: Option<f64>) -> WordReading {
+        reading_of((600.0, 400.0), words, conf)
+    }
+
+    /// A reading of a picture of `size` pixels, as [`reading`].
+    fn reading_of(size: (f64, f64), words: &[(&str, [f64; 4])], conf: Option<f64>) -> WordReading {
         WordReading {
             coords: Coords::Px,
-            width: Some(600.0),
-            height: Some(400.0),
+            width: Some(size.0),
+            height: Some(size.1),
             engine: None,
             words: words
                 .iter()
@@ -948,7 +953,6 @@ mod tests {
         // gradient's noise.
         for r in [
             reading(&strokes, Some(0.3)),
-            reading(&fragments, Some(0.6)),
             reading(&all_of_it, None),
             reading(&all_of_it, Some(0.66)),
         ] {
@@ -956,6 +960,42 @@ mod tests {
             assert!(read.noise);
             assert!(read.elements.is_empty(), "{:?}", read.elements);
         }
+        // Fragments not sure enough to be a chart's are noise in a picture
+        // under the pixels a model is sent, as in a PDF's small region.
+        let small = png(300, 100);
+        let strokes_in_small = [
+            ("I7", [10.0, 10.0, 30.0, 30.0]),
+            ("1", [100.0, 40.0, 110.0, 60.0]),
+            ("J", [250.0, 70.0, 260.0, 90.0]),
+        ];
+        let read = elements_from_words(
+            &small,
+            reading_of((300.0, 100.0), &strokes_in_small, Some(0.6)),
+        )
+        .unwrap();
+        assert!(read.noise);
+        // In a larger one they can be a raster timetable of one- and
+        // two-digit cells, kept when read over the confidence floor.
+        let timetable: Vec<(String, [f64; 4])> = (0..12)
+            .flat_map(|row| {
+                (0..8).map(move |col| {
+                    let (x, y) = (40.0 + 140.0 * f64::from(col), 30.0 + 60.0 * f64::from(row));
+                    (
+                        format!("{}", (row * 8 + col) % 60),
+                        [x, y, x + 30.0, y + 24.0],
+                    )
+                })
+            })
+            .collect();
+        let cells: Vec<(&str, [f64; 4])> =
+            timetable.iter().map(|(t, b)| (t.as_str(), *b)).collect();
+        let read = elements_from_words(
+            &png(1200, 800),
+            reading_of((1200.0, 800.0), &cells, Some(0.7)),
+        )
+        .unwrap();
+        assert!(!read.noise);
+        assert!(!read.elements.is_empty());
         // Read with confidence it is text: words, fragments as sure as a
         // chart's axis, a large word over most of it too.
         let large = [("SALE", [60.0, 60.0, 540.0, 340.0])];

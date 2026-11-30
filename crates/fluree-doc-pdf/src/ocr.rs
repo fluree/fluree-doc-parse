@@ -516,20 +516,26 @@ fn fragment(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() <= 2
 }
 
-/// Whether a reading of the one page of `page`, a picture read on its own,
-/// is noise ([`MIN_PICTURE_CONFIDENCE`], [`MIN_FRAGMENTS_CONFIDENCE`],
-/// [`NOISE_BOX_SHARE`]): a photograph or a chart read for text it does not
-/// hold. The rule a region of a PDF page the pixel probe does not take for
-/// text is held to, for the pictures of a DOCX, an XLSX or an e-mail and
-/// for an image read as a file. A reading that cannot be placed is not
-/// noise: [`inject`] says why it is refused.
+/// Whether a reading of the one page of `page`, a picture read on its own
+/// (one unit a pixel), is noise ([`MIN_PICTURE_CONFIDENCE`],
+/// [`MIN_FRAGMENTS_CONFIDENCE`], [`NOISE_BOX_SHARE`]): a photograph or a
+/// chart read for text it does not hold. The rule a region of a PDF page
+/// is held to, for the pictures of a DOCX, an XLSX or an e-mail and for an
+/// image read as a file. A reading that cannot be placed is not noise:
+/// [`inject`] says why it is refused.
+///
+/// Its fragments are judged only in a picture under the pixels a model is
+/// sent ([`fluree_doc_model::under_model_floor`]), as only in a PDF's small
+/// region: a larger one can be a raster table of one- and two-digit cells
+/// (a timetable), mostly fragments however surely it is read.
 pub fn is_noise(page: &Page, reading: &WordReading) -> bool {
     let Ok(placed) = place(page, None, reading) else {
         return false;
     };
     let words: Vec<&Placed> = placed.iter().flatten().collect();
-    // Held to the small regions' rule, fragments judged: no router sent it.
-    noise(&words, page.width * page.height, true)
+    let small =
+        fluree_doc_model::under_model_floor(page.width.round() as u32, page.height.round() as u32);
+    noise(&words, page.width * page.height, small)
 }
 
 /// The words of `reading`, by their index among its words, that land in a
