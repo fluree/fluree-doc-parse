@@ -59,8 +59,45 @@ pub fn run(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let status = convert(args, verbose, quiet);
     // An engine opened on its first read that could not open ends the run
     // as one refused before it started did, whatever was converted.
-    if status == 0 && crate::commands::ocr::engine_failed() {
+    if matches!(status, 0 | READ_SHORT) && crate::commands::ocr::engine_failed() {
         2
+    } else {
+        status
+    }
+}
+
+/// The exit status of a run whose documents were all converted, but one or
+/// more of them read short: pages past a limit not read, or the notes
+/// asked for (`--comments`) left out past its budget. What was read is
+/// written; nothing in it says what is missing but its notes, and a script
+/// checking for success would take it as whole. A failed input (`1`) or a
+/// refused run (`2`) is said first.
+pub(crate) const READ_SHORT: i32 = 3;
+
+thread_local! {
+    /// Whether a document converted on this thread was read short
+    /// ([`READ_SHORT`]), set as it is said on stderr.
+    static SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the document converted on this thread as read short.
+fn mark_short() {
+    SHORT.with(|s| s.set(true));
+}
+
+/// `convert` run on this thread, and whether the document it converted,
+/// with any it carries, was read short.
+fn watching_short<R>(convert: impl FnOnce() -> R) -> (R, bool) {
+    SHORT.with(|s| s.set(false));
+    let r = convert();
+    (r, SHORT.with(|s| s.replace(false)))
+}
+
+/// `status`, the exit status of writing a converted document, or
+/// [`READ_SHORT`] where that succeeded and the document was read short.
+fn short_status(status: i32, short: bool) -> i32 {
+    if status == 0 && short {
+        READ_SHORT
     } else {
         status
     }
@@ -146,17 +183,19 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         // Named as nothing: read by what its content is, through the one
         // dispatch every input takes (`input_kind`), so a format told by
         // its content is read from stdin as from a file.
-        let converted = convert_source(
-            Path::new("-"),
-            data,
-            &src,
-            cfg,
-            args,
-            pages.as_deref(),
-            quiet,
-        );
+        let (converted, short) = watching_short(|| {
+            convert_source(
+                Path::new("-"),
+                data,
+                &src,
+                cfg,
+                args,
+                pages.as_deref(),
+                quiet,
+            )
+        });
         return match converted {
-            Ok(out) => write_out(&out, args.output.as_deref()),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
                 eprintln!("error: stdin: {e}");
                 1
@@ -203,12 +242,14 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     if files.len() == 1 && args.out_dir.is_none() {
         let f = &files[0];
         let t0 = std::time::Instant::now();
-        let r = convert_path(f, common::stem_of(f), cfg, args, pages.as_deref(), quiet);
+        let (r, short) = watching_short(|| {
+            convert_path(f, common::stem_of(f), cfg, args, pages.as_deref(), quiet)
+        });
         if verbose {
             eprintln!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
         }
         return match r {
-            Ok(out) => write_out(&out, args.output.as_deref()),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
                 eprintln!("error: {}: {e}", f.display());
                 1
@@ -230,25 +271,15 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         .iter()
         .map(|f| std::fs::metadata(f).map_or(0, |m| m.len()))
         .collect();
+    // As many as could ever run at once: no document is counted at less
+    // than the least a document is, at the smallest input. Each is then
+    // counted by its own content as its turn comes ([`job_need`]).
     let smallest = sizes.iter().copied().min().unwrap_or(0);
-    // What the caller says a document takes, in place of the estimate.
-    let per_job = match job_memory(
-        args.job_memory,
-        std::env::var("FDOC_JOB_MEMORY").ok().as_deref(),
-    ) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 2;
-        }
-    };
+    let least = ESTIMATE_BASE.min(document_memory(smallest));
     // The OCR engine reads for every document, in memory of its own.
     let ocr = cfg.ocr.as_ref().map_or(0, |e| e.0.most_memory());
     let free = free_memory();
-    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, smallest, ocr, per_job);
-    // Told what a document takes, each is read within two thirds of it, as
-    // the default budget is of the 3.75 GiB a document is counted to take.
-    let share = per_job.map_or(u64::MAX, |m| m / 3 * 2);
+    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, least, ocr);
     // Lowered to no fewer than the files there are, it changes nothing.
     if let Some(why) = lowered.filter(|_| !quiet && jobs < files.len()) {
         eprintln!("note: {why}");
@@ -261,6 +292,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let slots = slots(&files);
     let cursor = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
+    let shorts = AtomicUsize::new(0);
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
     let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
@@ -272,9 +304,10 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                 fluree_doc_model::budget::limited_to(limits, || loop {
                     let i = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = files.get(i) else { break };
-                    let _room = admission.admit(job_need(sizes[i], per_job));
+                    let content = super::content::content_of(f);
+                    let _room = admission.admit(job_need(sizes[i], content));
                     let t0 = std::time::Instant::now();
-                    let converted = fluree_doc_model::budget::within(share, || {
+                    let (converted, short) = watching_short(|| {
                         convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
                     });
                     match converted {
@@ -283,7 +316,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                             if let Err(e) = std::fs::write(dst, out) {
                                 eprintln!("error: writing {}: {e}", dst.display());
                                 failures.fetch_add(1, Ordering::Relaxed);
-                            } else if verbose {
+                                continue;
+                            }
+                            if short {
+                                shorts.fetch_add(1, Ordering::Relaxed);
+                            }
+                            if verbose {
                                 eprintln!(
                                     "{}: {:.1}ms",
                                     f.display(),
@@ -301,9 +339,15 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     });
     let failed = failures.load(Ordering::Relaxed);
+    let short = shorts.load(Ordering::Relaxed);
     if !quiet {
+        let of_them = if short > 0 {
+            format!(" ({short} read short)")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "converted {}/{} files -> {}",
+            "converted {}/{} files{of_them} -> {}",
             files.len() - failed,
             files.len(),
             out_dir.display()
@@ -311,6 +355,8 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     }
     if failed > 0 {
         1
+    } else if short > 0 {
+        READ_SHORT
     } else {
         0
     }
@@ -346,13 +392,56 @@ fn document_memory(input: u64) -> u64 {
         .saturating_add(input)
 }
 
+/// What a batch counts a document to take at the least, whatever its
+/// content: the process's own memory and a reader's first allocations.
+/// Measured on 865 files (opendataloader, tough, private business
+/// documents and PDFs, LibreOffice's DOCX, generated tables), a document
+/// peaked at 9 MB at the least, and all but nine under 128 MiB.
+const ESTIMATE_BASE: u64 = 128 << 20;
+
+/// What a batch counts a document to take for each byte of its file, past
+/// [`ESTIMATE_BASE`]. The most measured was 110: a generated HTML table of
+/// 8 MB peaked at 969 MB as DoCO. Real PDFs peaked at 32 at the most
+/// (`erp-2023.pdf`, 12 MB, 525 MB).
+const ESTIMATE_PER_FILE_BYTE: u64 = 128;
+
+/// What a batch counts a zip container to take for each byte its parts
+/// inflate to, past [`ESTIMATE_BASE`]: their XML, not the file, is what a
+/// reader holds. The most measured was 38, a generated DOCX table of 9.4
+/// MB of XML in a 0.5 MB file, which peaked at 483 MB as DoCO; by its
+/// file's bytes, it was 1,165 for paragraphs.
+const ESTIMATE_PER_UNZIPPED_BYTE: u64 = 48;
+
+/// What a batch counts an image to take for each pixel, decoded: four
+/// bytes, and as many again for a copy turned, scaled or binarised.
+const ESTIMATE_PER_PIXEL: u64 = 8;
+
 /// What one document of a batch is counted to take at once, its input
-/// `input` bytes: what `--job-memory` says (`per_job`), and its input, held
-/// whole beside it; else the estimate, [`document_memory`]. Told, it is the
-/// caller's own measure of what a document takes on that machine, and the
-/// document is read within two thirds of it.
-fn job_need(input: u64, per_job: Option<u64>) -> u64 {
-    per_job.map_or_else(|| document_memory(input), |m| m.saturating_add(input))
+/// `input` bytes and its content `content`
+/// ([`content_of`](super::content::content_of)): [`ESTIMATE_BASE`] and its
+/// content's bytes at what each was measured to take, never more than
+/// [`document_memory`], what a document may take at its whole budget. A
+/// zip container whose parts cannot be counted is counted at that.
+///
+/// What it does not see: a PDF whose compressed content draws far more
+/// than its bytes (a page of 31 KB drawing 20 million glyphs), and images
+/// inside a document decoded for OCR. Each is still read within its
+/// budget; only documents counted too low running together can take more
+/// than the memory free.
+fn job_need(input: u64, content: super::content::Content) -> u64 {
+    use super::content::Content;
+    let whole = document_memory(input);
+    let by_file = input.saturating_mul(ESTIMATE_PER_FILE_BYTE);
+    let content = match content {
+        Content::Stored => by_file,
+        Content::Unzipped(n) => by_file.max(n.saturating_mul(ESTIMATE_PER_UNZIPPED_BYTE)),
+        Content::Pixels(n) => by_file.saturating_add(
+            n.min(fluree_doc_image::MAX_PIXELS)
+                .saturating_mul(ESTIMATE_PER_PIXEL),
+        ),
+        Content::Unknown => return whole,
+    };
+    ESTIMATE_BASE.saturating_add(content).min(whole)
 }
 
 /// The memory a batch's documents take at once ([`job_need`]),
@@ -424,37 +513,18 @@ impl Drop for Admitted<'_> {
     }
 }
 
-/// What `--job-memory` (`flag`), or else `FDOC_JOB_MEMORY` (`env`), sets a
-/// batch document to take, in bytes: `None` where neither is set.
-fn job_memory(flag: Option<u64>, env: Option<&str>) -> Result<Option<u64>, String> {
-    let mib = match (flag, env.map(str::trim).filter(|v| !v.is_empty())) {
-        (Some(m), _) => m,
-        (None, Some(v)) => v
-            .parse::<u64>()
-            .map_err(|_| format!("FDOC_JOB_MEMORY={v:?} is not a whole number of MiB"))?,
-        (None, None) => return Ok(None),
-    };
-    if mib == 0 {
-        return Err("--job-memory: 0 MiB leaves a document nothing to be read with".into());
-    }
-    Ok(Some(mib.saturating_mul(1 << 20)))
-}
-
 /// How many documents a batch converts at once, and why, where it is fewer
-/// than `requested` (`0`, one per core of `cores`), its smallest input
-/// `smallest` bytes, with `beside` bytes set aside for an OCR engine the
-/// documents share, and `per_job` what `--job-memory` says a document
-/// takes, where it is set.
+/// than `requested` (`0`, one per core of `cores`), a document counted at
+/// `document` bytes at the least ([`job_need`]), with `beside` bytes set
+/// aside for an OCR engine the documents share.
 ///
-/// Each document may take its whole budget and what goes with it
-/// ([`job_need`]: [`document_memory`], or what `per_job` says) at once, so
-/// no more run together than `memory`, the memory free to the process less
-/// `beside`, holds, and at least one; where that is not known, no more than
-/// one per core, unless `per_job` is set, which says the caller knows what
-/// the machine holds (a batch waiting on the network wants more than its
-/// cores). Counted here at the smallest input, as many as could ever run at
-/// once: each document is then admitted by its own size ([`Admission`]), so
-/// one large input waits for room rather than lowering `-j` for every
+/// No more run together than `memory`, the memory free to the process less
+/// `beside`, holds at that, and at least one. Where that is not known, as
+/// many as `-j` asks, and one per core for `-j 0`: a batch that waits on
+/// the network, not the processor, may ask for more than its cores.
+/// Counted here at the least, as many as could ever run at once: each
+/// document is then admitted at what it is counted to take ([`Admission`]),
+/// so one large input waits for room rather than lowering `-j` for every
 /// other. A document past its budget fails on its own, but documents within
 /// theirs that together pass what the machine has would abort the whole
 /// batch, or have it killed.
@@ -462,44 +532,37 @@ fn batch_jobs(
     requested: usize,
     cores: usize,
     memory: Option<u64>,
-    smallest: u64,
+    document: u64,
     beside: u64,
-    per_job: Option<u64>,
 ) -> (usize, Option<String>) {
     let asked = if requested == 0 { cores } else { requested };
-    let document = job_need(smallest, per_job).max(1);
-    let (bound, why) = match (memory, per_job) {
-        (Some(free), _) => (
-            usize::try_from(free.saturating_sub(beside) / document)
-                .unwrap_or(usize::MAX)
-                .max(1),
-            if beside == 0 {
-                format!(
-                    "{} MiB of memory free, {} MiB a document",
-                    free >> 20,
-                    document >> 20
-                )
-            } else if beside >= free {
-                format!(
-                    "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
-                    free >> 20,
-                    beside >> 20,
-                    document >> 20
-                )
-            } else {
-                format!(
-                    "{} MiB of memory free, {} MiB of it for OCR, {} MiB a document",
-                    free >> 20,
-                    beside >> 20,
-                    document >> 20
-                )
-            },
-        ),
-        (None, Some(_)) => return (asked, None),
-        (None, None) => (
-            cores,
-            "the free memory is not known; one per core".to_string(),
-        ),
+    let Some(free) = memory else {
+        return (asked, None);
+    };
+    let document = document.max(1);
+    let bound = usize::try_from(free.saturating_sub(beside) / document)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let why = if beside == 0 {
+        format!(
+            "{} MiB of memory free, {} MiB a document",
+            free >> 20,
+            document >> 20
+        )
+    } else if beside >= free {
+        format!(
+            "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
+            free >> 20,
+            beside >> 20,
+            document >> 20
+        )
+    } else {
+        format!(
+            "{} MiB of memory free, {} MiB of it for OCR, {} MiB a document",
+            free >> 20,
+            beside >> 20,
+            document >> 20
+        )
     };
     if asked <= bound {
         return (asked, None);
@@ -518,49 +581,100 @@ fn batch_jobs(
 /// The memory free to this process. On Linux, the least of: what the
 /// system has available (`MemAvailable`), what its control groups leave it
 /// (a container's limit), and what its address space may grow to. On
-/// macOS, what `vm_stat` counts free, inactive or speculative, the pages
-/// the system hands out before it compresses or swaps ([`vm_stat_available`]);
-/// a limit on the process is not looked at there. `None` where nothing is
-/// known (on any other system).
+/// macOS, what the system could hand out without swapping, from `vm_stat`
+/// and `sysctl` ([`macos_available`]); a limit on the process is not
+/// looked at there. `None` where nothing is known (on any other system).
 pub(crate) fn free_memory() -> Option<u64> {
     #[cfg(target_os = "macos")]
-    if let Some(free) = std::process::Command::new("/usr/bin/vm_stat")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| vm_stat_available(&String::from_utf8_lossy(&o.stdout)))
     {
-        return Some(free);
+        let run = |cmd: &str, args: &[&str]| {
+            std::process::Command::new(cmd)
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let vm_stat = run("/usr/bin/vm_stat", &[]);
+        let sysctl = run(
+            "/usr/sbin/sysctl",
+            &["-n", "hw.memsize", "kern.memorystatus_level"],
+        );
+        if let Some(free) = vm_stat
+            .as_deref()
+            .and_then(|v| macos_available(v, sysctl.as_deref().unwrap_or("")))
+        {
+            return Some(free);
+        }
     }
     free_memory_in(|path| std::fs::read_to_string(path).ok())
 }
 
-/// The bytes `vm_stat`'s report `out` counts free, inactive or speculative,
-/// at the page size its first line states; `None` where it states none, or
-/// counts none of them.
+/// What macOS could hand out without swapping, from `vm_stat`'s report
+/// `vm_stat` and `sysctl -n hw.memsize kern.memorystatus_level`'s `sysctl`.
+///
+/// The least of two measures, where each is there:
+/// - The memory less what it holds and cannot drop, as Activity Monitor
+///   counts its memory used: the applications' own pages (anonymous, less
+///   purgeable), the wired ones, and those the compressor occupies. What is
+///   left is free or file cache the system drops for the asking, as Linux's
+///   `MemAvailable` counts it.
+/// - The share the kernel itself counts free (`kern.memorystatus_level`, a
+///   percentage of the memory), by which it decides when to kill processes
+///   short of memory: a batch does not count on more than it does.
+///
+/// Where the report has no anonymous pages or `sysctl` no memory size (an
+/// older system), the pages `vm_stat` counts free, inactive or speculative,
+/// which leaves the file cache out: on a machine that has run for a while,
+/// a fraction of what is there (11 GiB of 48 GB). `None` where it states no
+/// page size, or counts none of them.
 #[cfg(any(test, target_os = "macos"))]
-fn vm_stat_available(out: &str) -> Option<u64> {
-    let page: u64 = out
+fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
+    let page: u64 = vm_stat
         .split("page size of ")
         .nth(1)?
         .split(' ')
         .next()?
         .parse()
         .ok()?;
-    let mut pages = None;
-    for line in out.lines() {
-        let Some((name, count)) = line.split_once(':') else {
-            continue;
-        };
-        if matches!(
-            name.trim(),
-            "Pages free" | "Pages inactive" | "Pages speculative"
-        ) {
-            let n: u64 = count.trim().trim_end_matches('.').parse().ok()?;
-            pages = Some(pages.unwrap_or(0u64).saturating_add(n));
+    let count = |name: &str| -> Option<u64> {
+        vm_stat.lines().find_map(|line| {
+            let (n, c) = line.split_once(':')?;
+            (n.trim() == name)
+                .then(|| c.trim().trim_end_matches('.').parse::<u64>().ok())
+                .flatten()
+        })
+    };
+    let mut lines = sysctl.lines().map(|l| l.trim().parse::<u64>().ok());
+    let memory = lines.next().flatten();
+    let level = lines.next().flatten().filter(|l| *l <= 100);
+    let held = (|| {
+        let anonymous = count("Anonymous pages")?;
+        let purgeable = count("Pages purgeable").unwrap_or(0);
+        let wired = count("Pages wired down")?;
+        let compressed = count("Pages occupied by compressor").unwrap_or(0);
+        Some(
+            anonymous
+                .saturating_sub(purgeable)
+                .saturating_add(wired)
+                .saturating_add(compressed)
+                .saturating_mul(page),
+        )
+    })();
+    let by_pages = memory.zip(held).map(|(m, h)| m.saturating_sub(h));
+    let by_kernel = memory.zip(level).map(|(m, l)| m / 100 * l);
+    match (by_pages, by_kernel) {
+        (Some(p), Some(k)) => Some(p.min(k)),
+        (Some(p), None) => Some(p),
+        _ => {
+            let free = ["Pages free", "Pages inactive", "Pages speculative"]
+                .iter()
+                .filter_map(|n| count(n))
+                .reduce(u64::saturating_add)?;
+            let free = free.saturating_mul(page);
+            Some(by_kernel.map_or(free, |k| free.min(k)))
         }
     }
-    pages.map(|p| p.saturating_mul(page))
 }
 
 /// [`free_memory`], its files read by `read`.
@@ -2553,13 +2667,17 @@ fn ocr_image(
 /// Said under `--quiet` too where the output carries no notes (`-f json`,
 /// `-f text`): nothing else would tell a document read short from a whole
 /// one. The others list each page in band.
+/// The document is marked read short ([`READ_SHORT`]) either way.
 fn past_limits(stem: &str, notes: &fluree_doc_model::Notes, format: Format, quiet: bool) {
-    if quiet && !matches!(format, Format::Json | Format::Text) {
-        return;
-    }
     let first = (notes.unread.iter())
         .filter(|u| fluree_doc_model::is_past_limit(&u.reason))
         .min_by_key(|u| u.index);
+    if first.is_some() {
+        mark_short();
+    }
+    if quiet && !matches!(format, Format::Json | Format::Text) {
+        return;
+    }
     if let Some(first) = first {
         let flag = match first.reason.as_str() {
             fluree_doc_model::PAST_MEMORY_LIMIT => "--max-memory",
@@ -2995,7 +3113,10 @@ fn convert_bytes(
             }
             // Said under `-q` too: notes asked for and left out are text
             // the output cannot say it lacks, as a document read short is.
-            Err(e) => eprintln!("warning: {stem}: notes left out: {}", common::refused(&e)),
+            Err(e) => {
+                mark_short();
+                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e));
+            }
         }
     }
     // Page geometry travels with the graph: a bbox cannot be placed on a
@@ -3587,30 +3708,42 @@ fn parse_page(s: &str) -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    /// [`batch_jobs`] with each document counted at its whole budget, its
+    /// input `input` bytes.
+    fn batch_jobs_at(
+        requested: usize,
+        cores: usize,
+        memory: Option<u64>,
+        input: u64,
+        beside: u64,
+    ) -> (usize, Option<String>) {
+        batch_jobs(requested, cores, memory, document_memory(input), beside)
+    }
+
     #[test]
     fn a_batch_runs_no_more_documents_at_once_than_memory_holds() {
         use fluree_doc_model::budget::MAX_MEMORY;
         // Room for three documents: -j 8 and one per core of 12 lowered.
         let doc = document_memory(0);
         let three = Some(3 * doc + (doc >> 1));
-        let (jobs, why) = batch_jobs(8, 12, three, 0, 0, None);
+        let (jobs, why) = batch_jobs_at(8, 12, three, 0, 0);
         assert_eq!(jobs, 3);
         assert!(why.unwrap().starts_with("-j 8 lowered to 3: "));
-        let (jobs, why) = batch_jobs(0, 12, three, 0, 0, None);
+        let (jobs, why) = batch_jobs_at(0, 12, three, 0, 0);
         assert_eq!(jobs, 3);
         assert!(why.unwrap().starts_with("-j 0 (one per core) lowered to 3"));
         // Within it: as asked, unsaid.
-        assert_eq!(batch_jobs(2, 12, three, 0, 0, None), (2, None));
-        assert_eq!(batch_jobs(0, 2, three, 0, 0, None), (2, None));
+        assert_eq!(batch_jobs_at(2, 12, three, 0, 0), (2, None));
+        assert_eq!(batch_jobs_at(0, 2, three, 0, 0), (2, None));
         // A budget each is not room enough: what goes with it counts.
-        assert_eq!(batch_jobs(4, 12, Some(3 * MAX_MEMORY), 0, 0, None).0, 2);
+        assert_eq!(batch_jobs_at(4, 12, Some(3 * MAX_MEMORY), 0, 0).0, 2);
         // Less than one document's room: still one.
-        assert_eq!(batch_jobs(4, 12, Some(1 << 30), 0, 0, None).0, 1);
+        assert_eq!(batch_jobs_at(4, 12, Some(1 << 30), 0, 0).0, 1);
         // A smaller memory limit makes room for more.
         let mut small = fluree_doc_model::budget::Limits::default();
         small.memory = MAX_MEMORY / 4;
         let more =
-            fluree_doc_model::budget::limited_to(small, || batch_jobs(8, 12, three, 0, 0, None));
+            fluree_doc_model::budget::limited_to(small, || batch_jobs_at(8, 12, three, 0, 0));
         assert_eq!(more.0, 7);
         // But what goes with a budget does not shrink with it: under a
         // budget of 1 MiB, 4 GiB free holds three documents, not 2,730.
@@ -3618,7 +3751,7 @@ mod tests {
         tiny.memory = 1 << 20;
         let four = Some(4u64 << 30);
         let (jobs, why) =
-            fluree_doc_model::budget::limited_to(tiny, || batch_jobs(64, 12, four, 0, 0, None));
+            fluree_doc_model::budget::limited_to(tiny, || batch_jobs_at(64, 12, four, 0, 0));
         assert_eq!(jobs, 3);
         assert!(why
             .unwrap()
@@ -3626,30 +3759,59 @@ mod tests {
         // And a document holds its input whole: inputs of 400 MiB at the
         // least make it two.
         let (jobs, _) = fluree_doc_model::budget::limited_to(tiny, || {
-            batch_jobs(64, 12, four, 400 << 20, 0, None)
+            batch_jobs_at(64, 12, four, 400 << 20, 0)
         });
         assert_eq!(jobs, 2);
-        assert_eq!(batch_jobs(1, 12, Some(0), 0, 0, None), (1, None));
-        // Not known: one per core at most.
-        assert_eq!(batch_jobs(0, 6, None, 0, 0, None), (6, None));
-        assert_eq!(batch_jobs(16, 6, None, 0, 0, None).0, 6);
+        assert_eq!(batch_jobs_at(1, 12, Some(0), 0, 0), (1, None));
+        // Not known: one per core for `-j 0`, else as many as asked, past
+        // the cores (a batch waiting on the network).
+        assert_eq!(batch_jobs_at(0, 6, None, 0, 0), (6, None));
+        assert_eq!(batch_jobs_at(16, 6, None, 0, 0), (16, None));
     }
 
     #[test]
-    fn the_memory_free_on_macos_is_what_vm_stat_counts_free() {
+    fn the_memory_free_on_macos_counts_the_file_cache_the_system_drops() {
+        // 48 GB in 16 KiB pages: 11.3 GiB free, inactive or speculative,
+        // but 25.7 GiB not held by applications, wired or compressed.
         let report = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
-            Pages free:                               10000.\n\
-            Pages active:                            400000.\n\
-            Pages inactive:                          200000.\n\
-            Pages speculative:                         5000.\n\
+            Pages free:                               30000.\n\
+            Pages active:                           1200000.\n\
+            Pages inactive:                          690000.\n\
+            Pages speculative:                        20000.\n\
             Pages throttled:                              0.\n\
-            Pages wired down:                        150000.\n\
-            Pages purgeable:                          20000.\n\
-            \"Translation faults\":                 123456789.\n";
-        assert_eq!(vm_stat_available(report), Some(215_000 * 16384));
-        assert_eq!(vm_stat_available("Pages free: 10.\n"), None);
+            Pages wired down:                        300000.\n\
+            Pages purgeable:                          40000.\n\
+            \"Translation faults\":                 123456789.\n\
+            File-backed pages:                      1400000.\n\
+            Anonymous pages:                        1000000.\n\
+            Pages occupied by compressor:            200000.\n";
+        let memory = 48u64 << 30;
+        let not_held = memory - (1_000_000 - 40_000 + 300_000 + 200_000) * 16384;
         assert_eq!(
-            vm_stat_available("(page size of 4096 bytes)\nPages active: 3.\n"),
+            macos_available(report, &format!("{memory}\n90\n")),
+            Some(not_held)
+        );
+        // The kernel counting less free: its count.
+        assert_eq!(
+            macos_available(report, &format!("{memory}\n40\n")),
+            Some(memory / 100 * 40)
+        );
+        // Without the kernel's level, the pages not held.
+        assert_eq!(
+            macos_available(report, &format!("{memory}\n")),
+            Some(not_held)
+        );
+        // Without the memory size, or on an older report without anonymous
+        // pages: free, inactive and speculative, as before.
+        let before = 740_000 * 16384;
+        assert_eq!(macos_available(report, ""), Some(before));
+        let older = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n\
+            Pages free: 10.\nPages inactive: 20.\nPages wired down: 5.\n";
+        assert_eq!(macos_available(older, "8589934592\n"), Some(30 * 4096));
+        assert_eq!(macos_available(older, "8589934592\n1\n"), Some(30 * 4096));
+        assert_eq!(macos_available("Pages free: 10.\n", ""), None);
+        assert_eq!(
+            macos_available("(page size of 4096 bytes)\nPages active: 3.\n", ""),
             None
         );
     }
@@ -3660,7 +3822,7 @@ mod tests {
         // document's worth leaves room for two.
         let doc = document_memory(0);
         let free = Some(3 * doc + (doc >> 1));
-        let (jobs, why) = batch_jobs(8, 12, free, 0, doc, None);
+        let (jobs, why) = batch_jobs_at(8, 12, free, 0, doc);
         assert_eq!(jobs, 2);
         assert!(why.unwrap().contains(&format!(
             "MiB of memory free, {} MiB of it for OCR",
@@ -3668,7 +3830,7 @@ mod tests {
         )));
         // An engine that may take more than is free still leaves one, and
         // the note does not say it takes more than there is.
-        let (jobs, why) = batch_jobs(8, 12, Some(doc), 0, 2 * doc, None);
+        let (jobs, why) = batch_jobs_at(8, 12, Some(doc), 0, 2 * doc);
         assert_eq!(jobs, 1);
         assert!(why.unwrap().ends_with(&format!(
             "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
@@ -3676,32 +3838,48 @@ mod tests {
             (2 * doc) >> 20,
             doc >> 20
         )));
-        // Free memory not known: one per core, whatever the engine.
-        assert_eq!(batch_jobs(0, 6, None, 0, doc, None), (6, None));
+        // Free memory not known: one per core for `-j 0`, whatever the engine.
+        assert_eq!(batch_jobs_at(0, 6, None, 0, doc), (6, None));
     }
 
     #[test]
-    fn a_batch_can_be_told_what_a_document_takes() {
-        let gib = 1u64 << 30;
-        // An 8 GB container runs one document at the default, four at 1.5
-        // GiB each.
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), 0, 0, None).0, 1);
-        let (jobs, why) = batch_jobs(8, 12, Some(7 * gib), 0, 0, Some(3 * gib / 2));
-        assert_eq!(jobs, 4);
-        assert!(why.unwrap().ends_with("1536 MiB a document"));
-        // Told, a document still holds its input beside it, and the OCR
-        // engine's memory is still set aside.
-        assert_eq!(job_need(400 << 20, Some(gib)), gib + (400 << 20));
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), 0, gib, Some(gib)).0, 6);
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), gib, 0, Some(gib)).0, 3,);
-        // Free memory not known: told, the batch runs as many as asked.
-        assert_eq!(batch_jobs(32, 8, None, 0, 0, Some(gib)), (32, None));
-        // The flag over the environment, in MiB; 0 and nonsense refused.
-        assert_eq!(job_memory(None, None), Ok(None));
-        assert_eq!(job_memory(None, Some(" 512 ")), Ok(Some(512 << 20)));
-        assert_eq!(job_memory(Some(256), Some("512")), Ok(Some(256 << 20)));
-        assert!(job_memory(Some(0), None).is_err());
-        assert!(job_memory(None, Some("1G")).is_err());
+    fn a_batch_counts_each_document_by_its_content() {
+        use crate::commands::content::Content;
+        let mib = 1u64 << 20;
+        // A small file: the least a document takes.
+        assert_eq!(job_need(10_000, Content::Stored), ESTIMATE_BASE + 1_280_000);
+        // A zip container by what its parts inflate to, where that counts
+        // more than its file.
+        assert_eq!(
+            job_need(mib, Content::Unzipped(20 * mib)),
+            ESTIMATE_BASE + 48 * 20 * mib
+        );
+        assert_eq!(
+            job_need(mib, Content::Unzipped(mib)),
+            ESTIMATE_BASE + 128 * mib
+        );
+        // An image by its pixels decoded, within the most decoded.
+        assert_eq!(
+            job_need(mib, Content::Pixels(1000 * 1000)),
+            ESTIMATE_BASE + 128 * mib + 8_000_000
+        );
+        // Never more than a whole budget, and at it where it is not known.
+        let whole = document_memory(100 * mib);
+        assert_eq!(job_need(100 * mib, Content::Stored), whole);
+        assert_eq!(
+            job_need(mib, Content::Unzipped(u64::MAX)),
+            document_memory(mib)
+        );
+        assert_eq!(job_need(mib, Content::Unknown), document_memory(mib));
+        // Sixteen small PDFs with 11.3 GiB free run sixteen at once, where
+        // each counted at its whole budget ran two.
+        let free = Some(11_571 * mib);
+        assert_eq!(batch_jobs(16, 16, free, ESTIMATE_BASE, 0), (16, None));
+        assert_eq!(batch_jobs_at(16, 16, free, 0, 0).0, 3);
+        let room = Admission::new(free);
+        let small = job_need(30_000, Content::Stored);
+        let held: Vec<_> = (0..16).map(|_| room.try_admit(small).unwrap()).collect();
+        assert_eq!(held.len(), 16);
     }
 
     #[test]
@@ -3753,7 +3931,7 @@ mod tests {
         // And the workers are counted at the smallest input: one 2 GiB file
         // among small ones lowers no `-j`.
         let free = Some(3 * small + (small >> 1));
-        assert_eq!(batch_jobs(3, 12, free, 0, 0, None), (3, None));
+        assert_eq!(batch_jobs_at(3, 12, free, 0, 0), (3, None));
     }
 
     #[test]
@@ -3899,7 +4077,7 @@ mod tests {
         ]);
         let free = free_memory_in(&read);
         assert_eq!(free, Some(2_999_000_000));
-        let (jobs, why) = batch_jobs(4, 12, free, 0, 0, None);
+        let (jobs, why) = batch_jobs_at(4, 12, free, 0, 0);
         assert_eq!(jobs, 1);
         assert!(why.unwrap().contains("2860 MiB of memory free"));
         // Under an address space smaller still, that.

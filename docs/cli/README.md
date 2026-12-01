@@ -31,7 +31,8 @@ fdoc <command> [options]
 
 `0` on success, non-zero when a document fails to convert. In batch mode the
 exit code reflects whether any input failed; successful documents are still
-written.
+written. `fdoc convert` exits `3` where every document converted but one was
+read short of a limit; see [convert's exit codes](convert.md#exit-codes).
 
 ## Stability
 

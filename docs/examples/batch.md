@@ -19,8 +19,10 @@ error: ./corpus/broken.pdf: parse: Invalid
 converted 1/2 files -> ./out
 ```
 
-The exit code is **1 if any input failed** and 0 otherwise, so a batch is
-"succeeded" only when every document did. This is the right default for a
+The exit code is **1 if any input failed**, **3 if none failed but one was
+read short** of a limit (its pages read are written; see [exit
+codes](../cli/convert.md#exit-codes)), and 0 otherwise, so a batch is
+"succeeded" only when every document was read whole. This is the right default for a
 pipeline — you want to know — but it means `set -e` will stop your script on a
 single bad scan out of ten thousand.
 
