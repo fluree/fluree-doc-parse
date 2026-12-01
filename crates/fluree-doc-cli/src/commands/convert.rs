@@ -581,49 +581,100 @@ fn batch_jobs(
 /// The memory free to this process. On Linux, the least of: what the
 /// system has available (`MemAvailable`), what its control groups leave it
 /// (a container's limit), and what its address space may grow to. On
-/// macOS, what `vm_stat` counts free, inactive or speculative, the pages
-/// the system hands out before it compresses or swaps ([`vm_stat_available`]);
-/// a limit on the process is not looked at there. `None` where nothing is
-/// known (on any other system).
+/// macOS, what the system could hand out without swapping, from `vm_stat`
+/// and `sysctl` ([`macos_available`]); a limit on the process is not
+/// looked at there. `None` where nothing is known (on any other system).
 pub(crate) fn free_memory() -> Option<u64> {
     #[cfg(target_os = "macos")]
-    if let Some(free) = std::process::Command::new("/usr/bin/vm_stat")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| vm_stat_available(&String::from_utf8_lossy(&o.stdout)))
     {
-        return Some(free);
+        let run = |cmd: &str, args: &[&str]| {
+            std::process::Command::new(cmd)
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let vm_stat = run("/usr/bin/vm_stat", &[]);
+        let sysctl = run(
+            "/usr/sbin/sysctl",
+            &["-n", "hw.memsize", "kern.memorystatus_level"],
+        );
+        if let Some(free) = vm_stat
+            .as_deref()
+            .and_then(|v| macos_available(v, sysctl.as_deref().unwrap_or("")))
+        {
+            return Some(free);
+        }
     }
     free_memory_in(|path| std::fs::read_to_string(path).ok())
 }
 
-/// The bytes `vm_stat`'s report `out` counts free, inactive or speculative,
-/// at the page size its first line states; `None` where it states none, or
-/// counts none of them.
+/// What macOS could hand out without swapping, from `vm_stat`'s report
+/// `vm_stat` and `sysctl -n hw.memsize kern.memorystatus_level`'s `sysctl`.
+///
+/// The least of two measures, where each is there:
+/// - The memory less what it holds and cannot drop, as Activity Monitor
+///   counts its memory used: the applications' own pages (anonymous, less
+///   purgeable), the wired ones, and those the compressor occupies. What is
+///   left is free or file cache the system drops for the asking, as Linux's
+///   `MemAvailable` counts it.
+/// - The share the kernel itself counts free (`kern.memorystatus_level`, a
+///   percentage of the memory), by which it decides when to kill processes
+///   short of memory: a batch does not count on more than it does.
+///
+/// Where the report has no anonymous pages or `sysctl` no memory size (an
+/// older system), the pages `vm_stat` counts free, inactive or speculative,
+/// which leaves the file cache out: on a machine that has run for a while,
+/// a fraction of what is there (11 GiB of 48 GB). `None` where it states no
+/// page size, or counts none of them.
 #[cfg(any(test, target_os = "macos"))]
-fn vm_stat_available(out: &str) -> Option<u64> {
-    let page: u64 = out
+fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
+    let page: u64 = vm_stat
         .split("page size of ")
         .nth(1)?
         .split(' ')
         .next()?
         .parse()
         .ok()?;
-    let mut pages = None;
-    for line in out.lines() {
-        let Some((name, count)) = line.split_once(':') else {
-            continue;
-        };
-        if matches!(
-            name.trim(),
-            "Pages free" | "Pages inactive" | "Pages speculative"
-        ) {
-            let n: u64 = count.trim().trim_end_matches('.').parse().ok()?;
-            pages = Some(pages.unwrap_or(0u64).saturating_add(n));
+    let count = |name: &str| -> Option<u64> {
+        vm_stat.lines().find_map(|line| {
+            let (n, c) = line.split_once(':')?;
+            (n.trim() == name)
+                .then(|| c.trim().trim_end_matches('.').parse::<u64>().ok())
+                .flatten()
+        })
+    };
+    let mut lines = sysctl.lines().map(|l| l.trim().parse::<u64>().ok());
+    let memory = lines.next().flatten();
+    let level = lines.next().flatten().filter(|l| *l <= 100);
+    let held = (|| {
+        let anonymous = count("Anonymous pages")?;
+        let purgeable = count("Pages purgeable").unwrap_or(0);
+        let wired = count("Pages wired down")?;
+        let compressed = count("Pages occupied by compressor").unwrap_or(0);
+        Some(
+            anonymous
+                .saturating_sub(purgeable)
+                .saturating_add(wired)
+                .saturating_add(compressed)
+                .saturating_mul(page),
+        )
+    })();
+    let by_pages = memory.zip(held).map(|(m, h)| m.saturating_sub(h));
+    let by_kernel = memory.zip(level).map(|(m, l)| m / 100 * l);
+    match (by_pages, by_kernel) {
+        (Some(p), Some(k)) => Some(p.min(k)),
+        (Some(p), None) => Some(p),
+        _ => {
+            let free = ["Pages free", "Pages inactive", "Pages speculative"]
+                .iter()
+                .filter_map(|n| count(n))
+                .reduce(u64::saturating_add)?;
+            let free = free.saturating_mul(page);
+            Some(by_kernel.map_or(free, |k| free.min(k)))
         }
     }
-    pages.map(|p| p.saturating_mul(page))
 }
 
 /// [`free_memory`], its files read by `read`.
@@ -3719,20 +3770,48 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_free_on_macos_is_what_vm_stat_counts_free() {
+    fn the_memory_free_on_macos_counts_the_file_cache_the_system_drops() {
+        // 48 GB in 16 KiB pages: 11.3 GiB free, inactive or speculative,
+        // but 25.7 GiB not held by applications, wired or compressed.
         let report = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
-            Pages free:                               10000.\n\
-            Pages active:                            400000.\n\
-            Pages inactive:                          200000.\n\
-            Pages speculative:                         5000.\n\
+            Pages free:                               30000.\n\
+            Pages active:                           1200000.\n\
+            Pages inactive:                          690000.\n\
+            Pages speculative:                        20000.\n\
             Pages throttled:                              0.\n\
-            Pages wired down:                        150000.\n\
-            Pages purgeable:                          20000.\n\
-            \"Translation faults\":                 123456789.\n";
-        assert_eq!(vm_stat_available(report), Some(215_000 * 16384));
-        assert_eq!(vm_stat_available("Pages free: 10.\n"), None);
+            Pages wired down:                        300000.\n\
+            Pages purgeable:                          40000.\n\
+            \"Translation faults\":                 123456789.\n\
+            File-backed pages:                      1400000.\n\
+            Anonymous pages:                        1000000.\n\
+            Pages occupied by compressor:            200000.\n";
+        let memory = 48u64 << 30;
+        let not_held = memory - (1_000_000 - 40_000 + 300_000 + 200_000) * 16384;
         assert_eq!(
-            vm_stat_available("(page size of 4096 bytes)\nPages active: 3.\n"),
+            macos_available(report, &format!("{memory}\n90\n")),
+            Some(not_held)
+        );
+        // The kernel counting less free: its count.
+        assert_eq!(
+            macos_available(report, &format!("{memory}\n40\n")),
+            Some(memory / 100 * 40)
+        );
+        // Without the kernel's level, the pages not held.
+        assert_eq!(
+            macos_available(report, &format!("{memory}\n")),
+            Some(not_held)
+        );
+        // Without the memory size, or on an older report without anonymous
+        // pages: free, inactive and speculative, as before.
+        let before = 740_000 * 16384;
+        assert_eq!(macos_available(report, ""), Some(before));
+        let older = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n\
+            Pages free: 10.\nPages inactive: 20.\nPages wired down: 5.\n";
+        assert_eq!(macos_available(older, "8589934592\n"), Some(30 * 4096));
+        assert_eq!(macos_available(older, "8589934592\n1\n"), Some(30 * 4096));
+        assert_eq!(macos_available("Pages free: 10.\n", ""), None);
+        assert_eq!(
+            macos_available("(page size of 4096 bytes)\nPages active: 3.\n", ""),
             None
         );
     }

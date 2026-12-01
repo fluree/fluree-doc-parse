@@ -562,8 +562,11 @@ rather than lowering `-j` for the others. The memory free is, on Linux, the leas
 available (`MemAvailable`), what the process's control groups leave it
 (a container's limit, counted as docker and the kubelet count a working
 set) and what its address space may grow to (`ulimit -v`); on macOS, the
-pages `vm_stat` counts free, inactive or speculative, a container's limit
-or `ulimit -v` not looked at. Where it is not known (on any other
+lesser of the memory less what applications hold (anonymous pages less
+purgeable ones), what is wired and what the compressor occupies, as
+Activity Monitor counts memory used (`vm_stat`, `sysctl hw.memsize`), and
+what the kernel counts free (`sysctl kern.memorystatus_level`), a
+container's limit or `ulimit -v` not looked at. Where it is not known (on any other
 system), `-j 0` runs one document per core and `-j N` runs N: a batch that
 waits on the network rather than the processor may ask for more than its
 cores, and is not lowered to them.

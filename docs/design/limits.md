@@ -63,10 +63,18 @@ Every worker was first counted at the batch's largest input: one 2 GB
 file lowered `-j` for every other document. Each document is now admitted
 by its own size, and the workers counted at the smallest input.
 
-On macOS the memory free is what `vm_stat` counts free, inactive or
-speculative: the pages the system hands out before it compresses or
-swaps. Purgeable pages are left out, as they are counted among the active
-and inactive ones.
+On macOS the memory free was first what `vm_stat` counts free, inactive
+or speculative. That leaves out the file cache among the active pages,
+which the system drops for the asking: a 48 GB Mac that had run for a
+while counted 11.3 GiB. It is now what Activity Monitor does not count as
+memory used: the memory (`hw.memsize`) less the applications' own pages
+(anonymous, less purgeable), the wired ones and those the compressor
+occupies, as Linux's `MemAvailable` counts the file cache in. No more is
+counted than the kernel counts free (`kern.memorystatus_level`, the
+percentage `memory_pressure` prints), by which it decides when to kill
+processes short of memory. Where `vm_stat` has no anonymous pages (an
+older system) or `sysctl` answers nothing, the first count stands. Both
+were read from reports, not measured on a Mac.
 
 With the OCR engine's defaults and four pipelines, a batch runs one
 document counted at a whole budget at once with 12 GiB free, two with 16
