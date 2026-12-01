@@ -53,7 +53,7 @@ pub fn estimated_memory(elements: &[Element], output: Output) -> u64 {
     let mut cost = 0u64;
     let mut tables = TableCopies::default();
     for e in elements {
-        let copies = tables.count(e);
+        let copies = tables.count(e, u64::MAX);
         let copied = match output {
             Output::Doco => copies
                 .cells
