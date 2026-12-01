@@ -53,8 +53,7 @@ A library caller sets them for the readers it calls with
 resolves them once per command, each `--max-*` flag over its `FDOC_MAX_*`
 variable over the `[limits]` table of `.fdoc/config.toml`, and sets them
 for every document it reads, a batch's workers included; `-j` is sized
-from the memory limit in effect, or from `--job-memory` where it is set
-([Batches](#batches)). Under the fuzz
+from the memory limit in effect ([Batches](#batches)). Under the fuzz
 targets the defaults are the fuzz build's ([Under the fuzz
 targets](#under-the-fuzz-targets)).
 
@@ -546,36 +545,48 @@ The budget is a document's, and a batch (`fdoc convert DIR --out-dir OUT
 within their budget could together pass what the machine has, and one
 allocation refused would abort the whole batch, or the kernel kill it. So
 each document is admitted only once the memory free to the process has
-room for it beside those already running: a whole budget, its input, held
+room for it beside those already running, at what it is counted to take
+from a look at its file before it is read:
+
+| the file | counted at |
+|---|---|
+| any | 128 MiB, and 128 bytes for each of its bytes |
+| a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
+| an image | 8 bytes more for each pixel its header states |
+
+and never more than a whole budget and what goes with it: its input, held
 whole, and 1.25 GiB for what the readers' own bounds let a library take
 beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
-by default. A document that needs more than there is runs alone. The
-input and the 1.25 GiB do not shrink with `--max-memory`. A page limit
-past 250,000 adds what the PDF parser keeps for the pages past that, 1.5
-KiB each ([A PDF's page tree](#a-pdfs-page-tree)).
+by default, which do not shrink with `--max-memory`. A page limit past
+250,000 adds what the PDF parser keeps for the pages past that, 1.5 KiB
+each ([A PDF's page tree](#a-pdfs-page-tree)). A zip container whose
+directory does not read, is ZIP64, or lists more than a million entries is
+counted at that whole. A document that needs more than there is runs alone.
+Each is still read within its budget, whatever it was counted at.
 
-`--job-memory <MiB>` (or `FDOC_JOB_MEMORY`) says what a document takes in
-place of that estimate, its budget and the 1.25 GiB, where the caller has
-measured what its documents take on its machine: each document is then
-admitted at that and its input, and read within two thirds of it
-(`fluree_doc_model::budget::within`), as the default's 2.5 GiB budget is
-two thirds of its 3.75 GiB; `--max-memory`, where it is lower, still bounds
-it. An 8 GB container that runs one document at a time runs four small
-ones with `--job-memory 1536`, each refused past 1 GiB. Where the memory
-free is not known, setting it lifts the one-per-core bound below: a batch
-that waits on the network, not the processor, runs as many as `-j` asks.
+The figures are the most measured on 865 files, with a margin
+([Batches](../design/limits.md#batches)). What they do not see is
+content far larger than its file shows: a PDF whose compressed pages draw
+far more than their bytes, or images inside a document decoded for OCR.
+Several such documents counted low and running together can take more
+than the memory free; `-j` caps how many run at once.
 
 `-j` is lowered, with a note on stderr, to as many documents as the
-memory free holds at the batch's smallest input, and at least one (`note:
--j 4 lowered to 1: 2860 MiB of memory free, 3840 MiB a document`); a large
-input among small ones waits for room rather than lowering `-j` for the
-others. The memory free is, on Linux, the least of what the system has
+memory free holds at 128 MiB each (or at a whole budget, where the
+smallest input's is less), and at least one; each document then waits for
+room for what it is counted at, so a large input among small ones waits
+rather than lowering `-j` for the others. The memory free is, on Linux, the least of what the system has
 available (`MemAvailable`), what the process's control groups leave it
 (a container's limit, counted as docker and the kubelet count a working
 set) and what its address space may grow to (`ulimit -v`); on macOS, the
-pages `vm_stat` counts free, inactive or speculative, a container's limit
-or `ulimit -v` not looked at. Where it is not known (on any other
-system), no more than one document per core runs at once.
+lesser of the memory less what applications hold (anonymous pages less
+purgeable ones), what is wired and what the compressor occupies, as
+Activity Monitor counts memory used (`vm_stat`, `sysctl hw.memsize`), and
+what the kernel counts free (`sysctl kern.memorystatus_level`), a
+container's limit or `ulimit -v` not looked at. Where it is not known (on any other
+system), `-j 0` runs one document per core and `-j N` runs N: a batch that
+waits on the network rather than the processor may ask for more than its
+cores, and is not lowered to them.
 
 A batch reading images with the OCR engine (`--ocr`) sets aside, before it
 counts documents, the memory the engine may take: its own budget
@@ -583,9 +594,9 @@ counts documents, the memory the engine may take: its own budget
 pass at `ocr.max_megapixels` where that is more, as it is read alone) and
 0.3 GB for each pipeline it may build, one per image read at once, four at
 most. The engine is shared by every document, so it is set aside once, not
-per document: with the defaults, a batch runs one document at once with 12
-GiB free, two with 16 GiB (`note: -j 4 lowered to 2: 16384 MiB of memory
-free, 6661 MiB of it for OCR, 3840 MiB a document`). Set `ocr.max_memory`
+per document: with the defaults, 16 GiB free leaves 9.5 GiB for the
+documents (`6661 MiB of it for OCR`), room for two counted at a whole
+budget, or for many small ones. Set `ocr.max_memory`
 lower to run more documents at once; the engine then reads fewer images at
 a time ([Memory and speed](../cli/ocr.md#memory-and-speed)).
 
@@ -615,9 +626,11 @@ reasons from the others. `fdoc` warns once for each run (`pages
 the flag that raises the limit that stopped it (`read to page 10000
 (raise it with --max-pages)`). Under `-q` it still says the second where
 the output carries no notes (`-f json`, `-f text`): nothing else would
-tell a document read short from a whole one. `--strict` does not fail such
-a document: it fails one that yields nothing, and the pages read are
-output. The notes left on the pages past those read are not read either.
+tell a document read short from a whole one. The run then exits `3`
+where no input failed ([exit codes](../cli/convert.md#exit-codes)), under
+`-q` too, as it does where the notes asked for are left out past the
+budget. `--strict` does not fail such a document: it fails one that
+yields nothing, and the pages read are output. The notes left on the pages past those read are not read either.
 
 A document listing more than 250,000 pages, or more than the page limit
 where that is higher, is refused before any page is read

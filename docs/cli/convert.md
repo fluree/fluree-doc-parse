@@ -28,8 +28,7 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `-o`, `--output <FILE>` | write to a file; single input only. Conflicts with `--out-dir` |
 | `--out-dir <DIR>` | write one output file per input into this directory |
 | `--pages <RANGES>` | restrict to 1-based pages: `3`, `1-5`, `1,4,9-12` |
-| `-j`, `--jobs <N>` | parallel workers for batch (`0` = one per core), lowered, with a note on stderr, to as many documents as the memory free (on Linux available, left by the process's cgroup, or its address space, whichever is least; on macOS as `vm_stat` counts it) holds at 3.75 GiB (or `--job-memory`) and the smallest input each (a document's 2.5 GiB budget, its input, and 1.25 GiB that does not shrink with `--max-memory`), at least one. Each document then waits for room for its own input; see [Limits](../reference/limits.md#batches) |
-| `--job-memory <MIB>` | memory each document of a batch takes beside its input, in place of the 3,840 MiB estimate: documents are admitted at that and their input, and each is read within two thirds of it (or `--max-memory`, where lower), so a document past it is refused rather than the batch killed. Set, it also lifts the one-per-core bound where the free memory is not known (outside Linux and macOS). Env: `FDOC_JOB_MEMORY` |
+| `-j`, `--jobs <N>` | parallel workers for batch (`0` = one per core), lowered, with a note on stderr, to as many documents as the memory free (on Linux available, left by the process's cgroup, or its address space, whichever is least; on macOS, what applications, the system and the compressor do not hold, and no more than the kernel counts free) holds, at least one. Each document waits for room for what it is counted to take from its file: 128 MiB and 128 bytes a byte of it, more for a zip container's inflated parts or an image's pixels, at most 3.75 GiB (a document's 2.5 GiB budget, its input, and 1.25 GiB that does not shrink with `--max-memory`). Where the memory free is not known (outside Linux and macOS), `-j N` runs N; see [Limits](../reference/limits.md#batches) |
 | `--base-iri <IRI>` | what every node IRI minted by `-f doco` starts with (`<IRI>-element-3`). Default: `--doc-iri`, else `urn:fluree-doc-parse:<stem>-<first 12 hex digits of the SHA-256>`. One input only |
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
@@ -290,7 +289,8 @@ fdoc convert ./corpus/ --out-dir ./out -j 0    # one worker per core
 ```
 
 A document that fails does not stop the batch: the rest are written and the
-exit code is non-zero. Use `-v` to see which failed and how long each took.
+exit code is non-zero (`1`; `3` where none failed and one was read short,
+see [Exit codes](#exit-codes)). Use `-v` to see which failed and how long each took.
 
 ## Page ranges
 
@@ -306,7 +306,17 @@ analyzed; the filter applies to the emitted elements, so cross-page structure
 
 ## Exit codes
 
-`0` on success, non-zero if any input failed.
+| code | meaning |
+|---|---|
+| 0 | every input converted whole |
+| 1 | at least one input failed (each is named on stderr); the others are written |
+| 2 | bad arguments, or an OCR engine that could not open; nothing is converted |
+| 3 | every input converted, at least one read short: pages past a limit not read (`read to page N (raise it with …)`), or the notes asked for (`--comments`) left out past its budget (`notes left out`). What was read is written |
+
+A failed input (`1`) is said before one read short (`3`), and a run
+refused (`2`) before either. A batch ends with `converted N/M files (K
+read short)`. A page left out by `--pages` was not asked for and does not
+make a document read short.
 
 A PDF can open without error and still give nothing: a page tree that
 loops, one nested deeper than the parser follows, a page reference broken

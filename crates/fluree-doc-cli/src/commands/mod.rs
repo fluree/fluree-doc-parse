@@ -1,6 +1,7 @@
 pub mod common;
 pub mod completions;
 pub mod config_cmd;
+pub(crate) mod content;
 pub mod convert;
 pub mod dev;
 pub mod forms;
@@ -90,7 +91,6 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         out_dir: None,
         pages: None,
         jobs: 1,
-        job_memory: None,
         layout_boxes: None,
         tier_results: None,
         structure_results: None,

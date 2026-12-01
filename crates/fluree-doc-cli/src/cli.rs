@@ -256,14 +256,6 @@ pub struct ConvertArgs {
     #[arg(long, short = 'j', default_value_t = 0, value_name = "N")]
     pub jobs: usize,
 
-    /// Memory, in MiB, each document of a batch takes beside its input, in
-    /// place of the estimate (3840 at the default limits): each waits for
-    /// room for that and its input, and is read within two thirds of it.
-    /// Given, it lifts the one-per-core bound where free memory is not
-    /// known [env: FDOC_JOB_MEMORY]
-    #[arg(long, value_name = "MIB")]
-    pub job_memory: Option<u64>,
-
     /// Directory of layout-detector sidecars (`<stem>_p<N>_page.json`) used
     /// to promote missed section titles [env: FDOC_TITLE_BOXES]
     #[arg(long, value_name = "DIR")]
