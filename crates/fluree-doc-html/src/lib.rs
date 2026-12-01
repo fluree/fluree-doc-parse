@@ -1534,7 +1534,11 @@ fn emit_table(table: &Handle, out: &mut Out) {
     // How each row's first cell with text is set, to rank the rows that are
     // one cell across the table.
     let mut styles: Vec<Option<BandStyle>> = Vec::new();
-    for tr in &trs {
+    // Where each row with cells stands among all the table's rows. A row
+    // with no cells is still a row (HTML's "processing rows"): a cell
+    // spanning down over it takes it up as one of the rows it spans.
+    let mut source: Vec<usize> = Vec::new();
+    for (at, tr) in trs.iter().enumerate() {
         let mut cells = Vec::new();
         let mut marks = Vec::new();
         let mut style = None;
@@ -1570,6 +1574,7 @@ fn emit_table(table: &Handle, out: &mut Out) {
             continue;
         }
         kinds.push(row_kind(&marks));
+        source.push(at);
         rows.push(cells);
         styles.push(style);
     }
@@ -1632,7 +1637,9 @@ fn emit_table(table: &Handle, out: &mut Out) {
                 break;
             }
             let cs = (*colspan).min(width - c);
-            let rs = (*rowspan).min(n - r);
+            // The rows with cells among the `rowspan` rows from this one.
+            let end = source[r].saturating_add(*rowspan);
+            let rs = (r..n).take_while(|&k| source[k] < end).count();
             full_width[r] = cells.len() == 1 && c == 0 && cs == width && width > 1;
             grid[r * width + c] = text.clone();
             for dr in 0..rs {
@@ -2658,6 +2665,88 @@ mod tests {
             t("<p>up to 26TB<sup>1</sup>, 11 lbf (49 N)<sup>5</sup>, 1000 PIES<sup>2</sup></p>"),
             "up to 26TB 1, 11 lbf (49 N) 5, 1000 PIES2"
         );
+    }
+
+    /// A table's cells, trimmed, and which of them continue the one above.
+    fn grid_of(html: &str) -> (Vec<Vec<String>>, Vec<Vec<bool>>) {
+        let els = parse(html);
+        let t = els.iter().find(|e| e.cells.is_some()).expect("a table");
+        let cells: Vec<Vec<String>> = t
+            .cells
+            .clone()
+            .unwrap()
+            .iter()
+            .map(|r| r.iter().map(|c| c.trim().to_string()).collect())
+            .collect();
+        let cols = cells[0].len();
+        let down = t
+            .merged_down
+            .clone()
+            .unwrap_or(vec![false; cells.len() * cols]);
+        let down = down.chunks(cols).map(<[bool]>::to_vec).collect();
+        (cells, down)
+    }
+
+    #[test]
+    fn a_row_with_no_cells_takes_up_a_row_of_a_span_over_it() {
+        // A span of three rows over two rows with no cells: the span ends
+        // with them, and the rows after keep their cells.
+        let (cells, down) = grid_of(
+            "<table><tr><th>A</th><th>B</th><th>C</th></tr>\
+               <tr><td>a0</td><td>b0</td><td>c0</td></tr>\
+               <tr><td rowspan=\"3\">x</td><td rowspan=\"3\">y</td><td rowspan=\"3\">z</td></tr>\
+               <tr></tr><tr></tr>\
+               <tr><td>r1</td><td>r2</td><td>r3</td></tr>\
+               <tr><td>s1</td><td>s2</td><td>s3</td></tr>\
+               <tr><td>t1</td><td>t2</td><td>t3</td></tr></table>",
+        );
+        let want = [
+            ["A", "B", "C"],
+            ["a0", "b0", "c0"],
+            ["x", "y", "z"],
+            ["r1", "r2", "r3"],
+            ["s1", "s2", "s3"],
+            ["t1", "t2", "t3"],
+        ];
+        assert_eq!(cells, want.map(|r| r.map(String::from).to_vec()).to_vec());
+        assert!(down.iter().flatten().all(|d| !d), "no cell spans a row");
+    }
+
+    #[test]
+    fn a_span_runs_on_past_a_row_with_no_cells_for_the_rows_it_has_left() {
+        // Three rows from `x`: its own, the empty one, and the next.
+        let (cells, down) = grid_of(
+            "<table><tr><th>A</th><th>B</th></tr>\
+               <tr><td rowspan=\"3\">x</td><td>1</td></tr>\
+               <tr></tr>\
+               <tr><td>2</td></tr>\
+               <tr><td>p</td><td>3</td></tr></table>",
+        );
+        assert_eq!(
+            cells,
+            [["A", "B"], ["x", "1"], ["", "2"], ["p", "3"]]
+                .map(|r| r.map(String::from).to_vec())
+                .to_vec()
+        );
+        assert!(down[2][0] && !down[3][0], "the span ends after `2`'s row");
+    }
+
+    #[test]
+    fn a_row_with_no_cells_and_no_span_over_it_changes_nothing() {
+        let with = grid_of(
+            "<table><tr><th>A</th><th>B</th></tr><tr></tr>\
+               <tr><td rowspan=\"2\">x</td><td>1</td></tr>\
+               <tr><td>2</td></tr><tr></tr>\
+               <tr><td>p</td><td>3</td></tr><tr></tr></table>",
+        );
+        let without = grid_of(
+            "<table><tr><th>A</th><th>B</th></tr>\
+               <tr><td rowspan=\"2\">x</td><td>1</td></tr>\
+               <tr><td>2</td></tr>\
+               <tr><td>p</td><td>3</td></tr></table>",
+        );
+        assert_eq!(with, without);
+        assert!(with.1[2][0], "the span over two rows with cells stands");
     }
 
     #[test]
