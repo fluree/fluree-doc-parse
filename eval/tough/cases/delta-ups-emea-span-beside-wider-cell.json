@@ -1,0 +1,122 @@
+{
+  "document": {
+    "file": "delta-ups-emea.pdf",
+    "url": "https://www.deltapowersolutions.com/media/download/Brochure_UPS_en-EMEA_EMAOCA-04-NI.pdf",
+    "sha256": "047017bc598b83b5b65f7c39bc3d5f27b484988c410ee1f858cd40b6560372bb",
+    "about": "Delta's UPS brochure for EMEA. In its specification tables (pages 6, 8, 19, 21 and 22), most rows set one value across every model, and a few set a value for each model."
+  },
+  "notes": [
+    "2026-11-30: a value set for one model was read as spanning rows where one value is set across every model. Those rows took its text too. A column is no longer read as spanning a group of rows where one of them, its first included, has a cell merged across it.",
+    "Not covered here: on page 19, the five values from `Operating Temperature` to `Storage Humidity` are still one cell, as are their labels."
+  ],
+  "checks": [
+    {
+      "id": "p6-output-voltage",
+      "found": "2026-11-30",
+      "issue": "The output voltage ended with another row's connector, `IEC C13 x4 + Terminal secs`.",
+      "cell": {
+        "value": "208(1)/220/230/240 Vac, 1P2W+PE",
+        "row": "Nominal Voltage",
+        "column": "NX-1K"
+      }
+    },
+    {
+      "id": "p6-connection",
+      "found": "2026-11-30",
+      "issue": "The connector ended with `secs`, from the row below.",
+      "cell": {
+        "value": "IEC C13 x4 + Terminal",
+        "row": "Connection",
+        "column": "NX-3K"
+      }
+    },
+    {
+      "id": "p6-overload-keeps-its-secs",
+      "found": "2026-11-30",
+      "issue": "The overload capability, where `secs` belongs, also ended with the connector.",
+      "cell": {
+        "value": "≤ 105%: continuous; 106-110%: 10 mins.; 111-130%: 30 secs; 131-150%: 3 secs",
+        "row": "Overload Capability",
+        "column": "NX-1K"
+      }
+    },
+    {
+      "id": "p6-connection-text",
+      "found": "2026-11-30",
+      "issue": "The same, in the text.",
+      "no_text": "IEC C13 x4 + Terminal secs"
+    },
+    {
+      "id": "p6-connection-md",
+      "found": "2026-11-30",
+      "issue": "The same, in the Markdown.",
+      "md_text": "<td>IEC C13 x4 + Terminal</td>",
+      "count": 1
+    },
+    {
+      "id": "p8-battery-has-no-efficiency",
+      "found": "2026-11-30",
+      "issue": "In the text, the `BATTERY` heading took an efficiency, `94%`.",
+      "no_text": "BATTERY 94%"
+    },
+    {
+      "id": "p8-efficiency-stays",
+      "found": "2026-11-30",
+      "issue": "The efficiency stays in its own row and model.",
+      "cell": {
+        "value": "94%",
+        "row": "ECO Mode",
+        "column": "RT Gen3-2K"
+      }
+    },
+    {
+      "id": "p19-weight-unit",
+      "found": "2026-11-30",
+      "issue": "The units of two rows were joined, `mm kg`.",
+      "cell": {
+        "value": "kg",
+        "row": "Net Weight"
+      }
+    },
+    {
+      "id": "p21-charge-current",
+      "found": "2026-11-30",
+      "issue": "The charge current ended with words from the row below, `625 A breaker status`.",
+      "cell": {
+        "value": "625 A",
+        "row": "Charge Current",
+        "column": "1250K"
+      }
+    },
+    {
+      "id": "p21-protection-keeps-its-text",
+      "found": "2026-11-30",
+      "issue": "The protection design keeps those words, and no charge current.",
+      "cell": {
+        "value": "Battery shunt trip x1, Battery temperature detection x4, Battery breaker status dry contact x1",
+        "row": "Protection Design",
+        "column": "250K"
+      }
+    },
+    {
+      "id": "p22-standard",
+      "found": "2026-11-30",
+      "issue": "The standard ended with the other card's certifications, `FCC Class B, CB, UL`.",
+      "cell": {
+        "value": "EN 55032:2015+A11:2020, EN 55035:2017+A11:2020",
+        "row": "Standard",
+        "column": "G3 SNMP IPv6 Card"
+      }
+    },
+    {
+      "id": "p22-certifications-stay",
+      "found": "2026-11-30",
+      "issue": "The certifications stay in their own row and column.",
+      "cell": {
+        "value": "FCC Class B, CB, UL",
+        "row": "Product Certifications",
+        "column": "Mini SNMP IPv6 Card"
+      }
+    }
+  ]
+}
