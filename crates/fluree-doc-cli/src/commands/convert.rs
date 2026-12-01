@@ -272,24 +272,10 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         .map(|f| std::fs::metadata(f).map_or(0, |m| m.len()))
         .collect();
     let smallest = sizes.iter().copied().min().unwrap_or(0);
-    // What the caller says a document takes, in place of the estimate.
-    let per_job = match job_memory(
-        args.job_memory,
-        std::env::var("FDOC_JOB_MEMORY").ok().as_deref(),
-    ) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 2;
-        }
-    };
     // The OCR engine reads for every document, in memory of its own.
     let ocr = cfg.ocr.as_ref().map_or(0, |e| e.0.most_memory());
     let free = free_memory();
-    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, smallest, ocr, per_job);
-    // Told what a document takes, each is read within two thirds of it, as
-    // the default budget is of the 3.75 GiB a document is counted to take.
-    let share = per_job.map_or(u64::MAX, |m| m / 3 * 2);
+    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, smallest, ocr);
     // Lowered to no fewer than the files there are, it changes nothing.
     if let Some(why) = lowered.filter(|_| !quiet && jobs < files.len()) {
         eprintln!("note: {why}");
@@ -314,12 +300,10 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                 fluree_doc_model::budget::limited_to(limits, || loop {
                     let i = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = files.get(i) else { break };
-                    let _room = admission.admit(job_need(sizes[i], per_job));
+                    let _room = admission.admit(document_memory(sizes[i]));
                     let t0 = std::time::Instant::now();
                     let (converted, short) = watching_short(|| {
-                        fluree_doc_model::budget::within(share, || {
-                            convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
-                        })
+                        convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
                     });
                     match converted {
                         Ok(out) => {
@@ -403,16 +387,7 @@ fn document_memory(input: u64) -> u64 {
         .saturating_add(input)
 }
 
-/// What one document of a batch is counted to take at once, its input
-/// `input` bytes: what `--job-memory` says (`per_job`), and its input, held
-/// whole beside it; else the estimate, [`document_memory`]. Told, it is the
-/// caller's own measure of what a document takes on that machine, and the
-/// document is read within two thirds of it.
-fn job_need(input: u64, per_job: Option<u64>) -> u64 {
-    per_job.map_or_else(|| document_memory(input), |m| m.saturating_add(input))
-}
-
-/// The memory a batch's documents take at once ([`job_need`]),
+/// The memory a batch's documents take at once ([`document_memory`]),
 /// within `room`, the memory free less what OCR sets aside: each admitted
 /// by its own size, waiting while those in flight leave too little, and
 /// admitted alone when none is. `None`, not known: each admitted at once.
@@ -481,82 +456,57 @@ impl Drop for Admitted<'_> {
     }
 }
 
-/// What `--job-memory` (`flag`), or else `FDOC_JOB_MEMORY` (`env`), sets a
-/// batch document to take, in bytes: `None` where neither is set.
-fn job_memory(flag: Option<u64>, env: Option<&str>) -> Result<Option<u64>, String> {
-    let mib = match (flag, env.map(str::trim).filter(|v| !v.is_empty())) {
-        (Some(m), _) => m,
-        (None, Some(v)) => v
-            .parse::<u64>()
-            .map_err(|_| format!("FDOC_JOB_MEMORY={v:?} is not a whole number of MiB"))?,
-        (None, None) => return Ok(None),
-    };
-    if mib == 0 {
-        return Err("--job-memory: 0 MiB leaves a document nothing to be read with".into());
-    }
-    Ok(Some(mib.saturating_mul(1 << 20)))
-}
-
 /// How many documents a batch converts at once, and why, where it is fewer
 /// than `requested` (`0`, one per core of `cores`), its smallest input
 /// `smallest` bytes, with `beside` bytes set aside for an OCR engine the
-/// documents share, and `per_job` what `--job-memory` says a document
-/// takes, where it is set.
+/// documents share.
 ///
 /// Each document may take its whole budget and what goes with it
-/// ([`job_need`]: [`document_memory`], or what `per_job` says) at once, so
-/// no more run together than `memory`, the memory free to the process less
-/// `beside`, holds, and at least one; where that is not known, no more than
-/// one per core, unless `per_job` is set, which says the caller knows what
-/// the machine holds (a batch waiting on the network wants more than its
-/// cores). Counted here at the smallest input, as many as could ever run at
-/// once: each document is then admitted by its own size ([`Admission`]), so
-/// one large input waits for room rather than lowering `-j` for every
-/// other. A document past its budget fails on its own, but documents within
-/// theirs that together pass what the machine has would abort the whole
-/// batch, or have it killed.
+/// ([`document_memory`]) at once, so no more run together than `memory`,
+/// the memory free to the process less `beside`, holds, and at least one.
+/// Where that is not known, as many as `-j` asks, and one per core for
+/// `-j 0`: a batch that waits on the network, not the processor, may ask
+/// for more than its cores. Counted here at the smallest input, as many as
+/// could ever run at once: each document is then admitted by its own size
+/// ([`Admission`]), so one large input waits for room rather than lowering
+/// `-j` for every other. A document past its budget fails on its own, but
+/// documents within theirs that together pass what the machine has would
+/// abort the whole batch, or have it killed.
 fn batch_jobs(
     requested: usize,
     cores: usize,
     memory: Option<u64>,
     smallest: u64,
     beside: u64,
-    per_job: Option<u64>,
 ) -> (usize, Option<String>) {
     let asked = if requested == 0 { cores } else { requested };
-    let document = job_need(smallest, per_job).max(1);
-    let (bound, why) = match (memory, per_job) {
-        (Some(free), _) => (
-            usize::try_from(free.saturating_sub(beside) / document)
-                .unwrap_or(usize::MAX)
-                .max(1),
-            if beside == 0 {
-                format!(
-                    "{} MiB of memory free, {} MiB a document",
-                    free >> 20,
-                    document >> 20
-                )
-            } else if beside >= free {
-                format!(
-                    "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
-                    free >> 20,
-                    beside >> 20,
-                    document >> 20
-                )
-            } else {
-                format!(
-                    "{} MiB of memory free, {} MiB of it for OCR, {} MiB a document",
-                    free >> 20,
-                    beside >> 20,
-                    document >> 20
-                )
-            },
-        ),
-        (None, Some(_)) => return (asked, None),
-        (None, None) => (
-            cores,
-            "the free memory is not known; one per core".to_string(),
-        ),
+    let Some(free) = memory else {
+        return (asked, None);
+    };
+    let document = document_memory(smallest).max(1);
+    let bound = usize::try_from(free.saturating_sub(beside) / document)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let why = if beside == 0 {
+        format!(
+            "{} MiB of memory free, {} MiB a document",
+            free >> 20,
+            document >> 20
+        )
+    } else if beside >= free {
+        format!(
+            "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
+            free >> 20,
+            beside >> 20,
+            document >> 20
+        )
+    } else {
+        format!(
+            "{} MiB of memory free, {} MiB of it for OCR, {} MiB a document",
+            free >> 20,
+            beside >> 20,
+            document >> 20
+        )
     };
     if asked <= bound {
         return (asked, None);
@@ -3657,24 +3607,23 @@ mod tests {
         // Room for three documents: -j 8 and one per core of 12 lowered.
         let doc = document_memory(0);
         let three = Some(3 * doc + (doc >> 1));
-        let (jobs, why) = batch_jobs(8, 12, three, 0, 0, None);
+        let (jobs, why) = batch_jobs(8, 12, three, 0, 0);
         assert_eq!(jobs, 3);
         assert!(why.unwrap().starts_with("-j 8 lowered to 3: "));
-        let (jobs, why) = batch_jobs(0, 12, three, 0, 0, None);
+        let (jobs, why) = batch_jobs(0, 12, three, 0, 0);
         assert_eq!(jobs, 3);
         assert!(why.unwrap().starts_with("-j 0 (one per core) lowered to 3"));
         // Within it: as asked, unsaid.
-        assert_eq!(batch_jobs(2, 12, three, 0, 0, None), (2, None));
-        assert_eq!(batch_jobs(0, 2, three, 0, 0, None), (2, None));
+        assert_eq!(batch_jobs(2, 12, three, 0, 0), (2, None));
+        assert_eq!(batch_jobs(0, 2, three, 0, 0), (2, None));
         // A budget each is not room enough: what goes with it counts.
-        assert_eq!(batch_jobs(4, 12, Some(3 * MAX_MEMORY), 0, 0, None).0, 2);
+        assert_eq!(batch_jobs(4, 12, Some(3 * MAX_MEMORY), 0, 0).0, 2);
         // Less than one document's room: still one.
-        assert_eq!(batch_jobs(4, 12, Some(1 << 30), 0, 0, None).0, 1);
+        assert_eq!(batch_jobs(4, 12, Some(1 << 30), 0, 0).0, 1);
         // A smaller memory limit makes room for more.
         let mut small = fluree_doc_model::budget::Limits::default();
         small.memory = MAX_MEMORY / 4;
-        let more =
-            fluree_doc_model::budget::limited_to(small, || batch_jobs(8, 12, three, 0, 0, None));
+        let more = fluree_doc_model::budget::limited_to(small, || batch_jobs(8, 12, three, 0, 0));
         assert_eq!(more.0, 7);
         // But what goes with a budget does not shrink with it: under a
         // budget of 1 MiB, 4 GiB free holds three documents, not 2,730.
@@ -3682,21 +3631,21 @@ mod tests {
         tiny.memory = 1 << 20;
         let four = Some(4u64 << 30);
         let (jobs, why) =
-            fluree_doc_model::budget::limited_to(tiny, || batch_jobs(64, 12, four, 0, 0, None));
+            fluree_doc_model::budget::limited_to(tiny, || batch_jobs(64, 12, four, 0, 0));
         assert_eq!(jobs, 3);
         assert!(why
             .unwrap()
             .ends_with("4096 MiB of memory free, 1281 MiB a document"));
         // And a document holds its input whole: inputs of 400 MiB at the
         // least make it two.
-        let (jobs, _) = fluree_doc_model::budget::limited_to(tiny, || {
-            batch_jobs(64, 12, four, 400 << 20, 0, None)
-        });
+        let (jobs, _) =
+            fluree_doc_model::budget::limited_to(tiny, || batch_jobs(64, 12, four, 400 << 20, 0));
         assert_eq!(jobs, 2);
-        assert_eq!(batch_jobs(1, 12, Some(0), 0, 0, None), (1, None));
-        // Not known: one per core at most.
-        assert_eq!(batch_jobs(0, 6, None, 0, 0, None), (6, None));
-        assert_eq!(batch_jobs(16, 6, None, 0, 0, None).0, 6);
+        assert_eq!(batch_jobs(1, 12, Some(0), 0, 0), (1, None));
+        // Not known: one per core for `-j 0`, else as many as asked, past
+        // the cores (a batch waiting on the network).
+        assert_eq!(batch_jobs(0, 6, None, 0, 0), (6, None));
+        assert_eq!(batch_jobs(16, 6, None, 0, 0), (16, None));
     }
 
     #[test]
@@ -3724,7 +3673,7 @@ mod tests {
         // document's worth leaves room for two.
         let doc = document_memory(0);
         let free = Some(3 * doc + (doc >> 1));
-        let (jobs, why) = batch_jobs(8, 12, free, 0, doc, None);
+        let (jobs, why) = batch_jobs(8, 12, free, 0, doc);
         assert_eq!(jobs, 2);
         assert!(why.unwrap().contains(&format!(
             "MiB of memory free, {} MiB of it for OCR",
@@ -3732,7 +3681,7 @@ mod tests {
         )));
         // An engine that may take more than is free still leaves one, and
         // the note does not say it takes more than there is.
-        let (jobs, why) = batch_jobs(8, 12, Some(doc), 0, 2 * doc, None);
+        let (jobs, why) = batch_jobs(8, 12, Some(doc), 0, 2 * doc);
         assert_eq!(jobs, 1);
         assert!(why.unwrap().ends_with(&format!(
             "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
@@ -3740,32 +3689,8 @@ mod tests {
             (2 * doc) >> 20,
             doc >> 20
         )));
-        // Free memory not known: one per core, whatever the engine.
-        assert_eq!(batch_jobs(0, 6, None, 0, doc, None), (6, None));
-    }
-
-    #[test]
-    fn a_batch_can_be_told_what_a_document_takes() {
-        let gib = 1u64 << 30;
-        // An 8 GB container runs one document at the default, four at 1.5
-        // GiB each.
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), 0, 0, None).0, 1);
-        let (jobs, why) = batch_jobs(8, 12, Some(7 * gib), 0, 0, Some(3 * gib / 2));
-        assert_eq!(jobs, 4);
-        assert!(why.unwrap().ends_with("1536 MiB a document"));
-        // Told, a document still holds its input beside it, and the OCR
-        // engine's memory is still set aside.
-        assert_eq!(job_need(400 << 20, Some(gib)), gib + (400 << 20));
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), 0, gib, Some(gib)).0, 6);
-        assert_eq!(batch_jobs(8, 12, Some(7 * gib), gib, 0, Some(gib)).0, 3,);
-        // Free memory not known: told, the batch runs as many as asked.
-        assert_eq!(batch_jobs(32, 8, None, 0, 0, Some(gib)), (32, None));
-        // The flag over the environment, in MiB; 0 and nonsense refused.
-        assert_eq!(job_memory(None, None), Ok(None));
-        assert_eq!(job_memory(None, Some(" 512 ")), Ok(Some(512 << 20)));
-        assert_eq!(job_memory(Some(256), Some("512")), Ok(Some(256 << 20)));
-        assert!(job_memory(Some(0), None).is_err());
-        assert!(job_memory(None, Some("1G")).is_err());
+        // Free memory not known: one per core for `-j 0`, whatever the engine.
+        assert_eq!(batch_jobs(0, 6, None, 0, doc), (6, None));
     }
 
     #[test]
@@ -3817,7 +3742,7 @@ mod tests {
         // And the workers are counted at the smallest input: one 2 GiB file
         // among small ones lowers no `-j`.
         let free = Some(3 * small + (small >> 1));
-        assert_eq!(batch_jobs(3, 12, free, 0, 0, None), (3, None));
+        assert_eq!(batch_jobs(3, 12, free, 0, 0), (3, None));
     }
 
     #[test]
@@ -3963,7 +3888,7 @@ mod tests {
         ]);
         let free = free_memory_in(&read);
         assert_eq!(free, Some(2_999_000_000));
-        let (jobs, why) = batch_jobs(4, 12, free, 0, 0, None);
+        let (jobs, why) = batch_jobs(4, 12, free, 0, 0);
         assert_eq!(jobs, 1);
         assert!(why.unwrap().contains("2860 MiB of memory free"));
         // Under an address space smaller still, that.

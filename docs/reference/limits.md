@@ -53,8 +53,7 @@ A library caller sets them for the readers it calls with
 resolves them once per command, each `--max-*` flag over its `FDOC_MAX_*`
 variable over the `[limits]` table of `.fdoc/config.toml`, and sets them
 for every document it reads, a batch's workers included; `-j` is sized
-from the memory limit in effect, or from `--job-memory` where it is set
-([Batches](#batches)). Under the fuzz
+from the memory limit in effect ([Batches](#batches)). Under the fuzz
 targets the defaults are the fuzz build's ([Under the fuzz
 targets](#under-the-fuzz-targets)).
 
@@ -537,17 +536,6 @@ input and the 1.25 GiB do not shrink with `--max-memory`. A page limit
 past 250,000 adds what the PDF parser keeps for the pages past that, 1.5
 KiB each ([A PDF's page tree](#a-pdfs-page-tree)).
 
-`--job-memory <MiB>` (or `FDOC_JOB_MEMORY`) says what a document takes in
-place of that estimate, its budget and the 1.25 GiB, where the caller has
-measured what its documents take on its machine: each document is then
-admitted at that and its input, and read within two thirds of it
-(`fluree_doc_model::budget::within`), as the default's 2.5 GiB budget is
-two thirds of its 3.75 GiB; `--max-memory`, where it is lower, still bounds
-it. An 8 GB container that runs one document at a time runs four small
-ones with `--job-memory 1536`, each refused past 1 GiB. Where the memory
-free is not known, setting it lifts the one-per-core bound below: a batch
-that waits on the network, not the processor, runs as many as `-j` asks.
-
 `-j` is lowered, with a note on stderr, to as many documents as the
 memory free holds at the batch's smallest input, and at least one (`note:
 -j 4 lowered to 1: 2860 MiB of memory free, 3840 MiB a document`); a large
@@ -558,7 +546,9 @@ available (`MemAvailable`), what the process's control groups leave it
 set) and what its address space may grow to (`ulimit -v`); on macOS, the
 pages `vm_stat` counts free, inactive or speculative, a container's limit
 or `ulimit -v` not looked at. Where it is not known (on any other
-system), no more than one document per core runs at once.
+system), `-j 0` runs one document per core and `-j N` runs N: a batch that
+waits on the network rather than the processor may ask for more than its
+cores, and is not lowered to them.
 
 A batch reading images with the OCR engine (`--ocr`) sets aside, before it
 counts documents, the memory the engine may take: its own budget
