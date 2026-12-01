@@ -635,20 +635,34 @@ fn replace_read_pages(
 /// the page's run had; the rest carry none rather than a box that would
 /// claim a position they do not have.
 fn page_reading(page: usize, bbox: Option<crate::geom::BBox>, text: String) -> Vec<Element> {
-    let whole = |text: String| Element {
+    let base = Element {
         page,
         bbox,
-        ..Element::new("doco:Paragraph", text, "vlm", "page-tier")
+        ..Element::new("doco:Paragraph", String::new(), "vlm", "page-tier")
     };
+    reading_elements(base, text, "page-tier")
+}
+
+/// A model reading, Markdown, as the elements it stands for in place of
+/// `base`: each block its own text-bearing leaf on `base`'s page, the first
+/// with `base`'s box. A reading of prose alone is `base` as one paragraph
+/// holding it, as every reading was before.
+fn reading_elements(base: Element, text: String, evidence: &'static str) -> Vec<Element> {
     let mut read = fluree_doc_markdown::parse(&text);
     if read.iter().all(|e| e.kind == "doco:Paragraph") {
-        return vec![whole(text)];
+        return vec![Element {
+            kind: "doco:Paragraph".into(),
+            text,
+            provenance: "vlm",
+            evidence,
+            ..base
+        }];
     }
     for (i, e) in read.iter_mut().enumerate() {
-        e.page = page;
-        e.bbox = if i == 0 { bbox } else { None };
+        e.page = base.page;
+        e.bbox = if i == 0 { base.bbox } else { None };
         e.provenance = "vlm";
-        e.evidence = "page-tier";
+        e.evidence = evidence;
     }
     read
 }
@@ -814,18 +828,22 @@ fn splice_anchors(
                     if let Some(promoted) = chart_title {
                         text = promoted;
                     }
-                    let mut el = elements[i].clone();
                     // Same reasoning as the whole-page substitution above: a
                     // spliced region reading is text-bearing, not a container.
-                    el.kind = "doco:Paragraph".into();
-                    el.text = text;
-                    el.provenance = "vlm";
-                    el.evidence = if is_chart {
-                        "region-chart"
+                    if is_chart {
+                        // A chart's promoted title and its legend stay one
+                        // paragraph, as they were read.
+                        let mut el = elements[i].clone();
+                        el.kind = "doco:Paragraph".into();
+                        el.text = text;
+                        el.provenance = "vlm";
+                        el.evidence = "region-chart";
+                        out.push(el);
                     } else {
-                        "region-splice"
-                    };
-                    out.push(el);
+                        // Markdown, as a page reading is: its headings,
+                        // lists and tables are elements, not escaped text.
+                        out.extend(reading_elements(elements[i].clone(), text, "region-splice"));
+                    }
                 } else if keep_unanswered && !answered {
                     out.push(elements[i].clone());
                 }
@@ -1379,6 +1397,166 @@ mod tests {
                 content: (*content).into(),
             }])
         }
+    }
+
+    /// A region anchor on page 0 with a box, and prose after it.
+    fn region(anchor: &str) -> Vec<Element> {
+        vec![
+            Element {
+                bbox: Some(crate::geom::BBox {
+                    x0: 50.0,
+                    y0: 60.0,
+                    x1: 250.0,
+                    y1: 360.0,
+                }),
+                ..on_page(0, anchor)
+            },
+            on_page(0, "prose after it"),
+        ]
+    }
+
+    fn kinds(elements: &[Element]) -> Vec<(&str, &str, &str)> {
+        elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str(), e.evidence))
+            .collect()
+    }
+
+    /// A region reading is Markdown, as a page reading is. Carried as one
+    /// paragraph, a table in it came out of the Markdown writer as escaped
+    /// tags (`\\<table>`, `\\<tr>`) and was no table at all. Read as
+    /// Markdown, it is a table with its cells, in the region's place.
+    #[test]
+    fn a_table_in_a_region_reading_is_a_table() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        const READING: &str = "<table><tr><td>Temperature</td><td>Viscosity</td></tr>\
+                       <tr><td>20</td><td>1.004</td></tr></table>";
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", READING)]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(elements.len(), 2);
+        assert_eq!(elements[0].kind, "doco:Table");
+        assert_eq!(
+            elements[0].cells,
+            Some(vec![
+                vec!["Temperature".to_string(), "Viscosity".to_string()],
+                vec!["20".to_string(), "1.004".to_string()],
+            ])
+        );
+        assert_eq!(elements[0].evidence, "region-splice");
+        assert_eq!(elements[0].provenance, "vlm");
+        assert!(elements[0].bbox.is_some());
+        assert_eq!(elements[1].text, "prose after it");
+        let md = fluree_doc_model::emit::to_markdown(&elements);
+        assert!(!md.contains("\\<"), "{md}");
+        assert!(md.contains("Temperature") && md.contains("1.004"), "{md}");
+    }
+
+    /// Headings and lists in a region reading are elements too: no `\\#`.
+    /// The first takes the region's box; the rest claim none.
+    #[test]
+    fn a_region_reading_in_markdown_is_read_as_its_blocks() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", "## Screen title\n\n- first item\n- second item")]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                ("doco:SectionTitle", "Screen title", "region-splice"),
+                ("doc:ListItem", "first item", "region-splice"),
+                ("doc:ListItem", "second item", "region-splice"),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
+        assert_eq!(elements[0].level, Some(2));
+        assert!(elements[0].bbox.is_some());
+        assert!(elements[1..3].iter().all(|e| e.bbox.is_none()));
+        let md = fluree_doc_model::emit::to_markdown(&elements);
+        assert!(!md.contains("\\#"), "{md}");
+        assert!(md.contains("## Screen title\n"), "{md}");
+    }
+
+    /// A region read as prose is one paragraph, as it always was: the
+    /// anchor's place, box and all.
+    #[test]
+    fn a_region_reading_with_no_markup_stays_one_paragraph() {
+        const READING: &str = "A caption read off the picture.\nIts second line.";
+        let mut elements = region("[[VLM:p0:r0]]");
+        let anchor_box = elements[0].bbox;
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", READING)]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                ("doco:Paragraph", READING, "region-splice"),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
+        assert_eq!(elements[0].bbox, anchor_box);
+    }
+
+    /// A survey chart's promoted title stays with its legend in one
+    /// paragraph, as before: the title is the chart's, not a heading of the
+    /// document.
+    #[test]
+    fn a_chart_region_stays_one_paragraph() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", "Education Level\n122 responses\n76.2%\nPrimary")]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                (
+                    "doco:Paragraph",
+                    "# Education Level 122 responses\n\n76.2%\nPrimary",
+                    "region-chart"
+                ),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
+    }
+
+    /// An insert anchor's reading goes the same way as a region's.
+    #[test]
+    fn a_table_in_an_insert_reading_is_a_table() {
+        let mut elements = region("[[VLMNEW:p0:n0]]");
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[(
+                "p0_n0",
+                "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+            )]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(elements[0].kind, "doco:Table");
+        assert_eq!(
+            elements[0].cells,
+            Some(vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["c".to_string(), "d".to_string()],
+            ])
+        );
     }
 
     /// A region anchor, then a table anchor labelling the 2x2 grid after it.
