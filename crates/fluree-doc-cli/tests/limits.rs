@@ -33,6 +33,10 @@ fn fdoc(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     c.envs(env.iter().copied()).output().unwrap()
 }
 
+/// The exit status of a run whose documents were converted, one or more
+/// read short.
+const READ_SHORT: i32 = 3;
+
 fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
@@ -450,6 +454,50 @@ fn pdf_of(contents: &[String], extra: impl Fn(usize) -> String) -> Vec<u8> {
 }
 
 #[test]
+fn a_batch_with_a_document_read_short_exits_with_its_own_status() {
+    let dir = scratch("batch-short");
+    let docs = dir.join("in");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("short.pdf"), pages_pdf(5)).unwrap();
+    std::fs::write(docs.join("whole.pdf"), pages_pdf(2)).unwrap();
+    let batch = |extra: &[&str]| {
+        let args = [
+            "convert",
+            "in",
+            "--out-dir",
+            "out",
+            "--no-escalate",
+            "--max-pages",
+            "2",
+        ];
+        fdoc(&dir, &[&args[..], extra].concat(), &[])
+    };
+    // Every document written, one read short: the status says so.
+    let o = batch(&[]);
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("converted 2/2 files (1 read short)"),
+        "{}",
+        stderr(&o)
+    );
+    let out = std::fs::read_to_string(dir.join("out/short.md")).unwrap();
+    assert!(out.contains("Page number 2"), "{out}");
+    // Under `-q` too, where nothing is said.
+    assert_eq!(batch(&["-q"]).status.code(), Some(READ_SHORT));
+    // Read whole, it succeeds.
+    let o = fdoc(
+        &dir,
+        &["convert", "in", "--out-dir", "out", "--no-escalate"],
+        &[],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    // A document that fails is said first.
+    std::fs::write(docs.join("broken.docx"), b"not a zip").unwrap();
+    let o = batch(&[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+}
+
+#[test]
 fn a_pdf_past_the_page_limit_is_read_to_it_and_says_so() {
     let dir = scratch("pages");
     let pdf = dir.join("long.pdf");
@@ -460,7 +508,7 @@ fn a_pdf_past_the_page_limit_is_read_to_it_and_says_so() {
         &["convert", pdf, "--no-escalate", "--max-pages", "2"],
         &[],
     );
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(
         out.contains("Page number 2") && !out.contains("Page number 3"),
@@ -534,7 +582,7 @@ fn a_pdf_past_its_memory_is_read_to_the_last_whole_page_and_says_so() {
         &["convert", pdf, "--no-escalate", "--max-memory", "1"],
         &[],
     );
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let out = String::from_utf8_lossy(&o.stdout);
     let e = stderr(&o);
     // Read to a page, the rest listed by the limit that stopped it, and
@@ -605,7 +653,7 @@ fn a_pdf_whose_tables_doco_copies_past_its_memory_is_read_short_as_doco() {
         assert!(stderr(&o).is_empty(), "{format}: {}", stderr(&o));
     }
     let o = convert("doco");
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let e = stderr(&o);
     let read: usize = e
         .split("read to page ")
@@ -646,7 +694,8 @@ fn a_pdf_read_short_keeps_its_running_footer() {
     let doco = |memory: &[&str]| {
         let args = ["convert", pdf, "--no-escalate", "-f", "doco", "-q"];
         let o = fdoc(&dir, &[&args[..], memory].concat(), &[]);
-        assert!(o.status.success(), "{}", stderr(&o));
+        let short = if memory.is_empty() { 0 } else { READ_SHORT };
+        assert_eq!(o.status.code(), Some(short), "{}", stderr(&o));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     let whole = doco(&[]);
@@ -733,7 +782,7 @@ fn an_xps_documents_tables_are_spent_their_doco_copies_too() {
         assert!(stderr(&o).is_empty(), "{format}: {}", stderr(&o));
     }
     let o = convert("doco");
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let e = stderr(&o);
     assert!(e.contains("are past the memory limit, not read"), "{e}");
     assert!(e.contains("(raise it with --max-memory)"), "{e}");
@@ -761,7 +810,7 @@ fn a_document_read_short_is_said_under_quiet_where_its_output_cannot() {
             ],
             &[],
         );
-        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
         assert_eq!(
             stderr(&o),
             "note: long: read to page 2 (raise it with --max-pages)\n",
@@ -847,7 +896,7 @@ fn a_pdfs_notes_are_read_within_its_budget_or_left_out() {
         fdoc(&dir, &[&args[..], memory].concat(), &[])
     };
     let o = convert(&["--max-memory", "1"]);
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("Line 39 of page 2,"), "{out}");
     assert!(!out.contains("Note 1") && !out.contains("Note 2"), "{out}");
@@ -888,7 +937,7 @@ fn a_pdfs_notes_are_spent_after_its_tables_and_never_cut_its_pages() {
         fdoc(&dir, &[&args[..], memory].concat(), &[])
     };
     let o = convert(&["--max-memory", "2"]);
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(READ_SHORT), "{}", stderr(&o));
     let e = stderr(&o);
     assert!(e.contains("warning: tables: notes left out"), "{e}");
     assert!(!e.contains("past the memory limit, not read"), "{e}");

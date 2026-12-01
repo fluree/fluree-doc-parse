@@ -59,8 +59,45 @@ pub fn run(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let status = convert(args, verbose, quiet);
     // An engine opened on its first read that could not open ends the run
     // as one refused before it started did, whatever was converted.
-    if status == 0 && crate::commands::ocr::engine_failed() {
+    if matches!(status, 0 | READ_SHORT) && crate::commands::ocr::engine_failed() {
         2
+    } else {
+        status
+    }
+}
+
+/// The exit status of a run whose documents were all converted, but one or
+/// more of them read short: pages past a limit not read, or the notes
+/// asked for (`--comments`) left out past its budget. What was read is
+/// written; nothing in it says what is missing but its notes, and a script
+/// checking for success would take it as whole. A failed input (`1`) or a
+/// refused run (`2`) is said first.
+pub(crate) const READ_SHORT: i32 = 3;
+
+thread_local! {
+    /// Whether a document converted on this thread was read short
+    /// ([`READ_SHORT`]), set as it is said on stderr.
+    static SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the document converted on this thread as read short.
+fn mark_short() {
+    SHORT.with(|s| s.set(true));
+}
+
+/// `convert` run on this thread, and whether the document it converted,
+/// with any it carries, was read short.
+fn watching_short<R>(convert: impl FnOnce() -> R) -> (R, bool) {
+    SHORT.with(|s| s.set(false));
+    let r = convert();
+    (r, SHORT.with(|s| s.replace(false)))
+}
+
+/// `status`, the exit status of writing a converted document, or
+/// [`READ_SHORT`] where that succeeded and the document was read short.
+fn short_status(status: i32, short: bool) -> i32 {
+    if status == 0 && short {
+        READ_SHORT
     } else {
         status
     }
@@ -146,17 +183,19 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         // Named as nothing: read by what its content is, through the one
         // dispatch every input takes (`input_kind`), so a format told by
         // its content is read from stdin as from a file.
-        let converted = convert_source(
-            Path::new("-"),
-            data,
-            &src,
-            cfg,
-            args,
-            pages.as_deref(),
-            quiet,
-        );
+        let (converted, short) = watching_short(|| {
+            convert_source(
+                Path::new("-"),
+                data,
+                &src,
+                cfg,
+                args,
+                pages.as_deref(),
+                quiet,
+            )
+        });
         return match converted {
-            Ok(out) => write_out(&out, args.output.as_deref()),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
                 eprintln!("error: stdin: {e}");
                 1
@@ -203,12 +242,14 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     if files.len() == 1 && args.out_dir.is_none() {
         let f = &files[0];
         let t0 = std::time::Instant::now();
-        let r = convert_path(f, common::stem_of(f), cfg, args, pages.as_deref(), quiet);
+        let (r, short) = watching_short(|| {
+            convert_path(f, common::stem_of(f), cfg, args, pages.as_deref(), quiet)
+        });
         if verbose {
             eprintln!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
         }
         return match r {
-            Ok(out) => write_out(&out, args.output.as_deref()),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
                 eprintln!("error: {}: {e}", f.display());
                 1
@@ -261,6 +302,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let slots = slots(&files);
     let cursor = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
+    let shorts = AtomicUsize::new(0);
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
     let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
@@ -274,8 +316,10 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                     let Some(f) = files.get(i) else { break };
                     let _room = admission.admit(job_need(sizes[i], per_job));
                     let t0 = std::time::Instant::now();
-                    let converted = fluree_doc_model::budget::within(share, || {
-                        convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
+                    let (converted, short) = watching_short(|| {
+                        fluree_doc_model::budget::within(share, || {
+                            convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
+                        })
                     });
                     match converted {
                         Ok(out) => {
@@ -283,7 +327,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                             if let Err(e) = std::fs::write(dst, out) {
                                 eprintln!("error: writing {}: {e}", dst.display());
                                 failures.fetch_add(1, Ordering::Relaxed);
-                            } else if verbose {
+                                continue;
+                            }
+                            if short {
+                                shorts.fetch_add(1, Ordering::Relaxed);
+                            }
+                            if verbose {
                                 eprintln!(
                                     "{}: {:.1}ms",
                                     f.display(),
@@ -301,9 +350,15 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     });
     let failed = failures.load(Ordering::Relaxed);
+    let short = shorts.load(Ordering::Relaxed);
     if !quiet {
+        let of_them = if short > 0 {
+            format!(" ({short} read short)")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "converted {}/{} files -> {}",
+            "converted {}/{} files{of_them} -> {}",
             files.len() - failed,
             files.len(),
             out_dir.display()
@@ -311,6 +366,8 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     }
     if failed > 0 {
         1
+    } else if short > 0 {
+        READ_SHORT
     } else {
         0
     }
@@ -2553,13 +2610,17 @@ fn ocr_image(
 /// Said under `--quiet` too where the output carries no notes (`-f json`,
 /// `-f text`): nothing else would tell a document read short from a whole
 /// one. The others list each page in band.
+/// The document is marked read short ([`READ_SHORT`]) either way.
 fn past_limits(stem: &str, notes: &fluree_doc_model::Notes, format: Format, quiet: bool) {
-    if quiet && !matches!(format, Format::Json | Format::Text) {
-        return;
-    }
     let first = (notes.unread.iter())
         .filter(|u| fluree_doc_model::is_past_limit(&u.reason))
         .min_by_key(|u| u.index);
+    if first.is_some() {
+        mark_short();
+    }
+    if quiet && !matches!(format, Format::Json | Format::Text) {
+        return;
+    }
     if let Some(first) = first {
         let flag = match first.reason.as_str() {
             fluree_doc_model::PAST_MEMORY_LIMIT => "--max-memory",
@@ -2995,7 +3056,10 @@ fn convert_bytes(
             }
             // Said under `-q` too: notes asked for and left out are text
             // the output cannot say it lacks, as a document read short is.
-            Err(e) => eprintln!("warning: {stem}: notes left out: {}", common::refused(&e)),
+            Err(e) => {
+                mark_short();
+                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e));
+            }
         }
     }
     // Page geometry travels with the graph: a bbox cannot be placed on a

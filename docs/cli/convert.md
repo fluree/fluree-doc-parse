@@ -290,7 +290,8 @@ fdoc convert ./corpus/ --out-dir ./out -j 0    # one worker per core
 ```
 
 A document that fails does not stop the batch: the rest are written and the
-exit code is non-zero. Use `-v` to see which failed and how long each took.
+exit code is non-zero (`1`; `3` where none failed and one was read short,
+see [Exit codes](#exit-codes)). Use `-v` to see which failed and how long each took.
 
 ## Page ranges
 
@@ -306,7 +307,17 @@ analyzed; the filter applies to the emitted elements, so cross-page structure
 
 ## Exit codes
 
-`0` on success, non-zero if any input failed.
+| code | meaning |
+|---|---|
+| 0 | every input converted whole |
+| 1 | at least one input failed (each is named on stderr); the others are written |
+| 2 | bad arguments, or an OCR engine that could not open; nothing is converted |
+| 3 | every input converted, at least one read short: pages past a limit not read (`read to page N (raise it with …)`), or the notes asked for (`--comments`) left out past its budget (`notes left out`). What was read is written |
+
+A failed input (`1`) is said before one read short (`3`), and a run
+refused (`2`) before either. A batch ends with `converted N/M files (K
+read short)`. A page left out by `--pages` was not asked for and does not
+make a document read short.
 
 A PDF can open without error and still give nothing: a page tree that
 loops, one nested deeper than the parser follows, a page reference broken

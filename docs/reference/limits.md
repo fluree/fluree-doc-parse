@@ -598,9 +598,11 @@ reasons from the others. `fdoc` warns once for each run (`pages
 the flag that raises the limit that stopped it (`read to page 10000
 (raise it with --max-pages)`). Under `-q` it still says the second where
 the output carries no notes (`-f json`, `-f text`): nothing else would
-tell a document read short from a whole one. `--strict` does not fail such
-a document: it fails one that yields nothing, and the pages read are
-output. The notes left on the pages past those read are not read either.
+tell a document read short from a whole one. The run then exits `3`
+where no input failed ([exit codes](../cli/convert.md#exit-codes)), under
+`-q` too, as it does where the notes asked for are left out past the
+budget. `--strict` does not fail such a document: it fails one that
+yields nothing, and the pages read are output. The notes left on the pages past those read are not read either.
 
 A document listing more than 250,000 pages, or more than the page limit
 where that is higher, is refused before any page is read
