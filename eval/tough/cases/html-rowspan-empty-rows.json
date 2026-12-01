@@ -1,0 +1,69 @@
+{
+  "document": {
+    "path": "../fixtures/html-rowspan-empty-rows.html",
+    "about": "Two invented tables in HTML where a cell spans down over rows that hold no cells, as fdoc's own Markdown and XHTML write a row spanned down over rows with nothing of their own."
+  },
+  "notes": [
+    "Written by hand; edit the HTML and the checks together.",
+    "2026-12-01: a row with no cells was skipped before rowspans were laid out, so a span ran on over the real rows after it, and those rows were dropped as rows holding nothing of their own. In the HTML table model a row with no cells is still a row, and a cell spanning down takes it up."
+  ],
+  "checks": [
+    {
+      "id": "rows-after-the-empty-rows-stay",
+      "found": "2026-12-01",
+      "issue": "`Starter Kit B` was lost: the span over the two empty rows took its row.",
+      "row": {
+        "Item": "Starter Kit B",
+        "Capacity": "8 x 10",
+        "Part no.": "2002"
+      }
+    },
+    {
+      "id": "rows-after-the-empty-rows-stay-2",
+      "found": "2026-12-01",
+      "issue": "`Starter Kit C` was lost too.",
+      "row": {
+        "Item": "Starter Kit C",
+        "Capacity": "12 x 5",
+        "Part no.": "2003"
+      }
+    },
+    {
+      "id": "spanned-row-keeps-its-values",
+      "found": "2026-12-01",
+      "issue": "The spanned row stays whole.",
+      "row": {
+        "Item": "Starter Kit A",
+        "Capacity": "6 x 10",
+        "Part no.": "2001"
+      }
+    },
+    {
+      "id": "last-row-keeps-its-place",
+      "found": "2026-12-01",
+      "issue": "The row after them keeps its own cells.",
+      "row": {
+        "Item": "Spare lid",
+        "Part no.": "3001"
+      }
+    },
+    {
+      "id": "span-ends-after-the-empty-row",
+      "found": "2026-12-01",
+      "issue": "The `Pumps` span ran on over `Valves`' row: `Valves` was read into the `Model` column and `V-10` was lost.",
+      "row": {
+        "Group": "Valves",
+        "Model": "V-10"
+      }
+    },
+    {
+      "id": "span-covers-its-rows",
+      "found": "2026-12-01",
+      "issue": "`P-20` is under `Pumps`, the span's own rows.",
+      "row": {
+        "Group": "Pumps",
+        "Model": "P-20"
+      }
+    }
+  ]
+}
