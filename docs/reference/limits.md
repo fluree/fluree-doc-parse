@@ -528,19 +528,37 @@ The budget is a document's, and a batch (`fdoc convert DIR --out-dir OUT
 within their budget could together pass what the machine has, and one
 allocation refused would abort the whole batch, or the kernel kill it. So
 each document is admitted only once the memory free to the process has
-room for it beside those already running: a whole budget, its input, held
+room for it beside those already running, at what it is counted to take
+from a look at its file before it is read:
+
+| the file | counted at |
+|---|---|
+| any | 128 MiB, and 128 bytes for each of its bytes |
+| a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
+| an image | 8 bytes more for each pixel its header states |
+
+and never more than a whole budget and what goes with it: its input, held
 whole, and 1.25 GiB for what the readers' own bounds let a library take
 beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
-by default. A document that needs more than there is runs alone. The
-input and the 1.25 GiB do not shrink with `--max-memory`. A page limit
-past 250,000 adds what the PDF parser keeps for the pages past that, 1.5
-KiB each ([A PDF's page tree](#a-pdfs-page-tree)).
+by default, which do not shrink with `--max-memory`. A page limit past
+250,000 adds what the PDF parser keeps for the pages past that, 1.5 KiB
+each ([A PDF's page tree](#a-pdfs-page-tree)). A zip container whose
+directory does not read, is ZIP64, or lists more than a million entries is
+counted at that whole. A document that needs more than there is runs alone.
+Each is still read within its budget, whatever it was counted at.
+
+The figures are the most measured on 865 files, with a margin
+([Batches](../design/limits.md#batches)). What they do not see is
+content far larger than its file shows: a PDF whose compressed pages draw
+far more than their bytes, or images inside a document decoded for OCR.
+Several such documents counted low and running together can take more
+than the memory free; `-j` caps how many run at once.
 
 `-j` is lowered, with a note on stderr, to as many documents as the
-memory free holds at the batch's smallest input, and at least one (`note:
--j 4 lowered to 1: 2860 MiB of memory free, 3840 MiB a document`); a large
-input among small ones waits for room rather than lowering `-j` for the
-others. The memory free is, on Linux, the least of what the system has
+memory free holds at 128 MiB each (or at a whole budget, where the
+smallest input's is less), and at least one; each document then waits for
+room for what it is counted at, so a large input among small ones waits
+rather than lowering `-j` for the others. The memory free is, on Linux, the least of what the system has
 available (`MemAvailable`), what the process's control groups leave it
 (a container's limit, counted as docker and the kubelet count a working
 set) and what its address space may grow to (`ulimit -v`); on macOS, the
@@ -556,9 +574,9 @@ counts documents, the memory the engine may take: its own budget
 pass at `ocr.max_megapixels` where that is more, as it is read alone) and
 0.3 GB for each pipeline it may build, one per image read at once, four at
 most. The engine is shared by every document, so it is set aside once, not
-per document: with the defaults, a batch runs one document at once with 12
-GiB free, two with 16 GiB (`note: -j 4 lowered to 2: 16384 MiB of memory
-free, 6661 MiB of it for OCR, 3840 MiB a document`). Set `ocr.max_memory`
+per document: with the defaults, 16 GiB free leaves 9.5 GiB for the
+documents (`6661 MiB of it for OCR`), room for two counted at a whole
+budget, or for many small ones. Set `ocr.max_memory`
 lower to run more documents at once; the engine then reads fewer images at
 a time ([Memory and speed](../cli/ocr.md#memory-and-speed)).
 

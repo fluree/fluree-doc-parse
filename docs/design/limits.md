@@ -9,8 +9,40 @@ not for a caller setting one.
 
 A document at its whole budget was measured to fit in 4 GB: its budget,
 2.5 GiB, and 1.25 GiB for what the readers' own bounds let a library take
-beside it, plus its input, held whole. That is what a batch admits each
+beside it, plus its input, held whole. That is the most a batch admits a
 document at ([Batches](../reference/limits.md#batches)).
+
+Every document was first admitted at that, whatever its file: a 16-core
+Mac with 11.3 GiB free by `vm_stat` ran 12 one-page PDFs two at a time.
+Each is now counted from its file, by what documents were measured to
+peak at as DoCO or Markdown (the more of the two), one at a time, without
+OCR (`fdoc convert -f doco --no-escalate`, `/usr/bin/time`'s maximum
+resident size), on 865 files: opendataloader's 200 PDFs, the tough set,
+private business documents and PDFs, LibreOffice's DOCX test files, and
+generated HTML pages, DOCX and an XLSX of 50,000 rows.
+
+- The least was 9 MB, and all but nine peaked under 128 MiB: the base.
+- By the file's bytes past that, the most was 110 (a generated HTML table
+  of 8 MB, 969 MB as DoCO); real PDFs 32 at the most (`erp-2023.pdf`, 12
+  MB, 525 MB): counted at 128.
+- A zip container peaked at up to 1,165 times its file (a DOCX of 0.34 MB
+  of paragraphs, 524 MB as DoCO), but 38 times at the most what its parts
+  inflate to (a DOCX table of 9.4 MB of XML, 483 MB): counted at 48.
+- An image decoded is four bytes a pixel, and as many for a copy turned,
+  scaled or binarised: 8.
+
+A mixed batch of 211 of them (`-j 0`, 12 cores, 15.6 GiB free under
+`ulimit -v`) ran 12 at once where it had run 4, in 1.7 s where it took
+2.3 s, peaking at 2.2 GB, and wrote the same files. Six DOCX that each
+peak at 524 MB as DoCO, under a 4 GB address space with `-j 6`, run four
+at once, at 2.6 GB, where they ran one at a time.
+
+The estimate is read from a few bytes of the file in memory that does not
+grow with it: a zip's central directory one record at a time, an image's
+header in its first 256 KiB. It does not see a PDF's compressed content
+(a page of 31 KB drawing 20 million glyphs was counted at 128 MiB and is
+read to its budget), nor the images a document holds when OCR decodes
+them.
 
 What a group uses is counted less the file cache the kernel reclaims
 first, `inactive_file` in its `memory.stat` (`total_inactive_file` in
@@ -37,8 +69,8 @@ swaps. Purgeable pages are left out, as they are counted among the active
 and inactive ones.
 
 With the OCR engine's defaults and four pipelines, a batch runs one
-document at once with 12 GiB free, two with 16 GiB, three with 24 GiB and
-six with 32 GiB.
+document counted at a whole budget at once with 12 GiB free, two with 16
+GiB, three with 24 GiB and six with 32 GiB.
 
 ## A PDF's content
 

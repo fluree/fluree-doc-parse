@@ -1,6 +1,7 @@
 pub mod common;
 pub mod completions;
 pub mod config_cmd;
+pub(crate) mod content;
 pub mod convert;
 pub mod dev;
 pub mod forms;
