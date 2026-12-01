@@ -1,0 +1,82 @@
+{
+  "document": {
+    "file": "delta-ups-ul.pdf",
+    "url": "https://www.deltapowersolutions.com/media/download/Brochure_UPS_en-UL_EMAOCA-02-NI.pdf",
+    "sha256": "fb6eb548b32f3c0174d70c58cf968d161e0259a577508390034a8d43e2276b84",
+    "about": "Delta's UPS brochure for UL markets. Its specification tables (pages 5, 10, 11 and 12) are laid out like those in the EMEA brochure. Pages 5 and 11 are checked here."
+  },
+  "notes": [
+    "2026-11-30: the same error as in the EMEA brochure (`delta-ups-emea-span-beside-wider-cell`), on other tables. This is the same publisher."
+  ],
+  "checks": [
+    {
+      "id": "p5-humidity",
+      "found": "2026-11-30",
+      "issue": "The humidity ended with another row's noise level, `< 50 dBA`.",
+      "cell": {
+        "value": "5-95% (non-condensing)",
+        "row": "Humidity",
+        "column": "RT-5K"
+      }
+    },
+    {
+      "id": "p5-conformance-text",
+      "found": "2026-11-30",
+      "issue": "In the text, the `CONFORMANCE` heading took the noise level.",
+      "no_text": "CONFORMANCE < 50 dBA"
+    },
+    {
+      "id": "p5-noise-stays",
+      "found": "2026-11-30",
+      "issue": "The noise level stays in its own row and model.",
+      "cell": {
+        "value": "< 50 dBA",
+        "row": "Audible Noise",
+        "column": "RT-8K"
+      }
+    },
+    {
+      "id": "p5-noise-md",
+      "found": "2026-11-30",
+      "issue": "In the Markdown, the noise level spanned three rows.",
+      "md_text": "<td rowspan=\"3\" colspan=\"2\">&lt; 50 dBA</td>",
+      "count": 0
+    },
+    {
+      "id": "p11-charge-current-1800k",
+      "found": "2026-11-30",
+      "issue": "The charge current ended with words from the row below, `750 A x4, Battery`.",
+      "cell": {
+        "value": "750 A",
+        "row": "Charge Current",
+        "column": "1800K"
+      }
+    },
+    {
+      "id": "p11-charge-current-2100k",
+      "found": "2026-11-30",
+      "issue": "The same for the next model, `1000 A breaker status dry`.",
+      "cell": {
+        "value": "1000 A",
+        "row": "Charge Current",
+        "column": "2100K"
+      }
+    },
+    {
+      "id": "p11-charge-current-text",
+      "found": "2026-11-30",
+      "issue": "The same, in the text.",
+      "text": "375 A 500 A 625 A 750 A 1000 A *(3) 1125 A"
+    },
+    {
+      "id": "p11-protection-keeps-its-text",
+      "found": "2026-11-30",
+      "issue": "The protection design keeps those words, and no charge current.",
+      "cell": {
+        "value": "Battery shunt trip x1, Battery temperature detection x4, Battery breaker status dry contact x1",
+        "row": "Protection Design",
+        "column": "600K(1)"
+      }
+    }
+  ]
+}
