@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rows with no cells under a rowspan</title>
+<!-- Invented catalogue rows, set as a writer sets a row spanned down over rows that hold nothing of their own. -->
+<p>A span over three rows, two of them rows with no cells: the rows after it keep their own cells.</p>
+<table>
+<tr><th>Item</th><th>Capacity</th><th>Part no.</th></tr>
+<tr><td>Tray holder</td><td>4 x 20</td><td>1001</td></tr>
+<tr><td rowspan="3">Starter Kit A</td><td rowspan="3">6 x 10</td><td rowspan="3">2001</td></tr>
+<tr></tr>
+<tr></tr>
+<tr><td>Starter Kit B</td><td>8 x 10</td><td>2002</td></tr>
+<tr><td>Starter Kit C</td><td>12 x 5</td><td>2003</td></tr>
+<tr><td>Spare lid</td><td></td><td>3001</td></tr>
+</table>
+<p>A span over three rows, one of them a row with no cells: it ends with the row after that one.</p>
+<table>
+<tr><th>Group</th><th>Model</th></tr>
+<tr><td rowspan="3">Pumps</td><td>P-10</td></tr>
+<tr></tr>
+<tr><td>P-20</td></tr>
+<tr><td>Valves</td><td>V-10</td></tr>
+</table>
