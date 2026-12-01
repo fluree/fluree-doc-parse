@@ -1629,11 +1629,27 @@ impl Grid {
                 .map(|t| t.trim())
                 .filter(|t| !t.is_empty())
                 .collect();
+            // Not where the row, once in the body, reads as a section's
+            // band: one cell across the table, its values read into the
+            // first. A band's label is copied to every cell under it.
+            let one_cell = || {
+                let m = self.merges(rules, fills);
+                let cols = self.cols();
+                m.full_width_row.get(run - 1).copied().unwrap_or(false)
+                    || (cols >= 2
+                        && (1..cols).all(|c| {
+                            m.continues_left
+                                .get((run - 1) * cols + c)
+                                .copied()
+                                .unwrap_or(false)
+                        }))
+            };
             if !last.is_empty()
                 && (0..run - 1).all(|r| self.row_paints(fills, r) != last)
                 && label.chars().any(char::is_alphabetic)
                 && !is_numeric_cell(label)
                 && values.iter().filter(|t| reads_as_quantity(t)).count() * 2 > values.len()
+                && !one_cell()
             {
                 run -= 1;
             }
@@ -13936,6 +13952,14 @@ mod header_tests {
     /// A fill run under a dark header, its last row painted as no header
     /// row is: a header and the body's first row, or a header two rows deep.
     fn run_under_a_dark_header(rows: &[[&str; 4]], paints: &[[u8; 3]]) -> usize {
+        run_under_a_dark_header_ruled(rows, paints, &[])
+    }
+
+    fn run_under_a_dark_header_ruled(
+        rows: &[[&str; 4]],
+        paints: &[[u8; 3]],
+        rules: &[Rule],
+    ) -> usize {
         let g = plain_grid(
             vec![0.0, 100.0, 200.0, 300.0, 400.0],
             (0..=rows.len()).map(|k| k as f64 * 20.0).collect(),
@@ -13952,7 +13976,7 @@ mod header_tests {
             .iter()
             .map(|r| r.iter().map(|t| t.to_string()).collect())
             .collect();
-        g.header_rows(&rows, &[], &[], &fills)
+        g.header_rows(&rows, &[], rules, &fills)
     }
 
     const DARK: [u8; 3] = [88, 89, 91];
@@ -13971,6 +13995,41 @@ mod header_tests {
             ["Rotor B, 25°", "8 x 50", "5,600", "10000004"],
         ];
         assert_eq!(run_under_a_dark_header(&rows, &[DARK, DARK, PALE]), 2);
+    }
+
+    #[test]
+    fn a_row_ruled_as_one_cell_under_the_header_stays_out_of_the_body() {
+        // The same rows, but no column rule crosses the paler row: it is
+        // one cell across the table, and in the body it would read as a
+        // section's band, its label copied to every cell under it.
+        let rows = [
+            ["Description", "Capacity", "Speed", "Cat. No."],
+            ["", "(places x mL)", "(rpm)", ""],
+            ["Rotor A, 45°", "6 x 50", "8,700", "10000001"],
+            ["Spare lid", "", "", "10000002"],
+            ["Spare seal", "", "", "10000003"],
+            ["Rotor B, 25°", "8 x 50", "5,600", "10000004"],
+        ];
+        let mut rules: Vec<Rule> = (0..=6).map(|r| h(0.0, 400.0, r as f64 * 20.0)).collect();
+        for x in [0.0, 400.0] {
+            rules.push(v(0.0, 120.0, x));
+        }
+        for x in [100.0, 200.0, 300.0] {
+            rules.push(v(0.0, 40.0, x));
+            rules.push(v(60.0, 120.0, x));
+        }
+        assert_eq!(
+            run_under_a_dark_header_ruled(&rows, &[DARK, DARK, PALE], &rules),
+            3
+        );
+        // Ruled into its columns, it is the body's first row.
+        for x in [100.0, 200.0, 300.0] {
+            rules.push(v(40.0, 60.0, x));
+        }
+        assert_eq!(
+            run_under_a_dark_header_ruled(&rows, &[DARK, DARK, PALE], &rules),
+            2
+        );
     }
 
     #[test]
