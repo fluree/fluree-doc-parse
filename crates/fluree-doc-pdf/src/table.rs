@@ -1347,8 +1347,20 @@ impl Grid {
                 continue;
             }
             let middle = (self.ys[a] + self.ys[b]) / 2.0;
+            // A cell that some row of the group, its top row included, has
+            // merged across: the column's own cell continues the one to its
+            // left, or the next continues it. The wider cell's text belongs
+            // to its row, and a span down one of its columns would carry it
+            // to the others.
+            let wider = |c: usize| {
+                (a..b).any(|r| {
+                    merges.continues_left[r * cols + c]
+                        || (c + 1 < cols && merges.continues_left[r * cols + c + 1])
+                })
+            };
             let spanning: Vec<usize> = (0..cols)
                 .filter(|&c| !rowed(c))
+                .filter(|&c| !wider(c))
                 .filter(|&c| {
                     let held: Vec<(f64, f64)> = inks[c].iter().flatten().copied().collect();
                     if held.is_empty() {
@@ -16363,6 +16375,143 @@ mod tests {
             g.region_text(&glyphs, &m, 4..7, 1..2).as_deref(),
             Some("12.5 mM histidine, mMol histidine HCl, pH 6.0")
         );
+    }
+
+    /// [`grouped_rows`] with its columns drawn: a vertical on each interior
+    /// edge, row by row, but not where `open` names a row and the edge its
+    /// wider cell runs across.
+    fn grouped_rows_in_columns(
+        open: &[(usize, usize)],
+    ) -> (Grid, Vec<crate::glyph::Glyph>, Vec<Rule>) {
+        let (g, glyphs, mut rules) = grouped_rows(true);
+        for (r, w) in g.ys.windows(2).enumerate() {
+            for e in 1..g.cols() {
+                if !open.contains(&(r, e)) {
+                    rules.push(v(w[0], w[1], g.xs[e]));
+                }
+            }
+        }
+        (g, glyphs, rules)
+    }
+
+    /// Which columns `text_merges` claims in the fixture's two groups.
+    fn group_claims(g: &Grid, glyphs: &[crate::glyph::Glyph], rules: &[Rule]) -> [Vec<usize>; 2] {
+        let mut m = g.merges(rules, &[]);
+        assert!(m.continues_above.iter().all(|x| !x), "nothing ruled open");
+        g.text_merges(glyphs, rules, &mut m);
+        let cols = g.cols();
+        [1..4, 4..7].map(|rows: std::ops::Range<usize>| {
+            (0..cols)
+                .filter(|&c| {
+                    let claimed: Vec<bool> = rows
+                        .clone()
+                        .skip(1)
+                        .map(|r| m.continues_above[r * cols + c])
+                        .collect();
+                    assert!(
+                        claimed.iter().all(|x| *x == claimed[0]),
+                        "a column is claimed over its whole group or not at all"
+                    );
+                    assert!(
+                        !m.continues_above[rows.start * cols + c],
+                        "the top row opens"
+                    );
+                    claimed[0]
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn columns_drawn_with_no_wider_cell_still_span_their_group() {
+        let (g, glyphs, rules) = grouped_rows_in_columns(&[]);
+        assert_eq!(group_claims(&g, &glyphs, &rules), [vec![0, 1], vec![0, 1]]);
+    }
+
+    #[test]
+    fn a_wider_cell_in_any_row_of_a_group_keeps_its_columns_apart() {
+        // The second group's top, middle and bottom rows.
+        for row in 4..7 {
+            // Columns 0 and 1 are one cell in that row: the cell's first
+            // column, seen only from the cell on its right, and its second.
+            let (g, glyphs, rules) = grouped_rows_in_columns(&[(row, 1)]);
+            assert_eq!(
+                group_claims(&g, &glyphs, &rules),
+                [vec![0, 1], vec![]],
+                "columns 0 and 1 joined in row {row}"
+            );
+            // Columns 1 and 2 are one cell: column 0 is none of it.
+            let (g, glyphs, rules) = grouped_rows_in_columns(&[(row, 2)]);
+            assert_eq!(
+                group_claims(&g, &glyphs, &rules),
+                [vec![0, 1], vec![0]],
+                "columns 1 and 2 joined in row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wider_cell_outside_a_group_leaves_its_claims() {
+        // In the header row, which is in neither group.
+        let (g, glyphs, rules) = grouped_rows_in_columns(&[(0, 1), (0, 2)]);
+        assert_eq!(group_claims(&g, &glyphs, &rules), [vec![0, 1], vec![0, 1]]);
+        // In the last row of the first group, just above the second.
+        let (g, glyphs, rules) = grouped_rows_in_columns(&[(3, 1)]);
+        assert_eq!(group_claims(&g, &glyphs, &rules), [vec![], vec![0, 1]]);
+    }
+
+    #[test]
+    fn a_span_in_the_last_column_meets_only_cells_of_its_own_row() {
+        // The samples' column first, so the formulation is the last column
+        // and its group runs to the table's last row.
+        let turned = |open: &[(usize, usize)]| {
+            let (mut g, mut glyphs, _) = grouped_rows(true);
+            let old = g.xs.clone();
+            let samples = old[3] - old[2];
+            for gl in &mut glyphs {
+                let by = if gl.origin.0 >= old[2] {
+                    old[0] - old[2]
+                } else {
+                    samples
+                };
+                gl.origin.0 += by;
+                if let Some(b) = &mut gl.bbox {
+                    b.x0 += by;
+                    b.x1 += by;
+                }
+            }
+            g.xs = vec![old[0], old[0] + samples, old[1] + samples, old[3]];
+            let mut rules: Vec<Rule> = [162.0, 179.0, 230.0, 281.0]
+                .iter()
+                .map(|&y| h(72.0, 504.0, y))
+                .collect();
+            for (r, w) in g.ys.windows(2).enumerate() {
+                for (e, &x) in g.xs.iter().enumerate() {
+                    if !open.contains(&(r, e)) {
+                        rules.push(v(w[0], w[1], x));
+                    }
+                }
+            }
+            (g, glyphs, rules)
+        };
+        let (g, glyphs, rules) = turned(&[]);
+        assert_eq!(group_claims(&g, &glyphs, &rules), [vec![1, 2], vec![1, 2]]);
+        let (g, glyphs, rules) = turned(&[(6, 2)]);
+        assert_eq!(group_claims(&g, &glyphs, &rules), [vec![1, 2], vec![]]);
+    }
+
+    #[test]
+    fn one_columns_span_is_not_a_wider_cell_to_the_next() {
+        // A link up the page, whoever made it, is not a cell across it.
+        let (g, glyphs, rules) = grouped_rows_in_columns(&[]);
+        let mut m = g.merges(&rules, &[]);
+        for r in [5, 6] {
+            m.continues_above[r * 3] = true;
+        }
+        g.text_merges(&glyphs, &rules, &mut m);
+        for r in [5, 6] {
+            assert!(m.continues_above[r * 3 + 1], "row {r}: the formulation");
+        }
     }
 
     #[test]
