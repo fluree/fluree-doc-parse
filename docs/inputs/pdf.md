@@ -312,6 +312,17 @@ Anything else is left out of the item's text, as before. That covers a year
 over a table's rows, a fraction, a dimension, a chart's tick labels set
 beside a column, and a word spelled down the margin a letter a line.
 
+A roman numeral of two letters or more marks an item only when it is a
+small one, up to `xx`, is punctuated as a list's number (`xxi.`, `xl)`), or
+another item's number is one more or one less in the same scheme (`xl`
+beside `xli`). Past those, the letters are as often a word or an
+abbreviation set apart beside the text: `CC` read off a Creative Commons
+logo, `CD`, `MD`, `MIX`. Such a word is no marker. Set in the text's size,
+it opens the line it stands beside, as printed; taller than the line, a
+logo's lettering set across the paragraph, it opens the paragraph. Beside
+turned text, where there is no telling which line it stands beside, it is
+a line of its own.
+
 **Dashes and arrows.** A line opening with a dash, a minus sign or an
 arrow and a space (`—`, `–`, `-`, `−`, `→`, `>`) is a list item when
 another line nearby opens with the same mark at the same place. A `>`
