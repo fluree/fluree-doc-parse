@@ -112,7 +112,10 @@ not judged: a scan's lines are words.
 
 Neither kind is dropped silently: unread, each is listed in
 [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) as `Small`
-or `NotTexty`, with its box, without a warning.
+or `NotTexty`, with its box, without a warning, when `fdoc convert` is given
+`--unread-regions`. A routed `Region` nothing read is warned about on
+stderr, as one that "may hold content": a probe can take a photograph for
+text, so the output does not state it as a loss.
 
 All of this needs the images' pixels, and decoding them is most of what an
 image costs: extraction probes them only when something acts on the verdict
