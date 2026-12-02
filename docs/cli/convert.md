@@ -318,6 +318,12 @@ refused (`2`) before either. A batch ends with `converted N/M files (K
 read short)`. A page left out by `--pages` was not asked for and does not
 make a document read short.
 
+**Changed:** a document read short exited `0` before `3` was added. A
+script or a CI step that fails on any non-zero status now fails on a
+short read too: where what was read is enough, accept `3` as success, as
+the repository's own checks do (`eval/tough/check.py`,
+`eval/tables/check.py`, `eval/scanned/check.py`).
+
 A PDF can open without error and still give nothing: a page tree that
 loops, one nested deeper than the parser follows, a page reference broken
 by one flipped bit. Each reads as a valid document with no pages, exactly
