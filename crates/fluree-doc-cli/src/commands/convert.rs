@@ -2762,15 +2762,42 @@ impl Rendered {
     /// own beside `path`, then renamed over it. A DoCO graph is written as
     /// it is made, so a write that fails partway (a full disk) would leave
     /// half a graph where the previous output was; it leaves that output.
+    ///
+    /// Only a regular file, or a path with nothing there yet, is replaced
+    /// that way. A symbolic link is followed and its target replaced, so the
+    /// link stays a link. Anything else (`/dev/stdout`, `/dev/null`, a FIFO)
+    /// is written to directly, as it always was: there is no file to keep,
+    /// and nothing can be created beside it in `/dev`.
     fn write_file(&self, path: &Path) -> std::io::Result<()> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let name = path
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        let target = if is_link {
+            match std::fs::canonicalize(path) {
+                Ok(t) => t,
+                // A link to nothing yet: written through, which creates its
+                // target, as a plain write would.
+                Err(_) => return self.write_to(std::fs::File::create(path)?),
+            }
+        } else {
+            path.to_path_buf()
+        };
+        let existing = match std::fs::metadata(&target) {
+            Ok(m) if m.is_file() => Some(m.permissions()),
+            Ok(_) => return self.write_to(std::fs::File::create(&target)?),
+            Err(_) => None,
+        };
+        let name = target
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
+        let tmp = target.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
+        let path = target.as_path();
         let written = std::fs::File::create(&tmp).and_then(|f| {
+            // The file replaced keeps its mode, as a write into it would.
+            if let Some(perms) = existing {
+                f.set_permissions(perms)?;
+            }
             self.write_to(&f)?;
             f.sync_all()
         });
@@ -4313,13 +4340,76 @@ mod tests {
         Rendered::Text("new".into()).write_file(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        // A write that cannot be made leaves the previous output.
+        // The file replaced keeps its mode.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        Rendered::Text("newer".into()).write_file(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Rendered::Text("new".into()).write_file(&path).unwrap();
+        // A write that cannot be made leaves the previous output. Root
+        // writes into a read-only directory, so there it is not tried.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let failed = Rendered::Text("lost".into()).write_file(&path);
+        let probe = dir.join(".probe");
+        let root = std::fs::write(&probe, "").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        let failed = (!root).then(|| Rendered::Text("lost".into()).write_file(&path));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(failed.is_err());
+        if let Some(failed) = failed {
+            assert!(failed.is_err());
+        }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_is_not_a_regular_file_is_written_where_it_points() {
+        use std::os::unix::fs::FileTypeExt;
+        let dir = std::env::temp_dir().join(format!("fdoc-write-through-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A device: nothing can be made beside it, so it is written to.
+        Rendered::Text("gone".into())
+            .write_file(Path::new("/dev/null"))
+            .unwrap();
+        // A link stays a link; its target gets the output, whole.
+        let target = dir.join("target.md");
+        std::fs::write(&target, "previous").unwrap();
+        let link = dir.join("link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        Rendered::Text("new".into()).write_file(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        // A link to nothing yet creates its target, as a plain write does.
+        let ahead = dir.join("ahead.md");
+        let dangling = dir.join("dangling.md");
+        std::os::unix::fs::symlink(&ahead, &dangling).unwrap();
+        Rendered::Text("made".into()).write_file(&dangling).unwrap();
+        assert_eq!(std::fs::read_to_string(&ahead).unwrap(), "made");
+        assert!(std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        // A FIFO is written into, for whatever reads it.
+        let fifo = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let reader = {
+                let fifo = fifo.clone();
+                std::thread::spawn(move || std::fs::read_to_string(fifo).unwrap())
+            };
+            Rendered::Text("piped".into()).write_file(&fifo).unwrap();
+            assert_eq!(reader.join().unwrap(), "piped");
+            assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
