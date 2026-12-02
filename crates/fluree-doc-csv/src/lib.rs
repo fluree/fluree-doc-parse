@@ -359,6 +359,7 @@ impl Row<'_> {
         let columns = (*width).max(n) as u64;
         let table = (out.len() as u64 + 1).saturating_mul(columns);
         self.budget.spend_cells(table.saturating_sub(self.spent))?;
+        self.budget.spend_csv_rows(1)?;
         self.spent = self.spent.max(table);
         self.fields
             .extend(std::iter::repeat_n(String::new(), empty));
@@ -377,7 +378,7 @@ fn one_line(s: &str) -> String {
 mod tests {
     use super::*;
     use fluree_doc_model::budget::{
-        converting_to, Output, CELL_BYTES, CSV_CELL_BYTES, ELEMENT_BYTES, TEXT_BYTES,
+        converting_to, Output, CELL_BYTES, CSV_CELL_BYTES, CSV_ROW_BYTES, ELEMENT_BYTES, TEXT_BYTES,
     };
 
     fn table(bytes: &[u8]) -> Element {
@@ -672,6 +673,29 @@ mod tests {
         // As DoCO, each a node of its own, they are refused.
         let mut budget = Budget::new(tenth, 0);
         assert!(parse_within(f.as_bytes(), None, &mut budget).is_err());
+    }
+
+    #[test]
+    fn a_record_costs_a_row_as_doco_and_as_the_text() {
+        // A thousand records of one one-digit cell: as DoCO and as the
+        // text each is a row of its own (a row node, a line of the
+        // projection) beyond its cell; Markdown writes it in its row.
+        let f = "1\n".repeat(1_000);
+        let spent = |output: Output| {
+            let mut budget = Budget::new(u64::MAX, 0).for_output(output);
+            parse_within(f.as_bytes(), None, &mut budget).unwrap();
+            u64::MAX - budget.memory_left()
+        };
+        let cells = |output: Output| {
+            ELEMENT_BYTES + 1_000 * (CELL_BYTES + output.csv_cell_bytes() + TEXT_BYTES)
+        };
+        assert_eq!(spent(Output::Flat), cells(Output::Flat));
+        assert_eq!(
+            spent(Output::Text),
+            cells(Output::Text) + 1_000 * CSV_ROW_BYTES
+        );
+        // DoCO also counts the copies its writer keeps of the table.
+        assert!(spent(Output::Doco) >= cells(Output::Doco) + 1_000 * CSV_ROW_BYTES);
     }
 
     #[test]

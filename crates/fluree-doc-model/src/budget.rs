@@ -218,6 +218,18 @@ pub const CSV_CELL_BYTES: u64 = 128;
 /// [`CSV_CELL_BYTES`], the one-digit cells would count 268 B.
 pub const DOCO_CSV_CELL_BYTES: u64 = 256;
 
+/// What a `.csv` record that holds anything costs beyond its cells, as
+/// DoCO and as the text, which keep a row of their own for it (DoCO a row
+/// node, the text a line of the projection); Markdown, XHTML and JSON
+/// write a record in its row and keep nothing more. Records of one one-digit
+/// cell were measured at 433 B a record as DoCO and 330 B as the text (two
+/// million of them, release builds, 4 to 8 MB of file), where their cells
+/// count 396 and 268 B: past the budget by a tenth and a quarter, the more
+/// the file holds. Records of two and three cells measured 514 and 618 B as
+/// DoCO, 377 and 439 B as the text: about 350 and 290 B a record, 85 and 50
+/// B a cell. With this, a one-cell record counts 524 and 396 B.
+pub const CSV_ROW_BYTES: u64 = 128;
+
 /// What a document is converted to, which sets what its elements cost and
 /// which copies of its tables' cells are made ([`Budget::spend_copies`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -252,6 +264,15 @@ impl Output {
         match self {
             Output::Doco => DOCO_CSV_CELL_BYTES,
             Output::Text | Output::Flat => CSV_CELL_BYTES,
+        }
+    }
+
+    /// What one `.csv` record that holds anything costs beyond its cells:
+    /// [`CSV_ROW_BYTES`] as DoCO and as the text, nothing otherwise.
+    pub fn csv_row_bytes(self) -> u64 {
+        match self {
+            Output::Doco | Output::Text => CSV_ROW_BYTES,
+            Output::Flat => 0,
         }
     }
 }
@@ -640,6 +661,12 @@ impl Budget {
             n.saturating_add(filled_csv_cell_bytes(output, t))
         });
         self.spend_memory("cells", n, 1)
+    }
+
+    /// Count `n` `.csv` records about to be kept as rows, at
+    /// [`Output::csv_row_bytes`].
+    pub fn spend_csv_rows(&mut self, n: u64) -> Result<(), TooLarge> {
+        self.spend_memory("table rows", n, self.output.csv_row_bytes())
     }
 
     /// Count `n` cell slots about to be allocated: cells read, each copy of

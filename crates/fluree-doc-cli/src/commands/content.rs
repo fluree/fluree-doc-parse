@@ -163,8 +163,9 @@ fn look_at(
         | SourceKind::Csv
         | SourceKind::Html
         | SourceKind::Transcript => {
-            content.nodes = text_nodes(src, kind).map_or(0, |(elements, cells)| {
+            content.nodes = text_nodes(src, kind).map_or(0, |(elements, cells, rows)| {
                 nodes_cost(look.output, kind, elements, cells)
+                    .saturating_add(rows.saturating_mul(look.output.csv_row_bytes()))
             });
         }
         SourceKind::Email if look.attachments => {
@@ -193,14 +194,15 @@ fn nodes_cost(output: Output, kind: SourceKind, elements: u64, cells: u64) -> u6
 }
 
 /// The elements and table cells a text or markup file of `kind` makes at
-/// the most, counted in one pass over `src`, `(elements, cells)`: a
+/// the most, and a delimited file's records, counted in one pass over
+/// `src`, `(elements, cells, records)`: a
 /// paragraph or a line, by its lines that hold anything; a delimited
 /// file's cells, by the separators of each record that holds anything
 /// ([`Records`]); a Markdown table's,
 /// by its pipes; an HTML page's, by its start tags, a `<td>` or `<th>` a
 /// cell and any other an element. Each counts at least what its reader
 /// makes: a line is one element at the most, a start tag one node.
-fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u64)> {
+fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u64, u64)> {
     src.seek(SeekFrom::Start(0)).ok()?;
     let mut lines = Lines::default();
     let mut tags = Tags::default();
@@ -228,9 +230,12 @@ fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u6
         }
     }
     Some(match kind {
-        SourceKind::Html => (tags.elements, tags.cells),
-        SourceKind::Csv => (0, records.end()),
-        _ => (lines.end(), cells),
+        SourceKind::Html => (tags.elements, tags.cells, 0),
+        SourceKind::Csv => {
+            let cells = records.end();
+            (0, cells, records.rows)
+        }
+        _ => (lines.end(), cells, 0),
     })
 }
 
@@ -265,6 +270,8 @@ impl Lines {
 #[derive(Default)]
 struct Records {
     cells: u64,
+    /// The records that hold anything, each a row ([`Output::csv_row_bytes`]).
+    rows: u64,
     /// The current record's separators, and whether it holds anything else.
     separators: u64,
     filled: bool,
@@ -283,6 +290,7 @@ impl Records {
     fn close(&mut self) {
         if self.filled {
             self.cells = self.cells.saturating_add(self.separators + 1);
+            self.rows = self.rows.saturating_add(1);
         }
         self.separators = 0;
         self.filled = false;
@@ -493,7 +501,7 @@ fn unzipped(file: &mut (impl Read + Seek)) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fluree_doc_model::budget::ELEMENT_BYTES;
+    use fluree_doc_model::budget::{CSV_ROW_BYTES, ELEMENT_BYTES};
     use std::io::Write;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -583,11 +591,16 @@ mod tests {
         let cells = 20 * 1000;
         assert_eq!(
             content_of(&csv, &look(Output::Doco)).nodes,
-            cells * (Output::Doco.csv_cell_bytes() + CELL_BYTES)
+            cells * (Output::Doco.csv_cell_bytes() + CELL_BYTES) + 1000 * CSV_ROW_BYTES
         );
         assert_eq!(
             content_of(&csv, &look(Output::Flat)).nodes,
             cells * (Output::Flat.csv_cell_bytes() + CELL_BYTES)
+        );
+        // As the text, each record a row of the projection too.
+        assert_eq!(
+            content_of(&csv, &look(Output::Text)).nodes,
+            cells * (Output::Text.csv_cell_bytes() + CELL_BYTES) + 1000 * CSV_ROW_BYTES
         );
         // As DoCO, more than its bytes count: 384 B a cell of 2 bytes, not
         // 256 B.
@@ -599,7 +612,7 @@ mod tests {
         std::fs::write(&blank, ",,,,\n".repeat(1000) + "1,,2\n").unwrap();
         assert_eq!(
             content_of(&blank, &look(Output::Doco)).nodes,
-            3 * (Output::Doco.csv_cell_bytes() + CELL_BYTES)
+            3 * (Output::Doco.csv_cell_bytes() + CELL_BYTES) + CSV_ROW_BYTES
         );
         // Paragraphs of one letter, blank lines between them not counted.
         let text = scratch("short.txt");

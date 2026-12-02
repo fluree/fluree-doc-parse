@@ -58,7 +58,7 @@ These are now counted by their elements and cells, at what a document's
 budget charges each: 2 KiB an element and 512 bytes a table cell in every
 output, since DoCO is written a node at a time (below), and a CSV record's
 cell 256 bytes as DoCO and 128 otherwise; a cell 128 bytes more for its
-slot. The peaks above were measured while DoCO was still built whole.
+slot, and a CSV record 128 bytes more as DoCO and as the text for its row. The peaks above were measured while DoCO was still built whole.
 Each file above is counted at more than it peaked, from 1.05 times (the
 XLSX as DoCO) to 5.8 (the Markdown table as Markdown), and so are all of
 the 865 measured files. Of those, the count rose by more than 5 % only for
@@ -141,7 +141,10 @@ each node once it is whole. An element and a cell cost DoCO what they cost
 the others; a `.csv` record's cell costs it 256 B rather than 128, for the
 copies of the table the writer keeps while it writes it (its rows, merges
 read, and each cell's place in the text), which a `.csv` reader's own
-strings are smaller than. The labels DoCO copies into each cell are still
+strings are smaller than. A record costs DoCO and the text a row more (128 B,
+`CSV_ROW_BYTES`): records of one one-digit cell were measured at 433 B a
+record as DoCO and 330 B as the text (release, 4 to 8 MB of file), past the
+396 and 268 B their cells count, by more the larger the file. The labels DoCO copies into each cell are still
 counted, though no longer held: they bound what a file of a few kilobytes
 can make it write.
 

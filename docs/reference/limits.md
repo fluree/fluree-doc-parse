@@ -192,6 +192,16 @@ about 1.6 million records; it was refused from 0.8 million:
 | 1.7 million (60 MB) | refused | refused | refused | refused |
 | 10 million one-digit cells (2 M records, 20 MB) | 989 MB | 1,071 MB | 2,155 MB | refused |
 
+A record also costs a row as DoCO and as the text, which keep one for it
+(DoCO a row node, the text a line of its projection), 128 B beyond its
+cells (`CSV_ROW_BYTES`); Markdown, XHTML and JSON write it in its row and
+keep nothing more. A file of one one-digit cell per record shows it: two
+million records took 433 B each as DoCO and 330 B as the text, where their
+cells count 396 and 268 B; Markdown took 230 B. Records of two and three
+cells took 514 and 618 B as DoCO, 377 and 439 B as the text: about 350 and
+290 B a record and 85 and 50 B a cell, so a wider record is counted well
+above what it takes. With the row, a one-cell record counts 524 and 396 B.
+
 The last is about the most cells a budget holds. As DoCO, a cell is a node
 of its own, written once made, at 256 B and its labels (each cell's
 column header and row label), so about 800,000 such records convert: of
@@ -566,6 +576,7 @@ each ([The output converted to](#the-output-converted-to)):
 | a start tag (HTML): `<td>` and `<th>` | a cell | 640 B | 640 B |
 | any other start tag (HTML) | an element | 2 KiB | 2 KiB |
 | a separator (`,` `;` tab `\|`) or a record (CSV, TSV) | a cell | 384 B | 256 B |
+| a record that holds anything (CSV, TSV) | a row | 128 B | 128 B as the text, none otherwise |
 | a pipe (Markdown) | a cell | 640 B | 640 B |
 | a paragraph or heading (`w:p`, `a:p`, `text:p`, `text:h`) | an element | 2 KiB | 2 KiB |
 | a table or sheet cell (`w:tc`, `a:tc`, `table:table-cell`, `c`) | a cell | 640 B | 640 B |
