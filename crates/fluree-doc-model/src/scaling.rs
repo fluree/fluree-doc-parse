@@ -28,8 +28,23 @@ pub const MIN_RUN: Duration = Duration::from_millis(25);
 /// fastest run kept, so a pause of the machine's, or a test running beside
 /// this one, does not count as the work's.
 pub fn assert_linear<T>(what: &str, n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T)) {
-    let time = |n: usize| {
-        let input = make(n);
+    assert_linear_weighted(what, n.max(1), |n, weight| make(n * weight), run);
+}
+
+/// [`assert_linear`] for an input whose size `n` has a bound of its own,
+/// such as how deep elements may nest: `run` on `make(4 n, weight)` takes
+/// at most [`MAX_GROWTH`] times as long as on `make(n, weight)`, and it is
+/// `weight`, what each of the `n` holds, that is doubled, from 1, while the
+/// smaller run takes under [`MIN_RUN`]. An optimized build runs fast
+/// enough that doubling `n` itself would pass the bound.
+pub fn assert_linear_weighted<T>(
+    what: &str,
+    n: usize,
+    make: impl Fn(usize, usize) -> T,
+    run: impl Fn(&T),
+) {
+    let time = |n: usize, weight: usize| {
+        let input = make(n, weight);
         (0..3)
             .map(|_| {
                 let start = Instant::now();
@@ -39,20 +54,19 @@ pub fn assert_linear<T>(what: &str, n: usize, make: impl Fn(usize) -> T, run: im
             .min()
             .unwrap_or_default()
     };
-    let start = n.max(1);
-    let mut n = start;
-    let mut small = time(n);
-    while small < MIN_RUN && n < start * 64 {
-        n *= 2;
-        small = time(n);
+    let mut weight = 1;
+    let mut small = time(n, weight);
+    while small < MIN_RUN && weight < 64 {
+        weight *= 2;
+        small = time(n, weight);
     }
     // Work that barely grows (an input refused at once) is measured against
     // the least run that means something, not against the timer's noise.
-    let large = time(4 * n);
+    let large = time(4 * n, weight);
     let growth = large.as_secs_f64() / small.max(MIN_RUN).as_secs_f64();
     assert!(
         growth <= MAX_GROWTH,
-        "{what}: {small:?} at {n}, {large:?} at {} ({growth:.1} times)",
+        "{what}: {small:?} at {n}, {large:?} at {} ({growth:.1} times, weight {weight})",
         4 * n
     );
 }

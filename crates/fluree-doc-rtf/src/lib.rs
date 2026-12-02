@@ -279,7 +279,16 @@ impl<'a> Reader<'a> {
         let font = f.label_font.take();
         let name = font
             .and_then(|n| self.font_names.get(&n))
-            .map(String::as_str);
+            .map(|n| font_name(n));
+        // Set in a symbol font, the label is that font's codes: Symbol's
+        // `a` shows α, its `\'b7` a bullet.
+        let label: String = match name {
+            Some(n) => label
+                .chars()
+                .map(|c| fluree_doc_model::symbols::char_for(n, c as u32).unwrap_or(c))
+                .collect(),
+            None => label,
+        };
         (label.chars().any(char::is_alphanumeric) && !is_bullet(&label, name)).then_some(label)
     }
 
@@ -1046,12 +1055,19 @@ impl Grid {
 }
 
 /// A paragraph's text tidied: each line's runs of whitespace one space.
+/// A font's name as the font table gives it, without the `;` that ends it.
+fn font_name(name: &str) -> &str {
+    name.trim().trim_end_matches(';').trim()
+}
+
 /// Whether a list's label is a bullet, which adds nothing to its item's
 /// text: one with no letter or figure (`•`, `-`), or one character set in a
-/// font of symbols (Symbol, Wingdings, Webdings), whose letters are
-/// pictures (Wingdings' `l` is a disc), or the `o` Word draws a second
-/// level's bullet with in Courier New. A letter in a text font is a
-/// list's number (`a.`, `b`), as is any label of two characters or more.
+/// font of pictures (Wingdings, Webdings), whose letters are pictures
+/// (Wingdings' `l` is a disc), or the `o` Word draws a second level's
+/// bullet with in Courier New. A letter in a text font is a list's number
+/// (`a.`, `b`), as is any label of two characters or more. So is a letter
+/// or a figure in Symbol, whose letters are Greek (`α`, already mapped by
+/// the caller): its bullet is a dot, no letter.
 fn is_bullet(label: &str, font: Option<&str>) -> bool {
     let label = label.trim();
     if !label.chars().any(char::is_alphanumeric) {
@@ -1061,14 +1077,8 @@ fn is_bullet(label: &str, font: Option<&str>) -> bool {
     let (Some(c), None) = (chars.next(), chars.next()) else {
         return false;
     };
-    let font = font
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches(';')
-        .trim()
-        .to_ascii_lowercase();
+    let font = font_name(font.unwrap_or_default()).to_ascii_lowercase();
     let symbols = [
-        "symbol",
         "wingdings",
         "webdings",
         "zapf dingbats",

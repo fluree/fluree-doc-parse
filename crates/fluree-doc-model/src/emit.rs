@@ -1657,6 +1657,15 @@ mod tests {
             }],
             ..Default::default()
         };
+        // An unread page is missing from the output, and says so as it did
+        // before regions were reported.
+        assert_eq!(
+            notes.summary().as_deref(),
+            Some(
+                "fluree-doc-parse: page 1 carries content no reader transcribed \
+                 (NearBlank). This output is missing it."
+            )
+        );
         let e = para("MASTER DRAWING", vec![]);
         let x = to_xhtml_with(std::slice::from_ref(&e), &notes);
         assert!(
@@ -1764,8 +1773,8 @@ mod tests {
         assert_eq!(
             one.summary().as_deref(),
             Some(
-                "fluree-doc-parse: 1 raster region carries content no reader \
-                 transcribed: page 3 at 56,582,556,732. This output is missing it."
+                "fluree-doc-parse: 1 raster region may hold content no reader \
+                 transcribed: page 3 at 56,582,556,732."
             )
         );
         let e = para("Review memo", vec![]);
@@ -1828,7 +1837,8 @@ mod tests {
         assert!(
             s.contains(
                 "page 1 carries content no reader transcribed (Scanned). \
-                 3 raster regions do too: page 3 at 56,100,556,250; \
+                 This output is missing it. 3 raster regions may hold content \
+                 no reader transcribed: page 3 at 56,100,556,250; \
                  page 3 at 56,582,556,732; page 5 at 56,300,556,450."
             ),
             "{s}"

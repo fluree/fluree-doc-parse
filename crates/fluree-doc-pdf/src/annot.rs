@@ -293,8 +293,8 @@ pub struct SkippedFile {
     /// all), `TooMany` (past [`MAX_FILES`]), `Failed` (it did not decode),
     /// or `PastAnnotations`, nameless: the pages' annotations were looked
     /// through only to the first `MAX_ANNOTATION_ENTRIES` (200,000) of
-    /// them, links and form fields included, and a file attached past them
-    /// was not found.
+    /// them, links and form fields included, so a file attached past them,
+    /// if there is one, was not found.
     pub reason: &'static str,
 }
 
