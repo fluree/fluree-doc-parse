@@ -38,7 +38,7 @@
 mod sheet;
 mod tree;
 
-use fluree_doc_model::budget::{Budget, TooLarge, PART_BYTES};
+use fluree_doc_model::budget::{char_cost, Budget, TooLarge, PART_BYTES};
 use fluree_doc_model::{DocumentInfo, Element};
 use fluree_doc_ooxml::Package;
 use tree::{Role, Tree};
@@ -367,24 +367,30 @@ fn room_for_text(t: &Tree, id: usize, budget: &Budget) -> Result<(), TooLarge> {
 ///
 /// A table cell's text is each of its children's [`para_text`]: `cell`
 /// says `id` is one, whose children are read whole whatever they are.
+///
+/// Asked of the budget, not of a copy of it: a budget holds every table
+/// counted so far ([`TableCopies`](fluree_doc_model::doco::TableCopies)),
+/// and this is asked before every block and every cell.
 fn room_for_para(t: &Tree, id: usize, cell: bool, budget: &Budget) -> Result<(), TooLarge> {
     // Each node with whether it is read whole.
     let mut stack = vec![(id, true)];
-    let mut spaces = 0usize;
-    let mut cost = budget.clone();
+    let mut cost = 0u64;
     while let Some((n, whole)) = stack.pop() {
         let node = t.node(n);
         if !whole && matches!(node.name.as_str(), "note" | "annotation" | "frame") {
             continue;
         }
         if !node.name.is_empty() {
-            spaces += 2;
+            // Two spaces: the most an element adds.
+            cost = cost.saturating_add(2);
         }
-        cost.spend_chars(node.text.chars())?;
+        cost = cost.saturating_add(node.text.chars().map(char_cost).sum());
+        // Refused as soon as it is past what is left, as spending was.
+        budget.check_text_cost(cost)?;
         let whole = cell && n == id;
         stack.extend(node.children.iter().map(|&c| (c, whole)));
     }
-    cost.spend_chars(std::iter::repeat_n(' ', spaces))
+    Ok(())
 }
 
 /// A table as a `doco:Table`: its rows, inside header rows or not, each
