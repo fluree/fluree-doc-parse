@@ -1,7 +1,7 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='880' height='500' viewBox='0 0 880 500' font-family='-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif'>
 <rect width='880' height='500' fill='white'/>
 <text x='20' y='28' font-size='17' font-weight='700' fill='#1e293b'>Accuracy against speed · opendataloader-bench</text>
-<text x='20' y='48' font-size='12' fill='#64748b'>200 single-page PDFs · overall score, the mean of reading order, table and heading scores · 16 engines · 2026-11-26</text>
+<text x='20' y='48' font-size='12' fill='#64748b'>200 single-page PDFs · overall score, the mean of reading order, table and heading scores · 16 engines · 2026-12-01</text>
 <circle cx='26' cy='70' r='5.5' fill='#0d9488'/>
 <text x='37' y='74' font-size='12' font-weight='700' fill='#1e293b'>fluree-doc-parse, by mode</text>
 <circle cx='206' cy='70' r='4.5' fill='#64748b'/>
@@ -60,13 +60,13 @@
 <text x='383.2' y='348.2' font-size='11' fill='#64748b' text-anchor='start'>pymupdf4llm</text>
 <circle cx='363.1' cy='392.4' r='4.5' fill='#64748b' stroke='white' stroke-width='2'/>
 <text x='372.1' y='396.4' font-size='11' fill='#64748b' text-anchor='start'>unstructured</text>
-<path d='M194.9 144.0 L465.0 117.2 L570.7 112.8' fill='none' stroke='#0d9488' stroke-width='2' stroke-linejoin='round'/>
-<circle cx='194.9' cy='144.0' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
-<text x='194.9' y='130.0' font-size='12' font-weight='700' fill='#1e293b' text-anchor='middle'>Deterministic <tspan font-weight='400' fill='#64748b'>0.922</tspan></text>
-<circle cx='465.0' cy='117.2' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
-<text x='465.0' y='103.2' font-size='12' font-weight='700' fill='#1e293b' text-anchor='middle'>+ OCR <tspan font-weight='400' fill='#64748b'>0.947</tspan></text>
-<circle cx='570.7' cy='112.8' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
-<text x='582.7' y='116.8' font-size='12' font-weight='700' fill='#1e293b' text-anchor='start'>+ VLM <tspan font-weight='400' fill='#64748b'>0.952</tspan></text>
+<path d='M196.9 142.4 L468.1 115.7 L544.9 110.9' fill='none' stroke='#0d9488' stroke-width='2' stroke-linejoin='round'/>
+<circle cx='196.9' cy='142.4' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
+<text x='196.9' y='128.4' font-size='12' font-weight='700' fill='#1e293b' text-anchor='middle'>Deterministic <tspan font-weight='400' fill='#64748b'>0.923</tspan></text>
+<circle cx='468.1' cy='115.7' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
+<text x='468.1' y='101.7' font-size='12' font-weight='700' fill='#1e293b' text-anchor='middle'>+ OCR <tspan font-weight='400' fill='#64748b'>0.949</tspan></text>
+<circle cx='544.9' cy='110.9' r='6' fill='#0d9488' stroke='white' stroke-width='2'/>
+<text x='556.9' y='114.9' font-size='12' font-weight='700' fill='#1e293b' text-anchor='start'>+ VLM <tspan font-weight='400' fill='#64748b'>0.953</tspan></text>
 <rect x='608' y='353' width='238' height='67' rx='8' fill='#f8fafc' stroke='#e2e8f0'/>
 <text x='618' y='373' font-size='11' font-weight='700' fill='#1e293b'>Below 0.65, off the scale</text>
 <circle cx='622' cy='386' r='4' fill='#64748b'/>

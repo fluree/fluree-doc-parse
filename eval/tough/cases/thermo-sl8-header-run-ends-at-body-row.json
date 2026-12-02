@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "thermo-sl8.pdf",
+    "url": "https://assets.thermofisher.com/TFS-Assets/LED/brochures/BRCFGTSSL8-0513-Final.pdf",
+    "sha256": "70a58c0eee645657790ec215972f6d8d432561175f8237bf4022d94923920c41",
+    "about": "Thermo Scientific's brochure for the SL 8 centrifuge. Its rotor tables (pages 12 and 13) set each rotor's row above its lids, O-rings and adapters. Some rows merge cells across columns that the next rotor's row keeps apart."
+  },
+  "notes": [
+    "2026-12-01: a row of data shaded under the header in a paint of its own was read as one more header row. A shaded run of rows counted as the header now ends at such a row: one painted as no header row above it, a label in its first cell, quantities in most of the rest."
+  ],
+  "checks": [
+    {
+      "id": "p12-first-rotor-is-data",
+      "found": "2026-12-01",
+      "issue": "Fixed angle rotors (page 12): the first rotor's row, painted pale grey under the dark two-row header, was read as a third header row.",
+      "cell": {
+        "value": "75005709",
+        "row": "HIGHConic III Rotor, 45°, Rmax 120 mm",
+        "column": "Cat. No."
+      }
+    },
+    {
+      "id": "p12-first-rotor-speed",
+      "found": "2026-12-01",
+      "issue": "Its speed under the header's own names.",
+      "cell": {
+        "value": "8,700",
+        "row": "HIGHConic III Rotor, 45°, Rmax 120 mm",
+        "column": "Ventilated / Max speed (rpm)"
+      }
+    }
+  ]
+}

@@ -39,15 +39,19 @@ where the shapes agree, and with three readers the majority wins.
 
 What the router sent a reader to and no reading covers is reported, not
 dropped: a page in [`doc:unreadPages`](../formats/doco.md#pages-nothing-read),
-a routed region (a `region` crop, `r{i}`) in
-[`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) with its box,
-and both in one warning on stderr. A region counts as read when its `r{i}`
+a routed region (a `region` crop, `r{i}`) in one warning on stderr with its
+box, and in
+[`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) under
+`--unread-regions`. A page is missing from the output; a region only may
+hold content, since the probe can take a photograph for text, so by default
+it is said beside the output and not in it. A region counts as read when its `r{i}`
 reading or its page's `full` reading was spliced in, or OCR words were taken
 for it; a missing or empty reading leaves it unread. A `small_region` crop,
 offered to an OCR engine only, is listed with the reason `Small` when nothing
 read it and it is half an inch or more on its longer side (a checkbox is
 not). A large image the pixel probe does not take for text (a photograph, a
-chart) is cropped for no reader and listed with `NotTexty`. Neither is
+chart) is cropped for no reader and listed with `NotTexty` (all three
+listed under `--unread-regions`). Neither is
 warned about, since each is a logo or a photograph as often as content. A
 run that neither escalates nor reads with OCR decodes no image: it lists
 them all as `Unprobed`, without a warning either (`--probe-images` probes

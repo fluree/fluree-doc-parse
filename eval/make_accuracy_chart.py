@@ -22,11 +22,11 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "assets", "accuracy-vs-speed.svg")
 
-MEASURED = "2026-11-26"
+MEASURED = "2026-12-01"
 
-DET_SCORE, DET_SECS = 0.922007, 0.0067
-OCR_SCORE, OCR_SECS = 0.947430, 0.340
-VLM_SCORE, VLM_SECS = 0.951650, 1.580
+DET_SCORE, DET_SECS = 0.923475, 0.0069
+OCR_SCORE, OCR_SECS = 0.948890, 0.356
+VLM_SCORE, VLM_SECS = 0.953445, 1.086
 
 # (label, overall, seconds per page). Ours are scored with `--md-links text`,
 # as bench-adapter/pdf_parser_fluree.py runs them, and timed as one

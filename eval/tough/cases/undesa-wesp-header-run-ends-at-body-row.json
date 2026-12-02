@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "undesa-wesp-2025.pdf",
+    "url": "https://desapublications.un.org/file/20954/download",
+    "sha256": "3ca8c48a8a2c88293450ddf576406b0560ec9dd2ddfde655109dc4216289d890",
+    "about": "UN DESA World Economic Situation and Prospects 2025 (212 pages): report tables, a two-column table of minerals and counts."
+  },
+  "notes": [
+    "2026-12-01: a row of data shaded under the header in a paint of its own was read as one more header row. A shaded run of rows counted as the header now ends at such a row: one painted as no header row above it, a label in its first cell, quantities in most of the rest."
+  ],
+  "checks": [
+    {
+      "id": "p168-developed-economies-is-data",
+      "found": "2026-12-01",
+      "issue": "Table A.1 (page 168): the shaded `Developed economies` row under the dark header of years was read as a second header row, so its growth rates named the columns.",
+      "cell": {
+        "value": "1.7",
+        "row": "Developed economies",
+        "column": "2002–2016 a"
+      }
+    },
+    {
+      "id": "p191-developed-economies-is-data",
+      "found": "2026-12-01",
+      "issue": "Table A.12 (page 191): the same, for the current account of the developed economies.",
+      "cell": {
+        "value": "99.1",
+        "row": "Developed economies",
+        "column": "2015"
+      }
+    }
+  ]
+}

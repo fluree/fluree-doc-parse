@@ -156,7 +156,9 @@ pub fn pictures(media: Vec<Media>) -> Vec<Picture> {
 pub struct Allowance {
     /// Pictures whose part is read.
     pub pictures: usize,
-    /// Pixels the pictures read hold together, as their headers state them.
+    /// Pixels the pictures read hold together, as the reader counts them
+    /// ([`PictureReader::pixels`]): what their headers state, or a pixel
+    /// for each byte of one whose header does not parse.
     pub pixels: u64,
 }
 
