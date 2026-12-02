@@ -73,8 +73,11 @@ occupies, as Linux's `MemAvailable` counts the file cache in. No more is
 counted than the kernel counts free (`kern.memorystatus_level`, the
 percentage `memory_pressure` prints), by which it decides when to kill
 processes short of memory. Where `vm_stat` has no anonymous pages (an
-older system) or `sysctl` answers nothing, the first count stands. Both
-were read from reports, not measured on a Mac.
+older system, or a report cut short), the kernel's share stands alone;
+where `sysctl` answers nothing either, the first count. Both were read
+from reports, not measured on a Mac. A 48 GB Mac under load reported 11.1
+GiB free, inactive or speculative, and 47 % free by the kernel: 22.6 GiB,
+the file cache in. Twelve one-page PDFs ran at `-j 16` there with no note.
 
 With the OCR engine's defaults and four pipelines, a batch runs one
 document counted at a whole budget at once with 12 GiB free, two with 16

@@ -623,11 +623,13 @@ pub(crate) fn free_memory() -> Option<u64> {
 ///   percentage of the memory), by which it decides when to kill processes
 ///   short of memory: a batch does not count on more than it does.
 ///
-/// Where the report has no anonymous pages or `sysctl` no memory size (an
-/// older system), the pages `vm_stat` counts free, inactive or speculative,
-/// which leaves the file cache out: on a machine that has run for a while,
-/// a fraction of what is there (11 GiB of 48 GB). `None` where it states no
-/// page size, or counts none of them.
+/// Where the report has no anonymous pages (an older system, or a report
+/// cut short), the kernel's share alone, which counts the file cache it
+/// can drop as free. Where `sysctl` gives neither, the pages `vm_stat`
+/// counts free, inactive or speculative, which leaves the file cache out:
+/// on a machine that has run for a while, a fraction of what is there (11
+/// GiB of 48 GB). `None` where it states no page size, or counts none of
+/// them.
 #[cfg(any(test, target_os = "macos"))]
 fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
     let page: u64 = vm_stat
@@ -666,14 +668,12 @@ fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
     match (by_pages, by_kernel) {
         (Some(p), Some(k)) => Some(p.min(k)),
         (Some(p), None) => Some(p),
-        _ => {
-            let free = ["Pages free", "Pages inactive", "Pages speculative"]
-                .iter()
-                .filter_map(|n| count(n))
-                .reduce(u64::saturating_add)?;
-            let free = free.saturating_mul(page);
-            Some(by_kernel.map_or(free, |k| free.min(k)))
-        }
+        (None, Some(k)) => Some(k),
+        (None, None) => ["Pages free", "Pages inactive", "Pages speculative"]
+            .iter()
+            .filter_map(|n| count(n))
+            .reduce(u64::saturating_add)
+            .map(|free| free.saturating_mul(page)),
     }
 }
 
@@ -3801,19 +3801,46 @@ mod tests {
             macos_available(report, &format!("{memory}\n")),
             Some(not_held)
         );
-        // Without the memory size, or on an older report without anonymous
-        // pages: free, inactive and speculative, as before.
+        // Without the memory size: free, inactive and speculative, as
+        // before.
         let before = 740_000 * 16384;
         assert_eq!(macos_available(report, ""), Some(before));
+        // On a report without anonymous pages, the kernel's share where
+        // `sysctl` gives it, else free, inactive and speculative.
         let older = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n\
             Pages free: 10.\nPages inactive: 20.\nPages wired down: 5.\n";
         assert_eq!(macos_available(older, "8589934592\n"), Some(30 * 4096));
-        assert_eq!(macos_available(older, "8589934592\n1\n"), Some(30 * 4096));
+        assert_eq!(
+            macos_available(older, "8589934592\n1\n"),
+            Some(8589934592 / 100)
+        );
         assert_eq!(macos_available("Pages free: 10.\n", ""), None);
         assert_eq!(
             macos_available("(page size of 4096 bytes)\nPages active: 3.\n", ""),
             None
         );
+    }
+
+    #[test]
+    fn the_memory_free_on_a_loaded_48_gb_mac_is_the_kernels_share() {
+        // What a 48 GB Mac printed under load, as it was sent: no
+        // anonymous or compressor lines. Free, inactive and speculative
+        // come to 11.1 GiB, leaving the file cache out; the kernel counts
+        // 47 % free, 22.6 GiB, the cache in.
+        let report = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+            Pages free:                                4389.\n\
+            Pages active:                            724638.\n\
+            Pages inactive:                          712397.\n\
+            Pages speculative:                        11161.\n\
+            Pages wired down:                        409513.\n\
+            Pages purgeable:                              0.\n";
+        let memory = 51_539_607_552u64;
+        let free = macos_available(report, &format!("{memory}\n47\n")).unwrap();
+        assert_eq!(free, memory / 100 * 47);
+        assert_eq!(free >> 20, 23_101);
+        // Sixteen one-page PDFs run sixteen at once in it.
+        let one = ESTIMATE_BASE + 128 * 30_000;
+        assert_eq!(batch_jobs(16, 12, Some(free), one, 0), (16, None));
     }
 
     #[test]
