@@ -331,7 +331,11 @@ build them.
 - Changed behaviour: `doc:unreadPages` calls a page that is one large
   image with next to no text layer `Scanned`, where it was `NearBlank`; the
   graph gains `doc:unreadRegions` (`Region`, `Small`, `NotTexty`,
-  `Unprobed`) and `doc:parseWarnings`. `fdoc convert` decodes no image
+  `Unprobed`) and `doc:parseWarnings`. The DoCO, Markdown and XHTML writers
+  write the regions they are given in `DocoOptions` and `Notes`; `fdoc
+  convert` gives them only under `--unread-regions`, and otherwise warns
+  about a `Region` on stderr, as one that "may hold content".
+  `fdoc convert` decodes no image
   unless it escalates, reads with OCR, emits anchors, reads layout
   sidecars or is given `--probe-images`.
 - New in this release, nothing to change from main: `ocr::ocr_jobs` and

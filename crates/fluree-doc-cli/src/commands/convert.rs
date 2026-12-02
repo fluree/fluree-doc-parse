@@ -845,6 +845,8 @@ fn read_media_with(
             .map(|dir| fluree_doc_pdf::arbiter::FixtureBackend::new(dir.to_path_buf())),
         asked: 0,
         over_budget: 0,
+        sent_bytes: 0,
+        over_bytes: 0,
         verdicts: HashMap::new(),
         quiet,
     };
@@ -891,7 +893,7 @@ fn read_media_with(
         placed.push((picture, p));
     }
     placed.sort_by_key(|(picture, _)| order.get(&picture.tag()).copied());
-    let over_budget = reader.over_budget;
+    let (over_budget, over_bytes) = (reader.over_budget, reader.over_bytes);
     read_by_model(stem, &mut placed, bytes, cfg, quiet);
     let mut out = MediaRead::default();
     for (picture, p) in placed {
@@ -924,11 +926,13 @@ fn read_media_with(
         }
     }
     if !quiet {
-        let max = cfg.config.escalation.max_crops;
-        if over_budget > 0 {
-            eprintln!(
-                "note: {stem}: {over_budget} image(s) not sent to the model, past `escalation.max_crops` ({max})"
-            );
+        for note in not_sent_notes(
+            stem,
+            over_budget,
+            over_bytes,
+            cfg.config.escalation.max_crops,
+        ) {
+            eprintln!("{note}");
         }
         if past > 0 {
             let a = fluree_doc_model::Allowance::DOCUMENT;
@@ -976,6 +980,25 @@ fn read_media_with(
     out
 }
 
+/// The notes for a document's images not sent to the model: past
+/// `escalation.max_crops` (`max`), and past the bytes one document sends
+/// ([`MOST_BYTES_SENT_TO_MODEL`]).
+fn not_sent_notes(stem: &str, over_budget: usize, over_bytes: usize, max: usize) -> Vec<String> {
+    let mut notes = Vec::new();
+    if over_budget > 0 {
+        notes.push(format!(
+            "note: {stem}: {over_budget} image(s) not sent to the model, past `escalation.max_crops` ({max})"
+        ));
+    }
+    if over_bytes > 0 {
+        notes.push(format!(
+            "note: {stem}: {over_bytes} image(s) not sent to the model, past the {} MiB of images one document sends",
+            MOST_BYTES_SENT_TO_MODEL >> 20
+        ));
+    }
+    notes
+}
+
 /// What reads a document's placed images for [`read_media_with`], one
 /// picture at a time.
 struct MediaReader<'a> {
@@ -989,6 +1012,10 @@ struct MediaReader<'a> {
     asked: usize,
     /// Images not sent to it, past `escalation.max_crops`.
     over_budget: usize,
+    /// Bytes of the images sent to it so far.
+    sent_bytes: u64,
+    /// Images not sent to it, past [`MOST_BYTES_SENT_TO_MODEL`].
+    over_bytes: usize,
     /// What became of each picture told apart before its bytes were read,
     /// by the name it goes by.
     verdicts: HashMap<String, Placed>,
@@ -1039,22 +1066,19 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
     }
 
     fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-        // An image is charged a pixel for each of its bytes at the least.
-        // One whose size cannot be read: nothing tells what decoding it
-        // would cost, and a document of many such parts (a PNG's signature,
-        // then zeros) is bounded by its bytes, as one of many images is by
-        // their pixels. It is not refused here: a reading supplied for it,
-        // or OCR's words, may still read it; no model is sent it
-        // ([`declined_by_model`]). And one whose header states fewer pixels
-        // than it has bytes: one that does not decode is sent a model all
-        // the same, which may read what the decoder refuses, and two hundred
-        // parts of 64 MiB, each stating 400 × 400, would otherwise send it
-        // 12 GiB. A compressed image holds fewer bytes than pixels, and is
-        // charged its pixels as before.
+        // An image is charged the pixels its header states: what decoding
+        // it costs, for OCR and the pixel probe, whatever it stores a pixel
+        // in (an uncompressed scan, a 16-bit PNG). One whose size cannot be
+        // read is charged a pixel for each of its bytes: nothing tells what
+        // decoding it would cost, and a document of many such parts (a
+        // PNG's signature, then zeros) is bounded by its bytes, as one of
+        // many images is by their pixels. It is not refused here: a reading
+        // supplied for it, or OCR's words, may still read it; no model is
+        // sent it ([`declined_by_model`]). What a model is sent is bounded
+        // apart, by its bytes ([`MOST_BYTES_SENT_TO_MODEL`]).
         let bytes = image.len() as u64;
-        Ok(fluree_doc_image::header(image).map_or(bytes, |h| {
-            (u64::from(h.width) * u64::from(h.height)).max(bytes)
-        }))
+        Ok(fluree_doc_image::header(image)
+            .map_or(bytes, |h| u64::from(h.width) * u64::from(h.height)))
     }
 
     fn read(&mut self, picture: &fluree_doc_model::Picture, b: &[u8]) -> Result<Placed, String> {
@@ -1208,10 +1232,17 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
             } else if max == 0 || self.asked < max {
                 // Only an image a model is sent as it is (PNG, JPEG, TIFF):
                 // a drawing kept as EMF or WMF is not. Its bytes are read
-                // again when it is sent, not held until then.
+                // again when it is sent, not held until then, and charged to
+                // what the document sends.
                 if let Some(format) = fluree_doc_pdf::image::Format::sniff(b) {
-                    self.asked += 1;
-                    p.send = Some(format.mime());
+                    let size = b.len() as u64;
+                    if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
+                        self.over_bytes += 1;
+                    } else {
+                        self.sent_bytes += size;
+                        self.asked += 1;
+                        p.send = Some(format.mime());
+                    }
                 }
             } else {
                 self.over_budget += 1;
@@ -1220,6 +1251,15 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         Ok(p)
     }
 }
+
+/// The most bytes of its images one document sends the configured model:
+/// 512 MiB. An image's header can state a few pixels for a part of 64 MiB,
+/// one that does not decode is sent all the same (the model may read what
+/// the decoder refuses), and a document can hold hundreds of them: the
+/// pixels the document may have read ([`fluree_doc_model::Allowance`]) do
+/// not bound what it sends. Charged as each image is chosen to be sent, by
+/// the bytes that go out; one past it is not sent, and counted in a note.
+const MOST_BYTES_SENT_TO_MODEL: u64 = 512 << 20;
 
 /// Why an image a document places is not sent to the configured model, and
 /// what went wrong where something did; `None` where it is sent.
@@ -2009,7 +2049,7 @@ fn convert_bytes(
             common::warn_scores_out_of_range(&name, n, words, quiet);
         }
     }
-    let notes = fluree_doc_model::Notes {
+    let mut notes = fluree_doc_model::Notes {
         unread,
         unread_regions,
         warnings,
@@ -2041,6 +2081,13 @@ fn convert_bytes(
         if !quiet {
             eprintln!("warning: {stem}: {why}");
         }
+    }
+    // The regions were said on stderr. A region may hold content or may
+    // be a photograph a probe took for text, so the output lists them only
+    // for a caller who asks: a graph store would keep the list as a fact
+    // about the document, and it is one about this run.
+    if !args.unread_regions {
+        notes.unread_regions.clear();
     }
     Ok(render(&a.elements, src, args, sizes, &notes))
 }
@@ -2376,6 +2423,8 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             quiet: true,
         };
@@ -2402,27 +2451,114 @@ mod tests {
         assert_eq!(reader.asked, 0);
     }
 
+    /// A PNG stating `w` × `h` in grey whose image data is broken, then
+    /// zeros to `len` bytes: its header parses, it does not decode.
+    fn png_broken_then_zeros(w: u32, h: u32, len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&vec![255u8; (w * h) as usize])
+            .unwrap();
+        // The first byte of the image data, past the chunk's type.
+        let data = out.windows(4).position(|t| t == b"IDAT").unwrap() + 4;
+        out[data] ^= 0xFF;
+        out.resize(len, 0);
+        out
+    }
+
     #[test]
-    fn an_image_is_charged_its_bytes_when_they_pass_its_pixels() {
-        use fluree_doc_model::PictureReader;
-        // A PNG stating `w` × `h`, of one flat colour, then `padding`
-        // bytes past its end that nothing decodes: sent a model all the
-        // same, it is charged its bytes, so a document of many is bounded by
-        // what they would send. A compressed image of more pixels than bytes
-        // is charged its pixels.
-        let png = |w: u32, h: u32, padding: usize| {
-            let mut out = Vec::new();
-            let mut enc = png::Encoder::new(&mut out, w, h);
-            enc.set_color(png::ColorType::Grayscale);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header()
-                .unwrap()
-                .write_image_data(&vec![255u8; (w * h) as usize])
-                .unwrap();
-            out.extend(vec![0u8; padding]);
-            out
+    fn uncompressed_scans_are_charged_their_pixels_and_all_read_by_ocr() {
+        /// An engine that counts what it is asked to read, and reads nothing.
+        struct Counting(std::sync::atomic::AtomicUsize);
+        impl fluree_doc_vision::OcrEngine for Counting {
+            fn name(&self) -> &str {
+                "counting"
+            }
+            fn read(
+                &self,
+                image: &fluree_doc_vision::Pixels,
+            ) -> Result<fluree_doc_vision::WordReading, String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(fluree_doc_vision::WordReading {
+                    coords: fluree_doc_vision::Coords::Px,
+                    width: Some(f64::from(image.width)),
+                    height: Some(f64::from(image.height)),
+                    engine: Some("counting".into()),
+                    words: Vec::new(),
+                    rules: Vec::new(),
+                })
+            }
+        }
+        // Twenty-five pages scanned at 300 dpi, 2550 × 3300 in RGB, stored
+        // uncompressed as TIFFs: about 3 bytes a pixel, 25 MB for 8.4
+        // million pixels each, 210 million in all. Charged their pixels,
+        // they fit in one document's 512 million, and OCR reads every one.
+        let (w, h) = (2550u32, 3300u32);
+        let mut tif = std::io::Cursor::new(Vec::new());
+        tiff::encoder::TiffEncoder::new(&mut tif)
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::RGB8>(w, h, &vec![200u8; (w * h * 3) as usize])
+            .unwrap();
+        let tif = tif.into_inner();
+        assert!(tif.len() as u64 > u64::from(w * h) * 3);
+        let engine = std::sync::Arc::new(Counting(Default::default()));
+        let cfg = TierConfig {
+            ocr: Some(common::OcrHandle(engine.clone())),
+            ..Default::default()
         };
-        let cfg = TierConfig::default();
+        let mut head = |_: &str| Ok(tif[..64].to_vec());
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            quiet: true,
+        };
+        let media = (0..25)
+            .map(|i| {
+                let source =
+                    fluree_doc_model::MediaSource::Part(format!("word/media/image{i}.tif"));
+                fluree_doc_model::Media {
+                    figure: format!("figure-0-{i}"),
+                    source,
+                    index: 0,
+                }
+            })
+            .collect();
+        let reads = fluree_doc_model::read_pictures(
+            media,
+            &mut |_| Ok(tif.clone()),
+            &mut reader,
+            fluree_doc_model::Allowance::DOCUMENT,
+        );
+        assert!(reads.unread.is_empty(), "{:?}", reads.unread);
+        assert_eq!(reads.read.len(), 25);
+        assert_eq!(engine.0.load(std::sync::atomic::Ordering::Relaxed), 25);
+    }
+
+    #[test]
+    fn a_document_sends_the_model_at_most_its_bytes_of_images() {
+        use fluree_doc_model::PictureReader;
+        // Two hundred parts of 64 MiB, each stating 400 × 400 and not
+        // decoding: each is charged 160,000 pixels and sent a model all the
+        // same, which may read what the decoder refuses. Eight fill the
+        // 512 MiB one document sends; the others are not sent, and counted.
+        let part = png_broken_then_zeros(400, 400, 64 << 20);
+        assert!(fluree_doc_image::header(&part).is_ok());
+        assert_eq!(fluree_doc_image::looks_like_text(&part), None);
+        assert_eq!(declined_by_model(&part, || None), None);
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
         let mut head = |_: &str| Ok(Vec::new());
         let mut reader = MediaReader {
             stem: "report",
@@ -2431,13 +2567,38 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             quiet: true,
         };
-        let padded = png(400, 400, 1 << 20);
-        assert_eq!(reader.pixels(&padded), Ok(padded.len() as u64));
-        let compressed = png(2000, 1000, 1000);
-        assert_eq!(reader.pixels(&compressed), Ok(2_000_000));
+        assert_eq!(reader.pixels(&part), Ok(160_000));
+        let mut sent = 0;
+        for i in 0..200 {
+            let source = fluree_doc_model::MediaSource::Part(format!("word/media/image{i}.png"));
+            let picture = fluree_doc_model::Picture {
+                source: source.clone(),
+                uses: vec![fluree_doc_model::Media {
+                    figure: format!("figure-0-{i}"),
+                    source,
+                    index: 0,
+                }],
+            };
+            sent += usize::from(reader.read(&picture, &part).unwrap().send.is_some());
+        }
+        assert_eq!(sent, 8);
+        assert_eq!(reader.asked, 8);
+        assert_eq!(reader.sent_bytes, MOST_BYTES_SENT_TO_MODEL);
+        assert_eq!(reader.over_bytes, 192);
+        // Said in a note, as those past `escalation.max_crops` are.
+        assert_eq!(
+            not_sent_notes("report", 0, reader.over_bytes, 200),
+            ["note: report: 192 image(s) not sent to the model, past the 512 MiB of images one document sends"]
+        );
+        // A part whose header does not parse is still charged a pixel for
+        // each of its bytes.
+        let fake = [&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 4096]].concat();
+        assert_eq!(reader.pixels(&fake), Ok(fake.len() as u64));
     }
 
     #[test]
@@ -2488,6 +2649,8 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             quiet: true,
         };
