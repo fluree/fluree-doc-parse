@@ -392,7 +392,9 @@ under the document's own, with three exceptions:
 
 - a number carrying on the count of an open heading of the document's own
   (`7. Notices` after `6. Term`, `6.1` under `6`) is that heading's sibling
-  or child, as on any page;
+  or child, as on any page, and a section of the document's own from
+  there on: the file's `7.1`, or its next heading set smaller, nests under
+  it;
 - a bookmark is the author's, and keeps its section open whatever page
   it lands on;
 - a page whose broken text layer the reading replaced is the file's own

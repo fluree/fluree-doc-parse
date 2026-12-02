@@ -4300,8 +4300,10 @@ const TITLE_HEADS_SECTIONS: bool = false;
 ///   otherwise push the memo's next section under it. Two exceptions: a
 ///   number that carries on the count of an open heading of the document's
 ///   own ([`carries_on`]: `7. Notices` after `6. Term`) is that heading's
-///   sibling or child, as it would be on a page of the file's own text;
-///   and a bookmarked heading is the author's, never inside.
+///   sibling or child, and a section of the document's own from there on,
+///   as it would be on a page of the file's own text: the file's `7.1`
+///   after it is its child; and a bookmarked heading is the author's,
+///   never inside.
 ///
 /// Levels run as deep as the headings nest, to [`MAX_LEVEL`], however many
 /// styles the document sets them in. `fallback` is a heading's level where
@@ -4310,6 +4312,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
     struct Open<'a> {
         level: usize,
         info: Option<&'a LevelInfo>,
+        /// Inside the document's outline ([`LevelInfo::is_inside`]), unless
+        /// its number carries on the count of one of the document's own:
+        /// then it is that heading's sibling or child, a section of the
+        /// document's own, and nothing of its own closes it as inside.
+        inside: bool,
     }
     let top = hs
         .iter()
@@ -4323,10 +4330,24 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
     // Levels below the title, where it heads the sections.
     let mut under_title = 0;
     let mut out = Vec::with_capacity(hs.len());
-    let inside = |i: Option<&LevelInfo>| i.is_some_and(LevelInfo::is_inside);
     for &(info, fallback) in hs {
-        if !inside(info) {
-            while stack.last().is_some_and(|o| inside(o.info)) {
+        // A heading on a page read whole is the document's own where its
+        // number carries on the count of one of the document's own open.
+        let inside = info.is_some_and(|i| {
+            i.is_inside()
+                && !stack.iter().any(|o| {
+                    let carried = o.info.zip(i.number.as_ref()).is_some_and(|(oi, own)| {
+                        let values = oi.values.as_deref().zip(i.values.as_deref());
+                        oi.number
+                            .as_ref()
+                            .is_some_and(|open| same_scheme(open, own))
+                            && values.is_some_and(|(open, own)| carries_on(open, own))
+                    });
+                    !o.inside && carried
+                })
+        });
+        if !inside {
+            while stack.last().is_some_and(|o| o.inside) {
                 stack.pop();
             }
         }
@@ -4339,7 +4360,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                 stack.clear();
                 if TITLE_HEADS_SECTIONS {
                     under_title = 1;
-                    stack.push(Open { level: 1, info });
+                    stack.push(Open {
+                        level: 1,
+                        info,
+                        inside: false,
+                    });
                 }
                 out.push(1);
                 continue;
@@ -4357,7 +4382,7 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                         // Across the edge of a page read whole, only a
                         // number carrying on the count of one open on the
                         // file's own text.
-                        if oi.is_inside() != info.is_inside() {
+                        if o.inside != inside {
                             let values = oi.values.as_deref().zip(info.values.as_deref());
                             if !values.is_some_and(|(open, own)| carries_on(open, own)) {
                                 return None;
@@ -4377,7 +4402,7 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                                 level = o.level + 1;
                                 break;
                             };
-                            if info.is_inside() && !open.is_inside() {
+                            if inside && !o.inside {
                                 level = o.level + 1;
                                 break;
                             }
@@ -4405,7 +4430,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
         while stack.last().is_some_and(|o| o.level >= level) {
             stack.pop();
         }
-        stack.push(Open { level, info });
+        stack.push(Open {
+            level,
+            info,
+            inside,
+        });
         out.push(level);
     }
     out
@@ -4904,6 +4933,30 @@ mod tests {
             at(LevelSource::Set, 14, "8. Law", false),
         ];
         assert_eq!(levels(&hs), [1, 1, 1]);
+        // Carrying on the count, it is the file's own section: the file's
+        // next heading, numbered under it or set smaller, stays under it,
+        // as it would after `7.` read from the file's own text.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 12, "7.1 Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2]);
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 12, "Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2]);
+        // A screenshot's own heading after it on its page still nests
+        // under it, and the file's next heading closes that one alone.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 20, "Inbox", true),
+            at(LevelSource::Set, 12, "7.1 Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2, 2]);
         // `6.1` under `6`, across the edge too.
         let hs = [
             at(LevelSource::Set, 14, "6. Term", false),
