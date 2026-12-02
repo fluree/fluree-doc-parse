@@ -88,6 +88,29 @@ pub fn parse_attachments<T>(
     limits: &AttachmentLimits,
     read: &mut ReadAttachment<'_, T>,
 ) -> Vec<Child<T>> {
+    walk(email.attachments.clone(), limits, read)
+}
+
+/// [`parse_attachments`] for a message not parsed, `.eml` or `.msg`, by
+/// its bytes: its files are taken from it as an attached message's are,
+/// without making its body into elements. What a caller reads to know what
+/// a message carries before converting it (how large each file is, of
+/// what kind): it holds the message's text and its files decoded, not the
+/// elements its body would make. `Err` where `bytes` is not a message.
+pub fn parse_attachments_of<T>(
+    bytes: &[u8],
+    limits: &AttachmentLimits,
+    read: &mut ReadAttachment<'_, T>,
+) -> Result<Vec<Child<T>>, crate::EmailError> {
+    Ok(walk(crate::attachments_of(bytes)?, limits, read))
+}
+
+/// [`parse_attachments`] from the message's own files, `files`.
+fn walk<T>(
+    files: Vec<AttachedFile>,
+    limits: &AttachmentLimits,
+    read: &mut ReadAttachment<'_, T>,
+) -> Vec<Child<T>> {
     let mut out: Vec<Child<T>> = Vec::new();
     // Each file's SHA-256 once met: looked up, not searched for, so a
     // message of a hundred thousand files costs that many lookups.
@@ -96,12 +119,8 @@ pub fn parse_attachments<T>(
     let mut handed = 0usize;
     // Depth-first, in the order the files are found: each message's
     // attachments right after it.
-    let mut stack: Vec<(AttachedFile, usize, Option<String>)> = email
-        .attachments
-        .iter()
-        .rev()
-        .map(|f| (f.clone(), 1, None))
-        .collect();
+    let mut stack: Vec<(AttachedFile, usize, Option<String>)> =
+        files.into_iter().rev().map(|f| (f, 1, None)).collect();
     while let Some((file, depth, parent)) = stack.pop() {
         if !met.insert(file.info.sha256.clone()) {
             continue;
@@ -233,6 +252,20 @@ mod tests {
             &mut |_: &AttachedFile, _| Some(Ok(())),
         );
         assert_eq!(shallow.len(), 3);
+        // From its bytes, unparsed: the same files, at the same depths.
+        let unparsed = parse_attachments_of(
+            outer.as_bytes(),
+            &AttachmentLimits::default(),
+            &mut |f: &AttachedFile, _| Some(Ok(f.bytes.len())),
+        )
+        .unwrap();
+        assert_eq!(names(&unparsed), names(&children));
+        assert!(parse_attachments_of::<()>(
+            b"not a message",
+            &AttachmentLimits::default(),
+            &mut |_: &AttachedFile, _| None,
+        )
+        .is_err());
     }
 
     #[test]

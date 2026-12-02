@@ -496,6 +496,9 @@ limits on it changed:
   `fluree_doc_ppt::parse_with_media_within`;
   `render::fitted_scale`, `page_scale`, `shrunk_by`, `page_shrunk_by` and
   `MAX_RENDER_SIDE`.
+- New: `fluree_doc_email::parse_attachments_of`, `parse_attachments` for a
+  message not parsed, by its bytes: what a caller reads to know what a
+  message carries before converting it.
 
 ## Errors
 

@@ -37,12 +37,55 @@ A mixed batch of 211 of them (`-j 0`, 12 cores, 15.6 GiB free under
 peak at 524 MB as DoCO, under a 4 GB address space with `-j 6`, run four
 at once, at 2.6 GB, where they ran one at a time.
 
-The estimate is read from a few bytes of the file in memory that does not
-grow with it: a zip's central directory one record at a time, an image's
-header in its first 256 KiB. It does not see a PDF's compressed content
-(a page of 31 KB drawing 20 million glyphs was counted at 128 MiB and is
-read to its budget), nor the images a document holds when OCR decodes
-them.
+Counted by bytes, files of short elements or cells were counted far too
+low, in every output: each element and cell costs a fixed amount however
+short its text, and a CSV cell of one digit is two bytes. Generated, one
+at a time, release builds (peak against file, or against XML inflated):
+
+| file | DoCO | Markdown |
+|---|---|---|
+| CSV, records of twenty one-digit cells, 1 MB | 1,445 MB (1,515) | 50 MB |
+| CSV, one one-digit cell a record, 1 MB | 1,420 MB | 118 MB (124) |
+| HTML table leaving out `</td>`, `<td>1`, 1 MB | 534 MB (560) | 101 MB |
+| HTML `<p>a`, 250,000 times, 1 MB | 964 MB | 251 MB (263) |
+| text of one-letter paragraphs, 0.9 MB | 1,138 MB | 195 MB (227) |
+| Markdown list of `- a`, 1 MB | 882 MB | 191 MB (200) |
+| Markdown table of `\|1\|`, 1 MB | 1,296 MB | 90 MB |
+| DOCX, 120,000 one-letter paragraphs, 4.1 MB of XML | 464 MB (119 of XML) | 151 MB |
+| XLSX, 200,000 one-digit cells, 5.2 MB of XML | 886 MB (171 of XML) | 156 MB |
+
+These are now counted by their elements and cells, at what a document's
+budget charges each: 4 KiB an element as DoCO and 2 KiB otherwise, a cell
+128 bytes more for its slot (a CSV record's 128 bytes in all but DoCO).
+Each file above is counted at more than it peaked, from 1.05 times (the
+XLSX as DoCO) to 5.8 (the Markdown table as Markdown), and so are all of
+the 865 measured files. Of those, the count rose by more than 5 % only for
+the generated HTML tables and XLSX, and only as DoCO. An RTF of one-digit cells
+peaked at 122 times its file as DoCO, within its bytes' count, and is not
+counted by its cells. The binary formats (`.xls`, `.xlsb`, `.doc`,
+`.ppt`) are counted by their bytes: their records are not walked.
+
+An e-mail converted with `--parse-attachments` converts its files in the
+same job, one at a time, while the message is held. It was counted by its
+own bytes: one of 17.6 KB carrying a DOCX of one-letter paragraphs (12.7
+KB) was counted at 130 MiB and peaked at 455 MB as DoCO. Each file it
+carries, down through attached messages within the bounds the conversion
+follows, is now counted by its own content, and the largest added: 599
+MiB.
+
+The estimate is read in memory that does not grow with the document: a
+zip's central directory one record at a time, an image's header in its
+first 256 KiB, a text or markup file in one pass a buffer at a time, an
+office package's XML parts inflated a buffer at a time, an e-mail's files
+decoded. Nothing is read past what can change the count: a file its
+bytes already count at a whole budget is read no further, so a text file
+is read only under 30 MB, a package's parts only under 80 MB inflated,
+and an e-mail only under 30 MB. On the 211 files of the mixed batch, the
+estimate changed none of the outputs, and the time and peak within the
+noise of a run (2.7 to 3.3 s, 2.0 to 2.2 GB, both before and after). It
+does not see a PDF's compressed content (a page of 31 KB drawing 20
+million glyphs was counted at 128 MiB and is read to its budget), nor
+the images a document holds when OCR decodes them.
 
 What a group uses is counted less the file cache the kernel reclaims
 first, `inactive_file` in its `memory.stat` (`total_inactive_file` in

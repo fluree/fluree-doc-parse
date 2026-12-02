@@ -2,6 +2,7 @@
 
 use crate::cli::{ConvertArgs, Format};
 use crate::commands::common::{self, TierConfig};
+use crate::commands::content::ESTIMATE_BASE;
 use fluree_doc_pdf::document::Element;
 use fluree_doc_pdf::{outline, ExtractOptions};
 use std::collections::HashMap;
@@ -296,6 +297,14 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
     let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
+    // What each document's content is counted for: its output, the files
+    // an e-mail carries where they are converted with it, and the whole
+    // budget, past which nothing is counted.
+    let look = super::content::Look {
+        output: output_of(args.format),
+        attachments: args.parse_attachments,
+        most: document_memory(0),
+    };
     // Each worker reads within the limits this command was given.
     let limits = fluree_doc_model::budget::limits();
     std::thread::scope(|s| {
@@ -304,8 +313,8 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                 fluree_doc_model::budget::limited_to(limits, || loop {
                     let i = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = files.get(i) else { break };
-                    let content = super::content::content_of(f);
-                    let _room = admission.admit(job_need(sizes[i], content));
+                    let content = super::content::content_of(f, &look);
+                    let _room = admission.admit(job_need(sizes[i], &content));
                     let t0 = std::time::Instant::now();
                     let (converted, short) = watching_short(|| {
                         convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
@@ -392,56 +401,24 @@ fn document_memory(input: u64) -> u64 {
         .saturating_add(input)
 }
 
-/// What a batch counts a document to take at the least, whatever its
-/// content: the process's own memory and a reader's first allocations.
-/// Measured on 865 files (opendataloader, tough, private business
-/// documents and PDFs, LibreOffice's DOCX, generated tables), a document
-/// peaked at 9 MB at the least, and all but nine under 128 MiB.
-const ESTIMATE_BASE: u64 = 128 << 20;
-
-/// What a batch counts a document to take for each byte of its file, past
-/// [`ESTIMATE_BASE`]. The most measured was 110: a generated HTML table of
-/// 8 MB peaked at 969 MB as DoCO. Real PDFs peaked at 32 at the most
-/// (`erp-2023.pdf`, 12 MB, 525 MB).
-const ESTIMATE_PER_FILE_BYTE: u64 = 128;
-
-/// What a batch counts a zip container to take for each byte its parts
-/// inflate to, past [`ESTIMATE_BASE`]: their XML, not the file, is what a
-/// reader holds. The most measured was 38, a generated DOCX table of 9.4
-/// MB of XML in a 0.5 MB file, which peaked at 483 MB as DoCO; by its
-/// file's bytes, it was 1,165 for paragraphs.
-const ESTIMATE_PER_UNZIPPED_BYTE: u64 = 48;
-
-/// What a batch counts an image to take for each pixel, decoded: four
-/// bytes, and as many again for a copy turned, scaled or binarised.
-const ESTIMATE_PER_PIXEL: u64 = 8;
-
 /// What one document of a batch is counted to take at once, its input
 /// `input` bytes and its content `content`
-/// ([`content_of`](super::content::content_of)): [`ESTIMATE_BASE`] and its
-/// content's bytes at what each was measured to take, never more than
-/// [`document_memory`], what a document may take at its whole budget. A
-/// zip container whose parts cannot be counted is counted at that.
+/// ([`content_of`](super::content::content_of)): [`ESTIMATE_BASE`] and what
+/// its content is counted to take ([`need`](super::content::need)), never
+/// more than [`document_memory`], what a document may take at its whole
+/// budget. A zip container whose parts cannot be counted is counted at
+/// that.
 ///
 /// What it does not see: a PDF whose compressed content draws far more
-/// than its bytes (a page of 31 KB drawing 20 million glyphs), and images
-/// inside a document decoded for OCR. Each is still read within its
-/// budget; only documents counted too low running together can take more
-/// than the memory free.
-fn job_need(input: u64, content: super::content::Content) -> u64 {
-    use super::content::Content;
+/// than its bytes (a page of 31 KB drawing 20 million glyphs), images
+/// inside a document decoded for OCR, and the records of the binary
+/// formats (`.xls`, `.doc`, `.ppt`, `.xlsb`), which are counted by their
+/// bytes. Each is still read within its budget; only documents counted too
+/// low running together can take more than the memory free.
+fn job_need(input: u64, content: &super::content::Content) -> u64 {
     let whole = document_memory(input);
-    let by_file = input.saturating_mul(ESTIMATE_PER_FILE_BYTE);
-    let content = match content {
-        Content::Stored => by_file,
-        Content::Unzipped(n) => by_file.max(n.saturating_mul(ESTIMATE_PER_UNZIPPED_BYTE)),
-        Content::Pixels(n) => by_file.saturating_add(
-            n.min(fluree_doc_image::MAX_PIXELS)
-                .saturating_mul(ESTIMATE_PER_PIXEL),
-        ),
-        Content::Unknown => return whole,
-    };
-    ESTIMATE_BASE.saturating_add(content).min(whole)
+    super::content::need(input, content)
+        .map_or(whole, |n| ESTIMATE_BASE.saturating_add(n).min(whole))
 }
 
 /// The memory a batch's documents take at once ([`job_need`]),
@@ -829,16 +806,21 @@ fn convert_source(
     pages: Option<&[usize]>,
     quiet: bool,
 ) -> Result<String, String> {
-    use fluree_doc_model::budget::{converting_to, Output};
-    let output = match args.format {
+    fluree_doc_model::budget::converting_to(output_of(args.format), || {
+        read_source(path, data, src, cfg, args, pages, quiet)
+    })
+}
+
+/// What a document's budget counts at for `format`
+/// (`fluree_doc_model::budget::Output`).
+fn output_of(format: Format) -> fluree_doc_model::budget::Output {
+    use fluree_doc_model::budget::Output;
+    match format {
         Format::Doco => Output::Doco,
         Format::Text => Output::Text,
         // Conformance writes Markdown and XHTML from the elements.
         Format::Md | Format::Xhtml | Format::Json | Format::Conform => Output::Flat,
-    };
-    converting_to(output, || {
-        read_source(path, data, src, cfg, args, pages, quiet)
-    })
+    }
 }
 
 /// [`convert_source`], within its output's budget.
@@ -3873,38 +3855,60 @@ mod tests {
     fn a_batch_counts_each_document_by_its_content() {
         use crate::commands::content::Content;
         let mib = 1u64 << 20;
+        let stored = Content::default();
         // A small file: the least a document takes.
-        assert_eq!(job_need(10_000, Content::Stored), ESTIMATE_BASE + 1_280_000);
+        assert_eq!(job_need(10_000, &stored), ESTIMATE_BASE + 1_280_000);
         // A zip container by what its parts inflate to, where that counts
         // more than its file.
+        let parts = |n| Content {
+            unzipped: n,
+            ..Content::default()
+        };
         assert_eq!(
-            job_need(mib, Content::Unzipped(20 * mib)),
+            job_need(mib, &parts(20 * mib)),
             ESTIMATE_BASE + 48 * 20 * mib
         );
-        assert_eq!(
-            job_need(mib, Content::Unzipped(mib)),
-            ESTIMATE_BASE + 128 * mib
-        );
+        assert_eq!(job_need(mib, &parts(mib)), ESTIMATE_BASE + 128 * mib);
         // An image by its pixels decoded, within the most decoded.
+        let pixels = Content {
+            pixels: 1000 * 1000,
+            ..Content::default()
+        };
         assert_eq!(
-            job_need(mib, Content::Pixels(1000 * 1000)),
+            job_need(mib, &pixels),
             ESTIMATE_BASE + 128 * mib + 8_000_000
+        );
+        // By its elements and cells, where they cost more than its bytes.
+        let nodes = Content {
+            nodes: 300 * mib,
+            ..Content::default()
+        };
+        assert_eq!(job_need(mib, &nodes), ESTIMATE_BASE + 300 * mib);
+        // An e-mail beside the largest file it carries.
+        let carrying = Content {
+            carried: 800 * mib,
+            ..Content::default()
+        };
+        assert_eq!(
+            job_need(mib, &carrying),
+            ESTIMATE_BASE + 128 * mib + 800 * mib
         );
         // Never more than a whole budget, and at it where it is not known.
         let whole = document_memory(100 * mib);
-        assert_eq!(job_need(100 * mib, Content::Stored), whole);
-        assert_eq!(
-            job_need(mib, Content::Unzipped(u64::MAX)),
-            document_memory(mib)
-        );
-        assert_eq!(job_need(mib, Content::Unknown), document_memory(mib));
+        assert_eq!(job_need(100 * mib, &stored), whole);
+        assert_eq!(job_need(mib, &parts(u64::MAX)), document_memory(mib));
+        let unknown = Content {
+            unknown: true,
+            ..Content::default()
+        };
+        assert_eq!(job_need(mib, &unknown), document_memory(mib));
         // Sixteen small PDFs with 11.3 GiB free run sixteen at once, where
         // each counted at its whole budget ran two.
         let free = Some(11_571 * mib);
         assert_eq!(batch_jobs(16, 16, free, ESTIMATE_BASE, 0), (16, None));
         assert_eq!(batch_jobs_at(16, 16, free, 0, 0).0, 3);
         let room = Admission::new(free);
-        let small = job_need(30_000, Content::Stored);
+        let small = job_need(30_000, &stored);
         let held: Vec<_> = (0..16).map(|_| room.try_admit(small).unwrap()).collect();
         assert_eq!(held.len(), 16);
     }
