@@ -23,9 +23,11 @@ is, with no geometry and nothing to escalate. Provenance and evidence are
   (`\listtext`, `\pntext`, as Word wrote it) opens the paragraph, as a Word
   file's computed number does (`2. Nuts`, `1. Introduction`), or the cell
   it is drawn in; a bullet adds nothing. A bullet is a label with no letter
-  or figure, or one character in a font of symbols (Symbol, Wingdings,
-  Webdings), or the `o` Word draws in Courier New; a letter in a text font
-  numbers its item (`a Lettered`). Each flow keeps its own label, so a note
+  or figure, or one character in a font of pictures (Wingdings, Webdings),
+  or the `o` Word draws in Courier New; a letter in a text font numbers its
+  item (`a Lettered`). A label set in Symbol is read as the characters it
+  shows: its letters are Greek and number their item (`α Alpha`), as its
+  figures do, and its dot (`\'b7`) is a bullet. Each flow keeps its own label, so a note
   read inside a numbered paragraph neither takes its number nor leaves one.
 - **Tables**: paragraphs in a table (`\intbl`) fill its cells, `\cell` ends
   a cell and `\row` a row. Each row states its cells' right edges
