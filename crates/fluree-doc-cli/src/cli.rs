@@ -277,12 +277,22 @@ pub struct ConvertArgs {
     /// reading them
     ///
     /// Escalation, OCR and the anchors probe the images already. A plain
-    /// run does not, and reports each image the text layer does not cover
-    /// as not examined (`Unprobed` in `doc:unreadRegions`); with this flag
-    /// it reports them as the router sees them (`Region`, `Small`,
-    /// `NotTexty`). The decode is most of what an image costs.
+    /// run does not, and counts each image the text layer does not cover as
+    /// not examined (`Unprobed` under `--unread-regions`); with this flag it
+    /// counts them as the router sees them (`Region`, `Small`, `NotTexty`).
+    /// The decode is most of what an image costs.
     #[arg(long)]
     pub probe_images: bool,
+
+    /// Write the raster regions no reader transcribed into the output:
+    /// `doc:unreadRegions` in DoCO, with every region listed and why, and a
+    /// comment in Markdown and XHTML for those the router sent a reader to
+    ///
+    /// Without it, those are said on stderr only. A region may hold content
+    /// or not (a probe can take a photograph for text), and the output says
+    /// what the document holds, not where a run did not look.
+    #[arg(long)]
+    pub unread_regions: bool,
 
     /// What every node IRI minted by `--format doco` starts with, as
     /// `<IRI>-element-3` (default: the `--doc-iri`, else

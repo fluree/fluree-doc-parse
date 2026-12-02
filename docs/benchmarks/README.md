@@ -21,16 +21,16 @@ The headline `overall` is the mean of those three per document.
 
 ## Where we stand
 
-Measured 2026-11-26 on the full 200 documents. The reference writes a link as
+Measured 2026-12-01 on the full 200 documents. The reference writes a link as
 its words alone, so our scores are taken with
 [`--md-links text`](../formats/markdown.md#links-as-plain-text), which does
 the same.
 
 | # | engine | overall | NID | TEDS | MHS | s/doc |
 |---|---|---|---|---|---|---|
-| 1 | **fluree-doc-parse** (VLM) | **0.951650** | 0.9584 | 0.9678 | 0.9217 | 1.580¹ |
-| 2 | **fluree-doc-parse** (OCR) | **0.947430** | 0.9582 | 0.9619 | 0.9060 | 0.340² |
-| 3 | **fluree-doc-parse** (deterministic) | **0.922007** | 0.9343 | 0.9166 | 0.8866 | **0.0067**² |
+| 1 | **fluree-doc-parse** (VLM) | **0.953445** | 0.9584 | 0.9701 | 0.9278 | 1.086¹ |
+| 2 | **fluree-doc-parse** (OCR) | **0.948890** | 0.9583 | 0.9638 | 0.9105 | 0.356² |
+| 3 | **fluree-doc-parse** (deterministic) | **0.923475** | 0.9345 | 0.9185 | 0.8911 | **0.0069**² |
 | 4 | opendataloader-hybrid | 0.906572 | 0.9337 | 0.9276 | 0.8208 | 0.463³ |
 | 5 | nutrient | 0.885067 | 0.9250 | 0.7081 | 0.8190 | 0.008 |
 | 6 | docling | 0.881679 | 0.8984 | 0.8871 | 0.8240 | 0.762 |
@@ -51,24 +51,24 @@ All three configurations place above every other engine. The deterministic
 one needs no model, no GPU and no API key, and is ahead of every other engine
 on its own. Reading the text set as pixels with the built-in OCR engine, still
 on CPU and with no key, adds 0.025. A vision-language model, called only for
-what OCR cannot settle, adds 0.004 more.
+what OCR cannot settle, adds 0.005 more.
 
 By configuration:
 
 | configuration | adds | overall | s/doc, one process² | documents/s, 8 workers² |
 |---|---|---|---|---|
-| deterministic (`--no-escalate`) | the text layer, its geometry and its drawing | 0.922007 | 0.0067 | 833 |
-| OCR (`--ocr oar-ocr --models <dir> --no-escalate`) | the [built-in OCR engine](../cli/ocr.md), on CPU, for text set as pixels | 0.947430 | 0.340 | 11.0 |
-| VLM (OCR, with a [model provider](../cli/config.md#setting-up-google-vertex-ai) configured) | a vision-language model for the pages and regions OCR cannot settle | 0.951650 | 1.580¹ | 6.4 |
+| deterministic (`--no-escalate`) | the text layer, its geometry and its drawing | 0.923475 | 0.0069 | 824 |
+| OCR (`--ocr oar-ocr --models <dir> --no-escalate`) | the [built-in OCR engine](../cli/ocr.md), on CPU, for text set as pixels | 0.948890 | 0.356 | 9.3 |
+| VLM (OCR, with a [model provider](../cli/config.md#setting-up-google-vertex-ai) configured) | a vision-language model for the pages and regions OCR cannot settle | 0.953445 | 1.086¹ | 5.5 |
 
 Boxes from a layout detector, supplied as a sidecar, add nothing measurable
 on this corpus in any of the three configurations.
 
 ¹ The model is Gemini 3 Flash (`gemini-3-flash-preview`) on Google Vertex AI.
 35 of the 200 documents call it, with 38 crops between them. Each of those
-documents takes about 7 s longer than in the OCR configuration; the other 165
+documents takes about 4 s longer than in the OCR configuration; the other 165
 read as they do there. A model's reading varies from run to run: two runs of
-this configuration scored 0.951650 and 0.952186, and the lower is quoted.
+this configuration scored 0.953502 and 0.953445, and the lower is quoted.
 
 ² One `fdoc convert <dir> -j 1` process over the 200 documents, its wall time
 divided by 200, on an Apple M4 Max. No process is started per document. The
@@ -103,8 +103,7 @@ The adapter runs `fdoc convert <pdf> --format md --md-links text
 reference writes them, and no model is called. Set
 `FLUREE_DOC_MD_LINKS=inline` to score the default Markdown, links and all.
 The adapter takes out the notes `fdoc` leaves in HTML comments
-(`<!-- fluree-doc-parse: … -->`, such as raster regions no reader
-transcribed): they report on the conversion, are no part of the document's
+(`<!-- fluree-doc-parse: … -->`, such as pages no reader transcribed): they report on the conversion, are no part of the document's
 text, and a rendered view does not show them. Set `FLUREE_DOC_KEEP_NOTES=1`
 to score them as written.
 

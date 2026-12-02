@@ -1,7 +1,7 @@
 //! `fdoc convert` on a text page with a screenshot pasted into it: the
-//! region nothing read is reported, in `doc:unreadRegions` and on stderr,
-//! and stops being reported once something reads it. No engine and no model
-//! is run: readings come from sidecars.
+//! region nothing read is said on stderr, listed in `doc:unreadRegions`
+//! under `--unread-regions`, and stops being reported once something reads
+//! it. No engine and no model is run: readings come from sidecars.
 
 mod common;
 
@@ -121,7 +121,15 @@ fn convert(dir: &Path, args: &[&str]) -> (serde_json::Value, String, String) {
 }
 
 /// [`convert`] without probing the images, as a deterministic run reads.
+/// With `--unread-regions`, so the graph lists every region.
 fn convert_plain(dir: &Path, args: &[&str]) -> (serde_json::Value, String, String) {
+    let mut listed = vec!["--unread-regions"];
+    listed.extend_from_slice(args);
+    convert_as_asked(dir, &listed)
+}
+
+/// `fdoc convert memo.pdf -f doco --no-escalate <args>`, as given.
+fn convert_as_asked(dir: &Path, args: &[&str]) -> (serde_json::Value, String, String) {
     let home = dir.join("home");
     let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
         .arg("convert")
@@ -173,11 +181,67 @@ fn a_region_nothing_read_is_reported_with_its_box() {
     assert!(doc.get("doc:unreadPages").is_none(), "{doc}");
     assert!(
         stderr.contains(
-            "warning: memo: fluree-doc-parse: 1 raster region carries content no reader \
-             transcribed: page 1 at 56,582,556,732"
+            "warning: memo: fluree-doc-parse: 1 raster region may hold content no reader \
+             transcribed: page 1 at 56,582,556,732."
         ),
         "{stderr}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `fdoc convert memo.pdf -f <format> --no-escalate <args>`: stdout and
+/// stderr.
+fn convert_to(dir: &Path, format: &str, args: &[&str]) -> (String, String) {
+    let home = dir.join("home");
+    let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
+        .arg("convert")
+        .arg(dir.join("memo.pdf"))
+        .args(["-f", format, "--no-escalate"])
+        .args(args)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .env("FDOC_HOME", &home)
+        .env_remove("FDOC_OCR_WORDS")
+        .env_remove("FDOC_TIER_RESULTS")
+        .env_remove("FDOC_OCR_MODELS")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{stderr}");
+    (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+}
+
+#[test]
+fn a_region_is_said_on_stderr_and_written_into_the_output_only_when_asked() {
+    // A region may hold content or be a photograph a probe took for text:
+    // by default it is said beside the output, not in it.
+    let dir = scratch("asked", &page(true));
+    let said = "warning: memo: fluree-doc-parse: 1 raster region may hold content no \
+                reader transcribed: page 1 at 56,582,556,732.";
+    let (doc, stderr, text) = convert_as_asked(&dir, &["--probe-images"]);
+    assert!(doc.get("doc:unreadRegions").is_none(), "{doc}");
+    assert!(!text.contains("unreadRegions"), "{text}");
+    assert!(stderr.contains(said), "{stderr}");
+    for format in ["md", "xhtml"] {
+        let (out, stderr) = convert_to(&dir, format, &["--probe-images"]);
+        assert!(out.contains("This memo summarises"), "{format}: {out}");
+        assert!(!out.contains("fluree-doc-parse"), "{format}: {out}");
+        assert!(stderr.contains(said), "{format}: {stderr}");
+        // Asked for, the comment carries the same sentence.
+        let (out, _) = convert_to(&dir, format, &["--probe-images", "--unread-regions"]);
+        assert!(
+            out.contains("<!-- fluree-doc-parse: 1 raster region may hold content"),
+            "{format}: {out}"
+        );
+    }
+    // Under -q, nothing on stderr, as for any warning.
+    let (_, stderr) = convert_to(&dir, "md", &["--probe-images", "-q"]);
+    assert!(stderr.is_empty(), "{stderr}");
+    // An image a plain run did not examine is listed only when asked, and
+    // said nowhere.
+    let (doc, stderr, _) = convert_as_asked(&dir, &[]);
+    assert!(doc.get("doc:unreadRegions").is_none(), "{doc}");
+    assert!(stderr.is_empty(), "{stderr}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -198,7 +262,7 @@ fn a_plain_run_reports_an_image_it_did_not_examine() {
     let md = Command::new(env!("CARGO_BIN_EXE_fdoc"))
         .arg("convert")
         .arg(dir.join("memo.pdf"))
-        .args(["-f", "md", "--no-escalate"])
+        .args(["-f", "md", "--no-escalate", "--unread-regions"])
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("home"))
         .env("FDOC_HOME", dir.join("home"))
@@ -782,7 +846,7 @@ fn a_screen_with_a_few_lines_at_its_top_is_routed_as_text() {
         "{doc}"
     );
     assert!(
-        stderr.contains("1 raster region carries content"),
+        stderr.contains("1 raster region may hold content"),
         "{stderr}"
     );
     // The first region read on the page.

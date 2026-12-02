@@ -46,9 +46,9 @@ worth measuring before sizing anything.
 A routed page or region that no reader then reads is not silently dropped
 from `fdoc convert`'s output: a page is listed in
 [`doc:unreadPages`](../formats/doco.md#pages-nothing-read) under its verdict,
-each of a `Regions(n)` page's regions in
-[`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) with its box,
-and both are named in a warning on stderr.
+and both are named in a warning on stderr, each of a `Regions(n)` page's
+regions with its box. `--unread-regions` lists the regions in
+[`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) too.
 
 Four line kinds, and they answer different questions:
 
