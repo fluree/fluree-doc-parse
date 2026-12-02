@@ -363,7 +363,11 @@ build them.
 - Changed behaviour: `doc:unreadPages` calls a page that is one large
   image with next to no text layer `Scanned`, where it was `NearBlank`; the
   graph gains `doc:unreadRegions` (`Region`, `Small`, `NotTexty`,
-  `Unprobed`) and `doc:parseWarnings`. `fdoc convert` decodes no image
+  `Unprobed`) and `doc:parseWarnings`. The DoCO, Markdown and XHTML writers
+  write the regions they are given in `DocoOptions` and `Notes`; `fdoc
+  convert` gives them only under `--unread-regions`, and otherwise warns
+  about a `Region` on stderr, as one that "may hold content".
+  `fdoc convert` decodes no image
   unless it escalates, reads with OCR, emits anchors, reads layout
   sidecars or is given `--probe-images`.
 - New in this release, nothing to change from main: `ocr::ocr_jobs` and
@@ -502,6 +506,9 @@ limits on it changed:
   `fluree_doc_ppt::parse_with_media_within`;
   `render::fitted_scale`, `page_scale`, `shrunk_by`, `page_shrunk_by` and
   `MAX_RENDER_SIDE`.
+- New: `fluree_doc_email::parse_attachments_of`, `parse_attachments` for a
+  message not parsed, by its bytes: what a caller reads to know what a
+  message carries before converting it.
 
 ## Errors
 

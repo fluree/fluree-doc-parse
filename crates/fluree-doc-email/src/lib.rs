@@ -45,7 +45,9 @@ mod signature;
 mod text;
 mod thread;
 
-pub use children::{parse_attachments, AttachmentLimits, Child, Outcome, ReadAttachment};
+pub use children::{
+    parse_attachments, parse_attachments_of, AttachmentLimits, Child, Outcome, ReadAttachment,
+};
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{
     Attachment, DocumentInfo, Element, Mailbox, Media, MediaSource, Message, Notes,

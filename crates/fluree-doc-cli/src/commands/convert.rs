@@ -2,6 +2,7 @@
 
 use crate::cli::{ConvertArgs, Format};
 use crate::commands::common::{self, TierConfig};
+use crate::commands::content::ESTIMATE_BASE;
 use fluree_doc_pdf::document::Element;
 use fluree_doc_pdf::{outline, ExtractOptions};
 use std::collections::HashMap;
@@ -296,6 +297,14 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
     let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
+    // What each document's content is counted for: its output, the files
+    // an e-mail carries where they are converted with it, and the whole
+    // budget, past which nothing is counted.
+    let look = super::content::Look {
+        output: output_of(args.format),
+        attachments: args.parse_attachments,
+        most: document_memory(0),
+    };
     // Each worker reads within the limits this command was given.
     let limits = fluree_doc_model::budget::limits();
     std::thread::scope(|s| {
@@ -304,8 +313,8 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                 fluree_doc_model::budget::limited_to(limits, || loop {
                     let i = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = files.get(i) else { break };
-                    let content = super::content::content_of(f);
-                    let _room = admission.admit(job_need(sizes[i], content));
+                    let content = super::content::content_of(f, &look);
+                    let _room = admission.admit(job_need(sizes[i], &content));
                     let t0 = std::time::Instant::now();
                     let (converted, short) = watching_short(|| {
                         convert_path(f, &slots[i], cfg, args, pages.as_deref(), quiet)
@@ -392,56 +401,24 @@ fn document_memory(input: u64) -> u64 {
         .saturating_add(input)
 }
 
-/// What a batch counts a document to take at the least, whatever its
-/// content: the process's own memory and a reader's first allocations.
-/// Measured on 865 files (opendataloader, tough, private business
-/// documents and PDFs, LibreOffice's DOCX, generated tables), a document
-/// peaked at 9 MB at the least, and all but nine under 128 MiB.
-const ESTIMATE_BASE: u64 = 128 << 20;
-
-/// What a batch counts a document to take for each byte of its file, past
-/// [`ESTIMATE_BASE`]. The most measured was 110: a generated HTML table of
-/// 8 MB peaked at 969 MB as DoCO. Real PDFs peaked at 32 at the most
-/// (`erp-2023.pdf`, 12 MB, 525 MB).
-const ESTIMATE_PER_FILE_BYTE: u64 = 128;
-
-/// What a batch counts a zip container to take for each byte its parts
-/// inflate to, past [`ESTIMATE_BASE`]: their XML, not the file, is what a
-/// reader holds. The most measured was 38, a generated DOCX table of 9.4
-/// MB of XML in a 0.5 MB file, which peaked at 483 MB as DoCO; by its
-/// file's bytes, it was 1,165 for paragraphs.
-const ESTIMATE_PER_UNZIPPED_BYTE: u64 = 48;
-
-/// What a batch counts an image to take for each pixel, decoded: four
-/// bytes, and as many again for a copy turned, scaled or binarised.
-const ESTIMATE_PER_PIXEL: u64 = 8;
-
 /// What one document of a batch is counted to take at once, its input
 /// `input` bytes and its content `content`
-/// ([`content_of`](super::content::content_of)): [`ESTIMATE_BASE`] and its
-/// content's bytes at what each was measured to take, never more than
-/// [`document_memory`], what a document may take at its whole budget. A
-/// zip container whose parts cannot be counted is counted at that.
+/// ([`content_of`](super::content::content_of)): [`ESTIMATE_BASE`] and what
+/// its content is counted to take ([`need`](super::content::need)), never
+/// more than [`document_memory`], what a document may take at its whole
+/// budget. A zip container whose parts cannot be counted is counted at
+/// that.
 ///
 /// What it does not see: a PDF whose compressed content draws far more
-/// than its bytes (a page of 31 KB drawing 20 million glyphs), and images
-/// inside a document decoded for OCR. Each is still read within its
-/// budget; only documents counted too low running together can take more
-/// than the memory free.
-fn job_need(input: u64, content: super::content::Content) -> u64 {
-    use super::content::Content;
+/// than its bytes (a page of 31 KB drawing 20 million glyphs), images
+/// inside a document decoded for OCR, and the records of the binary
+/// formats (`.xls`, `.doc`, `.ppt`, `.xlsb`), which are counted by their
+/// bytes. Each is still read within its budget; only documents counted too
+/// low running together can take more than the memory free.
+fn job_need(input: u64, content: &super::content::Content) -> u64 {
     let whole = document_memory(input);
-    let by_file = input.saturating_mul(ESTIMATE_PER_FILE_BYTE);
-    let content = match content {
-        Content::Stored => by_file,
-        Content::Unzipped(n) => by_file.max(n.saturating_mul(ESTIMATE_PER_UNZIPPED_BYTE)),
-        Content::Pixels(n) => by_file.saturating_add(
-            n.min(fluree_doc_image::MAX_PIXELS)
-                .saturating_mul(ESTIMATE_PER_PIXEL),
-        ),
-        Content::Unknown => return whole,
-    };
-    ESTIMATE_BASE.saturating_add(content).min(whole)
+    super::content::need(input, content)
+        .map_or(whole, |n| ESTIMATE_BASE.saturating_add(n).min(whole))
 }
 
 /// The memory a batch's documents take at once ([`job_need`]),
@@ -623,11 +600,13 @@ pub(crate) fn free_memory() -> Option<u64> {
 ///   percentage of the memory), by which it decides when to kill processes
 ///   short of memory: a batch does not count on more than it does.
 ///
-/// Where the report has no anonymous pages or `sysctl` no memory size (an
-/// older system), the pages `vm_stat` counts free, inactive or speculative,
-/// which leaves the file cache out: on a machine that has run for a while,
-/// a fraction of what is there (11 GiB of 48 GB). `None` where it states no
-/// page size, or counts none of them.
+/// Where the report has no anonymous pages (an older system, or a report
+/// cut short), the kernel's share alone, which counts the file cache it
+/// can drop as free. Where `sysctl` gives neither, the pages `vm_stat`
+/// counts free, inactive or speculative, which leaves the file cache out:
+/// on a machine that has run for a while, a fraction of what is there (11
+/// GiB of 48 GB). `None` where it states no page size, or counts none of
+/// them.
 #[cfg(any(test, target_os = "macos"))]
 fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
     let page: u64 = vm_stat
@@ -666,14 +645,12 @@ fn macos_available(vm_stat: &str, sysctl: &str) -> Option<u64> {
     match (by_pages, by_kernel) {
         (Some(p), Some(k)) => Some(p.min(k)),
         (Some(p), None) => Some(p),
-        _ => {
-            let free = ["Pages free", "Pages inactive", "Pages speculative"]
-                .iter()
-                .filter_map(|n| count(n))
-                .reduce(u64::saturating_add)?;
-            let free = free.saturating_mul(page);
-            Some(by_kernel.map_or(free, |k| free.min(k)))
-        }
+        (None, Some(k)) => Some(k),
+        (None, None) => ["Pages free", "Pages inactive", "Pages speculative"]
+            .iter()
+            .filter_map(|n| count(n))
+            .reduce(u64::saturating_add)
+            .map(|free| free.saturating_mul(page)),
     }
 }
 
@@ -829,16 +806,21 @@ fn convert_source(
     pages: Option<&[usize]>,
     quiet: bool,
 ) -> Result<Rendered, String> {
-    use fluree_doc_model::budget::{converting_to, Output};
-    let output = match args.format {
+    fluree_doc_model::budget::converting_to(output_of(args.format), || {
+        read_source(path, data, src, cfg, args, pages, quiet)
+    })
+}
+
+/// What a document's budget counts at for `format`
+/// (`fluree_doc_model::budget::Output`).
+fn output_of(format: Format) -> fluree_doc_model::budget::Output {
+    use fluree_doc_model::budget::Output;
+    match format {
         Format::Doco => Output::Doco,
         Format::Text => Output::Text,
         // Conformance writes Markdown and XHTML from the elements.
         Format::Md | Format::Xhtml | Format::Json | Format::Conform => Output::Flat,
-    };
-    converting_to(output, || {
-        read_source(path, data, src, cfg, args, pages, quiet)
-    })
+    }
 }
 
 /// [`convert_source`], within its output's budget.
@@ -1801,6 +1783,8 @@ fn read_media_with(
             .map(|dir| fluree_doc_pdf::arbiter::FixtureBackend::new(dir.to_path_buf())),
         asked: 0,
         over_budget: 0,
+        sent_bytes: 0,
+        over_bytes: 0,
         verdicts: HashMap::new(),
         budget: &mut *budget,
         quiet,
@@ -1848,7 +1832,7 @@ fn read_media_with(
         placed.push((picture, p));
     }
     placed.sort_by_key(|(picture, _)| order.get(&picture.tag()).copied());
-    let over_budget = reader.over_budget;
+    let (over_budget, over_bytes) = (reader.over_budget, reader.over_bytes);
     read_by_model(stem, &mut placed, bytes, budget, cfg, quiet);
     let mut out = MediaRead::default();
     // Images whose reading was past what the document had left.
@@ -1886,11 +1870,13 @@ fn read_media_with(
         }
     }
     if !quiet {
-        let max = cfg.config.escalation.max_crops;
-        if over_budget > 0 {
-            eprintln!(
-                "note: {stem}: {over_budget} image(s) not sent to the model, past `escalation.max_crops` ({max})"
-            );
+        for note in not_sent_notes(
+            stem,
+            over_budget,
+            over_bytes,
+            cfg.config.escalation.max_crops,
+        ) {
+            eprintln!("{note}");
         }
         if past > 0 {
             let a = fluree_doc_model::Allowance::DOCUMENT;
@@ -1944,6 +1930,25 @@ fn read_media_with(
     out
 }
 
+/// The notes for a document's images not sent to the model: past
+/// `escalation.max_crops` (`max`), and past the bytes one document sends
+/// ([`MOST_BYTES_SENT_TO_MODEL`]).
+fn not_sent_notes(stem: &str, over_budget: usize, over_bytes: usize, max: usize) -> Vec<String> {
+    let mut notes = Vec::new();
+    if over_budget > 0 {
+        notes.push(format!(
+            "note: {stem}: {over_budget} image(s) not sent to the model, past `escalation.max_crops` ({max})"
+        ));
+    }
+    if over_bytes > 0 {
+        notes.push(format!(
+            "note: {stem}: {over_bytes} image(s) not sent to the model, past the {} MiB of images one document sends",
+            MOST_BYTES_SENT_TO_MODEL >> 20
+        ));
+    }
+    notes
+}
+
 /// What reads a document's placed images for [`read_media_with`], one
 /// picture at a time.
 struct MediaReader<'a> {
@@ -1957,6 +1962,10 @@ struct MediaReader<'a> {
     asked: usize,
     /// Images not sent to it, past `escalation.max_crops`.
     over_budget: usize,
+    /// Bytes of the images sent to it so far.
+    sent_bytes: u64,
+    /// Images not sent to it, past [`MOST_BYTES_SENT_TO_MODEL`].
+    over_bytes: usize,
     /// What became of each picture told apart before its bytes were read,
     /// by the name it goes by.
     verdicts: HashMap<String, Placed>,
@@ -2009,22 +2018,19 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
     }
 
     fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-        // An image is charged a pixel for each of its bytes at the least.
-        // One whose size cannot be read: nothing tells what decoding it
-        // would cost, and a document of many such parts (a PNG's signature,
-        // then zeros) is bounded by its bytes, as one of many images is by
-        // their pixels. It is not refused here: a reading supplied for it,
-        // or OCR's words, may still read it; no model is sent it
-        // ([`declined_by_model`]). And one whose header states fewer pixels
-        // than it has bytes: one that does not decode is sent a model all
-        // the same, which may read what the decoder refuses, and two hundred
-        // parts of 64 MiB, each stating 400 × 400, would otherwise send it
-        // 12 GiB. A compressed image holds fewer bytes than pixels, and is
-        // charged its pixels as before.
+        // An image is charged the pixels its header states: what decoding
+        // it costs, for OCR and the pixel probe, whatever it stores a pixel
+        // in (an uncompressed scan, a 16-bit PNG). One whose size cannot be
+        // read is charged a pixel for each of its bytes: nothing tells what
+        // decoding it would cost, and a document of many such parts (a
+        // PNG's signature, then zeros) is bounded by its bytes, as one of
+        // many images is by their pixels. It is not refused here: a reading
+        // supplied for it, or OCR's words, may still read it; no model is
+        // sent it ([`declined_by_model`]). What a model is sent is bounded
+        // apart, by its bytes ([`MOST_BYTES_SENT_TO_MODEL`]).
         let bytes = image.len() as u64;
-        Ok(fluree_doc_image::header(image).map_or(bytes, |h| {
-            (u64::from(h.width) * u64::from(h.height)).max(bytes)
-        }))
+        Ok(fluree_doc_image::header(image)
+            .map_or(bytes, |h| u64::from(h.width) * u64::from(h.height)))
     }
 
     fn read(&mut self, picture: &fluree_doc_model::Picture, b: &[u8]) -> Result<Placed, String> {
@@ -2211,10 +2217,17 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
             } else if max == 0 || self.asked < max {
                 // Only an image a model is sent as it is (PNG, JPEG, TIFF):
                 // a drawing kept as EMF or WMF is not. Its bytes are read
-                // again when it is sent, not held until then.
+                // again when it is sent, not held until then, and charged to
+                // what the document sends.
                 if let Some(format) = fluree_doc_pdf::image::Format::sniff(b) {
-                    self.asked += 1;
-                    p.send = Some(format.mime());
+                    let size = b.len() as u64;
+                    if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
+                        self.over_bytes += 1;
+                    } else {
+                        self.sent_bytes += size;
+                        self.asked += 1;
+                        p.send = Some(format.mime());
+                    }
                 }
             } else {
                 self.over_budget += 1;
@@ -2223,6 +2236,15 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         Ok(p)
     }
 }
+
+/// The most bytes of its images one document sends the configured model:
+/// 512 MiB. An image's header can state a few pixels for a part of 64 MiB,
+/// one that does not decode is sent all the same (the model may read what
+/// the decoder refuses), and a document can hold hundreds of them: the
+/// pixels the document may have read ([`fluree_doc_model::Allowance`]) do
+/// not bound what it sends. Charged as each image is chosen to be sent, by
+/// the bytes that go out; one past it is not sent, and counted in a note.
+const MOST_BYTES_SENT_TO_MODEL: u64 = 512 << 20;
 
 /// Why an image a document places is not sent to the configured model, and
 /// what went wrong where something did; `None` where it is sent.
@@ -3132,7 +3154,7 @@ fn convert_bytes(
         for s in &skipped {
             if s.reason == "PastAnnotations" {
                 eprintln!(
-                    "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them was not taken out"
+                    "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them, if any, was not taken out"
                 );
                 continue;
             }
@@ -3241,7 +3263,7 @@ fn convert_bytes(
             common::warn_scores_out_of_range(&name, n, words, quiet);
         }
     }
-    let notes = fluree_doc_model::Notes {
+    let mut notes = fluree_doc_model::Notes {
         unread,
         unread_regions,
         warnings,
@@ -3275,6 +3297,13 @@ fn convert_bytes(
         if !quiet {
             eprintln!("warning: {stem}: {why}");
         }
+    }
+    // The regions were said on stderr. A region may hold content or may
+    // be a photograph a probe took for text, so the output lists them only
+    // for a caller who asks: a graph store would keep the list as a fact
+    // about the document, and it is one about this run.
+    if !args.unread_regions {
+        notes.unread_regions.clear();
     }
     Ok(render(a.elements, src, args, sizes, &notes))
 }
@@ -3508,7 +3537,7 @@ fn convert_xps(
     // A page part that would not read, read as blank.
     let mut warnings = fluree_doc_pdf::parse_warnings(&doc);
     warnings.retain(|w| asked(w.page));
-    let notes = fluree_doc_model::Notes {
+    let mut notes = fluree_doc_model::Notes {
         unread,
         unread_regions,
         running_text: a
@@ -3539,6 +3568,13 @@ fn convert_xps(
         if !quiet {
             eprintln!("warning: {stem}: {why}");
         }
+    }
+    // The regions were said on stderr. A region may hold content or may
+    // be a photograph a probe took for text, so the output lists them only
+    // for a caller who asks: a graph store would keep the list as a fact
+    // about the document, and it is one about this run.
+    if !args.unread_regions {
+        notes.unread_regions.clear();
     }
     Ok(render(a.elements, src, args, sizes, &notes))
 }
@@ -3880,19 +3916,46 @@ mod tests {
             macos_available(report, &format!("{memory}\n")),
             Some(not_held)
         );
-        // Without the memory size, or on an older report without anonymous
-        // pages: free, inactive and speculative, as before.
+        // Without the memory size: free, inactive and speculative, as
+        // before.
         let before = 740_000 * 16384;
         assert_eq!(macos_available(report, ""), Some(before));
+        // On a report without anonymous pages, the kernel's share where
+        // `sysctl` gives it, else free, inactive and speculative.
         let older = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n\
             Pages free: 10.\nPages inactive: 20.\nPages wired down: 5.\n";
         assert_eq!(macos_available(older, "8589934592\n"), Some(30 * 4096));
-        assert_eq!(macos_available(older, "8589934592\n1\n"), Some(30 * 4096));
+        assert_eq!(
+            macos_available(older, "8589934592\n1\n"),
+            Some(8589934592 / 100)
+        );
         assert_eq!(macos_available("Pages free: 10.\n", ""), None);
         assert_eq!(
             macos_available("(page size of 4096 bytes)\nPages active: 3.\n", ""),
             None
         );
+    }
+
+    #[test]
+    fn the_memory_free_on_a_loaded_48_gb_mac_is_the_kernels_share() {
+        // What a 48 GB Mac printed under load, as it was sent: no
+        // anonymous or compressor lines. Free, inactive and speculative
+        // come to 11.1 GiB, leaving the file cache out; the kernel counts
+        // 47 % free, 22.6 GiB, the cache in.
+        let report = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+            Pages free:                                4389.\n\
+            Pages active:                            724638.\n\
+            Pages inactive:                          712397.\n\
+            Pages speculative:                        11161.\n\
+            Pages wired down:                        409513.\n\
+            Pages purgeable:                              0.\n";
+        let memory = 51_539_607_552u64;
+        let free = macos_available(report, &format!("{memory}\n47\n")).unwrap();
+        assert_eq!(free, memory / 100 * 47);
+        assert_eq!(free >> 20, 23_101);
+        // Sixteen one-page PDFs run sixteen at once in it.
+        let one = ESTIMATE_BASE + 128 * 30_000;
+        assert_eq!(batch_jobs(16, 12, Some(free), one, 0), (16, None));
     }
 
     #[test]
@@ -3925,38 +3988,60 @@ mod tests {
     fn a_batch_counts_each_document_by_its_content() {
         use crate::commands::content::Content;
         let mib = 1u64 << 20;
+        let stored = Content::default();
         // A small file: the least a document takes.
-        assert_eq!(job_need(10_000, Content::Stored), ESTIMATE_BASE + 1_280_000);
+        assert_eq!(job_need(10_000, &stored), ESTIMATE_BASE + 1_280_000);
         // A zip container by what its parts inflate to, where that counts
         // more than its file.
+        let parts = |n| Content {
+            unzipped: n,
+            ..Content::default()
+        };
         assert_eq!(
-            job_need(mib, Content::Unzipped(20 * mib)),
+            job_need(mib, &parts(20 * mib)),
             ESTIMATE_BASE + 48 * 20 * mib
         );
-        assert_eq!(
-            job_need(mib, Content::Unzipped(mib)),
-            ESTIMATE_BASE + 128 * mib
-        );
+        assert_eq!(job_need(mib, &parts(mib)), ESTIMATE_BASE + 128 * mib);
         // An image by its pixels decoded, within the most decoded.
+        let pixels = Content {
+            pixels: 1000 * 1000,
+            ..Content::default()
+        };
         assert_eq!(
-            job_need(mib, Content::Pixels(1000 * 1000)),
+            job_need(mib, &pixels),
             ESTIMATE_BASE + 128 * mib + 8_000_000
+        );
+        // By its elements and cells, where they cost more than its bytes.
+        let nodes = Content {
+            nodes: 300 * mib,
+            ..Content::default()
+        };
+        assert_eq!(job_need(mib, &nodes), ESTIMATE_BASE + 300 * mib);
+        // An e-mail beside the largest file it carries.
+        let carrying = Content {
+            carried: 800 * mib,
+            ..Content::default()
+        };
+        assert_eq!(
+            job_need(mib, &carrying),
+            ESTIMATE_BASE + 128 * mib + 800 * mib
         );
         // Never more than a whole budget, and at it where it is not known.
         let whole = document_memory(100 * mib);
-        assert_eq!(job_need(100 * mib, Content::Stored), whole);
-        assert_eq!(
-            job_need(mib, Content::Unzipped(u64::MAX)),
-            document_memory(mib)
-        );
-        assert_eq!(job_need(mib, Content::Unknown), document_memory(mib));
+        assert_eq!(job_need(100 * mib, &stored), whole);
+        assert_eq!(job_need(mib, &parts(u64::MAX)), document_memory(mib));
+        let unknown = Content {
+            unknown: true,
+            ..Content::default()
+        };
+        assert_eq!(job_need(mib, &unknown), document_memory(mib));
         // Sixteen small PDFs with 11.3 GiB free run sixteen at once, where
         // each counted at its whole budget ran two.
         let free = Some(11_571 * mib);
         assert_eq!(batch_jobs(16, 16, free, ESTIMATE_BASE, 0), (16, None));
         assert_eq!(batch_jobs_at(16, 16, free, 0, 0).0, 3);
         let room = Admission::new(free);
-        let small = job_need(30_000, Content::Stored);
+        let small = job_need(30_000, &stored);
         let held: Vec<_> = (0..16).map(|_| room.try_admit(small).unwrap()).collect();
         assert_eq!(held.len(), 16);
     }
@@ -4434,6 +4519,8 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             budget: &mut budget,
             quiet: true,
@@ -4461,27 +4548,116 @@ mod tests {
         assert_eq!(reader.asked, 0);
     }
 
+    /// A PNG stating `w` × `h` in grey whose image data is broken, then
+    /// zeros to `len` bytes: its header parses, it does not decode.
+    fn png_broken_then_zeros(w: u32, h: u32, len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&vec![255u8; (w * h) as usize])
+            .unwrap();
+        // The first byte of the image data, past the chunk's type.
+        let data = out.windows(4).position(|t| t == b"IDAT").unwrap() + 4;
+        out[data] ^= 0xFF;
+        out.resize(len, 0);
+        out
+    }
+
     #[test]
-    fn an_image_is_charged_its_bytes_when_they_pass_its_pixels() {
-        use fluree_doc_model::PictureReader;
-        // A PNG stating `w` × `h`, of one flat colour, then `padding`
-        // bytes past its end that nothing decodes: sent a model all the
-        // same, it is charged its bytes, so a document of many is bounded by
-        // what they would send. A compressed image of more pixels than bytes
-        // is charged its pixels.
-        let png = |w: u32, h: u32, padding: usize| {
-            let mut out = Vec::new();
-            let mut enc = png::Encoder::new(&mut out, w, h);
-            enc.set_color(png::ColorType::Grayscale);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header()
-                .unwrap()
-                .write_image_data(&vec![255u8; (w * h) as usize])
-                .unwrap();
-            out.extend(vec![0u8; padding]);
-            out
+    fn uncompressed_scans_are_charged_their_pixels_and_all_read_by_ocr() {
+        /// An engine that counts what it is asked to read, and reads nothing.
+        struct Counting(std::sync::atomic::AtomicUsize);
+        impl fluree_doc_vision::OcrEngine for Counting {
+            fn name(&self) -> &str {
+                "counting"
+            }
+            fn read(
+                &self,
+                image: &fluree_doc_vision::Pixels,
+            ) -> Result<fluree_doc_vision::WordReading, String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(fluree_doc_vision::WordReading {
+                    coords: fluree_doc_vision::Coords::Px,
+                    width: Some(f64::from(image.width)),
+                    height: Some(f64::from(image.height)),
+                    engine: Some("counting".into()),
+                    words: Vec::new(),
+                    rules: Vec::new(),
+                })
+            }
+        }
+        // Twenty-five pages scanned at 300 dpi, 2550 × 3300 in RGB, stored
+        // uncompressed as TIFFs: about 3 bytes a pixel, 25 MB for 8.4
+        // million pixels each, 210 million in all. Charged their pixels,
+        // they fit in one document's 512 million, and OCR reads every one.
+        let (w, h) = (2550u32, 3300u32);
+        let mut tif = std::io::Cursor::new(Vec::new());
+        tiff::encoder::TiffEncoder::new(&mut tif)
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::RGB8>(w, h, &vec![200u8; (w * h * 3) as usize])
+            .unwrap();
+        let tif = tif.into_inner();
+        assert!(tif.len() as u64 > u64::from(w * h) * 3);
+        let engine = std::sync::Arc::new(Counting(Default::default()));
+        let cfg = TierConfig {
+            ocr: Some(common::OcrHandle(engine.clone())),
+            ..Default::default()
         };
-        let cfg = TierConfig::default();
+        let mut head = |_: &str| Ok(tif[..64].to_vec());
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let media = (0..25)
+            .map(|i| {
+                let source =
+                    fluree_doc_model::MediaSource::Part(format!("word/media/image{i}.tif"));
+                fluree_doc_model::Media {
+                    figure: format!("figure-0-{i}"),
+                    source,
+                    index: 0,
+                }
+            })
+            .collect();
+        let reads = fluree_doc_model::read_pictures(
+            media,
+            &mut |_| Ok(tif.clone()),
+            &mut reader,
+            fluree_doc_model::Allowance::DOCUMENT,
+        );
+        assert!(reads.unread.is_empty(), "{:?}", reads.unread);
+        assert_eq!(reads.read.len(), 25);
+        assert_eq!(engine.0.load(std::sync::atomic::Ordering::Relaxed), 25);
+    }
+
+    #[test]
+    fn a_document_sends_the_model_at_most_its_bytes_of_images() {
+        use fluree_doc_model::PictureReader;
+        // Two hundred parts of 64 MiB, each stating 400 × 400 and not
+        // decoding: each is charged 160,000 pixels and sent a model all the
+        // same, which may read what the decoder refuses. Eight fill the
+        // 512 MiB one document sends; the others are not sent, and counted.
+        let part = png_broken_then_zeros(400, 400, 64 << 20);
+        assert!(fluree_doc_image::header(&part).is_ok());
+        assert_eq!(fluree_doc_image::looks_like_text(&part), None);
+        assert_eq!(declined_by_model(&part, || None), None);
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
         let mut head = |_: &str| Ok(Vec::new());
         let mut budget = fluree_doc_model::budget::Budget::default();
         let mut reader = MediaReader {
@@ -4491,14 +4667,39 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             budget: &mut budget,
             quiet: true,
         };
-        let padded = png(400, 400, 1 << 20);
-        assert_eq!(reader.pixels(&padded), Ok(padded.len() as u64));
-        let compressed = png(2000, 1000, 1000);
-        assert_eq!(reader.pixels(&compressed), Ok(2_000_000));
+        assert_eq!(reader.pixels(&part), Ok(160_000));
+        let mut sent = 0;
+        for i in 0..200 {
+            let source = fluree_doc_model::MediaSource::Part(format!("word/media/image{i}.png"));
+            let picture = fluree_doc_model::Picture {
+                source: source.clone(),
+                uses: vec![fluree_doc_model::Media {
+                    figure: format!("figure-0-{i}"),
+                    source,
+                    index: 0,
+                }],
+            };
+            sent += usize::from(reader.read(&picture, &part).unwrap().send.is_some());
+        }
+        assert_eq!(sent, 8);
+        assert_eq!(reader.asked, 8);
+        assert_eq!(reader.sent_bytes, MOST_BYTES_SENT_TO_MODEL);
+        assert_eq!(reader.over_bytes, 192);
+        // Said in a note, as those past `escalation.max_crops` are.
+        assert_eq!(
+            not_sent_notes("report", 0, reader.over_bytes, 200),
+            ["note: report: 192 image(s) not sent to the model, past the 512 MiB of images one document sends"]
+        );
+        // A part whose header does not parse is still charged a pixel for
+        // each of its bytes.
+        let fake = [&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 4096]].concat();
+        assert_eq!(reader.pixels(&fake), Ok(fake.len() as u64));
     }
 
     #[test]
@@ -4550,6 +4751,8 @@ mod tests {
             given: None,
             asked: 0,
             over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
             verdicts: HashMap::new(),
             budget: &mut budget,
             quiet: true,

@@ -292,26 +292,22 @@ pub fn parse_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooL
     Ok(elements)
 }
 
-/// Run `read` on a copy of `budget`, then leave `budget` with what the
-/// copy has left; or, where `read` refuses, with nothing left to work: the
-/// parser and walk ran to where they stopped, and a document that asks
-/// for another read of the same size is refused at once, not after as
-/// long again.
+/// Run `read` on `budget`, which is left with what it leaves; or, where
+/// `read` refuses, with the memory it had before and nothing left to work
+/// ([`Budget::attempt`]): the parser and walk ran to where they stopped,
+/// and a document that asks for another read of the same size is refused
+/// at once, not after as long again.
 fn shared<T>(
     budget: &mut Budget,
     read: impl FnOnce(&mut Budget) -> Result<T, TooLarge>,
 ) -> Result<T, TooLarge> {
-    let mut copy = budget.clone();
-    match read(&mut copy) {
-        Ok(t) => {
-            *budget = copy;
-            Ok(t)
+    budget.attempt(|b| {
+        let t = read(b);
+        if t.is_err() {
+            let _ = b.spend_work(u64::MAX);
         }
-        Err(e) => {
-            let _ = budget.spend_work(u64::MAX);
-            Err(e)
-        }
-    }
+        t
+    })
 }
 
 fn number(elements: &mut [Element]) {
@@ -427,8 +423,7 @@ pub fn cid_ids(src: &str) -> CidIds {
 /// when the page is too large to read rather than showing none.
 pub fn cid_ids_within(src: &str, budget: &mut Budget) -> Result<CidIds, TooLarge> {
     shared(budget, |b| {
-        let (dom, left) = build(src, b.clone())?;
-        *b = left;
+        let dom = build(src, b)?;
         Ok(ids_in(&dom))
     })
 }
@@ -446,8 +441,7 @@ pub fn parse_message(src: &str) -> Result<MessageBody, TooLarge> {
 /// [`parse_message`], spending `budget` as [`parse_within`] does.
 pub fn parse_message_within(src: &str, budget: &mut Budget) -> Result<MessageBody, TooLarge> {
     shared(budget, |b| {
-        let (dom, left) = build(src, b.clone())?;
-        *b = left;
+        let dom = build(src, b)?;
         let (elements, depths) = read_dom(&dom, b, true)?;
         Ok((elements, depths, ids_in(&dom)))
     })
@@ -504,13 +498,14 @@ fn read_within(
     cid_images: bool,
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
-    let (dom, left) = build(src, budget.clone())?;
-    *budget = left;
+    let dom = build(src, budget)?;
     read_dom(&dom, budget, cid_images)
 }
 
 /// The walk of a page's tree, spending `budget`, which is left with what
-/// the walk leaves.
+/// the walk leaves. The walk holds it meanwhile, not a copy: a budget
+/// holds every table counted so far, and a Markdown file reads each of its
+/// HTML blocks through here.
 fn read_dom(
     dom: &RcDom,
     budget: &mut Budget,
@@ -519,7 +514,7 @@ fn read_dom(
     let facts = Facts::of(&dom.document);
     let mut out = Out {
         cid_images,
-        budget: budget.clone(),
+        budget: std::mem::take(budget),
         facts,
         ..Out::default()
     };
@@ -527,7 +522,7 @@ fn read_dom(
     for root in read_roots(dom, &out.facts) {
         walk(&root, &mut out);
     }
-    *budget = out.budget.clone();
+    *budget = std::mem::take(&mut out.budget);
     if let Some(e) = out.over {
         return Err(e);
     }
@@ -544,9 +539,9 @@ fn read_dom(
 /// ([`attribute_steps`]); the tree builder's, as it does it, on each
 /// formatting element's tag ([`Tokens`]) and through the sink ([`Sink`]);
 /// and the tree as the parser makes it ([`Sink`]). Then set what nests past
-/// [`MAX_DEPTH`] beside its ancestor at that depth. The budget comes back
-/// with what is left of it.
-fn build(src: &str, budget: Budget) -> Result<(RcDom, Budget), TooLarge> {
+/// [`MAX_DEPTH`] beside its ancestor at that depth. `budget` is left with
+/// what the parser leaves of it, refused or not.
+fn build(src: &str, budget: &mut Budget) -> Result<RcDom, TooLarge> {
     build_to(src, budget, false)
 }
 
@@ -556,11 +551,12 @@ fn build(src: &str, budget: Budget) -> Result<(RcDom, Budget), TooLarge> {
 /// the body. Its text and tags are then not parsed for nothing: [`info`]
 /// parsed a 4.6 MB page whole for its head alone, a third of the time
 /// converting it took.
-fn build_to(src: &str, mut budget: Budget, head_only: bool) -> Result<(RcDom, Budget), TooLarge> {
+fn build_to(src: &str, budget: &mut Budget, head_only: bool) -> Result<RcDom, TooLarge> {
     budget.spend_work(attribute_steps(src))?;
+    // The parser's sink holds the budget meanwhile, and hands it back.
     let sink = Sink {
         dom: RcDom::default(),
-        budget: RefCell::new(budget),
+        budget: RefCell::new(std::mem::take(budget)),
         over: RefCell::new(None),
         head_only,
         body: Cell::new(false),
@@ -593,11 +589,12 @@ fn build_to(src: &str, mut budget: Budget, head_only: bool) -> Result<(RcDom, Bu
     }
     tokenizer.end();
     let sink = tokenizer.sink.builder.sink;
+    *budget = sink.budget.into_inner();
     if let Some(e) = sink.over.into_inner() {
         return Err(e);
     }
     flatten(&sink.dom.document);
-    Ok((sink.dom, sink.budget.into_inner()))
+    Ok(sink.dom)
 }
 
 /// How much of a page the parser is given at once: the most it does past
@@ -1388,7 +1385,7 @@ fn is_citation(h: &Handle) -> bool {
 /// page), declares nothing.
 pub fn info(src: &str) -> DocumentInfo {
     let mut info = DocumentInfo::default();
-    let Ok((dom, _)) = build_to(src, Budget::default(), true) else {
+    let Ok(dom) = build_to(src, &mut Budget::default(), true) else {
         return info;
     };
     let html = children_of(&dom.document)
@@ -3386,13 +3383,14 @@ mod tests {
         // The tree made, and so the parsing done, is the same however long
         // the body: the head and the chunk the body starts in.
         let spent = |paragraphs| {
-            let (_, left) =
-                build_to(&page(paragraphs), Budget::new(MAX_MEMORY, MAX_WORK), true).unwrap();
+            let mut left = Budget::new(MAX_MEMORY, MAX_WORK);
+            build_to(&page(paragraphs), &mut left, true).unwrap();
             MAX_MEMORY - left.memory_left()
         };
         assert_eq!(spent(1_000), spent(100_000));
         // Read whole, it is not.
-        let (_, left) = build(&page(1_000), Budget::new(MAX_MEMORY, MAX_WORK)).unwrap();
+        let mut left = Budget::new(MAX_MEMORY, MAX_WORK);
+        build(&page(1_000), &mut left).unwrap();
         assert!(MAX_MEMORY - left.memory_left() > 10 * spent(1_000));
     }
 
@@ -4733,11 +4731,8 @@ mod tests {
             "<table><tr><th>Name</th><th>Note</th></tr><tr><td>{long}</td><td>{long}</td></tr></table>"
         );
         assert_eq!(kinds(&parse(&page)), ["doco:Table"]);
-        let (_, left) = build(
-            &page,
-            Budget::new(MAX_MEMORY, u64::MAX).for_output(output()),
-        )
-        .unwrap();
+        let mut left = Budget::new(MAX_MEMORY, u64::MAX).for_output(output());
+        build(&page, &mut left).unwrap();
         let tree = MAX_MEMORY - left.memory_left();
         let err = within(&page, tree + 100_000).unwrap_err().to_string();
         assert!(err.contains("text past"), "{err}");
@@ -4982,7 +4977,7 @@ mod tests {
         let read = std::thread::Builder::new()
             .stack_size(2 << 20)
             .spawn(move || {
-                let (dom, _) = build(&tables(1_000), Budget::default()).unwrap();
+                let dom = build(&tables(1_000), &mut Budget::default()).unwrap();
                 let deepest = {
                     let mut stack = vec![(dom.document.clone(), 0)];
                     let mut deepest = 0;
@@ -5142,7 +5137,8 @@ mod tests {
         // was spent: one of 193 MB aborted the process under 4 GB.
         let word = "abcdefgh ";
         let page = format!("<p>{}</p>", word.repeat(10_000));
-        let (dom, budget) = build(&page, Budget::default()).unwrap();
+        let mut budget = Budget::default();
+        let dom = build(&page, &mut budget).unwrap();
         let p = {
             let mut stack = vec![dom.document.clone()];
             loop {
@@ -5237,7 +5233,7 @@ mod tests {
     #[test]
     fn a_pre_past_the_budget_is_refused_before_it_is_made() {
         let page = format!("<pre>{}</pre>", "abcdefgh\n".repeat(10_000));
-        let (dom, _) = build(&page, Budget::default()).unwrap();
+        let dom = build(&page, &mut Budget::default()).unwrap();
         let pre = {
             let mut stack = vec![dom.document.clone()];
             loop {

@@ -50,6 +50,10 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
+# What `fdoc convert` exits with when a document converted but was read
+# short past a limit (pages, memory, notes), not failed.
+READ_SHORT = 3
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 KINDS = ["name", "id", "amount", "date", "phrase"]
@@ -99,7 +103,11 @@ def convert(fdoc, pdfs, out, jobs, ocr_models):
         t0 = time.monotonic()
         run = subprocess.run(cmd, env=env, cwd=cfg, capture_output=True, text=True, check=False)
         elapsed = time.monotonic() - t0
-    if run.returncode != 0:
+    # 3: every document converted, some read short past a limit: scored on
+    # what was read, and said.
+    if run.returncode == READ_SHORT:
+        print(f"note: fdoc convert read some documents short:\n{run.stderr[-2000:]}", file=sys.stderr)
+    elif run.returncode != 0:
         sys.exit(f"fdoc convert -f doco failed ({run.returncode}):\n{run.stderr[-2000:]}")
     return elapsed
 

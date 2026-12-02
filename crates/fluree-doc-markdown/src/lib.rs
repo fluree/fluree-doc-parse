@@ -681,6 +681,25 @@ mod tests {
     }
 
     #[test]
+    fn html_blocks_after_a_table_with_a_long_last_row_are_read_in_linear_time() {
+        // The budget keeps a table's last row, which a part carrying it on
+        // would take, and each HTML block is read within the budget: read
+        // on copies of it, each block copied that row. A cell of `n`
+        // kilobytes, then `n` blocks: quadratic in `n` with the copies.
+        let src = |n: usize| {
+            format!(
+                "| A |\n|---|\n| {} |\n\n{}",
+                "x".repeat(n << 10),
+                "<div>Short.</div>\n\n".repeat(n)
+            )
+        };
+        assert_eq!(parse(&src(3)).len(), 4);
+        assert_linear("HTML blocks after a long row", 250, src, |src| {
+            assert!(parse_within(src, Budget::new(u64::MAX, u64::MAX)).is_ok())
+        });
+    }
+
+    #[test]
     fn each_link_is_spent_before_it_is_kept() {
         // Two million on one line aborted, when DoCO held each link's node.
         let src = "[a](bc) ".repeat(100);

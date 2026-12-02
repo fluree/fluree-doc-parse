@@ -521,7 +521,10 @@ pub fn is_past_limit(reason: &str) -> bool {
 /// router lists such a region for a reader; when none reads it (no OCR, no
 /// model reading of the region or of its whole page), it is reported here,
 /// with its box, so a consumer can crop it, read it, or at least know the
-/// output is missing it.
+/// output may be missing what it holds. A probe that takes a photograph for
+/// text routes it too, so a region is a place to look, not a loss: `fdoc
+/// convert` warns about it on stderr and writes it into its output only with
+/// `--unread-regions`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct UnreadRegion {
     /// 0-based physical page, the same space as [`Element::page`].
@@ -839,8 +842,20 @@ impl Notes {
     /// One line a human or a model can act on, or `None` when nothing is
     /// wrong. Deliberately prose: it ends up in a comment, and a comment
     /// nobody understands is not a warning.
+    ///
+    /// An unread page is said to be missing from the output: the router
+    /// found its text is pixels, and nothing read them. A raster region
+    /// only may hold content: a pixel probe that takes a photograph for text
+    /// routes it like a capture, and nothing tells the two apart until a
+    /// reader has read it. So a writer is given the regions only when its
+    /// caller asks for them (`fdoc convert --unread-regions`); otherwise
+    /// they are said on stderr alone, beside the output, not in it.
     pub fn summary(&self) -> Option<String> {
         let mut said: Vec<String> = Vec::new();
+        // What the output is missing: the pages nothing read, then those a
+        // limit left unread, said in one sentence each, and that they are
+        // missing said once after them.
+        let mut missing: Vec<String> = Vec::new();
         // The pages a limit left unread were never looked at: said apart,
         // as one run for each limit, however many there are; the budget's
         // first, as its pages come first.
@@ -853,7 +868,7 @@ impl Notes {
             let mut reasons: Vec<&str> = unread.iter().map(|u| u.reason.as_str()).collect();
             reasons.sort_unstable();
             reasons.dedup();
-            said.push(format!(
+            missing.push(format!(
                 "page{} {} carr{} content no reader transcribed ({})",
                 if pages.len() == 1 { "" } else { "s" },
                 page_runs(&pages),
@@ -872,19 +887,25 @@ impl Notes {
             });
             match n {
                 0 => {}
-                1 => said.push(format!("page {first} is past the {limit}, not read")),
-                _ => said.push(format!(
+                1 => missing.push(format!("page {first} is past the {limit}, not read")),
+                _ => missing.push(format!(
                     "pages {first}-{last} are past the {limit}, not read ({n} pages)"
                 )),
             }
+        }
+        if !missing.is_empty() {
+            said.push(format!(
+                "{}. This output is missing it.",
+                missing.join(". ")
+            ));
         }
         // Only the regions the router sent a reader to: one it declined is a
         // logo or a photograph as often as content, listed in
         // `doc:unreadRegions` for a caller to judge, not warned about. So is
         // an image no pixel of which was looked at (`Unprobed`): a plain run
         // examines none, and saying so in every document with a logo would
-        // put a comment in most of them for what a parse that reads nothing
-        // never meant to read.
+        // warn about most of them for what a parse that reads nothing never
+        // meant to read.
         let mut regions: Vec<&UnreadRegion> = self
             .unread_regions
             .iter()
@@ -914,25 +935,14 @@ impl Notes {
                 })
                 .collect();
             let one = at.len() == 1;
-            let verb = match (said.is_empty(), one) {
-                (true, true) => "carries content no reader transcribed",
-                (true, false) => "carry content no reader transcribed",
-                (false, true) => "does too",
-                (false, false) => "do too",
-            };
             said.push(format!(
-                "{} raster region{} {verb}: {}",
+                "{} raster region{} may hold content no reader transcribed: {}.",
                 at.len(),
                 if one { "" } else { "s" },
                 at.join("; ")
             ));
         }
-        (!said.is_empty()).then(|| {
-            format!(
-                "fluree-doc-parse: {}. This output is missing it.",
-                said.join(". ")
-            )
-        })
+        (!said.is_empty()).then(|| format!("fluree-doc-parse: {}", said.join(" ")))
     }
 }
 

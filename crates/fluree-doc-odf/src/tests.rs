@@ -616,9 +616,12 @@ fn a_part_not_utf8_is_spent_at_its_replacements_before_they_are_made() {
 fn frames_nested_in_paragraphs_are_read_in_linear_time() {
     // A paragraph holding a text box holding a paragraph, `n` deep, each
     // with text of its own: each paragraph checked the room for the text
-    // of every frame under it, again at each level.
-    let nested = |n: usize| {
-        let words = "word ".repeat(20_000);
+    // of every frame under it, again at each level. Each level is three
+    // elements deep, and a tree nested past `tree::MAX_DEPTH` is refused:
+    // the depth is measured at 20 and 80, and each level's text grows
+    // until the reading takes long enough to time.
+    let nested = |n: usize, weight: usize| {
+        let words = "word ".repeat(20_000 * weight);
         let mut body = String::new();
         for _ in 0..n {
             body.push_str(&format!("<text:p>{words}<draw:frame><draw:text-box>"));
@@ -628,11 +631,40 @@ fn frames_nested_in_paragraphs_are_read_in_linear_time() {
         }
         text(&body)
     };
-    let els = parse(&nested(3)).unwrap();
+    let els = parse(&nested(3, 1)).unwrap();
     assert_eq!(els.len(), 3);
-    fluree_doc_model::scaling::assert_linear("frames nested", 20, nested, |pkg| {
-        assert!(parse(pkg).is_ok())
+    const { assert!(3 * 4 * 20 < tree::MAX_DEPTH) };
+    // Read with no bound but the time: the heaviest input holds more text
+    // than the shipped budget.
+    let unbounded = || Budget::new(u64::MAX, u64::MAX);
+    fluree_doc_model::scaling::assert_linear_weighted("frames nested", 20, nested, |pkg| {
+        assert!(parse_within(pkg, &mut unbounded()).is_ok())
     });
+}
+
+#[test]
+fn paragraphs_after_a_table_with_a_long_last_row_are_read_in_linear_time() {
+    // The budget keeps a table's last row, which a part carrying it on
+    // would take. Each paragraph after it asks whether its text fits:
+    // asked of a copy of the budget, each copied that row. A cell of `n`
+    // kilobytes, then `n` paragraphs: quadratic in `n` with the copies.
+    let long_row_then_paragraphs = |n: usize| {
+        let cell = "x".repeat(n << 10);
+        text(&format!(
+            "<table:table><table:table-row><table:table-cell><text:p>{cell}</text:p>\
+             </table:table-cell></table:table-row></table:table>{}",
+            "<text:p>Short.</text:p>".repeat(n)
+        ))
+    };
+    let els = parse(&long_row_then_paragraphs(3)).unwrap();
+    assert_eq!(els.len(), 4);
+    let unbounded = || Budget::new(u64::MAX, u64::MAX);
+    fluree_doc_model::scaling::assert_linear(
+        "paragraphs after a long row",
+        250,
+        long_row_then_paragraphs,
+        |pkg| assert!(parse_within(pkg, &mut unbounded()).is_ok()),
+    );
 }
 
 #[test]

@@ -552,7 +552,27 @@ from a look at its file before it is read:
 |---|---|
 | any | 128 MiB, and 128 bytes for each of its bytes |
 | a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
+| text, Markdown, CSV or TSV, HTML, a subtitle file, and an office package's XML | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
 | an image | 8 bytes more for each pixel its header states |
+| an e-mail, with `--parse-attachments` | the largest file it carries more, each counted by this table: they are converted one at a time, while the message is held |
+
+Elements and cells are counted in one pass over the file, or over a
+package's XML parts as they inflate, at what a document's budget charges
+each ([The output converted to](#the-output-converted-to)):
+
+| counted | as | DoCO | other outputs |
+|---|---|---|---|
+| a line that holds anything (text, Markdown, a subtitle file) | an element | 2 KiB | 2 KiB |
+| a start tag (HTML): `<td>` and `<th>` | a cell | 640 B | 640 B |
+| any other start tag (HTML) | an element | 2 KiB | 2 KiB |
+| a separator (`,` `;` tab `\|`) or a record (CSV, TSV) | a cell | 384 B | 256 B |
+| a pipe (Markdown) | a cell | 640 B | 640 B |
+| a paragraph or heading (`w:p`, `a:p`, `text:p`, `text:h`) | an element | 2 KiB | 2 KiB |
+| a table or sheet cell (`w:tc`, `a:tc`, `table:table-cell`, `c`) | a cell | 640 B | 640 B |
+
+A count that could only come to more than a whole budget is not made: a
+file whose bytes already count that much is not read past its head, and a
+package's parts are not inflated where they count that much by their size.
 
 and never more than a whole budget and what goes with it: its input, held
 whole, and 1.25 GiB for what the readers' own bounds let a library take
@@ -560,14 +580,17 @@ beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
 by default, which do not shrink with `--max-memory`. A page limit past
 250,000 adds what the PDF parser keeps for the pages past that, 1.5 KiB
 each ([A PDF's page tree](#a-pdfs-page-tree)). A zip container whose
-directory does not read, is ZIP64, or lists more than a million entries is
-counted at that whole. A document that needs more than there is runs alone.
+directory does not read, or is ZIP64, is counted at that whole. A document that needs more than there is runs alone.
 Each is still read within its budget, whatever it was counted at.
 
-The figures are the most measured on 865 files, with a margin
+The figures are the most measured on 865 files and on generated files of
+short cells and paragraphs, with a margin
 ([Batches](../design/limits.md#batches)). What they do not see is
 content far larger than its file shows: a PDF whose compressed pages draw
-far more than their bytes, or images inside a document decoded for OCR.
+far more than their bytes, images inside a document decoded for OCR, the
+records of the binary formats (`.xls`, `.xlsb`, `.doc`, `.ppt`), which
+are counted by their bytes, and an OpenDocument cell repeated by
+`table:number-columns-repeated`, which counts once.
 Several such documents counted low and running together can take more
 than the memory free; `-j` caps how many run at once.
 

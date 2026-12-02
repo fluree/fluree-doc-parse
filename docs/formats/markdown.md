@@ -108,25 +108,30 @@ A page carrying content the output does not hold gets a comment:
      (Scanned). This output is missing it. -->
 ```
 
-So does a raster region of a page otherwise read — a screenshot pasted into
-prose — with its page and its box, in PDF units, top-left origin:
+A raster region of a page otherwise read — a screenshot pasted into prose —
+that nothing read is said on stderr, with its page and its box, in PDF
+units, top-left origin. It may hold content or not: a pixel probe can take a
+photograph for text, and nothing tells the two apart until a reader has read
+it. So it is said beside the output, not in it. `--unread-regions` writes it
+into the comment as well:
 
 ```html
-<!-- fluree-doc-parse: 1 raster region carries content no reader
-     transcribed: page 3 at 56,582,556,732. This output is missing it. -->
+<!-- fluree-doc-parse: 1 raster region may hold content no reader
+     transcribed: page 3 at 56,582,556,732. -->
 ```
 
 A plain run decodes no image, so it cannot tell a screenshot from a
 photograph: the images it did not examine are listed in
-[`doc:unreadRegions`](doco.md#regions-nothing-read) as `Unprobed`, and get
-no comment here.
+[`doc:unreadRegions`](doco.md#regions-nothing-read) as `Unprobed` under
+`--unread-regions`, and get no comment here nor a warning.
 
 One comment says both when there are both. A comment rather than text, so
 extracting text from this file does not read a sentence this library wrote
 as though the document had said it. The machine-readable forms are
 [`doc:unreadPages`](doco.md#pages-nothing-read) and
-[`doc:unreadRegions`](doco.md#regions-nothing-read). Escalating the page or
-the region, or reading it by OCR, clears it.
+[`doc:unreadRegions`](doco.md#regions-nothing-read) (with
+`--unread-regions`). Escalating the page or the region, or reading it by
+OCR, clears it.
 
 ## What it loses
 

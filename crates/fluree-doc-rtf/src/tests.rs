@@ -375,6 +375,20 @@ fn a_letter_set_as_a_bullet_adds_nothing_and_a_lettered_item_keeps_it() {
 }
 
 #[test]
+fn a_symbol_font_label_is_a_greek_letter_or_a_figure_and_its_dot_a_bullet() {
+    // Symbol's letters are Greek (`a` is α) and its figures are figures:
+    // a label of one of them numbers its item. Its `\'b7` is the dot Word
+    // draws a bullet with.
+    let doc = br"{\rtf1{\fonttbl{\f1 Arial;}{\f4\ftech\fcharset2 Symbol;}}
+\pard\ls1\ilvl0{\listtext\f4 a\tab}Alpha\par
+\pard\ls1\ilvl0{\listtext\f4 b\tab}Beta\par
+\pard\ls2\ilvl0{\listtext\f4 1\tab}One\par
+\pard\ls3\ilvl0{\listtext\f4 \'b7\tab}Dot\par}";
+    let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();
+    assert_eq!(got, ["\u{3b1} Alpha", "\u{3b2} Beta", "1 One", "Dot"]);
+}
+
+#[test]
 fn a_text_box_in_a_cell_is_read_in_its_cell() {
     let doc = br"{\rtf1\trowd\cellx3000\pard\intbl {\shp{\*\shpinst{\shptxt Box\par}}}A\cell\row\pard Next\par}";
     let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();

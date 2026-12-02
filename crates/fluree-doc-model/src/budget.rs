@@ -799,6 +799,25 @@ impl Budget {
         r
     }
 
+    /// Run `read` against this budget, which is left with what `read`
+    /// leaves; or, where it refuses, with the memory it had before: what a
+    /// refused read made is let go. Spent in place, not on a copy to keep
+    /// or drop: a budget holds every table counted so far, and a document
+    /// may make a read for each of its blocks (a Markdown file's HTML).
+    /// The tables a refused read counted stay in the count: none of what
+    /// it made is kept, so no part a reader keeps carries on from them.
+    pub fn attempt<T>(
+        &mut self,
+        read: impl FnOnce(&mut Budget) -> Result<T, TooLarge>,
+    ) -> Result<T, TooLarge> {
+        let memory = self.memory;
+        let r = read(self);
+        if r.is_err() {
+            self.memory = memory;
+        }
+        r
+    }
+
     /// The estimated memory not spent yet.
     pub fn memory_left(&self) -> u64 {
         self.max_memory.saturating_sub(self.memory)
@@ -862,6 +881,24 @@ mod tests {
         // A character an output escapes costs what spending it would.
         assert!(b.check_chars("<".repeat(10).chars()).is_ok());
         assert!(b.check_chars("<".repeat(11).chars()).is_err());
+    }
+
+    #[test]
+    fn a_read_attempted_keeps_what_it_spends_unless_it_is_refused() {
+        let mut b = Budget::new(100 * TEXT_BYTES, 10);
+        b.attempt(|b| b.spend_text_cost(30)).unwrap();
+        assert_eq!(b.memory_left(), 70 * TEXT_BYTES);
+        // Refused part way: the memory it spent is given back, the work
+        // it did is not.
+        let refused = b.attempt(|b| {
+            b.spend_work(4)?;
+            b.spend_text_cost(50)?;
+            b.spend_text_cost(50)
+        });
+        assert!(refused.is_err());
+        assert_eq!(b.memory_left(), 70 * TEXT_BYTES);
+        assert!(b.spend_work(6).is_ok());
+        assert!(b.spend_work(1).is_err());
     }
 
     #[test]
