@@ -1052,7 +1052,9 @@ fn a_model_reading_of_a_pasted_screen_keeps_the_documents_outline() {
     let tiers = sidecars(&dir, "tiers", &[("memo_p0_r0.json", reading.clone())]);
     let (_, _, text) = convert(&dir, &["--tier-results", tiers.to_str().unwrap()]);
     assert!(text.contains("region-splice"), "{text}");
-    assert!(text.contains("# SCREENSHOT"), "{text}");
+    // A reading is Markdown: the heading it keeps is the document's own.
+    let (kind, _) = element_with(&text, "SCREENSHOT");
+    assert!(is_heading(&kind), "{text}");
     let _ = std::fs::remove_dir_all(dir);
     // The same scan stored in two strips, each under half the page: routed
     // a region each, and together still the page's content.
@@ -1079,7 +1081,9 @@ fn a_model_reading_of_a_pasted_screen_keeps_the_documents_outline() {
     let tiers = sidecars(&dir, "tiers", &[("memo_p0_r0.json", reading)]);
     let (_, _, text) = convert(&dir, &["--tier-results", tiers.to_str().unwrap()]);
     assert!(text.contains("region-splice"), "{text}");
-    assert!(text.contains("# SCREENSHOT"), "{text}");
+    // A reading is Markdown: the heading it keeps is the document's own.
+    let (kind, _) = element_with(&text, "SCREENSHOT");
+    assert!(is_heading(&kind), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1138,6 +1142,11 @@ fn model_reading(dir: &Path, blocks: &[(&str, &str)]) -> String {
     convert(dir, &["--tier-results", tiers.to_str().unwrap()]).2
 }
 
+/// Whether an element's kind, as `element_with` gives it, is a heading.
+fn is_heading(kind: &str) -> bool {
+    kind == "\"doco:Title\"" || kind == "\"doco:SectionTitle\""
+}
+
 #[test]
 fn a_page_near_blank_read_whole_keeps_its_headings_by_ocr_and_by_a_model() {
     // A screenshot under a quarter of the page, with a caption that repeats
@@ -1189,14 +1198,20 @@ fn a_page_near_blank_read_whole_keeps_its_headings_by_ocr_and_by_a_model() {
             ("figure_title", "Customer Portal"),
         ],
     );
-    let (_, text) = element_with(&model, "Portal");
-    assert!(text.starts_with("# Customer Portal"), "{model}");
+    let (kind, text) = element_with(&model, "Portal");
+    assert!(
+        is_heading(&kind) && text.starts_with("Customer Portal"),
+        "{model}"
+    );
     let _ = std::fs::remove_dir_all(dir);
     // A cover with a logo, its title drawn in outlines: no text layer to
     // tell it is the page's own, and a model's reading keeps it.
     let dir = scratch("near-blank-cover", &near_blank("", "60 0 0 12 72 600"));
     let model = model_reading(&dir, &[("doc_title", "Annual Report 2025")]);
-    let (_, text) = element_with(&model, "Annual");
-    assert!(text.starts_with("# Annual Report 2025"), "{model}");
+    let (kind, text) = element_with(&model, "Annual");
+    assert!(
+        is_heading(&kind) && text.starts_with("Annual Report 2025"),
+        "{model}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

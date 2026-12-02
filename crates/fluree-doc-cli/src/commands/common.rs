@@ -774,8 +774,18 @@ mod tests {
             &[],
             &screens,
         );
-        let texts: Vec<&str> = elements.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["Balance of p0_r0", "# Balance of p0_r1"]);
+        // A reading is Markdown: the heading kept is a section title.
+        let read: Vec<(&str, &str)> = elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("doco:Paragraph", "Balance of p0_r0"),
+                ("doco:SectionTitle", "Balance of p0_r1")
+            ]
+        );
     }
 
     #[test]
