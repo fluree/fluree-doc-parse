@@ -43,7 +43,8 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `--models <DIR>` | the OCR assets directory: the models and ONNX Runtime. Env: `FDOC_OCR_MODELS` |
 | `--ocr-max-megapixels <MPX>` | most megapixels the OCR engine reads in one pass (default 12.5); a larger image is read in overlapping strips ([how an image is sized](ocr.md#how-an-image-is-sized)). Env: `FDOC_OCR_MAX_MEGAPIXELS`; config: `ocr.max_megapixels` |
 | `--emit-anchors` | emit `[[VLM:…]]` tokens where escalated crops belong. With a reader (`--tier-results`, or a model called in the run), keep the ones it did not answer (a crop with no sidecar file, one `--pages` or `escalation.max_crops` left out), in every format, Markdown and text included; without it they are dropped. See [Anchors](../integration/anchors.md#interaction-with---tier-results). Env: `FDOC_VLM_ANCHORS` |
-| `--probe-images` | decode the images to tell those holding text from pictures, without reading them: `doc:unreadRegions` then says `Region`, `Small` or `NotTexty` where a plain run says `Unprobed`. Escalation, OCR and the anchors probe already |
+| `--probe-images` | decode the images to tell those holding text from pictures, without reading them: a region is then `Region`, `Small` or `NotTexty` where a plain run counts it `Unprobed`. Escalation, OCR and the anchors probe already |
+| `--unread-regions` | write the raster regions no reader transcribed into the output: [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) in DoCO, every region with its reason, and a comment in Markdown and XHTML for the `Region` ones. Without it, a `Region` is said on stderr only: it may hold content or be a photograph the probe took for text |
 | `--escalate` | read escalated pages with the configured model in this run |
 | `--no-escalate` | never call a model, whatever the config says |
 | `--strict` | fail a PDF that yields nothing: no text, and no page or region reported unread. A document read short of a limit is not one: its pages read are output. See [Exit codes](#exit-codes) |
@@ -317,6 +318,12 @@ A failed input (`1`) is said before one read short (`3`), and a run
 refused (`2`) before either. A batch ends with `converted N/M files (K
 read short)`. A page left out by `--pages` was not asked for and does not
 make a document read short.
+
+**Changed:** a document read short exited `0` before `3` was added. A
+script or a CI step that fails on any non-zero status now fails on a
+short read too: where what was read is enough, accept `3` as success, as
+the repository's own checks do (`eval/tough/check.py`,
+`eval/tables/check.py`, `eval/scanned/check.py`).
 
 A PDF can open without error and still give nothing: a page tree that
 loops, one nested deeper than the parser follows, a page reference broken

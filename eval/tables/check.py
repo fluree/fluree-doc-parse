@@ -36,6 +36,10 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+# What `fdoc convert` exits with when a document converted but was read
+# short past a limit (pages, memory, notes), not failed.
+READ_SHORT = 3
+
 ROOT = Path(__file__).resolve().parents[2]
 FORMATS = ["html", "md", "docx", "xlsx", "pdf"]
 CONTAINERS = {"doco:Table", "doco:Section", "doco:BodyMatter", "foaf:Document", "doco:List"}
@@ -255,7 +259,8 @@ def run_fdoc(fdoc, path, fmt):
     out = []
     for f in ("text", "doco"):
         r = subprocess.run([fdoc, "convert", str(path), "-f", f, "--no-escalate"], capture_output=True, text=True)
-        if r.returncode:
+        # 3: converted, but read short past a limit; what was read is written.
+        if r.returncode not in (0, READ_SHORT):
             return None
         out.append(r.stdout)
     return out

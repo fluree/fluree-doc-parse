@@ -971,20 +971,25 @@ fn mean_confidence(lines: &[Line]) -> Option<f64> {
 /// were taken. One unclear word says nothing of a page's numbers. On an
 /// upright page, the base being the reading given, level numbers stay as
 /// read: a page whose level text runs upside down reads better turned on
-/// the whole, and is read turned. A tall line in a run where no line tells
-/// (a table of numbers alone, set sideways) is judged on its confidence as
-/// one that tells is: kept as first read, it would be the wrong way up
-/// whenever the other reading is the right one, and taken either way it
-/// runs sideways, so it never turns a page a half.
+/// the whole, and is read turned. The tall lines that do not tell, in a run
+/// where fewer than [`TURN_LINES`] tell (a table of numbers set sideways, or
+/// of words of a letter or two), are taken together from the reading that
+/// reads the run's lines more confidently on the whole: one table is read
+/// one way up, not cell by cell, so a number one reading reads confidently
+/// the wrong way up does not flip its cell alone. Kept as first read, the
+/// run would be the wrong way up whenever the other reading is the right
+/// one, and taken either way it runs sideways, so it never turns a page a
+/// half. A run of single characters, which read poorly either way, is
+/// judged line by line, each kept unless clearly beaten.
 ///
 /// A line only the other reading has, or whose box differs too much from
 /// the base's to pair (a line read whole in one, in pieces in the other),
-/// is kept when it would have been taken, reads well (over
-/// [`UPRIGHT_CONFIDENCE`]: the other reading's line alone is all there is
-/// to judge it by), and beats every base line it meets ([`meets`]) as it
-/// would beat its pair, those lines dropped for it. Every line it meets
-/// must run its way: a tall line read across a page's level text (a stamp,
-/// a rule read as `1111`) replaces none of it.
+/// is kept when it would have been taken and beats every base line it
+/// meets ([`meets`]) as it would beat its pair, those lines dropped for it.
+/// One that meets no line must read well (over [`UPRIGHT_CONFIDENCE`]): it
+/// alone is all there is to judge it by. Every line it meets must run its
+/// way: a tall line read across a page's level text (a stamp, a rule read
+/// as `1111`) replaces none of it.
 fn merge(given: Vec<Line>, turned: Vec<Line>) -> Vec<Line> {
     let turned_wins = match (mean_confidence(&turned), mean_confidence(&given)) {
         (Some(t), Some(g)) => t > g + TURNED_MARGIN,
@@ -1023,10 +1028,28 @@ fn merge(given: Vec<Line>, turned: Vec<Line>) -> Vec<Line> {
             told[run as usize].1 += usize::from(take[k]);
         }
     }
+    // Which reading reads each run's lines of two characters or more more
+    // confidently on the whole: what a run where too few lines tell is
+    // judged by, all its lines one way up.
+    let mut sums = [(0usize, 0.0f64, 0.0f64); 3];
+    for (b, o) in &pairs {
+        let line = &base[*b];
+        if line.text.trim().chars().count() >= 2 && o.text.trim().chars().count() >= 2 {
+            let s = &mut sums[run_of(&line.quad) as usize];
+            s.0 += 1;
+            s.1 += o.conf.unwrap_or(0.0);
+            s.2 += line.conf.unwrap_or(0.0);
+        }
+    }
+    let reads_better = |run: Run| {
+        let (n, other, base) = sums[run as usize];
+        (n > 0).then_some(other > base)
+    };
     // Whether a line that does not tell is taken from the other reading:
     // never a level one on an upright page; else as the lines of its run
-    // that tell mostly were, when enough of them tell; else, judged on its
-    // confidence, a tall one that `wins`.
+    // that tell mostly were, when enough of them tell; else, for a tall
+    // one, as the run reads better on the whole, or, in a run of single
+    // characters, judged on its own confidence (`wins`).
     let follows = |run: Run, wins: bool| {
         if run == Run::Level && !turned_wins {
             return false;
@@ -1035,7 +1058,7 @@ fn merge(given: Vec<Line>, turned: Vec<Line>) -> Vec<Line> {
         if n >= TURN_LINES {
             taken * 2 > n
         } else {
-            run == Run::Tall && wins
+            run == Run::Tall && reads_better(run).unwrap_or(wins)
         }
     };
     for (k, (b, o)) in pairs.iter().enumerate() {
@@ -1051,14 +1074,17 @@ fn merge(given: Vec<Line>, turned: Vec<Line>) -> Vec<Line> {
     }
     for o in other.into_iter().flatten() {
         let run = run_of(&o.quad);
-        let may = o.conf.unwrap_or(0.0) > UPRIGHT_CONFIDENCE
-            && (tells_its_way_up(&o.text) || follows(run, true));
-        if !may {
+        if !(tells_its_way_up(&o.text) || follows(run, true)) {
             continue;
         }
         let met: Vec<usize> = (0..base.len())
             .filter(|&b| meets(&o.quad, &base[b].quad))
             .collect();
+        // A line that meets none is all there is to judge it by: it must
+        // read well. One that meets lines is judged against them.
+        if met.is_empty() && o.conf.unwrap_or(0.0) <= UPRIGHT_CONFIDENCE {
+            continue;
+        }
         if !met
             .iter()
             .all(|&b| run_of(&base[b].quad) == run && beats(&o, &base[b], run))
@@ -2058,6 +2084,72 @@ mod tests {
             let texts: Vec<&str> = merged.iter().map(|l| l.text.as_str()).collect();
             assert_eq!(texts, ["Account number"; 5], "{text}");
         }
+    }
+
+    #[test]
+    fn a_sideways_table_where_few_lines_tell_is_read_one_way_up() {
+        // An upright page and a table running down it: two cells of words
+        // too short to tell (`No`), six of numbers. The upright reading reads
+        // them the right way up; turned a half, they read as other numbers,
+        // less confidently on the whole, but one of them more confidently
+        // than its upright reading (`8901` at 0.99 over `1068` at 0.9).
+        let cells = |words: &str, numbers: &[(&str, f64)], conf: f64| -> Vec<Line> {
+            let mut t: Vec<Line> = (0..2)
+                .map(|i| Line {
+                    text: words.into(),
+                    ..tall(300.0 + 30.0 * i as f64, conf)
+                })
+                .collect();
+            t.extend(numbers.iter().enumerate().map(|(i, &(text, c))| Line {
+                text: text.into(),
+                ..tall(360.0 + 30.0 * i as f64, c)
+            }));
+            t
+        };
+        let upright = [("1068", 0.9), ("2451", 0.9), ("3370", 0.92), ("4129", 0.9)];
+        let turned_numbers = [("8901", 0.99), ("1542", 0.6), ("0733", 0.62), ("6214", 0.6)];
+        let mut given = page(0.97);
+        given.extend(cells("No", &upright, 0.7));
+        let mut turned = page(0.3);
+        turned.extend(cells("oN", &turned_numbers, 0.6));
+        let merged = merge(given, turned);
+        let texts: Vec<&str> = merged[7..].iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["1068", "2451", "3370", "4129"], "read as given");
+        // The other way round, the table is taken turned as a whole, the
+        // one number the given reading reads more confidently included.
+        let mut given = page(0.97);
+        given.extend(cells("oN", &turned_numbers, 0.6));
+        let mut turned = page(0.3);
+        turned.extend(cells("No", &upright, 0.7));
+        let merged = merge(given, turned);
+        let texts: Vec<&str> = merged[7..].iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["1068", "2451", "3370", "4129"], "taken turned");
+    }
+
+    #[test]
+    fn a_number_read_whole_replaces_its_pieces_however_confident() {
+        // A table running up on an upright page, its cells of words read
+        // better turned. One cell of numbers is read in two pieces upright,
+        // neither paired with the turned reading's whole `60138`, read at
+        // 0.78: under the floor for a line nothing else reads, but better
+        // than each piece, which is something to judge it by.
+        let piece = |y0: f64, y1: f64, text: &str| Line {
+            quad: [(500.0, y0), (520.0, y0), (520.0, y1), (500.0, y1)],
+            text: text.into(),
+            conf: Some(0.5),
+        };
+        let mut given = page(0.97);
+        given.extend((0..4).map(|i| tall(300.0 + 30.0 * i as f64, 0.4)));
+        given.extend([piece(0.0, 90.0, "8E"), piece(110.0, 200.0, "109")]);
+        let mut turned = page(0.3);
+        turned.extend((0..4).map(|i| tall(300.0 + 30.0 * i as f64, 0.95)));
+        turned.push(Line {
+            text: "60138".into(),
+            ..tall(500.0, 0.78)
+        });
+        let merged = merge(given, turned);
+        let texts: Vec<&str> = merged[9..].iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["60138"]);
     }
 
     #[test]

@@ -33,6 +33,10 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
+# What `fdoc convert` exits with when a document converted but was read
+# short past a limit (pages, memory, notes), not failed.
+READ_SHORT = 3
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DOCS = HERE / "docs"
@@ -107,12 +111,15 @@ def fetch(case, path):
 
 
 def convert(fdoc, path, fmt, extra=()):
-    out = subprocess.run(
+    run = subprocess.run(
         [fdoc, "convert", str(path), "--no-escalate", "-f", fmt, *extra],
         capture_output=True,
-        check=True,
-    ).stdout
-    return out.decode("utf-8")
+    )
+    # 3: converted, but read short past a limit; what was read is written,
+    # and the case's checks say whether it is enough.
+    if run.returncode not in (0, READ_SHORT):
+        raise subprocess.CalledProcessError(run.returncode, run.args, run.stdout, run.stderr)
+    return run.stdout.decode("utf-8")
 
 
 def convert_args(case):

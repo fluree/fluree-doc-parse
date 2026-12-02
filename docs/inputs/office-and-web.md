@@ -156,7 +156,8 @@ is held to the pixel probe:
 3. **The configured model** (`--escalate`, or a reader configured, unless
    `--no-escalate`), for a picture OCR read no text in, or with no OCR at
    all; at most `escalation.max_crops` pictures a document (0 for no
-   limit), the others noted on stderr and left unread. A document's
+   limit), and at most 512 MiB of their bytes, the others noted on stderr
+   and left unread. A document's
    pictures go through one reader, up to `escalation.concurrency` at a
    time, as a PDF's crops do; each picture's bytes are read from the file
    again as it is sent, so a document of many large pictures is not held
@@ -207,9 +208,8 @@ by its first bytes, whatever is configured, it is listed there as
 are read one at a time, each at most 64 MiB decompressed and 128 million pixels
 decoded; one past either is reported and left as its figure. A document as a
 whole has at most 256 images read, holding 512 million pixels together, as
-their headers state them (`fdoc convert` charges an image a pixel per byte
-at the least, so one that does not decode, sent to a model all the same,
-costs what it sends): a few kilobytes of archive can hold hundreds of
+their headers state them (one whose header does not parse is charged a
+pixel per byte): a few kilobytes of archive can hold hundreds of
 large images, and past that allowance the rest are counted among those not
 read, with a note saying why. What their readings make is spent from what
 the document left of its memory budget, one picture after the other: a

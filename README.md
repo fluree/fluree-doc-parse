@@ -7,11 +7,11 @@ email in; Markdown, XHTML, JSON, plain text or a DoCO JSON-LD graph out.
 
 | mode | adds | overall¹ | s/doc² |
 |---|---|---|---|
-| deterministic | the document's own text, layout, tables and headings | 0.922007 | **0.0067** (CPU) |
-| + OCR | the built-in OCR engine, for text set as pixels | 0.947430 | 0.340 (CPU) |
-| + VLM | a vision-language model, for the pages and regions OCR cannot settle | **0.951650** | 1.580 |
+| deterministic | the document's own text, layout, tables and headings | 0.923475 | **0.0069** (CPU) |
+| + OCR | the built-in OCR engine, for text set as pixels | 0.948890 | 0.356 (CPU) |
+| + VLM | a vision-language model, for the pages and regions OCR cannot settle | **0.953445** | 1.086 |
 
-¹ 200-document public evaluation corpus, measured 2026-11-26: the standings
+¹ 200-document public evaluation corpus, measured 2026-12-01: the standings
 [below](#where-it-stands). The deterministic and OCR scores reproduce with no
 GPU and no API key. The VLM score needs a model provider, and a run is billed
 per call.
@@ -19,8 +19,8 @@ per call.
 ² One `fdoc convert` process over all 200 documents with `-j 1`, its wall
 time divided by 200, on an Apple M4 Max. No process is started per document.
 The median of five runs (deterministic) or three (+ OCR) after a warm-up run,
-and one run (+ VLM). With `-j 8` the same machine reads 833, 11.0 and
-6.4 documents a second. With + VLM, 35 of the 200 documents call the
+and one run (+ VLM). With `-j 8` the same machine reads 824, 9.3 and
+5.5 documents a second. With + VLM, 35 of the 200 documents call the
 model; the others read as they do with + OCR. The deterministic engine and
 OCR are CPU-only, so the vision-language model is the sole reason to think
 about an API key. The full timing accounting is on [the benchmarks
@@ -78,7 +78,7 @@ yourself — see [`fdoc config`](docs/cli/config.md).
 
 ## Where it stands
 
-Measured 2026-11-26 on
+Measured 2026-12-01 on
 [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench):
 200 public PDFs with hand-checked ground truth, scored by a harness neither
 written nor tuned by this project. NID scores reading order and text, TEDS
@@ -86,15 +86,15 @@ table structure, MHS heading structure; `overall` is their per-document mean.
 The reference writes a link as its words alone, so our scores are taken with
 [`--md-links text`](docs/formats/markdown.md#links-as-plain-text), which does the same.
 
-![Overall score against seconds per page for 16 engines on opendataloader-bench: fluree-doc-parse scores 0.922 deterministic at 6.7 ms per page, 0.947 with OCR at 0.34 s and 0.952 with a vision-language model at 1.58 s; markitdown and liteparse, below 0.65, are listed in a note](docs/assets/accuracy-vs-speed.svg)
+![Overall score against seconds per page for 16 engines on opendataloader-bench: fluree-doc-parse scores 0.923 deterministic at 6.9 ms per page, 0.949 with OCR at 0.36 s and 0.953 with a vision-language model at 1.09 s; markitdown and liteparse, below 0.65, are listed in a note](docs/assets/accuracy-vs-speed.svg)
 
 All 16 engines scored, fluree-doc-parse in each of its three modes:
 
 | # | engine | overall | NID | TEDS | MHS | s/doc³ |
 |---|---|---|---|---|---|---|
-| 1 | **fluree-doc-parse** (+ VLM) | **0.951650** | 0.9584 | 0.9678 | 0.9217 | 1.580 |
-| 2 | **fluree-doc-parse** (+ OCR) | **0.947430** | 0.9582 | 0.9619 | 0.9060 | 0.340 |
-| 3 | **fluree-doc-parse** (deterministic) | **0.922007** | 0.9343 | 0.9166 | 0.8866 | **0.0067** |
+| 1 | **fluree-doc-parse** (+ VLM) | **0.953445** | 0.9584 | 0.9701 | 0.9278 | 1.086 |
+| 2 | **fluree-doc-parse** (+ OCR) | **0.948890** | 0.9583 | 0.9638 | 0.9105 | 0.356 |
+| 3 | **fluree-doc-parse** (deterministic) | **0.923475** | 0.9345 | 0.9185 | 0.8911 | **0.0069** |
 | 4 | opendataloader-hybrid | 0.906572 | 0.9337 | 0.9276 | 0.8208 | 0.463 |
 | 5 | nutrient | 0.885067 | 0.9250 | 0.7081 | 0.8190 | 0.008 |
 | 6 | docling | 0.881679 | 0.8984 | 0.8871 | 0.8240 | 0.762 |
@@ -116,10 +116,10 @@ divided by 200, as in the table at the top. The other engines' times are the
 harness's own: one process per document, each process's start-up included.
 
 All three modes place above every other engine. The deterministic engine,
-which uses no model, GPU or API key, is 0.015 ahead of the next engine on its
+which uses no model, GPU or API key, is 0.017 ahead of the next engine on its
 own. The built-in OCR engine, still on CPU with no key, adds 0.025. A
 vision-language model, called only for what OCR cannot settle, adds
-0.004 more.
+0.005 more.
 
 Notes on how our `s/doc` figures were timed, and the caveats that apply to
 these scores, are on [the benchmarks page](docs/benchmarks/README.md). That
