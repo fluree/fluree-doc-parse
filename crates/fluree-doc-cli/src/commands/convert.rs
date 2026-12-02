@@ -1241,7 +1241,7 @@ fn convert_bytes(
     unread_regions.retain(|u| asked(u.page));
     let mut warnings = fluree_doc_pdf::parse_warnings(&doc);
     warnings.retain(|w| asked(w.page));
-    let notes = fluree_doc_model::Notes {
+    let mut notes = fluree_doc_model::Notes {
         unread,
         unread_regions,
         warnings,
@@ -1272,6 +1272,13 @@ fn convert_bytes(
         if !quiet {
             eprintln!("warning: {stem}: {why}");
         }
+    }
+    // The regions were said on stderr. A region may hold content or may
+    // be a photograph a probe took for text, so the output lists them only
+    // for a caller who asks: a graph store would keep the list as a fact
+    // about the document, and it is one about this run.
+    if !args.unread_regions {
+        notes.unread_regions.clear();
     }
     Ok(render(&a.elements, src, args, sizes, &notes))
 }
