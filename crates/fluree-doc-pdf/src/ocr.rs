@@ -1906,6 +1906,11 @@ struct Run {
     baseline: f64,
     x0: f64,
     x1: f64,
+    /// Where its boxes start and end down the page, deskewed: what a stamp
+    /// moved clear of the runs it passes over is kept on its side of
+    /// ([`fit_stacked`]).
+    top: f64,
+    bottom: f64,
 }
 
 impl Run {
@@ -1940,6 +1945,11 @@ impl Run {
         Run {
             x0: run.iter().map(|&i| words[i].x0).fold(f64::MAX, f64::min),
             x1: run.iter().map(|&i| words[i].x1).fold(f64::MIN, f64::max),
+            top: run.iter().map(|&i| words[i].top).fold(f64::MAX, f64::min),
+            bottom: run
+                .iter()
+                .map(|&i| words[i].bottom)
+                .fold(f64::MIN, f64::max),
             words: run,
             font: median(fonts),
             baseline: median(baselines),
@@ -2176,27 +2186,51 @@ fn fit_stacked(runs: &mut [Run], lines: &[Vec<usize>]) {
     stamps.sort_by(|&a, &b| runs[a].font.total_cmp(&runs[b].font));
     for a in stamps {
         let (x0, x1, fa) = (runs[a].x0, runs[a].x1, runs[a].font);
-        let blockers: Vec<(f64, f64)> = (0..runs.len())
+        let under: Vec<usize> = (0..runs.len())
             .filter(|&b| b != a && line_of[b] != line_of[a])
             .filter(|&b| runs[b].x1.min(x1) > runs[b].x0.max(x0))
             .filter(|&b| runs[b].font < fa || (runs[b].font == fa && b < a))
-            .map(|b| {
+            .collect();
+        let blockers: Vec<(f64, f64)> = under
+            .iter()
+            .map(|&b| {
                 let rb = &runs[b];
                 (glyph_baseline(rb.baseline, rb.font), MERGED_WITHIN_EM * fa)
             })
             .collect();
+        // A stamp boxed above every run it clears, a logo beside the top of
+        // its lettering, reads before them, and moved down among them it
+        // would read after the first: it moves up. One boxed below them
+        // moves down. One among them moves to the nearest clear baseline.
+        let way = if under.iter().all(|&b| runs[a].top <= runs[b].top) {
+            Way::Up
+        } else if under.iter().all(|&b| runs[a].bottom >= runs[b].bottom) {
+            Way::Down
+        } else {
+            Way::Either
+        };
         let at = runs[a].baseline;
         let glyphs = glyph_baseline(at, fa);
-        runs[a].baseline = at + clear_baseline(glyphs, &blockers) - glyphs;
+        runs[a].baseline = at + clear_baseline(glyphs, &blockers, way) - glyphs;
     }
 }
 
-/// The baseline nearest `at` that sits at least `d` from each `(b, d)`.
-/// Some candidate always qualifies: the farthest blocker's far side. A
+/// Which way a stamp may move to clear the runs it passes over, down the
+/// page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Way {
+    Up,
+    Down,
+    Either,
+}
+
+/// The baseline nearest `at`, on the side `way` allows, that sits at least
+/// `d` from each `(b, d)`. Some candidate always qualifies: the farthest
+/// blocker's far side on that side (the first's above, the last's below). A
 /// candidate `b ± d` is `d` from `b` only to rounding (`110.4 - 10.5315` is
 /// 10.531499999999994 below it), so `d` is compared with that much slack: a
 /// strict test refused every candidate and left the stamp where it was.
-fn clear_baseline(at: f64, blockers: &[(f64, f64)]) -> f64 {
+fn clear_baseline(at: f64, blockers: &[(f64, f64)], way: Way) -> f64 {
     let clear = |y: f64| {
         blockers
             .iter()
@@ -2204,6 +2238,11 @@ fn clear_baseline(at: f64, blockers: &[(f64, f64)]) -> f64 {
     };
     std::iter::once(at)
         .chain(blockers.iter().flat_map(|&(b, d)| [b - d, b + d]))
+        .filter(|&y| match way {
+            Way::Up => y <= at,
+            Way::Down => y >= at,
+            Way::Either => true,
+        })
         .filter(|&y| clear(y))
         .min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()))
         .unwrap_or(at)
@@ -5961,6 +6000,8 @@ mod tests {
             baseline,
             x0,
             x1,
+            top: baseline - BASELINE_FROM_TOP * font,
+            bottom: baseline + (1.0 - BASELINE_FROM_TOP) * font,
         };
         let mut runs: Vec<Run> = (0..14)
             .map(|k| run(10.0, 100.0 + 14.0 * k as f64, 72.0, 300.0))
@@ -5972,6 +6013,54 @@ mod tests {
         assert_eq!(runs[14].font, 50.0);
         assert_eq!(runs[15].font, 25.0);
         assert!(runs[..14].iter().all(|r| r.font == 10.0));
+    }
+
+    #[test]
+    fn a_logo_beside_its_lettering_moves_up_clear_of_it() {
+        // A logo's large `EPA` beside its three lines of lettering, boxed
+        // from above the first to below the last and touching them by the
+        // detector's padding: the sizes and places EPA Method 200.7's cover
+        // reads at. Its baseline falls by the last line's, so it is moved
+        // clear of theirs. Moved down, the nearer way, it landed below the
+        // first line, which read before it as a paragraph of its own. Boxed
+        // above them all, it moves up, and reads before them.
+        let run = |font: f64, baseline: f64, x: (f64, f64), y: (f64, f64)| Run {
+            words: Vec::new(),
+            font,
+            baseline,
+            x0: x.0,
+            x1: x.1,
+            top: y.0,
+            bottom: y.1,
+        };
+        let lettering =
+            |runs: &[Run]| -> Vec<f64> { runs[1..].iter().map(|r| r.baseline).collect() };
+        let mut runs = vec![
+            run(40.48, 63.74, (37.92, 128.61), (27.0, 74.1)),
+            run(12.61, 41.46, (126.40, 203.68), (31.8, 44.2)),
+            run(12.61, 53.52, (125.75, 269.82), (43.6, 56.3)),
+            run(12.61, 66.37, (125.91, 170.12), (55.7, 69.4)),
+        ];
+        let before = lettering(&runs);
+        let lines: Vec<Vec<usize>> = (0..runs.len()).map(|r| vec![r]).collect();
+        fit_stacked(&mut runs, &lines);
+        assert_eq!(runs[0].font, 40.48, "the logo keeps its size");
+        assert_eq!(lettering(&runs), before, "the lettering stays");
+        let glyphs = glyph_baseline(runs[0].baseline, runs[0].font);
+        let first = glyph_baseline(runs[1].baseline, runs[1].font);
+        assert!(
+            glyphs <= first - MERGED_WITHIN_EM * 40.48 + 1e-9,
+            "moved up, clear of the first line: {glyphs} against {first}"
+        );
+        // Boxed among them, it still takes the nearest clear baseline.
+        let mut among = vec![
+            run(40.48, 63.74, (37.92, 128.61), (40.0, 60.0)),
+            run(12.61, 41.46, (126.40, 203.68), (31.8, 44.2)),
+            run(12.61, 53.52, (125.75, 269.82), (43.6, 56.3)),
+            run(12.61, 66.37, (125.91, 170.12), (55.7, 69.4)),
+        ];
+        fit_stacked(&mut among, &lines);
+        assert!(among[0].baseline > 63.74, "{}", among[0].baseline);
     }
 
     #[test]
@@ -7971,9 +8060,13 @@ mod tests {
         // the reach by rounding alone, and refused, the stamp's nearer
         // candidate gave way to the farther side.
         let (b, d) = (110.4, 10.5315);
-        assert_eq!(clear_baseline(105.0, &[(b, d)]), b - d);
+        assert_eq!(clear_baseline(105.0, &[(b, d)], Way::Either), b - d);
         // A baseline clear already stays.
-        assert_eq!(clear_baseline(99.0, &[(b, d)]), 99.0);
+        assert_eq!(clear_baseline(99.0, &[(b, d)], Way::Either), 99.0);
+        // Held to one side, it takes that side's clear baseline even where
+        // the other's is nearer.
+        assert_eq!(clear_baseline(108.0, &[(b, d)], Way::Up), b - d);
+        assert_eq!(clear_baseline(105.0, &[(b, d)], Way::Down), b + d);
     }
 
     #[test]
@@ -7984,6 +8077,8 @@ mod tests {
             baseline: 0.0,
             x0: 0.0,
             x1: 1.0,
+            top: 0.0,
+            bottom: 1.0,
         };
         let mut runs: Vec<Run> = [8.9, 9.1, 10.9, 11.1].into_iter().map(run).collect();
         snap_sizes(&mut runs, 10.0);
