@@ -226,8 +226,13 @@ visible, and inventing text puts characters into the projection that every
 The same, for part of a page: a screenshot or a scanned table pasted into a
 page of prose. Such a page holds plenty of text, so it is never in
 `doc:unreadPages`, and the region's content would be missing with nothing
-saying so. Present when a raster region the text layer does not cover was
-not read: no OCR words taken for it, no model reading of it (`r{i}`) or of
+saying so. Written only when `fdoc convert` is given `--unread-regions`.
+Unlike an unread page, a region may hold content or not: a pixel probe can
+take a photograph for text, and whether the router examined an image at all
+depends on the run. A graph store keeps what it loads as a fact about the
+document, and this is one about the run, so by default a `Region` is said on
+stderr only and the others nowhere. With the option, the property is
+present when a raster region the text layer does not cover was not read: no OCR words taken for it, no model reading of it (`r{i}`) or of
 its whole page (`full`) spliced in. An image the page draws twice in one
 place is one region, listed once.
 
@@ -252,6 +257,14 @@ A run that probes and reads no image (escalation without OCR) leaves the
 images under a tenth of the page unexamined in the same way. `Unprobed` is
 listed here only: a plain run reads no image by design, so it warns about
 none, and the Markdown and XHTML carry no comment for them.
+
+The warning on stderr, and the comment `--unread-regions` adds to Markdown
+and XHTML, read:
+
+```text
+fluree-doc-parse: 1 raster region may hold content no reader transcribed:
+page 3 at 56,582,556,732.
+```
 
 The router sends a model only to `Region`; it declines `Small` and
 `NotTexty`. An
@@ -361,10 +374,10 @@ one of seven:
 
 | `reason` | the image | counted on stderr |
 |---|---|---|
-| `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` | yes |
+| `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` or past the 512 MiB of images one document sends it | yes |
 | `Missing` | the file does not hold it: a link to an outside file, a relationship the file does not define | yes |
 | `UnsupportedFormat` | not a PNG, JPEG or TIFF: a vector drawing kept as EMF or WMF, a GIF | no |
-| `PastAllowance` | past what one document may have read: 256 images, 512 million pixels as their headers state them (an image is charged a pixel per byte at the least: one whose header does not parse, or that holds more bytes than its header states pixels) | yes |
+| `PastAllowance` | past what one document may have read: 256 images, 512 million pixels as their headers state them (an image whose header does not parse is charged a pixel per byte) | yes |
 | `Small` | nothing else read it, and the configured model is not sent it: under 400 pixels on its longer side or 48 on its shorter | no |
 | `NotTexty` | nothing else read it, and the configured model is not sent it, as the pixel probe does not take it for text (a photograph, a chart, a logo); or OCR read it, and what it read was noise, as a photograph or a gradient read for text gives: the rule a [`NotTexty` region](#regions-nothing-read)'s reading is held to, and the reading is listed with `setAside: "noise"` ([OCR readings](#ocr-readings)) | no |
 | `Failed` | its reading failed, or was set aside because its words could not be placed on it (told before the reading is judged noise), the part it names is not there or cannot be read, its part is empty or ends before its format can be told, or its header does not parse, so the configured model is not sent it; stderr says why | yes |
