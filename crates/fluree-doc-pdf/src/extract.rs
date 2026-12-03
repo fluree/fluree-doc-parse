@@ -262,6 +262,10 @@ pub struct OcrRead {
     pub first_glyph: usize,
     /// A whole-page reading was taken.
     pub whole: bool,
+    /// That reading replaced the page's own text layer, whose fonts the
+    /// router found broken: the words are the file's own text, read again,
+    /// not a picture's.
+    pub replaced: bool,
     /// The routed regions, by index, a reading was taken for.
     pub regions: Vec<usize>,
     /// Those regions' boxes, in the same order: where each reading's words
