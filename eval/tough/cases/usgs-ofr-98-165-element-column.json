@@ -1,0 +1,97 @@
+{
+  "document": {
+    "file": "usgs-ofr-98-165.pdf",
+    "url": "https://pubs.usgs.gov/of/1998/0165/report.pdf",
+    "sha256": "8ac1b744ae47ffa7260d9b9ce85d2b53f22a96708b2d910f6a4f2d52171e8427",
+    "about": "USGS Open-File Report 98-165, ICP-OES and ICP-MS methods for elements in whole-water digests: a scanned report with an OCR text layer, each word set at a size of its own. Table 1 (page 16) lists each element against its former method's technique, MDL and upper limit and the two new methods' MDLs and upper limits. `na` stands in the technique column where no former method was used, and a raised note mark before some former MDLs (`¹10`, read by the text layer as `'10`) sets that value a few points above its row. Table 2 (page 18) closes its header with a line of units in parentheses, `(µg/L)`, which the text layer reads `(M9/L)`."
+  },
+  "notes": [
+    "#684: the text layer reads the first row's `¹10` as `Mo`; the cell keeps what the text layer says.",
+    "Conformance known list (conform/usgs-ofr-98-165-element-column.json), traced 2026-12-02, the same on main 8a658762, on main 8a65c6e2 and with the fix: three false tables read from the misread lettering of OCR'd charts on PDF pages 55, 63 and 67, whose header reads back as two rows (md and xhtml, header_rows and sub_headers: 12), and a `--` list item on PDF page 56 the Markdown drops (text.lost: 1). None is on Table 1 or Table 2."
+  ],
+  "checks": [
+    {
+      "id": "element-names-are-the-first-column",
+      "found": "2026-12-02",
+      "issue": "#684: the element names came out as paragraphs after the table, out of their rows: the table was read from the technique column on, its left edge set by the `na` in that column.",
+      "row": {
+        "Element": "Aluminum",
+        "Technique": "DCP-AES",
+        "Upper limit (without dilution)": "10,000",
+        "ICP-OES Upper limit (without dilution)": "500,000"
+      }
+    },
+    {
+      "id": "na-row-keeps-its-element",
+      "found": "2026-12-02",
+      "issue": "#684: as above, on a row whose technique is `na`.",
+      "row": {
+        "Element": "Thallium",
+        "Technique": "na",
+        "ICP-MS Upper limit (without dilution)": "500"
+      }
+    },
+    {
+      "id": "row-under-a-raised-mark-is-whole",
+      "found": "2026-12-02",
+      "issue": "#684: Beryllium's row was split in two: the values right of `200` opened a row of their own, parted from the raised `'10` the row's line was judged against.",
+      "row": {
+        "Element": "Beryllium",
+        "Technique": "F-AAS",
+        "Upper limit (without dilution)": "200",
+        "ICP-OES Upper limit (without dilution)": "10,000",
+        "ICP-MS Upper limit (without dilution)": "500"
+      }
+    },
+    {
+      "id": "row-under-a-raised-mark-is-whole-2",
+      "found": "2026-12-02",
+      "issue": "#684: as above, Calcium's ICP-OES values in a row of their own.",
+      "row": {
+        "Element": "Calcium",
+        "Upper limit (without dilution)": "60,000",
+        "ICP-OES Upper limit (without dilution)": "1,000,000",
+        "ICP-MS Upper limit (without dilution)": "nd"
+      }
+    },
+    {
+      "id": "row-under-a-raised-mark-is-whole-3",
+      "found": "2026-12-02",
+      "issue": "#684: as above, Strontium's ICP-OES and ICP-MS values in a row of their own.",
+      "row": {
+        "Element": "Strontium",
+        "Upper limit (without dilution)": "5,000",
+        "ICP-OES Upper limit (without dilution)": "10,000",
+        "ICP-MS Upper limit (without dilution)": "500"
+      }
+    },
+    {
+      "id": "no-element-paragraph",
+      "found": "2026-12-02",
+      "issue": "#684: the element names were paragraphs after the table (this one is set nowhere else in the report).",
+      "element": {
+        "type": "doco:Paragraph",
+        "text": "Silicon (as SiO2)"
+      },
+      "count": 0
+    },
+    {
+      "id": "units-line-is-the-header",
+      "found": "2026-12-02",
+      "issue": "#684: Table 2's header ended above its last line (`wavelength¹ | (µg/L) | (µg/L)`): the text layer reads `(µg/L)` as `(M9/L)`, which reads as a figure for its signs, and the line was the table's first row, with no values.",
+      "no_row": {
+        "Interferent concentration": "(M9/L)"
+      }
+    },
+    {
+      "id": "units-line-names-its-column",
+      "found": "2026-12-02",
+      "issue": "#684: as above; the unit is the column's name, as the text layer reads it.",
+      "row": {
+        "Affected element": "Aluminum 2",
+        "Interferent": "Iron",
+        "Interferent concentration (M9/L)": "100,000"
+      }
+    }
+  ]
+}
