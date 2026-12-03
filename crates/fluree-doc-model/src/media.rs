@@ -147,11 +147,12 @@ pub fn pictures(media: Vec<Media>) -> Vec<Picture> {
     out
 }
 
-/// How much one document may ask a reader of its pictures to decode: past
-/// it, pictures are left unread ([`Unread::PastAllowance`]). Each picture is
-/// bounded on its own (the bytes of its part, the pixels of its image), but
-/// a document can hold hundreds of them in a few kilobytes each, so the
-/// document is bounded too, the way a PDF page bounds its crops.
+/// How much one document may ask a reader of its pictures to inflate and
+/// decode: past it, pictures are left unread ([`Unread::PastAllowance`]).
+/// Each picture is bounded on its own (the bytes of its part, the pixels of
+/// its image), but a document can hold hundreds of them in a few kilobytes
+/// each, so the document is bounded too, the way a PDF page bounds its
+/// crops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allowance {
     /// Pictures whose part is read.
@@ -160,14 +161,22 @@ pub struct Allowance {
     /// ([`PictureReader::pixels`]): what their headers state, or a pixel
     /// for each byte of one whose header does not parse.
     pub pixels: u64,
+    /// Bytes of the parts read, as they come out of the file (inflated,
+    /// where the file compresses them). A header states its pixels apart
+    /// from the bytes its part holds: a part of 64 MiB can state 400×400,
+    /// and the pixels alone would let a document inflate hundreds of them.
+    pub bytes: u64,
 }
 
 impl Allowance {
     /// A document's: 256 pictures and 512 million pixels, four images at the
-    /// most one image may hold, or some sixty pages scanned at 300 dpi.
+    /// most one image may hold, or some sixty pages scanned at 300 dpi; and
+    /// 2 GiB of their parts, four bytes for each of those pixels, what they
+    /// take stored uncompressed in RGBA.
     pub const DOCUMENT: Allowance = Allowance {
         pictures: 256,
         pixels: 512_000_000,
+        bytes: 2 << 30,
     };
 }
 
@@ -192,7 +201,7 @@ impl std::fmt::Display for Unread {
             Unread::NotInPackage => f.write_str("its image is not in the file"),
             Unread::NotAsked => f.write_str("nothing was given to read it with"),
             Unread::PastAllowance => {
-                f.write_str("past the pictures or pixels one document may have read")
+                f.write_str("past the pictures, bytes or pixels one document may have read")
             }
             Unread::Failed(e) => f.write_str(e),
         }
@@ -229,7 +238,8 @@ pub struct PictureReads<R> {
 /// many figures draw it, one at a time (its bytes read by `bytes` from the
 /// part the file holds it under, measured, read by `reader` and dropped),
 /// within `allowance`. A picture is charged to the allowance before its part
-/// is read, and its pixels once its header is.
+/// is read, its bytes once they are (read or not, since reading them is the
+/// cost), and its pixels once its header is.
 pub fn read_pictures<R: PictureReader>(
     media: Vec<Media>,
     bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
@@ -240,7 +250,8 @@ pub fn read_pictures<R: PictureReader>(
         read: Vec::new(),
         unread: Vec::new(),
     };
-    let (mut pictures_left, mut pixels_left) = (allowance.pictures, allowance.pixels);
+    let (mut pictures_left, mut pixels_left, mut bytes_left) =
+        (allowance.pictures, allowance.pixels, allowance.bytes);
     for picture in pictures(media) {
         let Some(part) = picture.source.part() else {
             out.unread.push((picture, Unread::NotInPackage));
@@ -250,12 +261,20 @@ pub fn read_pictures<R: PictureReader>(
             out.unread.push((picture, Unread::NotAsked));
             continue;
         }
-        if pictures_left == 0 {
+        if pictures_left == 0 || bytes_left == 0 {
             out.unread.push((picture, Unread::PastAllowance));
             continue;
         }
         pictures_left -= 1;
         let got = bytes(part).and_then(|image| {
+            let size = image.len() as u64;
+            if size > bytes_left {
+                // Nothing more is read: what is left could only be taken
+                // by smaller parts, each inflated to find its size.
+                bytes_left = 0;
+                return Ok(None);
+            }
+            bytes_left -= size;
             let pixels = reader.pixels(&image)?;
             if pixels > pixels_left {
                 return Ok(None);
@@ -476,6 +495,50 @@ mod tests {
         assert_eq!(m("figure-0-3", 0).tag(), "m3");
         assert_eq!(m("figure-2-12", 0).tag(), "m12");
         assert_eq!(m("figure-2-12", 2).tag(), "m12_2");
+    }
+
+    #[test]
+    fn a_document_inflates_no_more_than_its_bytes() {
+        // Parts that state few pixels but hold many bytes: 16 of 64 bytes
+        // each, against an allowance of 200 bytes and pixels to spare.
+        struct Few(usize);
+        impl PictureReader for Few {
+            type Reading = ();
+            fn pixels(&mut self, _image: &[u8]) -> Result<u64, String> {
+                Ok(1)
+            }
+            fn read(&mut self, _picture: &Picture, _image: &[u8]) -> Result<(), String> {
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let media: Vec<Media> = (1..=16)
+            .map(|i| Media {
+                figure: format!("figure-0-{i}"),
+                source: MediaSource::Part(format!("image{i}.png")),
+                index: 0,
+            })
+            .collect();
+        let mut inflated = 0;
+        let mut bytes = |_: &str| {
+            inflated += 1;
+            Ok(vec![0u8; 64])
+        };
+        let mut reader = Few(0);
+        let allowance = Allowance {
+            bytes: 200,
+            ..Allowance::DOCUMENT
+        };
+        let reads = read_pictures(media, &mut bytes, &mut reader, allowance);
+        // Three fit; the fourth is inflated, found past it, and nothing
+        // after it is.
+        assert_eq!(reader.0, 3);
+        assert_eq!(inflated, 4);
+        assert_eq!(reads.unread.len(), 13);
+        assert!(reads
+            .unread
+            .iter()
+            .all(|(_, u)| *u == Unread::PastAllowance));
     }
 
     #[test]

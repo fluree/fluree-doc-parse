@@ -191,7 +191,8 @@ are read one at a time, each at most 64 MiB decompressed and 128 million pixels
 decoded; one past either is reported and left as its figure. A document as a
 whole has at most 256 images read, holding 512 million pixels together, as
 their headers state them (one whose header does not parse is charged a
-pixel per byte): a few kilobytes of archive can hold hundreds of
+pixel per byte), and 2 GiB of their parts once decompressed, whatever
+pixels a header states: a few kilobytes of archive can hold hundreds of
 large images, and past that allowance the rest are counted among those not
 read, with a note saying why. In a library,
 `fluree_doc_docx::parse_with_ocr` (feature `ocr`) does it with an engine;
