@@ -45,8 +45,10 @@ mod signature;
 mod text;
 mod thread;
 
-pub use children::{parse_attachments, AttachmentLimits, Child, Outcome, ReadAttachment};
-use fluree_doc_model::budget::Budget;
+pub use children::{
+    parse_attachments, parse_attachments_of, AttachmentLimits, Child, Outcome, ReadAttachment,
+};
+use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{
     Attachment, DocumentInfo, Element, Mailbox, Media, MediaSource, Message, Notes,
 };
@@ -75,6 +77,11 @@ pub struct Email {
     pub media: Vec<Media>,
     /// For each of `media`, its index in `attachments`.
     media_at: Vec<usize>,
+    /// What reading the message left of its budget, the one its HTML
+    /// versions are read within: a caller that goes on to read the images
+    /// the body shows spends what their readings make from it, so a message
+    /// and its pictures are bounded together.
+    pub budget: Budget,
 }
 
 impl Email {
@@ -190,7 +197,7 @@ pub enum EmailError {
     /// not be read.
     Msg(String),
     /// A body that makes more than one document may.
-    TooLarge(String),
+    TooLarge(TooLarge),
 }
 
 impl std::fmt::Display for EmailError {
@@ -203,7 +210,15 @@ impl std::fmt::Display for EmailError {
     }
 }
 
-impl std::error::Error for EmailError {}
+/// A bound passed is the error's source: [`TooLarge::limit`] says which.
+impl std::error::Error for EmailError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Parse an email, `.eml` or `.msg`, by its content.
 pub fn parse(bytes: &[u8]) -> Result<Email, EmailError> {
@@ -288,10 +303,27 @@ pub(crate) struct Read {
     pub provenance: &'static str,
 }
 
-pub(crate) enum Body {
+/// A message's body, decoded: what [`parse`] makes into elements.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Body {
+    /// Its plain text, read a line at a time.
     Plain(String),
+    /// Its HTML, read by the HTML reader.
     Html(String),
+    /// No body.
     None,
+}
+
+/// The body of a message, `.eml` or `.msg`, by its content: what [`parse`]
+/// would make into elements, decoded, without making it into them. For a
+/// caller that sizes what reading the message takes before reading it.
+pub fn body_of(bytes: &[u8]) -> Result<Body, EmailError> {
+    let read = if msg::is_compound(bytes) {
+        msg::read(bytes)?
+    } else {
+        eml::read(bytes)?
+    };
+    Ok(read.body)
 }
 
 fn assemble(mut read: Read) -> Result<Email, EmailError> {
@@ -348,7 +380,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         }
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
-                .map_err(|e| EmailError::TooLarge(e.to_string()))?;
+                .map_err(EmailError::TooLarge)?;
             read.shown.extend(ids.shown);
             read.around.extend(ids.around);
             // A paragraph holding nothing but a zero-width character, as
@@ -448,6 +480,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         attachments: read.attachments,
         media,
         media_at,
+        budget: read.budget,
     })
 }
 

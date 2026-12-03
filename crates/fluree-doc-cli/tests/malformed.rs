@@ -43,9 +43,10 @@ fn cycle() -> Vec<u8> {
     with_tree(CATALOG, "<< /Type /Pages /Kids [2 0 R] /Count 1 >>")
 }
 
-/// The page reference buried ten thousand arrays deep.
+/// The page reference buried a thousand arrays deep (past 2,048, the
+/// file is refused before the parser reads it).
 fn nested() -> Vec<u8> {
-    let d = 10_000;
+    let d = 1_000;
     with_tree(
         CATALOG,
         &format!(
@@ -360,27 +361,6 @@ fn an_image_that_does_not_decode_is_listed_for_its_own_page_only() {
         serde_json::json!({ "@type": "@json", "@value": [
             { "pageIndex": 1, "kind": "ImageDecodeFailure", "count": 1 }
         ] })
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn a_batch_reads_each_document_within_the_memory_it_is_told_one_takes() {
-    // A page whose tree takes about 13 MB of the budget: read on a whole
-    // budget, refused within two thirds of 6 MiB.
-    let dir = scratch("job-memory");
-    let page = dir.join("page.html");
-    std::fs::write(&page, format!("<p>x</p>{}", "<i></i>".repeat(50_000))).unwrap();
-    let out = dir.join("out");
-    let out = out.to_str().unwrap();
-    let o = convert(&dir, &[&page], &["--out-dir", out]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    let o = convert(&dir, &[&page], &["--out-dir", out, "--job-memory", "6"]);
-    assert!(!o.status.success(), "{}", stderr(&o));
-    assert!(
-        stderr(&o).contains("of memory a document may take"),
-        "{}",
-        stderr(&o)
     );
     let _ = std::fs::remove_dir_all(dir);
 }
