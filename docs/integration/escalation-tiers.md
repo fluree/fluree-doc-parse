@@ -43,6 +43,33 @@ Step 4 applies the [arbitration
 rules](../concepts/escalation.md): shapes are compared, text is not replaced
 where the shapes agree, and with three readers the majority wins.
 
+What the router sent a reader to and no reading covers is reported, not
+dropped: a page in [`doc:unreadPages`](../formats/doco.md#pages-nothing-read),
+a routed region (a `region` crop, `r{i}`) in one warning on stderr with its
+box, and in
+[`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) under
+`--unread-regions`. A page is missing from the output; a region only may
+hold content, since the probe can take a photograph for text, so by default
+it is said beside the output and not in it. A region counts as read when its `r{i}`
+reading or its page's `full` reading was spliced in, or OCR words were taken
+for it; a missing or empty reading leaves it unread. A `small_region` crop,
+offered to an OCR engine only, is listed with the reason `Small` when nothing
+read it and it is half an inch or more on its longer side (a checkbox is
+not). A large image the pixel probe does not take for text (a photograph, a
+chart) is cropped for no reader and listed with `NotTexty` (all three
+listed under `--unread-regions`). Neither is
+warned about, since each is a logo or a photograph as often as content. A
+run in mode `deterministic` decodes no image: it lists
+them all as `Unprobed`, without a warning either (`--probe-images` probes
+without reading).
+
+The probe takes a screen capture with a few lines on a wide, light ground
+for text (lines of text on a ground of one colour, besides ink on paper):
+such a capture a tenth of the page or more is a `region` crop, and in mode
+`vlm` a request to the configured model, billed and sent off the
+machine, where the probe used to leave it out. See
+[the router](../design/router.md#the-pixel-probe).
+
 ## The inputs
 
 | flag | env | supplies | asks for |
@@ -101,8 +128,9 @@ What is bounded, for an engine:
   4,000 px on the long edge once read a tall capture with a tenth of its lines
   lost.
 - A crop is cut from a render of its whole page, and that render is bounded
-  outright: at most 64 million pixels (256 MB of RGBA) and 65,535 on a side,
-  for every crop of the page, the 2× ones included. A page past what 2× draws
+  outright: at most 64 million pixels (256 MB of RGBA, held once) and 32,767
+  on a side (the renderer aborted on a canvas 65,528 wide), for every crop of
+  the page, the 2× ones included. A page past what 2× draws
   within those (about 4,000 points square) is drawn below 2×, as large as
   they allow.
 - A page is rendered at most four times for its crops: past four scales, a
@@ -133,21 +161,26 @@ margin, gives the pixels.
 
 | reason | crop | the text layer |
 |---|---|---|
-| `scanned`, `near_blank`, `broken_text` | whole page | has nothing usable there |
-| `region` | a raster region, or a whole page read for one: widened by a doubt, or read whole because it reads as a scan once its doubled glyphs are dropped | lacks what the pixels hold |
+| `scanned` (an image over half the page), `near_blank` (a smaller one: a logo, a signature), `broken_text` | whole page | has nothing usable there |
+| `region` | a raster region, or a whole page read for one, widened by a doubt | lacks what the pixels hold |
 | `small_region` | a raster region under a tenth of the page, cropped with `--ocr-regions` or in mode `ocr` and over: not worth a model's call, read by an OCR engine | lacks what the pixels hold |
-| `embedded_image` | an image placed in a DOCX's flow, once however many figures draw it (`kind: "media"`, with its first `figure`, every one of its `figures` and its package `part`), `<stem>_m<n>.png`; for an OCR engine only for now (see below) | has the text around it, not the image's |
+| `embedded_image` | an image placed in a DOCX's flow, anchored to an XLSX's cells, or shown in an e-mail's body, once however many figures draw it (`kind: "media"`, with its first `figure`, every one of its `figures` and its `part`: a package part, or an e-mail's `cid:` URL or `attachment <n>`), `<stem>_m<n>.png`; read by OCR and by a model alike (see below) | has the text around it, not the image's |
+| `small_image` | such an image under the pixels a model is sent (400 on its longer side, 48 on its shorter: a logo, an icon, a one-line strip), as `embedded_image` otherwise; read by an OCR engine, not worth a model's call, as `convert` sends it none | has the text around it, not the image's |
+| `untexty_image` | such an image the pixel probe does not take for text (a photograph, a chart, a logo), as `embedded_image` otherwise; read by an OCR engine, as `convert --ocr` reads every placed image, and not sent to a model, as `convert` sends it none | has the text around it, not the image's |
 | `table` | a table the grid does not trust | has the text, not the structure |
 | `heading_doubt`, `figure_doubt`, `column_doubt` | whole page | has all of it; the doubt is about structure |
 
 The names are stable: a producer may filter on them, and a release renames
 or removes one only as a breaking change. A new reason may be added.
 
-An `embedded_image` crop is read by OCR only, for now: `convert` takes its
-words (`--ocr-words`, `<stem>_m<n>.json`) or runs its engine on it, but has
-no way back for a model's reading of it, and a configured model never reads
-one. A pipeline that sends every crop to its model should leave these to its
-OCR engine.
+An `embedded_image` crop is read by the rules a bare image is read by:
+`convert` takes its words (`--ocr-words`, `<stem>_m<n>.json`) or runs its
+engine on it, then a model's reading of it supplied under the same name
+(`--tier-results`, `<stem>_m<n>.json`) replaces what OCR read, and in
+mode `vlm` the model reads one OCR read no text in (see
+[Office files](../inputs/office-and-web.md)). A pipeline may send these crops
+to its model as it sends a scanned page; a `small_image` or an
+`untexty_image` crop, read the same way, only to its OCR engine.
 
 A reader that sees only characters (an OCR engine) has nothing to add to a
 `table` crop or a doubt page and should skip them. A table on
@@ -227,6 +260,19 @@ every reader can run against files, **a whole `vlm` run is testable with no
 model in reach**.
 
 ## Operational notes
+
+- **OCR confidence is reported, not routed on.** The DoCO output lists each
+  OCR reading taken with the engine's mean and lowest word confidence
+  ([`doc:ocrReadings`](../formats/doco.md#ocr-readings)). The built-in
+  engine's scores (PP-OCRv6 small) are packed near 1 and fall on a reading
+  that failed as a whole, not on one misread digit: in the measurements of
+  [issue #4](https://github.com/fluree/fluree-doc-parse/issues/4) they told
+  bad pages from good ones poorly. Another engine's, given through
+  `--ocr-words`, may tell them apart better: Tesseract's did, and the
+  cascade measured there routed on it (Tesseract first, the other engine on
+  low confidence). Nothing here escalates on any of them. Use them to spot a
+  failed reading; to find where OCR may be wrong, disagreement between two
+  engines is the better signal.
 
 - **Per-crop timeouts are mandatory.** A VLM under load can fall into a
   repetition loop and run several times its normal latency. A crop that will

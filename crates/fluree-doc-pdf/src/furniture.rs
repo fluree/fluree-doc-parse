@@ -12,7 +12,7 @@
 //! carries no evidence; furniture is only identifiable in aggregate.
 
 use crate::line::Line;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fraction of page height from the top/bottom edge within which a line is
 /// eligible to be furniture. Wide enough for multi-line headers and for a
@@ -337,10 +337,15 @@ fn detect_all(
         pages_seen.dedup();
 
         // Position must be stable. Use the median as the reference so a single
-        // outlier occurrence does not disqualify the group.
-        let mut ys: Vec<f64> = occ.iter().map(|o| o.2).collect();
-        ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let median = ys[ys.len() / 2];
+        // outlier occurrence does not disqualify the group; a group of
+        // numbers stands where most of its pages set it (see [`place_of`]).
+        let median = if sig.contains('#') {
+            place_of(&occ)
+        } else {
+            let mut ys: Vec<f64> = occ.iter().map(|o| o.2).collect();
+            ys.sort_by(|a, b| a.total_cmp(b));
+            ys[ys.len() / 2]
+        };
 
         let stable = occ
             .iter()
@@ -518,18 +523,20 @@ fn detect_all(
                 continue;
             }
         }
-        for (pi, li, rel, _) in &occ {
-            if (rel - median).abs() < POSITION_TOLERANCE {
-                out[*pi].insert(*li, kind);
-            }
+        let mut at_place: Vec<&(usize, usize, f64, String)> = occ
+            .iter()
+            .filter(|o| (o.2 - median).abs() < POSITION_TOLERANCE)
+            .collect();
+        if kind == Furniture::PageNumber {
+            let keep = counting(&at_place);
+            at_place.retain(|o| keep.contains(&(o.0, o.1)));
+        }
+        for (pi, li, ..) in &at_place {
+            out[*pi].insert(*li, kind);
         }
 
         if kind == Furniture::PageNumber {
-            let stable: Vec<(usize, &str)> = occ
-                .iter()
-                .filter(|o| (o.2 - median).abs() < POSITION_TOLERANCE)
-                .map(|o| (o.0, o.3.as_str()))
-                .collect();
+            let stable: Vec<(usize, &str)> = at_place.iter().map(|o| (o.0, o.3.as_str())).collect();
             offer_folios(&mut folio_sources, pages_seen.len(), &stable);
         }
     }
@@ -1637,6 +1644,112 @@ fn bare_number(sig: &str) -> bool {
 /// unnumbered insert skips one.
 ///
 /// The number is the line's digit run that varies most.
+/// Where a group of repeated lines stands on its pages, as a share of the
+/// page's height: the place most of its pages set it, where that is more
+/// than half of them, else the middle of every copy.
+///
+/// Every bare number in the bands shares one pattern, and a chart's years
+/// along the foot of a few pages, a dozen to a page, outnumbered the page
+/// numbers set a little lower on every page. Counted copy by copy, the
+/// middle was the chart's: the page numbers went unread, or the years near
+/// them were taken for page numbers and left the chart.
+fn place_of(occ: &[(usize, usize, f64, String)]) -> f64 {
+    let mut ys: Vec<(f64, usize)> = occ.iter().map(|o| (o.2, o.0)).collect();
+    ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let median = ys[ys.len() / 2].0;
+    let mut pages: Vec<usize> = occ.iter().map(|o| o.0).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    // Copies within the tolerance of each copy, by page, in one pass.
+    let mut held: HashMap<usize, usize> = HashMap::new();
+    let (mut lo, mut hi) = (0, 0);
+    let mut best: Option<(usize, f64)> = None;
+    for &(c, _) in &ys {
+        while hi < ys.len() && ys[hi].0 < c + POSITION_TOLERANCE {
+            *held.entry(ys[hi].1).or_default() += 1;
+            hi += 1;
+        }
+        while ys[lo].0 <= c - POSITION_TOLERANCE {
+            if let Some(n) = held.get_mut(&ys[lo].1) {
+                *n -= 1;
+                if *n == 0 {
+                    held.remove(&ys[lo].1);
+                }
+            }
+            lo += 1;
+        }
+        let n = held.len();
+        let better =
+            best.is_none_or(|(m, b)| n > m || (n == m && (c - median).abs() < (b - median).abs()));
+        if better {
+            best = Some((n, c));
+        }
+    }
+    match best {
+        Some((n, c)) if n * 2 > pages.len() => c,
+        _ => median,
+    }
+}
+
+/// Of the page-number lines at their place, the ones that number their
+/// page: on a page that sets several numbers there, the one that steps
+/// with the pages around it, its value less its page's index the same as
+/// on the nearest page before or after that sets one number there. A
+/// chart's years along the foot, at the page number's height, are the
+/// chart's. A page with one number there keeps it, and so does every page
+/// where no page around it is plain to measure by.
+fn counting(at_place: &[&(usize, usize, f64, String)]) -> HashSet<(usize, usize)> {
+    let texts: Vec<(usize, &str)> = at_place.iter().map(|o| (o.0, o.3.as_str())).collect();
+    let all = || at_place.iter().map(|o| (o.0, o.1)).collect();
+    let runs: Vec<Vec<String>> = texts.iter().map(|(_, t)| digit_runs(t)).collect();
+    let Some(n_runs) = runs.iter().map(Vec::len).min() else {
+        return all();
+    };
+    let Some(j) = (0..n_runs).max_by_key(|&j| {
+        let mut v: Vec<&str> = runs.iter().map(|r| r[j].as_str()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    }) else {
+        return all();
+    };
+    let mut by_page: std::collections::BTreeMap<usize, Vec<(usize, Option<i64>)>> =
+        Default::default();
+    for (o, r) in at_place.iter().zip(&runs) {
+        by_page
+            .entry(o.0)
+            .or_default()
+            .push((o.1, r[j].parse::<i64>().ok()));
+    }
+    // The offset of each page that sets one number at the place.
+    let plain: Vec<(usize, i64)> = by_page
+        .iter()
+        .filter_map(|(&pi, v)| match v[..] {
+            [(_, Some(n))] => Some((pi, n - pi as i64)),
+            _ => None,
+        })
+        .collect();
+    let mut keep = HashSet::new();
+    for (&pi, v) in &by_page {
+        if v.len() == 1 {
+            keep.insert((pi, v[0].0));
+            continue;
+        }
+        let before = plain.iter().rev().find(|(q, _)| *q < pi).map(|p| p.1);
+        let after = plain.iter().find(|(q, _)| *q > pi).map(|p| p.1);
+        if before.is_none() && after.is_none() {
+            keep.extend(v.iter().map(|(li, _)| (pi, *li)));
+            continue;
+        }
+        for (li, n) in v {
+            if n.is_some_and(|n| [before, after].contains(&Some(n - pi as i64))) {
+                keep.insert((pi, *li));
+            }
+        }
+    }
+    keep
+}
+
 fn advances(occ: &[(usize, &str)]) -> bool {
     let runs: Vec<Vec<String>> = occ.iter().map(|(_, t)| digit_runs(t)).collect();
     let Some(n_runs) = runs.iter().map(Vec::len).min() else {
@@ -1789,6 +1902,43 @@ pub struct Drawing {
     pub shapes: Vec<crate::geom::BBox>,
     pub ticks: Vec<crate::geom::BBox>,
     pub tables: Vec<crate::geom::BBox>,
+}
+
+/// Fewest times a key's symbol stands alone on its page for the key to be
+/// the page's: a column's two cells marked with it.
+const KEYED_CELLS: usize = 2;
+
+/// Whether line `i` of a page keys a symbol the page uses: it opens on a
+/// mark (one or two characters, no letter or figure among them, or a lone
+/// lower-case letter, as `o` and `x` are set) followed by words, and the page sets that mark alone, as a table's cell
+/// is, [`KEYED_CELLS`] times or more on other lines.
+///
+/// A specification's key, `• Standard` over `o Optional`, set at the foot of
+/// every page whose tables are filled with `•` and `o`, repeats at one place
+/// page after page as a running foot does. It is what those cells mean, and
+/// the page's (see `document::keyed_lines`).
+pub fn keys_page_symbol(lines: &[Line], i: usize) -> bool {
+    let Some(line) = lines.get(i) else {
+        return false;
+    };
+    let mut words = line.text.split_whitespace();
+    let (Some(symbol), Some(meaning)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let chars = symbol.chars().count();
+    let mark = (1..=2).contains(&chars)
+        && !symbol.chars().any(|c| c.is_ascii_digit())
+        && (symbol.chars().all(|c| !c.is_alphanumeric())
+            || (chars == 1 && symbol.chars().all(char::is_lowercase)));
+    if !mark || !meaning.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|&(j, l)| j != i && l.text.trim() == symbol)
+        .count()
+        >= KEYED_CELLS
 }
 
 /// Whether a line is set in a chart's drawing: a legend's entry, with its
@@ -1991,7 +2141,16 @@ pub fn keep_running(
     last: usize,
 ) {
     use crate::document::Element;
-    let mut seen = std::collections::HashSet::new();
+    // A running line its page already carries (a key to the page's symbols,
+    // put back on it) is not added again.
+    let mut seen: std::collections::HashSet<String> = elements
+        .iter()
+        .filter(|e| {
+            (e.page == first || e.page == last)
+                && (e.evidence == "header" || e.evidence == "footer")
+        })
+        .map(|e| signature(&e.text))
+        .collect();
     let mut lines = |top: bool, page: usize| -> Vec<Element> {
         running
             .iter()
@@ -2050,6 +2209,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -2659,6 +2819,63 @@ mod tests {
         assert_eq!(got[9].as_deref(), Some("10"));
     }
 
+    /// A page of body text with its number at the foot (`969` of 1000),
+    /// and on `charts` pages a chart's years along the foot at `years_y`.
+    fn charted(n: usize, charts: &[usize], years_y: f64) -> Vec<(Vec<Line>, f64)> {
+        doc(n, |i| {
+            let mut ls = vec![
+                line(&format!("Body text of page {i}"), 400.0),
+                line_at(&format!("{}", i + 1), 969.0, 900.0, 912.0),
+            ];
+            if charts.contains(&i) {
+                for (k, year) in (2011..=2023).enumerate() {
+                    let x = 80.0 + 48.0 * k as f64;
+                    ls.push(line_at(&year.to_string(), years_y, x, x + 14.0));
+                }
+            }
+            ls
+        })
+    }
+
+    #[test]
+    fn a_charts_years_beside_the_page_number_are_the_charts() {
+        // The years stand within reach of the page number's place: of the
+        // numbers there, the page's is the one that steps with the pages.
+        let pages = charted(20, &[5, 13], 950.0);
+        let (marks, folios) = detect_with_folios(&pages);
+        for &pi in &[5, 13] {
+            assert_eq!(marks[pi].get(&1), Some(&Furniture::PageNumber), "page {pi}");
+            for li in 2..15 {
+                assert_eq!(marks[pi].get(&li), None, "page {pi} line {li}");
+            }
+        }
+        assert_eq!(folios[13].as_deref(), Some("14"));
+    }
+
+    #[test]
+    fn a_charts_years_do_not_move_the_page_numbers_place() {
+        // A dozen years to a page on a few pages, and the bars' values
+        // over them leading up to the page number, outnumber the page
+        // numbers: their middle was the chart's, out of the page numbers'
+        // reach, and the page numbers went unread.
+        let mut pages = charted(20, &[3, 9, 15], 944.0);
+        for &pi in &[3, 9, 15] {
+            for (k, y) in [952.0, 952.0, 960.0, 960.0].into_iter().enumerate() {
+                let x = 100.0 + 96.0 * k as f64;
+                pages[pi]
+                    .0
+                    .push(line_at(&format!("{}", 40 + k), y, x, x + 12.0));
+            }
+        }
+        let (marks, folios) = detect_with_folios(&pages);
+        assert_eq!(marks[0].get(&1), Some(&Furniture::PageNumber));
+        assert_eq!(marks[9].get(&1), Some(&Furniture::PageNumber));
+        for li in 2..15 {
+            assert_eq!(marks[9].get(&li), None, "line {li}");
+        }
+        assert_eq!(folios[9].as_deref(), Some("10"));
+    }
+
     #[test]
     fn page_n_of_m_yields_n() {
         let pages = doc(10, |i| vec![line(&format!("Page {} of 10", i + 1), 950.0)]);
@@ -2777,6 +2994,33 @@ mod tests {
         }
         assert_eq!(marks[4].get(&5), Some(&Furniture::PageNumber));
         assert_eq!(marks[4].get(&1), None, "a table figure is no page number");
+    }
+
+    #[test]
+    fn a_folio_printed_outside_a_table_is_none_of_its_cells() {
+        // A table from 640 to 712 on a 792 pt page.
+        let table = crate::geom::BBox {
+            x0: 100.0,
+            y0: 640.0,
+            x1: 380.0,
+            y1: 712.0,
+        };
+        let at = |top: f64| Some(top / 792.0);
+        // `Page 4 of 6` under the table's foot: its last row's `4` is its own.
+        assert!(folio_outside(at(735.5), 792.0, &table));
+        // A table at the head, the page number in the foot.
+        let head = crate::geom::BBox {
+            y0: 72.0,
+            y1: 172.0,
+            ..table
+        };
+        assert!(folio_outside(at(735.5), 792.0, &head));
+        // A number over the table at the head of the page.
+        assert!(folio_outside(at(40.0), 792.0, &head));
+        // A page number the table took into its last row stands inside it.
+        assert!(!folio_outside(at(700.0), 792.0, &table));
+        // Where the folio's line was not found, the cell is read as before.
+        assert!(!folio_outside(None, 792.0, &table));
     }
 
     #[test]
@@ -3459,6 +3703,19 @@ pub fn is_folio_cell(cell: &str, folio: Option<&str>, rel_y: f64) -> bool {
     !t.is_empty() && folio == Some(t) && !(EDGE_BAND..=1.0 - EDGE_BAND).contains(&rel_y)
 }
 
+/// Whether the page's number is printed outside a table's box `b`: its
+/// line's top (`place`, a share of the page's `height`, as
+/// [`detect_folio_places`] gives it) above the box's top or at or under its
+/// foot. Then no cell of the table is the page's number, though a cell's
+/// figure matches it (`4` in the last row over `Page 4 of 6`). A folio the
+/// table took in stands inside its box. `false` where the place is unknown.
+pub fn folio_outside(place: Option<f64>, height: f64, b: &crate::geom::BBox) -> bool {
+    place.is_some_and(|p| {
+        let top = p * height;
+        top < b.y0 - 1.0 || top >= b.y1
+    })
+}
+
 /// Longest furniture string, in characters other than spaces, that is
 /// removed from a cell only as the whole cell.
 const SHORT_FURNITURE: usize = 3;
@@ -3796,4 +4053,92 @@ fn a_cell_is_the_folio_only_as_the_pages_own_number_where_it_stands() {
     assert!(!is_folio_cell("3", None, 0.95));
     // A wider figure is no page number.
     assert!(!is_folio_cell("2024", Some("24"), 0.95));
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::geom::BBox;
+
+    fn line(text: &str, y: f64) -> Line {
+        Line {
+            text: text.into(),
+            bbox: BBox {
+                x0: 10.0,
+                y0: y,
+                x1: 200.0,
+                y1: y + 12.0,
+            },
+            page: 0,
+            rotation_bucket: 0,
+            glyphs: vec![],
+            font_size: 10.0,
+            bold: false,
+            opens_with_script: false,
+            italic: false,
+            ocr: None,
+            x_height: None,
+            compounds: Vec::new(),
+            opens_bold: false,
+            text_x0: None,
+        }
+    }
+
+    #[test]
+    fn a_key_to_the_symbols_a_page_uses_is_the_pages() {
+        let page = |key: &[&str], cells: &[&str]| -> Vec<Line> {
+            key.iter()
+                .chain(cells)
+                .enumerate()
+                .map(|(k, t)| line(t, 100.0 + 12.0 * k as f64))
+                .collect()
+        };
+        // `• Standard` and `o Optional` over a table filled with both marks.
+        let p = page(&["• Standard", "o Optional"], &["•", "•", "o", "o", "WRAS"]);
+        assert!(keys_page_symbol(&p, 0));
+        assert!(keys_page_symbol(&p, 1));
+        // A mark the page sets alone once, or not at all: no key.
+        let p = page(&["• Standard", "o Optional"], &["•", "o", "WRAS"]);
+        assert!(!keys_page_symbol(&p, 0));
+        assert!(!keys_page_symbol(&p, 1));
+        // A capital letter alone is part of a name (`T SERIES` over a
+        // model's `T`), and a figure is a number, not a mark.
+        let p = page(&["T SERIES", "5 Models"], &["T", "T", "5", "5"]);
+        assert!(!keys_page_symbol(&p, 0));
+        assert!(!keys_page_symbol(&p, 1));
+        // A mark with nothing after it keys nothing.
+        let p = page(&["•"], &["•", "•"]);
+        assert!(!keys_page_symbol(&p, 0));
+    }
+
+    #[test]
+    fn a_running_line_its_page_already_carries_is_not_added_again() {
+        use crate::document::Element;
+        let at = |page: usize, text: &str, top: bool| Running {
+            page,
+            bbox: BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+            },
+            text: text.into(),
+            top,
+        };
+        let key = Element {
+            page: 0,
+            ..Element::new("doco:Paragraph", "o Optional", "rust", "footer")
+        };
+        let body = Element {
+            page: 0,
+            ..Element::new("doco:Paragraph", "ACME LABS", "rust", "layout")
+        };
+        let running = vec![at(0, "o Optional", false), at(0, "ACME LABS", true)];
+        let mut elements = vec![body, key];
+        keep_running(&mut elements, &running, 0, 0);
+        let texts: Vec<&str> = elements.iter().map(|e| e.text.as_str()).collect();
+        // The key, put back on its page, is there once; a running head the
+        // body happens to repeat is still added.
+        assert_eq!(texts, ["ACME LABS", "ACME LABS", "o Optional"]);
+    }
 }

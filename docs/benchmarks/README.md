@@ -21,16 +21,16 @@ The headline `overall` is the mean of those three per document.
 
 ## Where we stand
 
-Measured 2026-11-26 on the full 200 documents. The reference writes a link as
+Measured 2026-12-01 on the full 200 documents. The reference writes a link as
 its words alone, so our scores are taken with
 [`--md-links text`](../formats/markdown.md#links-as-plain-text), which does
 the same.
 
 | # | engine | overall | NID | TEDS | MHS | s/doc |
 |---|---|---|---|---|---|---|
-| 1 | **fluree-doc-parse** (VLM) | **0.946972** | 0.9553 | 0.9680 | 0.9140 | 1.371¹ |
-| 2 | **fluree-doc-parse** (OCR) | **0.938328** | 0.9519 | 0.9166 | 0.9015 | 0.356² |
-| 3 | **fluree-doc-parse** (deterministic) | **0.921118** | 0.9337 | 0.9166 | 0.8847 | **0.007**² |
+| 1 | **fluree-doc-parse** (VLM) | **0.953445** | 0.9584 | 0.9701 | 0.9278 | 1.086¹ |
+| 2 | **fluree-doc-parse** (OCR) | **0.948890** | 0.9583 | 0.9638 | 0.9105 | 0.356² |
+| 3 | **fluree-doc-parse** (deterministic) | **0.923475** | 0.9345 | 0.9185 | 0.8911 | **0.0069**² |
 | 4 | opendataloader-hybrid | 0.906572 | 0.9337 | 0.9276 | 0.8208 | 0.463³ |
 | 5 | nutrient | 0.885067 | 0.9250 | 0.7081 | 0.8190 | 0.008 |
 | 6 | docling | 0.881679 | 0.8984 | 0.8871 | 0.8240 | 0.762 |
@@ -50,25 +50,22 @@ the same.
 All three modes place above every other engine. The deterministic
 one needs no model, no GPU and no API key, and is ahead of every other engine
 on its own. Reading the text set as pixels with the built-in OCR engine, still
-on CPU and with no key, adds 0.017. A vision-language model, called only for
-what OCR cannot settle, adds 0.009 more.
+on CPU and with no key, adds 0.025. A vision-language model, called only for
+what OCR cannot settle, adds 0.005 more.
 
 By [mode](../getting-started/modes.md):
 
 | mode | adds | overall | s/doc, one process² | documents/s, 8 workers² |
 |---|---|---|---|---|
-| `deterministic` (the default) | the text layer, its geometry and its drawing | 0.921118 | 0.007 | 571 |
-| `ocr` (`--mode ocr --models <dir>`) | the [built-in OCR engine](../cli/ocr.md), on CPU, for text set as pixels | 0.938328 | 0.356 | 9.9 |
-| `vlm` (`--mode vlm --models <dir>`, with a [model provider](../cli/config.md#setting-up-google-vertex-ai) configured) | a vision-language model for the pages and regions OCR cannot settle | 0.946972 | 1.371¹ | 2.8 |
+| `deterministic` (the default) | the text layer, its geometry and its drawing | 0.923475 | 0.0069 | 824 |
+| `ocr` (`--mode ocr --models <dir>`) | the [built-in OCR engine](../cli/ocr.md), on CPU, for text set as pixels | 0.948890 | 0.356 | 9.3 |
+| `vlm` (`--mode vlm --models <dir>`, with a [model provider](../cli/config.md#setting-up-google-vertex-ai) configured) | a vision-language model for the pages and regions OCR cannot settle | 0.953445 | 1.086¹ | 5.5 |
 
 ¹ The model is Gemini 3 Flash (`gemini-3-flash-preview`) on Google Vertex AI.
-39 of the 200 documents call it, with 42 crops between them: 19 raster regions
-OCR cannot settle, 11 tables whose header is in doubt, 6 pages laid out inside
-their drawings, 5 pages whose headings rest on type size alone, and 1
-near-blank page. Each of those documents takes about 5 s longer than in the
-`ocr` mode; the other 161 read as they do there. A model's reading
-varies from run to run: two runs of this mode scored 0.946972 and
-0.948950, and the lower is quoted.
+35 of the 200 documents call it, with 38 crops between them. Each of those
+documents takes about 4 s longer than in the `ocr` mode; the other 165
+read as they do there. A model's reading varies from run to run: two runs of
+this mode scored 0.953502 and 0.953445, and the lower is quoted.
 
 ² One `fdoc convert <dir> -j 1` process over the 200 documents, its wall time
 divided by 200, on an Apple M4 Max. No process is started per document. The
@@ -102,6 +99,10 @@ The adapter runs `fdoc convert <pdf> --format md --md-links text
 --no-escalate` on each document, so links are written as their words, as the
 reference writes them, and no model is called. Set
 `FLUREE_DOC_MD_LINKS=inline` to score the default Markdown, links and all.
+The adapter takes out the notes `fdoc` leaves in HTML comments
+(`<!-- fluree-doc-parse: … -->`, such as pages no reader transcribed): they report on the conversion, are no part of the document's
+text, and a rendered view does not show them. Set `FLUREE_DOC_KEEP_NOTES=1`
+to score them as written.
 
 Then, for the `deterministic` and `ocr` scores:
 
@@ -149,8 +150,10 @@ State these whenever the scores are quoted.
   against this ground truth.
 - **There is no scanned or image-only PDF in the corpus** — which is the
   router's single most important signal, and therefore the least evidenced
-  part of what the `ocr` and `vlm` modes decide. Also absent: broken CID fonts, Korean, filled forms,
-  multi-column newspapers, and financial statements with nested tables.
+  part of what the `ocr` and `vlm` modes decide. A generated set of our
+  own covers that and the OCR tier: see [Scanned PDFs](scanned.md). Also
+  absent: broken CID fonts, Korean, filled forms, multi-column newspapers,
+  and financial statements with nested tables.
 - **MHS does not measure heading depth.** Its evaluator flattens the tree, so
   every ground-truth heading is a top-level one.
 - **It is one project's curation.** "Every customer throws different documents

@@ -175,7 +175,7 @@ first printed: page by page, and down each page as it reads.
 ```json
 { "@type": "foaf:Document",
   "doc:unreadPages": { "@type": "@json",
-                       "@value": [ { "pageIndex": 0, "reason": "NearBlank" } ] } }
+                       "@value": [ { "pageIndex": 0, "reason": "Scanned" } ] } }
 ```
 
 Present only when a page carries content the output does not hold — a scan, a
@@ -184,11 +184,18 @@ supplied it. Without this an empty page and an unread page look identical;
 one document of engineering drawings produced 126 bytes of XHTML with nothing
 saying 99% of it was missing.
 
-`reason` is the router's verdict: `Scanned`, `NearBlank` or `BrokenText`;
-or `OcrSparse`, a page an OCR reading (`--ocr-words`) read whole that still
-holds next to no text — an engine that gave a few words for a scan it could
-not read. Escalating the page clears the entry, because then something did
-read it.
+`reason` is the router's verdict: `Scanned` (an image covering half the page
+or more, and next to no text layer), `NearBlank` (next to no glyphs and a
+smaller image: a logo on a separator sheet, a signature) or `BrokenText`;
+or `OcrSparse`, a PDF's page an OCR reading (`--ocr-words`) read whole that
+still holds next to no text — an engine that gave a few words for a scan it
+could not read. An image given on its own is read once OCR took a word in
+it, however few: its words may be all it holds. Escalating the page clears
+the entry, however short the model's reading, because then something did
+read it. A reading that came back with
+no text, by OCR or by a model, does not: the router took the page for
+content, and nothing in the output stands for it. A placed picture is held
+to another rule ([below](#images-nothing-read)).
 
 Or it is `LaterPage`: a page after the first of a multi-page image file (a
 TIFF), which nothing reads. Its `pageIndex` is the page's place in the input
@@ -197,14 +204,284 @@ file, 0-based like every other, and by design it has **no entry in
 nothing was measured to put there. A consumer joining `doc:unreadPages` to
 `doc:pages` on `pageIndex` finds no match for it, and should not expect
 one. A TIFF of many pages lists each; the warning `fdoc` prints gives them
-as a range (`pages 2–10050`).
+as a range (`pages 2–10000`).
 
-A consumer that validates `reason` against a fixed set should accept all
-six.
+Or it is `PastPageLimit`: a page of a PDF or an XPS document past the most a
+document is read to (10,000, `--max-pages`), listed one entry a page, with
+no entry in `doc:pages` either; of a TIFF, the first page past it, after
+which its pages are not counted. Or `PastMemoryLimit` or `PastWorkLimit`:
+a page of a PDF on or after the one its memory or its work ran out on,
+before the page limit, the document read to the page before
+(`--max-memory`, `--max-work`). A consumer asking whether a document was
+read whole looks for any of these three
+([Limits](../reference/limits.md#pages)).
+
+A consumer that validates `reason` against a fixed set should accept every
+one above.
 
 Deliberately not an element. A marker element would have to carry text to be
 visible, and inventing text puts characters into the projection that every
 `nif:beginIndex` in the graph is counted against.
+
+## Regions nothing read
+
+```json
+{ "@type": "foaf:Document",
+  "doc:unreadRegions": { "@type": "@json",
+                         "@value": [ { "pageIndex": 2,
+                                       "bbox": "56.00,582.00,556.00,732.00",
+                                       "reason": "Region" } ] } }
+```
+
+The same, for part of a page: a screenshot or a scanned table pasted into a
+page of prose. Such a page holds plenty of text, so it is never in
+`doc:unreadPages`, and the region's content would be missing with nothing
+saying so. Written only when `fdoc convert` is given `--unread-regions`.
+Unlike an unread page, a region may hold content or not: a pixel probe can
+take a photograph for text, and whether the router examined an image at all
+depends on the run. A graph store keeps what it loads as a fact about the
+document, and this is one about the run, so by default a `Region` is said on
+stderr only and the others nowhere. With the option, the property is
+present when a raster region the text layer does not cover was not read: no OCR words taken for it, no model reading of it (`r{i}`) or of
+its whole page (`full`) spliced in. An image the page draws twice in one
+place is one region, listed once.
+
+`bbox` is written as [`doc:bbox`](#an-element) is: PDF units, top-left
+origin, the page as displayed, so it joins `doc:pages` the same way, and a
+consumer can crop the region from a rendered page and read it. `reason` says
+what the router made of it:
+
+| reason | the region | read by | warned about |
+|---|---|---|---|
+| `Region` | its pixels look like text or a table, and it covers a tenth of the page or more | a model (`r{i}`), an OCR engine | yes |
+| `Small` | its pixels look like text, but it covers under a tenth of the page; half an inch (36 units) or more on its longer side | an OCR engine only (`small_region`) | no |
+| `NotTexty` | a tenth of the page or more, but the pixel probe does not take it for text: a photograph, a chart, an illustration | nothing | no |
+| `Unprobed` | not examined: a plain run decodes no image, and a run without OCR none under a tenth of the page, so nothing tells a capture of text from a photograph; half an inch or more on its longer side, at any share of the page | nothing in this run | no |
+
+The images are probed only by a run that acts on the verdict: escalation,
+OCR (`--ocr`, `--ocr-words`), the anchors or the layout sidecars, or
+`--probe-images`. The decode is most of what an image costs, so a plain run
+skips it and lists each image the text layer does not cover as `Unprobed`;
+a run that probes lists the same images as `Region`, `Small` or `NotTexty`.
+A run that probes and reads no image (escalation without OCR) leaves the
+images under a tenth of the page unexamined in the same way. `Unprobed` is
+listed here only: a plain run reads no image by design, so it warns about
+none, and the Markdown and XHTML carry no comment for them.
+
+The warning on stderr, and the comment `--unread-regions` adds to Markdown
+and XHTML, read:
+
+```text
+fluree-doc-parse: 1 raster region may hold content no reader transcribed:
+page 3 at 56,582,556,732.
+```
+
+The router sends a model only to `Region`; it declines `Small` and
+`NotTexty`. An
+OCR engine (`--ocr`, `--ocr-words`) reads the `Small` ones, and one it read
+is not listed: it runs locally and bills nothing, where a model call is
+billed and sends the image off the machine. A `NotTexty` region is read by
+neither: the probe is what tells where text is, and what an engine reads in
+a photograph is noise. The probe takes a screen capture for text when its
+pixels are mostly dark or light ink on paper, or when they hold lines of
+text on a ground of one colour, a few lines at the top of a wide, light
+screen among them.
+
+What an engine reads in any region (`r{i}`, routed or small) is held to a
+noise rule all the same, a net behind the probe for a photograph or a
+gradient it took for text: the reading is set aside when its words' mean
+confidence is under 0.5; or, in a small region only, it is under 0.8 and
+more than two thirds of them are fragments of one or two letters or
+figures (`1`, `I`, `J`), as an engine reads foliage, whose noise it may
+score as surely as a date stamped in a landscape; or one word is boxed
+over nine tenths of the region or more and is a fragment or read under
+0.8. A routed region is not judged by its fragments: a raster table of
+one- and two-digit cells is mostly fragments, and is kept when read over
+0.5. With `fdoc --ocr` or `--ocr-words`, that holds on a page with no text
+layer only: on a page with text of its own, a region read under 0.90 is
+set aside before this rule runs (see `docs/cli/convert.md`). A crop of one
+line of text, or a
+sign whose one word fills it, read surely, is kept. A reading scored on no
+scale, or with a score outside 0-1, is judged by its boxes alone. The
+region then stays listed. A reading of the whole page (`full`) is not
+judged: a scan's lines are words. Short lines of CJK signage (`出口`) and
+the short tokens of a reading boxed word by word count as fragments: read
+under 0.8 in the mean, such text can be set aside.
+
+Unread, the declined regions are listed anyway so a caller can decide: crop
+and read them, or take them for the logo, photograph or ornament they are as
+often as not. For the same reason only `Region` is in the stderr warning and
+the Markdown and XHTML comment, so a letterhead or a photograph, examined or
+not, never warns.
+An image under a tenth of the page that does not look like text either (an
+icon, a bullet, a small photograph) is not listed at all, nor any image the
+page's own text covers. Nor is a texty one under half an inch on its longer
+side: a checkbox or an icon, which a stencil (a 1-bit image mask) draws and
+the probe takes for text whatever it holds, so a form would list every box.
+An OCR engine is still offered those whose own pixels hold a line of text;
+a one-line capture of a date is a couple of inches wide and is listed. No
+image under 10 pixels on its short side is listed or read, whatever size it
+is drawn at: a rule stretched from a 1 × 1 mask holds no line of text.
+
+## What the parser reported
+
+```json
+{ "@type": "foaf:Document",
+  "doc:parseWarnings": { "@type": "@json",
+                         "@value": [ { "pageIndex": 3,
+                                       "kind": "ImageDecodeFailure",
+                                       "count": 1 } ] } }
+```
+
+What the PDF interpreter reported while reading a page, once per page and
+kind, with how many times. `ImageDecodeFailure` is an image it could not
+decode: it is placed all the same, so without this the page reads exactly
+like one whose image decoded and held nothing to read. `UnsupportedFont`, a
+font it cannot read, is passed on too, though the interpreter this version
+uses never reports it. An image several pages share is decoded each time a
+page draws it, so it is reported on every page that draws it. An image mask
+(a stencil, the 1-bit form some scans arrive in) is decoded while a page is
+read only when it is small, 512 × 512 pixels at most, to tell a checkbox
+drawn again from another image: a larger one that is broken is not reported.
+
+Each kind is also one warning on stderr, naming its pages (the first ten):
+
+```
+warning: report: ImageDecodeFailure on page 4: an image could not be decoded; what it shows is missing
+```
+
+Over the PDFs in this repository's test and evaluation fixtures, none is
+reported: a clean document says nothing.
+
+## Images nothing read
+
+```json
+{ "@type": "foaf:Document",
+  "doc:unreadImages": { "@type": "@json",
+                        "@value": [ { "figure": "figure-0-1", "image": "m1",
+                                      "part": "word/media/image1.png",
+                                      "reason": "NotRead" } ] } }
+```
+
+The same statement for the images a document places in its flow: a picture
+in a DOCX, a picture anchored to an XLSX sheet's cells, an image an e-mail
+shows in its body. Their text is read as a bare image's is — by OCR
+(`--ocr`, `--ocr-words`), by a model's reading supplied (`--tier-results`)
+or by the configured model — and placed after the figure the image is drawn
+as. An image nothing read is listed here, so a
+pasted screenshot whose text is missing is not taken for a picture with
+none.
+
+`figure` joins to the figure's `doc:figure`; `image` is the name its crop
+and its words go by (`<stem>_m1.png`, `<stem>_m1.json`); `part` is where the
+file keeps it: a package part, or for an e-mail the `cid:` URL its body
+names it by, or `attachment <n>` (its place in `doc:attachments`, from 1)
+where no Content-ID names that part alone, never its file name, which two
+images can share. An image several figures draw (a logo
+or a screenshot pasted more than once) is read once, under the name of the
+first figure drawing it, and listed unread once for each figure. `reason` is
+one of eight:
+
+| `reason` | the image | counted on stderr |
+|---|---|---|
+| `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` or past the 512 MiB of images one document sends it | yes |
+| `Missing` | the file does not hold it: a link to an outside file, a relationship the file does not define | yes |
+| `UnsupportedFormat` | not a PNG, JPEG or TIFF: a vector drawing kept as EMF or WMF, a GIF | no |
+| `PastAllowance` | past what one document may have read: 256 images, 2 GiB of their parts as the file inflates them, and 512 million pixels as their headers state them (an image whose header does not parse is charged a pixel per byte) | yes |
+| `PastMemoryLimit` | read, but what its reading makes (its elements, their text, a table's cells and the copies DoCO writes of them) is past what the document, and the images read before it, left of the memory one document may take (`--max-memory`); the configured model is not sent it ([limits](../reference/limits.md#copies-of-a-tables-cells)) | yes |
+| `Small` | nothing else read it, and the configured model is not sent it: under 400 pixels on its longer side or 48 on its shorter | no |
+| `NotTexty` | nothing else read it, and the configured model is not sent it, as the pixel probe does not take it for text (a photograph, a chart, a logo); or OCR read it, and what it read was noise, as a photograph or a gradient read for text gives: the rule a [`NotTexty` region](#regions-nothing-read)'s reading is held to, and the reading is listed with `setAside: "noise"` ([OCR readings](#ocr-readings)) | no |
+| `Failed` | its reading failed, or was set aside because its words could not be placed on it (told before the reading is judged noise), the part it names is not there or cannot be read, its part is empty or ends before its format can be told, or its header does not parse, so the configured model is not sent it; stderr says why | yes |
+
+An image read that held no text was read, and is not listed. The pixel
+probe gates the model's call alone, which is billed and sends the image
+off the machine: an OCR engine (`--ocr`) reads a placed picture whatever
+the probe makes of it, and a reading supplied for it (`--ocr-words`,
+`--tier-results`) is taken whatever it shows.
+
+The list is written whatever reads the images, with no reader at all: a
+pipeline keeping the graph learns which pictures hold text it does not have.
+
+Unlike an unread page, it adds no comment to Markdown or XHTML: most
+documents carry a logo or a photo with no text in it, and a warning on each
+would be noise. The note on stderr counts them, except those the table marks
+as not counted: no engine decodes them (`UnsupportedFormat`, told by the
+image's first bytes whatever is configured, and never warned about), they
+are under the model's floor (`Small`, which `--verbose` names, with `--ocr`
+to read them) or they are not taken for text (`NotTexty`): nearly every
+signed e-mail carries a logo, a GIF or a small PNG, a vector drawing has no
+text to read anyway, and a photograph is what it is as often as not, so
+these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
+
+## OCR readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:ocrReadings": { "@type": "@json",
+                       "@value": [
+    { "pageIndex": 0, "crop": "full", "engine": "pp-ocrv6-small/oar-ocr", "words": 212,
+      "meanConfidence": 0.9843, "minConfidence": 0.3121 },
+    { "pageIndex": 2, "crop": "r1", "words": 9 },
+    { "image": "m1", "crop": "full", "words": 2, "meanConfidence": 0.28,
+      "minConfidence": 0.1, "setAside": "noise" } ] } }
+```
+
+Present only when an OCR reading (`--ocr`, `--ocr-words`) was taken into the
+output: one entry per reading, in page then crop order. `crop` is the crop
+read, `full` or the region `r{i}`, as the crop files are named: the routed
+regions first, numbered as a model's crops are, then the small ones no model
+is sent (`Small`), which only an OCR engine reads. A picture placed in a
+document's flow (a DOCX's, an XLSX sheet's, an image an e-mail shows in its
+body) has no `pageIndex`; it goes by `image`, the name its words go by (`m1`,
+`m3_1`). `engine` is the engine the reading names, `words` the words taken,
+or the lines for an engine that boxes lines rather than words (the built-in
+one does), so the count is not comparable across engines. `meanConfidence`
+and `minConfidence` are over the words (or lines) taken, to four decimals,
+and absent when the engine gave no score. One score outside 0-1 (Tesseract's
+0-100, not divided) leaves the whole reading without them, with a warning on
+stderr: its other scores are on that scale too, and could not be told apart
+from 0-1 ones. A reading whose words are not in the output is not listed,
+but for one set aside as noise (`setAside`, below): one
+refused (not routed to a reader, superseded by the page's whole reading,
+unplaceable: all of its words land off what it read (the page, or its region
+with the crop's margin) or have no usable box, or most of them do in a
+region's reading or in a whole reading of a page whose text is all pixels),
+and one a model's reading replaced (a page or a picture read whole through
+`--tier-results` or the configured model). One that took no word is listed, with
+`words: 0`, and one set aside as noise with what it held, unless a model's reading replaced its page or read every region
+the reading was to read: its region, for a region's reading; every region an
+OCR engine reads on its page, for a whole reading of a page of text. Those
+include the small regions no model is sent (`Small`), so a whole reading of a
+page carrying one stays listed: it is the only reading of that region.
+
+The confidence is the engine's own score, reported as information. The
+built-in engine's (PP-OCRv6 small) is packed near 1: the measurements in
+[issue #4](https://github.com/fluree/fluree-doc-parse/issues/4) find it much
+the same whether that engine read well or poorly. So it is useful to spot a
+reading that failed as a whole — a low mean, a page that came back as noise —
+not as a guarantee about any one fact: a single misread digit barely moves
+it. Another engine's score, given through `--ocr-words`, may tell good
+readings from bad better (Tesseract's did in those measurements). Whatever
+the engine, nothing is routed on it, and the one rule applied is a net
+behind the pixel probe, for a photograph or a gradient it took for text: a
+reading of a region (`r{i}`) or of a picture whose mean is under 0.5, or
+under 0.8 with most of its words fragments (a small region's or a
+picture's: a routed region is not judged by its fragments), or with one
+fragment, or one
+word read under 0.8, boxed over nearly all of it, is noise, set aside before
+it is taken ([regions](#regions-nothing-read), [images](#images-nothing-read)),
+and listed here with `setAside: "noise"`: `words`, `meanConfidence` and
+`minConfidence` are then those of the words it held, none of which is in the
+output, so the confidence that made it noise shows. With `fdoc --ocr` or
+`--ocr-words`, a PDF region's reading on a page with text of its own is
+set aside earlier when its mean is under 0.90, as lettering in artwork
+(see `docs/cli/convert.md`): it never reaches this rule and is not listed
+here, so the rule above decides a region's reading on a page with no text
+layer, and a DOCX's, an XLSX's or an e-mail's picture's. A reading of a
+whole page (`full`) or of an image read as a file is not judged: a scan's
+lines are words. A consumer that wants a second reading where OCR
+may be wrong is better served by comparing two engines than by a cut on this
+number.
 
 ## Sections are explicit
 
@@ -222,28 +499,8 @@ holds is one hop:
   "po:contains": [ "…-element-3", "…-element-4", "…-table-5" ] }
 ```
 
-A document's own title — Word's Title style, a deck's title slide, a PDF's
-title read off its first page — is a `doco:Title`, and the document node's
-header in the same way:
-
-```json
-{ "@type": "foaf:Document",
-  "po:containsAsHeader": "…-element-2",
-  "po:contains": [ "…-element-1", "…-element-2" ] }
-
-{ "@id": "…-element-2", "@type": "doco:Title", "nif:isString": "Annual Report" }
-```
-
-It opens no section: what follows it up to the first heading is the body's,
-and the sections start at level 1. A document has one title, so a second
-reads as a top-level heading. A PDF's title is read off its first page, and
-is a `doco:Title` only where it is sure. Its `doc:evidence` says how: the
-file's own title names it (`metadata`), a bookmark does (`outline`), or its
-type sets it apart and nothing doubts it (`type`). A line in doubt (a date, a
-section's name or number, a company's name, a journal's mark) stays a
-level-1 `doco:SectionTitle`, and the document has no `doco:Title`: no title is
-better than a wrong one. Its `dcterms:title` stays what the file's
-information dictionary says.
+A document's own title is the document node's header in the same way: see
+[the title](#the-title-its-subtitle-and-its-kickers).
 
 `po:contains` is a set, as JSON-LD arrays are. Reading order is
 `nif:beginIndex`, which every node holding text carries; DoCO's own
@@ -254,6 +511,95 @@ Every node of a document shares one counter in emission order, so IRIs are
 `{base}-section-{n}`, `{base}-element-{n}`, `{base}-table-{n}` and so on, with
 `n` never reused. See [IRIs and re-extraction](#iris-and-re-extraction) for
 the base.
+
+## The title, its subtitle and its kickers
+
+A document's own title is a `doco:Title`, held as the document node's
+header by `po:containsAsHeader`, as a section's heading is held by its
+section. Its kicker and subtitle are in the body, on either side of it in
+reading order. From HSE's `Health and safety at quarries`:
+
+```json
+{ "@id": "…-element-0", "@type": "foaf:Document",
+  "po:containsAsHeader": "…-element-3",
+  "po:contains": [ "…-element-1", "…-element-3" ] }
+{ "@id": "…-element-1", "@type": "doco:BodyMatter",
+  "po:contains": [ "…-element-2", "…-element-4", "…-section-5", … ] }
+
+{ "@id": "…-element-2", "@type": "doco:Paragraph", "doc:evidence": "kicker",
+  "nif:beginIndex": 0, "nif:isString": "Health and Safety Executive" }
+{ "@id": "…-element-3", "@type": "doco:Title", "doc:evidence": "metadata",
+  "nif:beginIndex": 29, "nif:isString": "Health and safety at quarries" }
+{ "@id": "…-element-4", "@type": "doco:Subtitle", "doc:evidence": "subtitle",
+  "nif:beginIndex": 60, "nif:isString": "Quarries Regulations 1999" }
+```
+
+**Finding the title.** Follow the document node's `po:containsAsHeader`. A
+document has one title at most: a second `doco:Title` in the element list is
+emitted as a level-1 heading. The title opens no section. What follows it up
+to the first heading is the body's, and the sections start at level 1.
+
+**Where it comes from.** Its `doc:evidence` says how it was decided:
+
+| source | the title | `doc:evidence` |
+|---|---|---|
+| Word | the paragraph in the Title style | `docx` |
+| PowerPoint | the title on the deck's title slide | `pptx` |
+| PDF | the first page's title, where it is sure | `metadata`, `outline` or `type` |
+
+A PDF states no title of its own in its text, so its title is read off the
+first page, and is a `doco:Title` only where it is sure:
+
+- `metadata`: the file's own title (`/Title`) names the line.
+- `outline`: a bookmark at the outline's first depth names it.
+- `type`: its type sets it apart as the page's title, and nothing doubts it.
+
+**No title.** Where no title is sure, the document node has no
+`po:containsAsHeader`, and the graph has no `doco:Title`: the document is
+untitled. In a PDF, a line in doubt is a level-1 `doco:SectionTitle`: a date, a
+section's name or number, a division's label, a company's name, or a journal's
+mark. No title is better than a wrong one. The document node's
+[`dcterms:title`](#the-document-node-says-what-was-read) is what the file
+declares, whether there is a `doco:Title` or not. It may differ from the
+`doco:Title`, or be absent.
+
+**The subtitle.** An explanatory or alternative title set under the title is
+a `doco:Subtitle`, the element directly after the `doco:Title` in reading
+order (`nif:beginIndex`). It is in the body matter, as text is, not held as a
+header, and it opens no section. A document has one at most. To read it, take the element after the
+title when it is a `doco:Subtitle`.
+
+| source | the subtitle | `doc:evidence` |
+|---|---|---|
+| Word | the paragraph in the Subtitle style | `docx` |
+| PowerPoint | the first paragraph of the title slide's subtitle | `pptx` |
+| PDF | a line set as the title's subtitle | `subtitle` |
+
+In a PDF, a subtitle is read only under a title that is sure. It is the line
+directly after the title, on its page, that:
+
+- is set close under the title, a step smaller than it and larger than the
+  body, in one or two lines;
+- has no number, and is not a section's or a division's name;
+- is set unlike every other heading of the document. A line set as the
+  sections are opens one.
+
+**Kickers.** A PDF's kicker is a `doco:Paragraph` before the title with
+`doc:evidence` `kicker`. It is a category, series name or tagline set over
+the title, smaller than it, with nothing between (`Scalable. Responsive.
+Innovative.` over `Exos X16`). It is text, not a heading. Over a line in doubt,
+which is a heading and not a title, the same line is a plain paragraph.
+
+**Running banners.** A line repeated at the head or foot of the pages
+(`Contains Nonbinding Recommendations`, `UNCONTROLLED COPY WHEN PRINTED`) is
+not in the body. It is listed once on the document node, in
+[`doc:runningText`](#what-the-pages-say-about-the-document). On a one-page
+document nothing repeats, so the banner is a paragraph.
+
+**In the other formats.** [Markdown](markdown.md) writes the title as `#`,
+and the subtitle and kickers as plain lines. [XHTML](xhtml.md) writes the
+title as `<h1>`, and the subtitle and kickers as `<p>`.
+[JSON](json.md) carries the same `type` and `evidence` on each element.
 
 ## Lists contain their items
 
@@ -314,6 +660,13 @@ Each cell is addressable, with its headers denormalized onto it:
 This is what lets a query ask for "the Supply voltage row of the LM358B
 column" without the consumer reconstructing the grid. Merged cells are
 denormalized first, so every cell stands on its own.
+
+Every cell of the table's body is a node, an empty one too: its
+`doc:cellValue` is `""`, and its row and column name it as any cell's do. It
+cuts nothing from the text, so it has no offsets. A form's table left blank
+to be filled in, its header over empty rows, is expressed cell by cell. The
+header rows are no cells of their own: their text is each body cell's
+`doc:columnHeader`.
 
 A table with no header row has no `doc:columnHeader` on its cells, and
 `doc:rowIndex` counts from its first row. A list of fields set `Label |
@@ -468,6 +821,29 @@ is the signer's: an address under a name is that sender's office, not the
 office of a company the message talks about, and `doc:signer` is the join
 that keeps it there.
 
+## A slide's speaker notes are in the slide
+
+A deck's speaker notes are a `doc:SpeakerNotes` node for each slide, holding
+the notes' paragraphs and lists. The slide contains it, after its own content:
+the slide's `doco:Section`, or on a title slide, which opens no section, the
+body right after the slide's last element. `doc:notesFor` names the slide's
+node as well, and `doc:pageIndex` is the slide's.
+
+```json
+{
+  "@type": "doc:SpeakerNotes",
+  "doc:pageIndex": 3,
+  "doc:notesFor": { "@id": "…/element/41" },
+  "po:contains": ["…/element/88", "…/element/89"]
+}
+```
+
+The notes' text comes after every slide's in the [text
+projection](../concepts/text-projection.md), so the body's offsets are the
+same with notes as without. This is the one place where the graph's
+containment order and the text's order differ. Each element's offsets still
+cut exactly its string.
+
 ## Links are nodes
 
 A hyperlink becomes its own node, referenced from the element whose text
@@ -557,3 +933,21 @@ See [Loading into a Fluree ledger](../integration/ledger-ingest.md).
 `nif:beginIndex` / `nif:endIndex` index into the string
 [`-f text`](text.md) produces — not into the Markdown, and not into
 `nif:isString` concatenated. Generate both from the same run.
+
+## Written a node at a time
+
+`fdoc` writes the graph to its output as it makes it, a node at a time,
+and never holds it whole: a table's cells are most of a large document's
+graph, and a table of two million cells makes 800 MB of it. What is held
+while it is written is the document's elements and, for each node, what it
+contains, so DoCO converts what Markdown converts
+([limits](../reference/limits.md#the-output-converted-to)).
+
+A node is written before the nodes it contains (the document, its body,
+then everything in it; a table before its cells), so the elements are
+walked twice: once to find what each node contains, once to write. The
+bytes are those of the graph built whole and pretty-printed, keys in order.
+
+In a library, `fluree_doc_model::doco::write_doco(&elements, &opts, writer)`
+writes it to any `std::io::Write`, buffered; `to_doco` returns the same
+bytes as one `String`, which holds the whole graph.

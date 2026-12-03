@@ -30,20 +30,57 @@
 //!   hold each number, date, time and boolean as the file stores it, typed,
 //!   at full precision: `0.12345` under a `12%`.
 //!
+//! * **A picture is a figure where it is anchored.** A picture a sheet's
+//!   drawing anchors to its cells (`xl/drawings`, its image in `xl/media`)
+//!   is a `doco:Figure` placed among the sheet's elements by the cell its
+//!   top-left corner is anchored to, as an island is by its first cell. Its
+//!   images are listed ([`parse_with_media`]) for an OCR engine or a model
+//!   to read, and their text placed after the figure.
+//!
 //! No `bbox`: a cell address is not a position on a page, and a consumer
 //! wanting the address has the table's row and column.
+//!
+//! **Bounds.** A cell past Excel's grid ([`MAX_ROWS`], [`MAX_COLUMNS`]) is
+//! not read. Every part read whole, every shared string, cell style and
+//! sheet listed, every cell read and every copy the layout makes of it,
+//! every cell a merge covers or a table's grid holds, every element made
+//! and the text of each cell are spent from the workbook's [`Budget`]
+//! before they are allocated, and the passes that mend islands into blocks,
+//! which compare them pairwise, spend its work; past either, the workbook
+//! is refused. A number format is kept once, however many cell styles name
+//! it, and a sheet's part read once, however many times the workbook lists
+//! it. A sheet's merges past about a million cells are read unmerged,
+//! its tables past about four million cells of grid as their cells' text,
+//! and past 2,048 islands no island is mended.
 
+use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{Datum, DocumentInfo, Element};
-use fluree_doc_ooxml::{attr, local, Package};
+pub use fluree_doc_ooxml::Package;
+use fluree_doc_ooxml::{attr, local, PartNames, Relations};
+
+/// A picture anchored to a sheet's cells: the figure it is drawn as and
+/// where each of its images is. Its bytes are read on demand, each image
+/// once however many figures draw it ([`read_pictures`]), within what one
+/// document may have read ([`Allowance`]).
+pub use fluree_doc_model::{Allowance, Media, MediaSource, PictureReader, Unread};
+
+/// The opened package [`read_media`] and [`read_pictures`] read from; the
+/// bytes of one image part, at most [`MAX_MEDIA_BYTES`] (64 MiB) of them, or
+/// only its first, to tell its format by; and the loop a document's pictures
+/// are read through.
+pub use fluree_doc_ooxml::{read_media, read_media_head, read_pictures, MAX_MEDIA_BYTES};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum XlsxError {
     Zip(String),
     Xml(String),
     NoWorkbook,
+    /// Past the workbook's budget.
+    TooLarge(TooLarge),
 }
 
 impl std::fmt::Display for XlsxError {
@@ -52,11 +89,26 @@ impl std::fmt::Display for XlsxError {
             Self::Zip(e) => write!(f, "not a readable .xlsx: {e}"),
             Self::Xml(e) => write!(f, "malformed workbook XML: {e}"),
             Self::NoWorkbook => write!(f, "package has no workbook part"),
+            Self::TooLarge(e) => write!(f, "workbook too large: {e}"),
         }
     }
 }
 
-impl std::error::Error for XlsxError {}
+impl From<TooLarge> for XlsxError {
+    fn from(e: TooLarge) -> Self {
+        Self::TooLarge(e)
+    }
+}
+
+/// A bound passed is the error's source: [`TooLarge::limit`] says which.
+impl std::error::Error for XlsxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Parse a `.xlsx` file's bytes into elements, in sheet order.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, XlsxError> {
@@ -70,10 +122,100 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, XlsxError> {
 /// and styles are the parts it relates to as such; `xl/` is where a package
 /// that does not say keeps them.
 pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), XlsxError> {
+    parse_with_media(bytes).map(|(elements, info, _)| (elements, info))
+}
+
+/// What [`parse_with_ocr`] gives.
+#[cfg(feature = "ocr")]
+#[derive(Debug, Clone)]
+pub struct OcrParse {
+    pub elements: Vec<Element>,
+    pub info: DocumentInfo,
+    /// The images not read, as `doc:unreadImages` lists them, once for each
+    /// figure drawing them, with why: `Missing` (not in the package),
+    /// `UnsupportedFormat` (a drawing kept as EMF or WMF, a GIF),
+    /// `PastAllowance` (past [`Allowance::DOCUMENT`]), `PastMemoryLimit`
+    /// (its reading past what the document left of its budget) or
+    /// `Failed`. Each is
+    /// left as its figures.
+    pub unread: Vec<fluree_doc_model::UnreadImage>,
+    /// What went wrong with each image `UnsupportedFormat` or `Failed`, by
+    /// the name it goes by (`m1`).
+    pub errors: Vec<(String, String)>,
+    /// Images of more than one page (a multi-page TIFF), of which only the
+    /// first was read.
+    pub first_page_only: Vec<fluree_doc_model::Picture>,
+    /// The readings taken, with the engine's confidence, as
+    /// `doc:ocrReadings` lists them: by the name each picture goes by (`m1`).
+    pub ocr: Vec<fluree_doc_model::OcrReading>,
+}
+
+/// [`parse_with_info`], with the text in the sheets' pictures read by
+/// `engine` and placed right after each picture's figure
+/// ([`fluree_doc_image::place_after_figures`]).
+#[cfg(feature = "ocr")]
+pub fn parse_with_ocr(
+    bytes: &[u8],
+    engine: &dyn fluree_doc_vision::OcrEngine,
+) -> Result<OcrParse, XlsxError> {
     let mut pkg = Package::open(bytes).map_err(XlsxError::Zip)?;
+    // The pictures' readings are spent from what the document left of its
+    // budget: together, they take no more than one document may.
+    let mut budget = Budget::default();
+    let (mut elements, info, media) = parse_package_within(&mut pkg, &mut budget)?;
+    let r = fluree_doc_image::read_placed(
+        media,
+        &mut |part| read_media(&mut pkg, part),
+        engine,
+        &mut budget,
+    );
+    fluree_doc_image::place_after_figures(&mut elements, r.read);
+    Ok(OcrParse {
+        elements,
+        info,
+        unread: r.unread,
+        errors: r.errors,
+        first_page_only: r.first_page_only,
+        ocr: r.ocr,
+    })
+}
+
+/// [`parse_with_info`], with the pictures each sheet's drawing anchors to
+/// its cells, in workbook order: each a figure (`figure-<sheet>-<n>`,
+/// numbered across the workbook) placed by its anchor, and the images it
+/// holds, for an OCR engine or a model to read. Only where they are is read
+/// here; their bytes are read by [`read_media`].
+pub fn parse_with_media(
+    bytes: &[u8],
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), XlsxError> {
+    parse_package(&mut Package::open(bytes).map_err(XlsxError::Zip)?)
+}
+
+/// [`parse_with_media`] from a package already opened, for a caller that
+/// goes on to read the images' bytes from it ([`read_media`]): opening it
+/// reads the archive's whole directory, once.
+pub fn parse_package(
+    pkg: &mut Package<'_>,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), XlsxError> {
+    parse_package_within(pkg, &mut Budget::default())
+}
+
+/// [`parse_package`], spending from `budget`, the workbook's, and leaving
+/// it spent: a caller that goes on to read the workbook's pictures spends
+/// what their readings make from what the workbook left of it
+/// (`fluree_doc_image::read_placed`, as `parse_with_ocr` does), so a
+/// workbook and its pictures are bounded together.
+pub fn parse_package_within(
+    pkg: &mut Package<'_>,
+    budget: &mut Budget,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), XlsxError> {
     let main = pkg.main_part("xl/workbook.xml");
-    let workbook = pkg.read(&main).ok_or(XlsxError::NoWorkbook)?;
-    let rels = pkg.relationships(&main);
+    // The parts the workbook is read from, each inflated whole, are spent
+    // from its budget before what it makes.
+    let workbook = pkg
+        .read_within(&main, budget)?
+        .ok_or(XlsxError::NoWorkbook)?;
+    let rels = pkg.relationships(&main).map_err(XlsxError::Zip)?;
     let part = |name: &str, fallback: &str| {
         rels.iter()
             .find(|r| r.is(name) && !r.external)
@@ -83,24 +225,36 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Xls
         part("sharedStrings", "xl/sharedStrings.xml"),
         part("styles", "xl/styles.xml"),
     );
-    let shared = pkg
-        .read(&shared)
-        .map(|x| parse_shared_strings(&x))
-        .transpose()?
-        .unwrap_or_default();
-    let styles = pkg
-        .read(&styles)
-        .map(|x| parse_styles(&x))
-        .transpose()?
-        .unwrap_or_default();
-    let (sheets, date1904) = parse_workbook_xml(&workbook)?;
+    let shared = match pkg.read_within(&shared, budget)? {
+        Some(x) => read_shared_strings(&x, budget)?,
+        None => Vec::new(),
+    };
+    let styles = match pkg.read_within(&styles, budget)? {
+        Some(x) => read_styles(&x, budget)?,
+        None => Styles::default(),
+    };
+    let (sheets, date1904) = parse_workbook_xml(&workbook, budget)?;
+    let names = PartNames::new(pkg);
+    // Each sheet's part by its relationship id, the first internal one
+    // that has it: found in one lookup per sheet listed, where a scan of
+    // every relationship for each made the listing's cost its square.
+    let targets = Relations::new(&rels);
+    // A sheet part is read once, at its first listing: listed again, under
+    // any name, its part, its drawing and their relationships would be
+    // read and laid out again for each.
+    let mut read = HashSet::new();
 
     let mut out = Vec::new();
-    for (page, sheet) in sheets.iter().enumerate() {
-        let Some(target) = rels.iter().find(|r| r.id == sheet.rid && !r.external) else {
+    let mut media = Vec::new();
+    let mut figure_count = 0usize;
+    for (page, sheet_ref) in sheets.iter().enumerate() {
+        let Some(target) = targets.part(&sheet_ref.rid) else {
             continue;
         };
-        let Some(xml) = pkg.read(&target.target) else {
+        if !read.insert(target) {
+            continue;
+        }
+        let Some(xml) = pkg.read_within(target, budget)? else {
             continue;
         };
         let ctx = Context {
@@ -108,12 +262,290 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Xls
             styles: &styles,
             date1904,
         };
-        out.extend(parse_sheet_xml(&sheet.name, &xml, page, &ctx)?);
+        let sheet = read_sheet(&xml, &ctx, budget)?;
+        // The sheet's drawing, by the relationship it names: the pictures
+        // anchored to its cells, each a figure where it is anchored.
+        let mut figures = Vec::new();
+        if let Some(rid) = &sheet.drawing {
+            let drawing = pkg
+                .relationships(target)
+                .map_err(XlsxError::Zip)?
+                .into_iter()
+                .find(|r| r.id == *rid && !r.external)
+                .map(|r| r.target);
+            let xml = match &drawing {
+                Some(d) => pkg.read_within(d, budget)?,
+                None => None,
+            };
+            if let Some((xml, part)) = xml.zip(drawing) {
+                let drawing_rels = pkg.relationships(&part).map_err(XlsxError::Zip)?;
+                let drawing_rels = Relations::new(&drawing_rels);
+                for pic in pictures(&xml, budget)? {
+                    budget.spend_elements(1)?;
+                    budget.spend_text(&pic.alt)?;
+                    figure_count += 1;
+                    let id = format!("figure-{page}-{figure_count}");
+                    for (index, rid) in pic.rids.iter().enumerate() {
+                        media.push(Media {
+                            figure: id.clone(),
+                            source: names.resolve(&drawing_rels, rid),
+                            index,
+                        });
+                    }
+                    let mut f = element("doco:Figure", pic.alt, None, page);
+                    f.figure = Some(id);
+                    figures.push((pic.at, f));
+                }
+            }
+        }
+        out.extend(sheet_elements(
+            &sheet_ref.name,
+            &sheet,
+            page,
+            figures,
+            budget,
+        )?);
     }
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
     }
-    Ok((out, pkg.info()))
+    Ok((out, pkg.info(), media))
+}
+
+/// One cell of a sheet another workbook format's reader read (`.xls`,
+/// `.xlsb`): where it is, 0-based, the text Excel shows, and what it stores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridCell {
+    pub row: u32,
+    pub col: u32,
+    /// What the cell shows. Runs of whitespace, line breaks among them,
+    /// become one space, as a sheet cell's do here; a cell with no text is
+    /// no cell.
+    pub text: String,
+    /// What it stores, typed, where its type is not text ([`cell_datum`]).
+    pub datum: Option<Datum>,
+    pub bold: bool,
+}
+
+/// A sheet another workbook format's reader read, for [`grid_elements`]
+/// to lay out as an XLSX sheet is laid out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GridSheet {
+    pub name: String,
+    pub cells: Vec<GridCell>,
+    /// Merged ranges, each `(first row, first column, last row, last
+    /// column)`, inclusive, 0-based.
+    pub merges: Vec<(u32, u32, u32, u32)>,
+    /// Rows frozen at the top, which name the columns.
+    pub frozen_rows: u32,
+}
+
+/// Sheets read by another workbook format's reader, laid out exactly as an
+/// XLSX workbook's are: each a page opened by its name, its islands of
+/// cells tables with their titles and notes peeled off, merges as
+/// continuations. Every element's provenance and evidence is `source`
+/// (`xls`, `xlsb`). A cell set larger than the rest is not known here, so
+/// only weight (`bold`) sets a title apart. A cell past Excel's grid
+/// ([`MAX_ROWS`], [`MAX_COLUMNS`]) is no cell, as in an XLSX sheet, and a
+/// merge is cut at the grid's edge.
+///
+/// The cells and their text were spent from `budget` by the reader that
+/// made them; what the layout makes of them is spent here, before it is
+/// made, and past `budget` the workbook is refused.
+pub fn grid_elements(
+    sheets: Vec<GridSheet>,
+    source: &'static str,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, TooLarge> {
+    let mut out = Vec::new();
+    for (page, g) in sheets.into_iter().enumerate() {
+        let mut sheet = Sheet {
+            frozen_rows: g.frozen_rows,
+            ..Sheet::default()
+        };
+        // The sheet's own copy of its cells.
+        budget.spend_cells(g.cells.len() as u64)?;
+        for c in g.cells {
+            if c.row >= MAX_ROWS || c.col >= MAX_COLUMNS {
+                continue;
+            }
+            let text = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                continue;
+            }
+            sheet.cells.insert(
+                (c.row, c.col),
+                Cell {
+                    text,
+                    datum: c.datum,
+                    bold: c.bold,
+                    size: CellStyle::default().size,
+                },
+            );
+        }
+        sheet.merges = g
+            .merges
+            .into_iter()
+            .map(|(r0, c0, r1, c1)| Range {
+                r0: r0.min(r1),
+                c0: c0.min(c1),
+                r1: r0.max(r1).min(MAX_ROWS - 1),
+                c1: c0.max(c1).min(MAX_COLUMNS - 1),
+            })
+            .filter(|m| m.r0 < MAX_ROWS && m.c0 < MAX_COLUMNS)
+            .collect();
+        out.extend(sheet_elements(&g.name, &sheet, page, Vec::new(), budget)?);
+    }
+    for (i, e) in out.iter_mut().enumerate() {
+        e.id = format!("elem-{:05}", i + 1);
+        e.provenance = source;
+        e.evidence = source;
+    }
+    Ok(out)
+}
+
+/// A picture a drawing anchors to a sheet's cells.
+#[derive(Debug, PartialEq, Eq)]
+struct Picture {
+    /// The cell its top-left corner is anchored to (row, column), 0-based;
+    /// a picture placed by an absolute position, which names no cell, is
+    /// set after everything on its sheet.
+    at: (u32, u32),
+    /// Its alternative text, or its title.
+    alt: String,
+    /// The relationships naming its images (`a:blip r:embed`, or `r:link`
+    /// for one linked to a file outside the package), in order: one for a
+    /// picture, several for a group of them.
+    rids: Vec<String>,
+}
+
+/// An anchor of a drawing, as it is read.
+#[derive(Default)]
+struct Anchor {
+    /// The cell its `from` corner is in, 0-based.
+    row: Option<u32>,
+    col: Option<u32>,
+    /// Placed by a position on the sheet, not by a cell.
+    absolute: bool,
+    descr: String,
+    title: String,
+    rids: Vec<String>,
+    /// The ids in `rids`, each kept once: a scan of `rids` for each made
+    /// an anchor's cost the square of the images it names.
+    named: HashSet<String>,
+}
+
+/// The pictures of a drawing part (`xl/drawings/drawing1.xml`), in the
+/// order it anchors them. Only a picture (`xdr:pic`) has an image to read:
+/// a chart has data, and a shape's image fill is a texture. The fallback
+/// copy of an alternate content is not read twice. A drawing that does not
+/// parse anchors nothing: the cells are read without it. Each image a
+/// picture names is spent from `budget` before it is kept: one may name
+/// millions.
+fn pictures(xml: &str, budget: &mut Budget) -> Result<Vec<Picture>, TooLarge> {
+    let mut r = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    // The anchor being read.
+    let mut anchor: Option<Anchor> = None;
+    let (mut in_from, mut in_pic, mut fallback) = (false, 0usize, 0usize);
+    // Which of the anchor's `from` coordinates is being read.
+    let mut reading: Option<&'static str> = None;
+    loop {
+        let (e, start) = match r.read_event_into(&mut buf) {
+            Err(_) => return Ok(Vec::new()),
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => (e.into_owned(), true),
+            Ok(Event::Empty(e)) => (e.into_owned(), false),
+            Ok(Event::Text(t)) => {
+                if let (Some(which), Some(a), 0) = (reading, anchor.as_mut(), fallback) {
+                    let v = t.unescape().ok().and_then(|v| v.trim().parse::<u32>().ok());
+                    match which {
+                        "row" => a.row = a.row.or(v),
+                        _ => a.col = a.col.or(v),
+                    }
+                }
+                buf.clear();
+                continue;
+            }
+            Ok(Event::End(e)) => {
+                match local(e.name().as_ref()) {
+                    "Fallback" if fallback > 0 => fallback -= 1,
+                    _ if fallback > 0 => {}
+                    "from" => in_from = false,
+                    "row" | "col" => reading = None,
+                    "pic" if in_pic > 0 => in_pic -= 1,
+                    "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" => {
+                        if let Some(a) = anchor.take().filter(|a| !a.rids.is_empty()) {
+                            let at = if a.absolute {
+                                (u32::MAX, u32::MAX)
+                            } else {
+                                (a.row.unwrap_or(0), a.col.unwrap_or(0))
+                            };
+                            out.push(Picture {
+                                at,
+                                alt: fluree_doc_ooxml::alt_text(&a.descr, &a.title),
+                                rids: a.rids,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                buf.clear();
+                continue;
+            }
+            Ok(_) => {
+                buf.clear();
+                continue;
+            }
+        };
+        let tag = local(e.name().as_ref()).to_string();
+        if fallback > 0 {
+            if tag == "Fallback" && start {
+                fallback += 1;
+            }
+            buf.clear();
+            continue;
+        }
+        match tag.as_str() {
+            "Fallback" if start => fallback += 1,
+            "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" if start => {
+                anchor = Some(Anchor {
+                    absolute: tag == "absoluteAnchor",
+                    ..Anchor::default()
+                });
+            }
+            "from" if start && anchor.is_some() => in_from = true,
+            "row" if start && in_from => reading = Some("row"),
+            "col" if start && in_from => reading = Some("col"),
+            "pic" if start && anchor.is_some() => in_pic += 1,
+            "cNvPr" if in_pic > 0 => {
+                // A group's first picture speaks for it.
+                if let Some(a) = anchor
+                    .as_mut()
+                    .filter(|a| a.descr.is_empty() && a.title.is_empty())
+                {
+                    a.descr = attr(&e, "descr").unwrap_or_default();
+                    a.title = attr(&e, "title").unwrap_or_default();
+                }
+            }
+            "blip" if in_pic > 0 => {
+                if let (Some(a), Some(rid)) = (
+                    anchor.as_mut(),
+                    attr(&e, "embed").or_else(|| attr(&e, "link")),
+                ) {
+                    if !a.named.contains(&rid) {
+                        budget.spend_media(&rid)?;
+                        a.named.insert(rid.clone());
+                        a.rids.push(rid);
+                    }
+                }
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(out)
 }
 
 /// What the file declares about itself in its core properties: title,
@@ -136,7 +568,10 @@ struct SheetRef {
     rid: String,
 }
 
-fn parse_workbook_xml(xml: &str) -> Result<(Vec<SheetRef>, bool), XlsxError> {
+/// The sheets the workbook lists, each and its name and relationship id
+/// spent from `budget` before it is kept, and whether it counts dates from
+/// 1904.
+fn parse_workbook_xml(xml: &str, budget: &mut Budget) -> Result<(Vec<SheetRef>, bool), XlsxError> {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut sheets = Vec::new();
@@ -149,6 +584,9 @@ fn parse_workbook_xml(xml: &str) -> Result<(Vec<SheetRef>, bool), XlsxError> {
                 "sheet" => {
                     let name = attr(&e, "name").unwrap_or_default();
                     let rid = attr(&e, "id").unwrap_or_default();
+                    budget.spend_cells(1)?;
+                    budget.spend_text(&name)?;
+                    budget.spend_text(&rid)?;
                     sheets.push(SheetRef { name, rid });
                 }
                 "workbookPr" => {
@@ -167,6 +605,14 @@ fn parse_workbook_xml(xml: &str) -> Result<(Vec<SheetRef>, bool), XlsxError> {
 /// The shared string table, one entry per `<si>`, rich-text runs joined and
 /// phonetic guides (`<rPh>`) left out.
 pub fn parse_shared_strings(xml: &str) -> Result<Vec<String>, XlsxError> {
+    read_shared_strings(xml, &mut Budget::default())
+}
+
+/// [`parse_shared_strings`], each entry spent from `budget` as a cell slot
+/// before it is kept: `<si/>` is five bytes of the part, and a string in
+/// the table. Their text is no more than the part's, which is spent as it
+/// is read; a copy of one is spent where a cell names it.
+fn read_shared_strings(xml: &str, budget: &mut Budget) -> Result<Vec<String>, XlsxError> {
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -186,6 +632,7 @@ pub fn parse_shared_strings(xml: &str) -> Result<Vec<String>, XlsxError> {
             },
             Ok(Event::Empty(e)) => {
                 if local(e.name().as_ref()) == "si" {
+                    budget.spend_cells(1)?;
                     out.push(String::new());
                 }
             }
@@ -197,7 +644,14 @@ pub fn parse_shared_strings(xml: &str) -> Result<Vec<String>, XlsxError> {
                 }
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                "si" => out.push(cur.take().unwrap_or_default()),
+                "si" => {
+                    budget.spend_cells(1)?;
+                    // Runs joined leave room behind them; the table keeps
+                    // the text only.
+                    let mut s = cur.take().unwrap_or_default();
+                    s.shrink_to_fit();
+                    out.push(s);
+                }
                 "rPh" => phonetic = phonetic.saturating_sub(1),
                 "t" => in_t = false,
                 _ => {}
@@ -211,9 +665,12 @@ pub fn parse_shared_strings(xml: &str) -> Result<Vec<String>, XlsxError> {
 
 /// What a cell's style index resolves to: how its number displays, and
 /// whether its font is bold and how large.
+///
+/// The format is shared: every cell style that names a number format holds
+/// the one the workbook declares, not a copy of it with its literals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellStyle {
-    pub format: NumFmt,
+    pub format: Arc<NumFmt>,
     pub bold: bool,
     pub size: f32,
 }
@@ -221,7 +678,7 @@ pub struct CellStyle {
 impl Default for CellStyle {
     fn default() -> Self {
         Self {
-            format: NumFmt::General,
+            format: Arc::new(NumFmt::General),
             bold: false,
             size: 11.0,
         }
@@ -288,6 +745,9 @@ fn builtin_fmt(id: u32) -> NumFmt {
         _ => NumFmt::General,
     }
 }
+
+/// The last id [`builtin_fmt`] knows: every id past it is General.
+const LAST_BUILTIN_FMT: u32 = 58;
 
 /// Classify a custom format code. Quoted literals, bracketed conditions and
 /// locale tags, and escaped characters say nothing about the value, so they
@@ -604,9 +1064,20 @@ fn round_decimal(v: f64, decimals: usize) -> (String, String) {
 /// `xl/styles.xml`: custom number formats, fonts, and the cell style table
 /// that indexes both.
 pub fn parse_styles(xml: &str) -> Result<Styles, XlsxError> {
+    read_styles(xml, &mut Budget::default())
+}
+
+/// [`parse_styles`], each number format (its literals as text) and each
+/// cell style spent from `budget` before it is kept. A cell style holds
+/// its number format shared, so one format's literals are kept once
+/// however many styles name it.
+fn read_styles(xml: &str, budget: &mut Budget) -> Result<Styles, XlsxError> {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
-    let mut custom: HashMap<u32, NumFmt> = HashMap::new();
+    // The number formats the file declares, by id, and the built-in ones
+    // named so far, each made once.
+    let mut custom: HashMap<u32, Arc<NumFmt>> = HashMap::new();
+    let mut builtin: HashMap<u32, Arc<NumFmt>> = HashMap::new();
     let mut fonts: Vec<(bool, f32)> = Vec::new();
     let mut xfs: Vec<CellStyle> = Vec::new();
     let mut in_fonts = false;
@@ -641,14 +1112,16 @@ pub fn parse_styles(xml: &str) -> Result<Styles, XlsxError> {
                 // The code is unescaped: a currency in quotes arrives as
                 // `&quot;$&quot;#,##0.00`, and read raw its entity names
                 // are letters that make it no number format.
-                let code = e.attributes().flatten().find_map(|a| {
+                let code = fluree_doc_ooxml::attributes(&e).find_map(|a| {
                     (local(a.key.as_ref()) == "formatCode")
                         .then(|| a.unescape_value().ok().map(|v| v.into_owned()))
                         .flatten()
                 });
                 if let (Some(id), Some(code)) = (attr(&e, "numFmtId"), code) {
                     if let Ok(id) = id.parse::<u32>() {
-                        custom.insert(id, custom_fmt(&code));
+                        budget.spend_cells(1)?;
+                        budget.spend_text(&code)?;
+                        custom.insert(id, Arc::new(custom_fmt(&code)));
                     }
                 }
             }
@@ -677,10 +1150,18 @@ pub fn parse_styles(xml: &str) -> Result<Styles, XlsxError> {
                 let num = attr(&e, "numFmtId")
                     .and_then(|v| v.parse::<u32>().ok())
                     .unwrap_or(0);
-                let format = custom
-                    .get(&num)
-                    .cloned()
-                    .unwrap_or_else(|| builtin_fmt(num));
+                budget.spend_cells(1)?;
+                let format = match custom.get(&num) {
+                    Some(f) => f.clone(),
+                    // Every id past the last built-in is General, one of them.
+                    None => {
+                        let id = num.min(LAST_BUILTIN_FMT + 1);
+                        builtin
+                            .entry(id)
+                            .or_insert_with(|| Arc::new(builtin_fmt(id)))
+                            .clone()
+                    }
+                };
                 let (bold, size) = attr(&e, "fontId")
                     .and_then(|v| v.parse::<usize>().ok())
                     .and_then(|i| fonts.get(i).copied())
@@ -704,7 +1185,12 @@ struct Cell {
     size: f32,
 }
 
-/// A rectangle of cells, inclusive, 0-based.
+/// The rows of Excel's grid: no cell past the last is read.
+pub const MAX_ROWS: u32 = 1 << 20;
+/// The columns of Excel's grid: no cell past the last is read.
+pub const MAX_COLUMNS: u32 = 1 << 14;
+
+/// A rectangle of cells, inclusive, 0-based, within the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Range {
     r0: u32,
@@ -714,11 +1200,11 @@ struct Range {
 }
 
 impl Range {
-    fn width(&self) -> u32 {
-        self.c1 - self.c0 + 1
+    fn width(&self) -> u64 {
+        u64::from(self.c1) - u64::from(self.c0) + 1
     }
-    fn height(&self) -> u32 {
-        self.r1 - self.r0 + 1
+    fn height(&self) -> u64 {
+        u64::from(self.r1) - u64::from(self.r0) + 1
     }
 }
 
@@ -746,23 +1232,35 @@ fn cell_ref(r: &str) -> Option<(u32, u32)> {
     Some((row, col))
 }
 
-/// `A1:C4` → the rectangle; a bare `A1` is a one-cell range.
+/// `A1:C4` → the rectangle; a bare `A1` is a one-cell range. A range is cut
+/// at the grid's last row and column ([`MAX_ROWS`], [`MAX_COLUMNS`]), and
+/// one that starts past them is none.
 fn parse_range(s: &str) -> Option<Range> {
     let (a, b) = s.split_once(':').unwrap_or((s, s));
     let (r0, c0) = cell_ref(a)?;
     let (r1, c1) = cell_ref(b)?;
-    Some(Range {
+    let range = Range {
         r0: r0.min(r1),
         c0: c0.min(c1),
-        r1: r0.max(r1),
-        c1: c0.max(c1),
-    })
+        r1: r0.max(r1).min(MAX_ROWS - 1),
+        c1: c0.max(c1).min(MAX_COLUMNS - 1),
+    };
+    (range.r0 < MAX_ROWS && range.c0 < MAX_COLUMNS).then_some(range)
 }
 
 /// A number as Excel's General format shows it: an integer when it is one,
 /// otherwise the shortest decimal that reads back to the same value — which
-/// is how `6.7400000000000002` in the file is `6.74` on screen.
+/// is how `6.7400000000000002` in the file is `6.74` on screen. Fifteen
+/// significant figures at most, as the spreadsheet holds and shows a
+/// number: a computed value's last binary digits are not on screen, and
+/// `0.062432000000000015` (`6.2432000000000015E-2` in the file) is
+/// `0.062432`.
 pub fn format_general(v: f64) -> String {
+    let v = if v.is_finite() && v != 0.0 {
+        format!("{v:.14e}").parse().unwrap_or(v)
+    } else {
+        v
+    };
     if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
@@ -784,14 +1282,26 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// The serial of 9999-12-31, the last day Excel shows a date for, in the
+/// 1900 system and in the 1904 one, which counts 1,462 days fewer to it.
+const LAST_SERIAL: i64 = 2_958_465;
+const LAST_SERIAL_1904: i64 = LAST_SERIAL - 1_462;
+
 /// A serial date as the civil date it counts to and how far into that day
 /// it is, in `per_day` parts, rounded. Excel counts days from 1899-12-30 in
 /// the 1900 system — the day before 1900-01-01, so that serial 1 is New
 /// Year's Day — and keeps a day that never happened, 1900-02-29, at serial
 /// 60; a serial below 61 is one day off from that. The 1904 system counts
-/// from 1904-01-01. `None` for a serial before the epoch.
+/// from 1904-01-01. `None` for a serial before the epoch, or past the
+/// system's [`LAST_SERIAL`]: Excel shows no date past 9999-12-31, and a
+/// serial near `i64::MAX` days would overflow the count.
 fn civil_from_serial(v: f64, per_day: i64, date1904: bool) -> Option<((i64, u32, u32), i64)> {
-    if v < 0.0 || !v.is_finite() {
+    let last = if date1904 {
+        LAST_SERIAL_1904
+    } else {
+        LAST_SERIAL
+    };
+    if v < 0.0 || !v.is_finite() || v >= (last + 1) as f64 {
         return None;
     }
     let days = v.floor() as i64;
@@ -801,6 +1311,10 @@ fn civil_from_serial(v: f64, per_day: i64, date1904: bool) -> Option<((i64, u32,
     } else {
         (days, part)
     };
+    // Rounded up into the day after the last.
+    if days > last {
+        return None;
+    }
     // Days between 1970-01-01 and each epoch.
     let epoch = if date1904 {
         -24_107
@@ -836,7 +1350,7 @@ pub fn format_number(raw: &str, style: &CellStyle, date1904: bool) -> String {
     let Ok(v) = raw.trim().parse::<f64>() else {
         return raw.trim().to_string();
     };
-    match &style.format {
+    match &*style.format {
         NumFmt::General => format_general(v),
         NumFmt::Percent(decimals) => format!("{:.*}%", decimals, v * 100.0),
         NumFmt::Number(f) => f.format(v),
@@ -861,7 +1375,7 @@ pub fn cell_datum(kind: &str, value: &str, style: &CellStyle, date1904: bool) ->
         "d" => fluree_doc_model::xsd_temporal(v).map(|(ty, v)| Datum::new(ty, v)),
         "" | "n" => {
             let n = v.parse::<f64>().ok().filter(|n| n.is_finite())?;
-            let serial = match style.format {
+            let serial = match *style.format {
                 NumFmt::Date | NumFmt::Time | NumFmt::DateTime => {
                     serial_datum(n, &style.format, date1904)
                 }
@@ -912,6 +1426,9 @@ struct Sheet {
     /// `autoFilter` and table-part ranges: the header row of each is its
     /// first row.
     filtered: Vec<Range>,
+    /// The relationship naming the sheet's drawing, where its pictures
+    /// are anchored.
+    drawing: Option<String>,
 }
 
 /// Parse one sheet's XML into elements tagged with `page`.
@@ -921,18 +1438,35 @@ pub fn parse_sheet_xml(
     page: usize,
     ctx: &Context<'_>,
 ) -> Result<Vec<Element>, XlsxError> {
-    let sheet = read_sheet(xml, ctx)?;
+    let mut budget = Budget::default();
+    let sheet = read_sheet(xml, ctx, &mut budget)?;
+    Ok(sheet_elements(name, &sheet, page, Vec::new(), &mut budget)?)
+}
+
+/// A sheet's elements: its name, then its cells laid out with the figures
+/// anchored among them, each by the cell it is anchored to.
+fn sheet_elements(
+    name: &str,
+    sheet: &Sheet,
+    page: usize,
+    figures: Vec<((u32, u32), Element)>,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, TooLarge> {
+    budget.spend_elements(1)?;
+    budget.spend_text(name)?;
     let mut out = vec![element(
         "doco:SectionTitle",
         name.to_string(),
         Some(1),
         page,
     )];
-    out.extend(layout(&sheet, page));
+    out.extend(layout(sheet, page, figures, budget)?);
     Ok(out)
 }
 
-fn read_sheet(xml: &str, ctx: &Context<'_>) -> Result<Sheet, XlsxError> {
+/// A sheet's cells, each and its text spent from `budget` before it is
+/// kept: a shared string is copied into every cell that names it.
+fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet, XlsxError> {
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -969,10 +1503,29 @@ fn read_sheet(xml: &str, ctx: &Context<'_>) -> Result<Sheet, XlsxError> {
                     "is" => in_is = false,
                     "t" => in_is_t = false,
                     "c" => {
-                        if let Some((pos, kind, style)) = cur.take() {
+                        // A cell past the grid, which Excel would not
+                        // open, is no cell.
+                        if let Some((pos, kind, style)) = cur
+                            .take()
+                            .filter(|(p, ..)| p.0 < MAX_ROWS && p.1 < MAX_COLUMNS)
+                        {
                             let st = ctx.styles.get(style);
+                            // A shared string before it is copied; any other
+                            // text, at most a format's few literals over the
+                            // value, once made.
+                            if let Some(s) = (kind == "s")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                                .and_then(|i| ctx.shared.get(i))
+                            {
+                                budget.spend_text(s)?;
+                            }
                             let text = cell_text(&kind, &value, &st, ctx);
+                            if kind != "s" {
+                                budget.spend_text(&text)?;
+                            }
                             if !text.is_empty() {
+                                budget.spend_cells(1)?;
                                 sheet.cells.insert(
                                     pos,
                                     Cell {
@@ -1003,14 +1556,14 @@ fn read_sheet(xml: &str, ctx: &Context<'_>) -> Result<Sheet, XlsxError> {
                     .and_then(|v| v.parse::<u32>().ok())
                     .and_then(|v| v.checked_sub(1))
                     .unwrap_or(next_row);
-                next_row = row + 1;
+                next_row = row.saturating_add(1);
                 col = 0;
             }
             "c" => {
                 let pos = attr(&e, "r")
                     .and_then(|v| cell_ref(&v))
                     .unwrap_or((row, col));
-                col = pos.1 + 1;
+                col = pos.1.saturating_add(1);
                 // `<c r="B1" s="19"/>` is a styled empty cell: no
                 // End event will follow, and it holds nothing.
                 if !empty {
@@ -1042,6 +1595,7 @@ fn read_sheet(xml: &str, ctx: &Context<'_>) -> Result<Sheet, XlsxError> {
                     sheet.filtered.push(range);
                 }
             }
+            "drawing" => sheet.drawing = attr(&e, "id"),
             _ => {}
         }
         buf.clear();
@@ -1075,13 +1629,30 @@ fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> Stri
 
 /// Lay a sheet's cells out as elements: islands of touching cells, each a
 /// table with its title peeled off the top and its note off the bottom.
-fn layout(sheet: &Sheet, page: usize) -> Vec<Element> {
+///
+/// `figures` are set among them by the cell each is anchored to: after the
+/// elements whose first cell comes before it, in rows then columns, as an
+/// island is placed by its first cell.
+fn layout(
+    sheet: &Sheet,
+    page: usize,
+    figures: Vec<((u32, u32), Element)>,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, TooLarge> {
     // Merged ranges show their anchor and hide the rest. The hidden cells
     // still occupy their positions — they are part of what the range
     // covers — but carry no text of their own.
+    let merges = bounded_merges(sheet);
+    // Each cell a merge covers is an entry of two maps; and the cells are
+    // copied once.
+    let covered = merges
+        .iter()
+        .fold(0u64, |n, m| n.saturating_add(m.height() * m.width()));
+    budget.spend_cells(covered.saturating_mul(2))?;
+    budget.spend_cells(sheet.cells.len() as u64)?;
     let mut cells: BTreeMap<(u32, u32), Cell> = sheet.cells.clone();
     let mut merge_of: HashMap<(u32, u32), Range> = HashMap::new();
-    for m in &sheet.merges {
+    for m in &merges {
         for r in m.r0..=m.r1 {
             for c in m.c0..=m.c1 {
                 if (r, c) != (m.r0, m.c0) {
@@ -1092,7 +1663,7 @@ fn layout(sheet: &Sheet, page: usize) -> Vec<Element> {
         }
     }
     let mut occupied: HashSet<(u32, u32)> = cells.keys().copied().collect();
-    for m in &sheet.merges {
+    for m in &merges {
         if cells.contains_key(&(m.r0, m.c0)) {
             for r in m.r0..=m.r1 {
                 for c in m.c0..=m.c1 {
@@ -1117,19 +1688,107 @@ fn layout(sheet: &Sheet, page: usize) -> Vec<Element> {
             .unwrap_or(11.0)
     };
 
-    let mut islands = islands(&occupied);
-    absorb_fragments(&mut islands);
-    join_labels_to_amounts(&mut islands, &cells, modal_size);
+    let mut islands = islands(&occupied, budget)?;
+    // Both compare islands pairwise, each comparison counted as work: past
+    // a few thousand, a sheet is no invoice whose totals they mend.
+    if islands.len() <= MAX_MENDED_ISLANDS {
+        absorb_fragments(&mut islands, budget)?;
+        join_labels_to_amounts(&mut islands, &cells, modal_size, budget)?;
+    }
     islands.sort_by_key(|isl| (isl.range.r0, isl.range.c0));
 
     let mut placed: Vec<((u32, u32), Element)> = Vec::new();
+    let mut grids = 0u64;
     for isl in islands {
+        // A table is laid out as a grid over its range: an island whose
+        // range is mostly empty (cells set down a diagonal) would ask for
+        // its square. Past the bound, its cells are read as paragraphs.
+        let area = isl.range.height() * isl.range.width();
+        grids = grids.saturating_add(area);
+        if grids > MAX_LAID_OUT_CELLS {
+            placed.extend(island_paragraphs(&isl, &cells, page, budget)?);
+            continue;
+        }
+        // Its rows are read across its range, a cell at a time.
+        budget.spend_work(area)?;
         placed.extend(island_elements(
-            &isl, &cells, &merge_of, sheet, modal_size, page,
-        ));
+            &isl, &cells, &merge_of, sheet, modal_size, page, budget,
+        )?);
     }
+    // After the islands: a figure anchored to an island's first cell
+    // follows it.
+    placed.extend(figures);
     placed.sort_by_key(|(at, _)| *at);
-    placed.into_iter().map(|(_, e)| e).collect()
+    Ok(placed.into_iter().map(|(_, e)| e).collect())
+}
+
+/// The most cells a sheet's merged ranges may cover, each clipped to the
+/// cells the sheet holds; merges past it are read as unmerged.
+const MAX_MERGED_CELLS: u64 = 1 << 20;
+
+/// The most islands the pairwise mending of a sheet's blocks looks at: past
+/// it, a sheet is no invoice whose totals need mending, and its islands are
+/// left as found rather than the workbook refused for the work.
+const MAX_MENDED_ISLANDS: usize = 2_048;
+
+/// The most cells the grids of a sheet's tables may span, summed; an island
+/// past it is read as its cells' text.
+const MAX_LAID_OUT_CELLS: u64 = 1 << 22;
+
+/// A sheet's merged ranges, each cut at the last row and column its cells
+/// reach (what a merge covers past them holds nothing to read; its anchor
+/// stays where it is), as many as fit in [`MAX_MERGED_CELLS`]: a range a
+/// few bytes declare can otherwise cover every cell of the grid, each one
+/// a cell laid out.
+fn bounded_merges(sheet: &Sheet) -> Vec<Range> {
+    let Some((r1, c1)) = sheet
+        .cells
+        .keys()
+        .fold(None, |e: Option<(u32, u32)>, &(r, c)| {
+            Some(e.map_or((r, c), |(r1, c1)| (r1.max(r), c1.max(c))))
+        })
+    else {
+        return Vec::new();
+    };
+    let mut covered = 0u64;
+    let mut out = Vec::new();
+    for m in &sheet.merges {
+        if m.r0 > r1 || m.c0 > c1 {
+            continue;
+        }
+        let m = Range {
+            r1: m.r1.min(r1),
+            c1: m.c1.min(c1),
+            ..*m
+        };
+        covered = covered.saturating_add(m.height() * m.width());
+        if covered > MAX_MERGED_CELLS {
+            break;
+        }
+        out.push(m);
+    }
+    out
+}
+
+/// An element and the cell it is placed by.
+type Placed = ((u32, u32), Element);
+
+/// An island too large to lay out as a grid: its cells' text, a paragraph
+/// each, in rows then columns.
+fn island_paragraphs(
+    isl: &Island,
+    cells: &BTreeMap<(u32, u32), Cell>,
+    page: usize,
+    budget: &mut Budget,
+) -> Result<Vec<Placed>, TooLarge> {
+    budget.spend_elements(isl.members.len() as u64)?;
+    let mut at: Vec<(u32, u32)> = isl.members.iter().copied().collect();
+    at.sort_unstable();
+    Ok(at
+        .into_iter()
+        .filter_map(|p| cells.get(&p).map(|c| (p, c)))
+        .map(|(p, c)| (p, element("doco:Paragraph", c.text.clone(), None, page)))
+        .collect())
 }
 
 struct Island {
@@ -1141,8 +1800,11 @@ struct Island {
 }
 
 /// Connected components of occupied cells, four-connected: an empty row or
-/// column between two blocks separates them.
-fn islands(occupied: &HashSet<(u32, u32)>) -> Vec<Island> {
+/// column between two blocks separates them. Each island is spent as two
+/// cells of `budget` (its set of cells and its rows, measured at about
+/// 250 bytes for a lone cell): a sheet of cells apart from each other is as
+/// many islands.
+fn islands(occupied: &HashSet<(u32, u32)>, budget: &mut Budget) -> Result<Vec<Island>, TooLarge> {
     let mut seen: HashSet<(u32, u32)> = HashSet::new();
     let mut out = Vec::new();
     let mut seeds: Vec<(u32, u32)> = occupied.iter().copied().collect();
@@ -1151,6 +1813,7 @@ fn islands(occupied: &HashSet<(u32, u32)>) -> Vec<Island> {
         if seen.contains(&seed) {
             continue;
         }
+        budget.spend_cells(2)?;
         let mut members = HashSet::new();
         let mut queue = VecDeque::from([seed]);
         seen.insert(seed);
@@ -1166,13 +1829,15 @@ fn islands(occupied: &HashSet<(u32, u32)>) -> Vec<Island> {
             range.r1 = range.r1.max(r);
             range.c0 = range.c0.min(c);
             range.c1 = range.c1.max(c);
+            // Checked: the first row and column have no neighbour before
+            // them, nor the last one after.
             let neighbours = [
-                (r.wrapping_sub(1), c),
-                (r + 1, c),
-                (r, c.wrapping_sub(1)),
-                (r, c + 1),
+                r.checked_sub(1).map(|r| (r, c)),
+                r.checked_add(1).map(|r| (r, c)),
+                c.checked_sub(1).map(|c| (r, c)),
+                c.checked_add(1).map(|c| (r, c)),
             ];
-            for n in neighbours {
+            for n in neighbours.into_iter().flatten() {
                 if occupied.contains(&n) && seen.insert(n) {
                     queue.push_back(n);
                 }
@@ -1184,7 +1849,7 @@ fn islands(occupied: &HashSet<(u32, u32)>) -> Vec<Island> {
             gaps: Vec::new(),
         });
     }
-    out
+    Ok(out)
 }
 
 /// Fold into a block the pieces of it that only a missing cell set apart.
@@ -1196,32 +1861,69 @@ fn islands(occupied: &HashSet<(u32, u32)>) -> Vec<Island> {
 /// below it become an island of their own, cut from their labels. An
 /// island inside another's columns, on rows where the other has cells, is
 /// part of it.
-fn absorb_fragments(islands: &mut Vec<Island>) {
-    let rows_of = |isl: &Island| -> HashSet<u32> { isl.members.iter().map(|(r, _)| *r).collect() };
-    let mut i = 0;
-    while i < islands.len() {
-        let inner = &islands[i];
-        let host = (0..islands.len()).find(|&j| {
-            let outer = &islands[j];
-            j != i
-                && outer.members.len() > inner.members.len()
-                && inner.range.c0 >= outer.range.c0
-                && inner.range.c1 <= outer.range.c1
-                && rows_of(inner).is_subset(&rows_of(outer))
-        });
-        match host {
-            Some(j) => {
-                let inner = islands.remove(i);
-                let j = if j > i { j - 1 } else { j };
-                let outer = &mut islands[j];
-                outer.members.extend(inner.members);
-                outer.range.r0 = outer.range.r0.min(inner.range.r0);
-                outer.range.r1 = outer.range.r1.max(inner.range.r1);
-                i = 0;
+///
+/// Each island's rows are a set made once and grown with it, and the
+/// islands are passed over in order until a pass mends none, each test of
+/// one island against another spent from `budget` as work: no pass starts
+/// over after a mend, which made a sheet of a thousand fragments under a
+/// thousand pairs minutes of work.
+fn absorb_fragments(islands: &mut Vec<Island>, budget: &mut Budget) -> Result<(), TooLarge> {
+    let n = islands.len();
+    budget.spend_work(islands.iter().map(|isl| isl.members.len() as u64).sum())?;
+    let mut rows: Vec<HashSet<u32>> = islands
+        .iter()
+        .map(|isl| isl.members.iter().map(|(r, _)| *r).collect())
+        .collect();
+    let mut gone = vec![false; n];
+    loop {
+        let mut mended = false;
+        for i in 0..n {
+            if gone[i] {
+                continue;
             }
-            None => i += 1,
+            let mut host = None;
+            for j in 0..n {
+                budget.spend_work(1)?;
+                let (inner, outer) = (&islands[i], &islands[j]);
+                if j == i
+                    || gone[j]
+                    || outer.members.len() <= inner.members.len()
+                    || inner.range.c0 < outer.range.c0
+                    || inner.range.c1 > outer.range.c1
+                    || rows[i].len() > rows[j].len()
+                {
+                    continue;
+                }
+                budget.spend_work(rows[i].len() as u64)?;
+                if rows[i].iter().all(|r| rows[j].contains(r)) {
+                    host = Some(j);
+                    break;
+                }
+            }
+            let Some(j) = host else {
+                continue;
+            };
+            let inner = std::mem::take(&mut islands[i].members);
+            let range = islands[i].range;
+            let outer = &mut islands[j];
+            outer.members.extend(inner);
+            outer.range.r0 = outer.range.r0.min(range.r0);
+            outer.range.r1 = outer.range.r1.max(range.r1);
+            let moved = std::mem::take(&mut rows[i]);
+            rows[j].extend(moved);
+            gone[i] = true;
+            mended = true;
+        }
+        if !mended {
+            break;
         }
     }
+    let mut k = 0;
+    islands.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
+    Ok(())
 }
 
 /// Join a column of labels to the amounts set apart from it on the same
@@ -1243,7 +1945,8 @@ fn join_labels_to_amounts(
     islands: &mut Vec<Island>,
     cells: &BTreeMap<(u32, u32), Cell>,
     modal_size: f32,
-) {
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let rows_of = |isl: &Island| -> Vec<u32> {
         let mut rows: Vec<u32> = isl.members.iter().map(|(r, _)| *r).collect();
         rows.sort_unstable();
@@ -1257,11 +1960,13 @@ fn join_labels_to_amounts(
     };
     let mut i = 0;
     while i < islands.len() {
+        // A pass over the islands, and the left one's cells sorted.
+        budget.spend_work(islands.len() as u64 + islands[i].members.len() as u64)?;
         let left = &islands[i];
         let labels = texts(left);
         let is_labels = left.range.width() == 1
             && !labels.is_empty()
-            && labels.len() == left.range.height() as usize
+            && labels.len() as u64 == left.range.height()
             && labels
                 .iter()
                 .all(|c| !is_amount(&c.text) && c.size < modal_size * DISPLAY_SIZE_RATIO);
@@ -1292,6 +1997,7 @@ fn join_labels_to_amounts(
             i += 1;
             continue;
         };
+        budget.spend_work(islands[j].members.len() as u64)?;
         let other = islands.remove(j);
         let at = if j < i { i - 1 } else { i };
         let left = &mut islands[at];
@@ -1303,6 +2009,7 @@ fn join_labels_to_amounts(
         left.range.c1 = left.range.c1.max(other.range.c1);
         i = at + 1;
     }
+    Ok(())
 }
 
 /// A cell showing an amount: digits dressed as a number format dresses
@@ -1358,7 +2065,8 @@ fn island_elements(
     sheet: &Sheet,
     modal_size: f32,
     page: usize,
-) -> Vec<((u32, u32), Element)> {
+    budget: &mut Budget,
+) -> Result<Vec<Placed>, TooLarge> {
     let mut out = Vec::new();
     let mut top = isl.range.r0;
     let mut bottom = isl.range.r1;
@@ -1379,13 +2087,14 @@ fn island_elements(
                 } else {
                     ("doco:Paragraph", None)
                 };
+                budget.spend_elements(1)?;
                 out.push((
                     (r, isl.range.c0),
                     element(kind, cell.text.clone(), level, page),
                 ));
             }
         }
-        return out;
+        return Ok(out);
     }
 
     // Peel single-cell rows off the top: the first that is set as display
@@ -1403,6 +2112,7 @@ fn island_elements(
                 } else {
                     ("doco:Paragraph", None)
                 };
+                budget.spend_elements(1)?;
                 out.push(((top, *c), element(kind, cell.text.clone(), level, page)));
                 top += 1;
             }
@@ -1417,6 +2127,7 @@ fn island_elements(
         match anchors.as_slice() {
             [] => bottom -= 1,
             [(c, cell)] if isl.range.width() > 1 && bottom - top >= 2 => {
+                budget.spend_elements(1)?;
                 out.push((
                     (bottom, *c),
                     element("doco:Paragraph", cell.text.clone(), None, page),
@@ -1427,7 +2138,7 @@ fn island_elements(
         }
     }
     if top > bottom {
-        return out;
+        return Ok(out);
     }
 
     // The table: trim columns the remaining rows leave empty, then read the
@@ -1441,7 +2152,7 @@ fn island_elements(
         }
     }
     if c1 < c0 {
-        return out;
+        return Ok(out);
     }
     let range = Range {
         r0: top,
@@ -1450,11 +2161,20 @@ fn island_elements(
         c1,
     };
     // The table's columns: the range, less any gap a join left inside it.
+    let gaps: HashSet<u32> = isl.gaps.iter().copied().collect();
     let cols: Vec<u32> = (range.c0..=range.c1)
-        .filter(|c| !isl.gaps.contains(c))
+        .filter(|c| !gaps.contains(c))
         .collect();
     let n_rows = range.height() as usize;
     let width = cols.len();
+    // The grid, its values and flags, and its rows, the table, and the
+    // cells that hold text, each a cell of the output: before any is made.
+    // A cell is a node of its own in DoCO, written once in its row in the
+    // others, and costs what its output makes of it.
+    budget.spend_cells((n_rows * width) as u64)?;
+    let filled = isl.members.iter().filter(|p| cells.contains_key(p)).count();
+    budget.spend_elements(1)?;
+    budget.spend_text_cells(filled as u64)?;
     let mut grid = vec![String::new(); n_rows * width];
     let mut data: Vec<Option<Datum>> = vec![None; n_rows * width];
     let mut m_left = vec![false; n_rows * width];
@@ -1492,7 +2212,7 @@ fn island_elements(
                 element("doco:Paragraph", text, None, page),
             ));
         }
-        return out;
+        return Ok(out);
     }
 
     let header_rows = header_rows(&range, &rows, &bold, (&m_left, &m_down), sheet);
@@ -1525,8 +2245,10 @@ fn island_elements(
     e.sub_headers = (!sub_headers.is_empty()).then_some(sub_headers);
     e.merged_left = m_left.iter().any(|x| *x).then_some(m_left);
     e.merged_down = m_down.iter().any(|x| *x).then_some(m_down);
+    // What DoCO copies of it: a merged value in each cell it covers.
+    budget.spend_copies(&e)?;
     out.push(((range.r0, range.c0), e));
-    out
+    Ok(out)
 }
 
 /// How many leading rows of a table are its header.
@@ -1634,6 +2356,409 @@ fn element(kind: &str, text: String, level: Option<usize>, page: usize) -> Eleme
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::budget::{
+        text_cost, Output, CELL_BYTES, ELEMENT_BYTES, FLAT_CELL_BYTES, TEXT_BYTES,
+    };
+
+    /// [`grid_elements`] within the default budget.
+    fn grid(sheets: Vec<GridSheet>, source: &'static str) -> Vec<Element> {
+        grid_elements(sheets, source, &mut Budget::default()).unwrap()
+    }
+
+    #[test]
+    fn a_grid_cell_past_excels_grid_is_no_cell() {
+        let text_cell = |row, col, text: &str| GridCell {
+            row,
+            col,
+            text: text.into(),
+            datum: None,
+            bold: false,
+        };
+        // An `.xlsb` cell record names its column in 32 bits: the last
+        // column a u32 holds was the neighbour of column 0, one island over
+        // every column, walked a row at a time.
+        let sheets = vec![GridSheet {
+            name: "S".into(),
+            cells: vec![
+                text_cell(0, 0, "a"),
+                text_cell(0, u32::MAX, "far"),
+                text_cell(1, 0, "b"),
+                text_cell(1, 1, "c"),
+                text_cell(MAX_ROWS, 0, "below"),
+            ],
+            merges: vec![(0, 0, 1, u32::MAX), (MAX_ROWS, 0, MAX_ROWS, 1)],
+            frozen_rows: 0,
+        }];
+        let els = grid(sheets, "xlsb");
+        let all: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        assert!(all.iter().any(|t| t.contains('a')), "{all:?}");
+        assert!(
+            all.iter()
+                .all(|t| !t.contains("far") && !t.contains("below")),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn a_grid_from_another_format_is_laid_out_as_a_sheet_is() {
+        let cell = |row, col, text: &str, bold| GridCell {
+            row,
+            col,
+            text: text.into(),
+            datum: None,
+            bold,
+        };
+        let sheets = vec![GridSheet {
+            name: "Orders".into(),
+            cells: vec![
+                cell(0, 0, "Quarterly orders", true),
+                cell(2, 0, "Customer", false),
+                cell(2, 1, "Amount", false),
+                cell(3, 0, "Alex  Sample", false),
+                GridCell {
+                    datum: Some(Datum::new("xsd:decimal", "12.5")),
+                    ..cell(3, 1, "12.5", false)
+                },
+                cell(4, 0, "Region West", false),
+                cell(5, 0, "Sam Example", false),
+                cell(5, 1, "7", false),
+            ],
+            // `Region West` spans the table: a band inside it.
+            merges: vec![(4, 0, 4, 1)],
+            frozen_rows: 0,
+        }];
+        let els = grid(sheets, "xls");
+        let kinds: Vec<(&str, &str)> = els
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(kinds[0], ("doco:SectionTitle", "Orders"));
+        assert_eq!(kinds[1], ("doco:SectionTitle", "Quarterly orders"));
+        let t = &els[2];
+        assert_eq!(t.kind, "doco:Table");
+        assert_eq!(t.cells.as_ref().unwrap()[1], ["Alex Sample", "12.5"]);
+        assert_eq!(t.header_rows, Some(1));
+        assert_eq!(t.sub_headers, Some(vec![2]));
+        assert_eq!(
+            t.datums.as_ref().unwrap()[1][1],
+            Some(Datum::new("xsd:decimal", "12.5"))
+        );
+        assert!(els
+            .iter()
+            .all(|e| e.provenance == "xls" && e.evidence == "xls"));
+        assert_eq!(els[2].id, "elem-00003");
+    }
+
+    fn text_cell(row: u32, col: u32, text: &str) -> GridCell {
+        GridCell {
+            row,
+            col,
+            text: text.into(),
+            datum: None,
+            bold: false,
+        }
+    }
+
+    #[test]
+    fn a_merge_is_laid_out_only_as_far_as_the_cells_reach() {
+        // A merge cut where the cells end; one past them, dropped.
+        let sheet = Sheet {
+            cells: [((0, 0), "a"), ((3, 2), "b")]
+                .into_iter()
+                .map(|(at, t)| {
+                    (
+                        at,
+                        Cell {
+                            text: t.into(),
+                            datum: None,
+                            bold: false,
+                            size: 11.0,
+                        },
+                    )
+                })
+                .collect(),
+            merges: vec![
+                Range {
+                    r0: 0,
+                    c0: 0,
+                    r1: 1 << 20,
+                    c1: 1 << 14,
+                },
+                Range {
+                    r0: 5,
+                    c0: 0,
+                    r1: 9,
+                    c1: 0,
+                },
+            ],
+            ..Sheet::default()
+        };
+        assert_eq!(
+            bounded_merges(&sheet),
+            [Range {
+                r0: 0,
+                c0: 0,
+                r1: 3,
+                c1: 2
+            }]
+        );
+        // One cell under a merge over the whole grid: four billion cells
+        // to lay out, from a few bytes.
+        let sheets = vec![GridSheet {
+            name: "S".into(),
+            cells: vec![text_cell(0, 0, "Total"), text_cell(1, 0, "7")],
+            merges: vec![(0, 0, u32::MAX, u32::MAX), (5, 5, 9, 9)],
+            frozen_rows: 0,
+        }];
+        let els = grid(sheets, "xls");
+        assert!(els.iter().any(|e| e.text == "Total"), "{els:#?}");
+    }
+
+    #[test]
+    fn merges_past_their_bound_are_read_unmerged() {
+        // Overlapping merges, each the whole of a 1,024-square sheet: the
+        // second passes the bound.
+        let cells = [text_cell(0, 0, "a"), text_cell(1023, 1023, "z")];
+        let sheet = Sheet {
+            cells: cells
+                .iter()
+                .map(|c| {
+                    (
+                        (c.row, c.col),
+                        Cell {
+                            text: c.text.clone(),
+                            datum: None,
+                            bold: false,
+                            size: 11.0,
+                        },
+                    )
+                })
+                .collect(),
+            merges: vec![
+                Range {
+                    r0: 0,
+                    c0: 0,
+                    r1: 1023,
+                    c1: 1023,
+                };
+                3
+            ],
+            ..Sheet::default()
+        };
+        assert_eq!(bounded_merges(&sheet).len(), 1);
+    }
+
+    #[test]
+    fn an_island_too_wide_for_its_cells_is_read_as_paragraphs() {
+        // A staircase: each cell touching the next, 3,000 rows by 3,001
+        // columns of grid for 6,000 cells.
+        let cells: Vec<GridCell> = (0..3_000u32)
+            .flat_map(|i| [text_cell(i, i, "x"), text_cell(i, i + 1, "y")])
+            .collect();
+        let els = grid(
+            vec![GridSheet {
+                name: "S".into(),
+                cells,
+                ..GridSheet::default()
+            }],
+            "xls",
+        );
+        assert_eq!(els.len(), 6_001);
+        assert!(els[1..].iter().all(|e| e.kind == "doco:Paragraph"));
+    }
+
+    #[test]
+    fn a_sheet_of_many_islands_is_laid_out_without_mending_them() {
+        // 10,000 cells alone on their rows over 10,000 pairs, every cell
+        // inside a pair's columns: each is compared with every pair, a set
+        // of rows built for both each time, a hundred million times.
+        let cells: Vec<GridCell> = (0..10_000u32)
+            .flat_map(|i| {
+                [
+                    text_cell(4 * i, 0, "label"),
+                    text_cell(4 * i + 2, 0, "a"),
+                    text_cell(4 * i + 2, 1, "b"),
+                ]
+            })
+            .collect();
+        let els = grid(
+            vec![GridSheet {
+                name: "S".into(),
+                cells,
+                ..GridSheet::default()
+            }],
+            "xls",
+        );
+        assert_eq!(els.len(), 20_001);
+    }
+
+    #[test]
+    fn mending_fragments_takes_work_in_proportion_not_the_square() {
+        // 500 pairs no island hosts, then a block whose rows hold 500 lone
+        // cells, each a fragment it absorbs. Starting the mending over after
+        // each mend tested the pairs again each time: 500 times 750,000
+        // tests.
+        let mut cells = Vec::new();
+        for k in 0..500u32 {
+            cells.extend([text_cell(2 * k, 10, "p"), text_cell(2 * k, 11, "q")]);
+        }
+        let base = 1_010u32;
+        cells.extend((0..=100).map(|c| text_cell(base, c, "bar")));
+        for r in base + 1..=base + 1_000 {
+            cells.extend((0..20).map(|c| text_cell(r, c, "x")));
+        }
+        cells.extend((0..500).map(|k| text_cell(base + 1 + 2 * k, 80, "f")));
+        let sheets = vec![GridSheet {
+            name: "S".into(),
+            cells,
+            ..GridSheet::default()
+        }];
+        let mut budget = Budget::new(fluree_doc_model::budget::MAX_MEMORY, 20_000_000);
+        let els = grid_elements(sheets, "xlsb", &mut budget).unwrap();
+        // The title, the pairs, and the block with its fragments.
+        assert_eq!(els.len(), 502);
+    }
+
+    #[test]
+    fn a_layout_past_its_budget_is_refused() {
+        // Cells apart from each other: an island, then an element, each.
+        let apart: Vec<GridCell> = (0..1_000u32).map(|i| text_cell(2 * i, 0, "x")).collect();
+        let sheets = || {
+            vec![GridSheet {
+                name: "S".into(),
+                cells: apart.clone(),
+                ..GridSheet::default()
+            }]
+        };
+        let small = |n: u64| Budget::new(n * ELEMENT_BYTES, u64::MAX);
+        assert!(grid_elements(sheets(), "xls", &mut small(2_000)).is_ok());
+        let e = grid_elements(sheets(), "xls", &mut small(1_000)).unwrap_err();
+        assert!(e.to_string().contains("past"), "{e}");
+        // A table's grid, spent before it is made: 10,000 cells, after the
+        // sheet's two copies of them.
+        let table: Vec<GridCell> = (0..100u32)
+            .flat_map(|r| (0..100).map(move |c| text_cell(r, c, "x")))
+            .collect();
+        let sheets = || {
+            vec![GridSheet {
+                name: "S".into(),
+                cells: table.clone(),
+                ..GridSheet::default()
+            }]
+        };
+        // The sheet's title and the table, each an element, its cells, each
+        // a node of the output written a node at a time, and the title's
+        // text, besides; and the labels DoCO copies onto each cell below
+        // the header, its column's (a byte) and, past the first, its row's
+        // (another).
+        let labels = 99 * 100 + 99 * 99;
+        let cells = |n: u64| {
+            Budget::new(
+                2 * ELEMENT_BYTES
+                    + 10_000 * FLAT_CELL_BYTES
+                    + (1 + labels) * TEXT_BYTES
+                    + n * CELL_BYTES,
+                u64::MAX,
+            )
+        };
+        assert!(grid_elements(sheets(), "xls", &mut cells(30_002)).is_ok());
+        assert!(grid_elements(sheets(), "xls", &mut cells(25_000)).is_err());
+        // Markdown writes each of the table's cells once, in its row: the
+        // title and the table, each an element, and its cells, each a cell
+        // of a row. Counted as DoCO's nodes, an ordinary export of 50,000
+        // rows by 12 columns was refused in every format.
+        let flat = |n: u64| {
+            Budget::new(
+                2 * ELEMENT_BYTES + 10_000 * FLAT_CELL_BYTES + TEXT_BYTES + n * CELL_BYTES,
+                u64::MAX,
+            )
+            .for_output(Output::Flat)
+        };
+        assert!(grid_elements(sheets(), "xls", &mut flat(30_002)).is_ok());
+        assert!(grid_elements(sheets(), "xls", &mut flat(30_001)).is_err());
+    }
+
+    #[test]
+    fn a_shared_string_counts_for_each_cell_that_names_it() {
+        // 4,000 cells naming one string of 64 Ki characters: 256 MiB of
+        // copies, 3 GiB counted with their output.
+        let big = "y".repeat(64 << 10);
+        let shared = [big];
+        let styles = styles();
+        let ctx = Context {
+            shared: &shared,
+            styles: &styles,
+            date1904: false,
+        };
+        let xml = |n: u32| {
+            let cells: String = (1..=n)
+                .map(|i| format!("<row r=\"{i}\"><c r=\"A{i}\" t=\"s\"><v>0</v></c></row>"))
+                .collect();
+            format!("<worksheet {NS}><sheetData>{cells}</sheetData></worksheet>")
+        };
+        assert!(parse_sheet_xml("S", &xml(10), 0, &ctx).is_ok());
+        assert!(matches!(
+            parse_sheet_xml("S", &xml(4_000), 0, &ctx),
+            Err(XlsxError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn each_shared_string_is_spent_before_it_is_kept() {
+        // `<si/>` is five bytes of the part and a string in the table: two
+        // hundred million of them, 1.5 MB zipped, took the process down.
+        let xml = |n: usize| format!("<sst {NS}>{}<si><t>a</t></si></sst>", "<si/>".repeat(n - 1));
+        let slots = |n: u64| Budget::new(n * CELL_BYTES, 0);
+        let table = read_shared_strings(&xml(1_000), &mut slots(1_000)).unwrap();
+        assert_eq!(table.len(), 1_000);
+        assert_eq!(table[999], "a");
+        assert!(matches!(
+            read_shared_strings(&xml(1_000), &mut slots(999)),
+            Err(XlsxError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn a_number_format_is_kept_once_however_many_styles_name_it() {
+        // A format's literals named by every style: copied into each, a
+        // megabyte of them under 5,000 styles, 3 KB zipped, took the
+        // process down.
+        let xml = |literal: &str, n: usize| {
+            format!(
+                "<styleSheet {NS}><numFmts count=\"1\"><numFmt numFmtId=\"200\" formatCode=\"&quot;{literal}&quot;0\"/></numFmts><cellXfs>{}</cellXfs></styleSheet>",
+                "<xf numFmtId=\"200\"/><xf numFmtId=\"3\"/><xf numFmtId=\"9999\"/>".repeat(n)
+            )
+        };
+        let st = parse_styles(&xml(&"A".repeat(1 << 20), 1_000)).unwrap();
+        assert_eq!(st.xfs.len(), 3_000);
+        assert!(st
+            .xfs
+            .chunks(3)
+            .all(|x| { (0..3).all(|k| Arc::ptr_eq(&x[k].format, &st.xfs[k].format)) }));
+        assert_eq!(format_number("7", &st.xfs[2_999], false), "7");
+        assert_eq!(format_number("1234", &st.xfs[2_998], false), "1,234");
+        // The format, its literals as text, and each style, spent before
+        // they are kept.
+        let format = CELL_BYTES + text_cost("\"AB\"0") * TEXT_BYTES;
+        let spent = |n: u64| Budget::new(format + n * CELL_BYTES, 0);
+        assert!(read_styles(&xml("AB", 100), &mut spent(300)).is_ok());
+        assert!(matches!(
+            read_styles(&xml("AB", 100), &mut spent(299)),
+            Err(XlsxError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn each_sheet_listed_is_spent_before_it_is_kept() {
+        let xml = format!(
+            "<workbook {NS}><sheets>{}</sheets></workbook>",
+            "<sheet name=\"Sheet\" r:id=\"rId1\"/>".repeat(100)
+        );
+        let each = CELL_BYTES + (text_cost("Sheet") + text_cost("rId1")) * TEXT_BYTES;
+        let (sheets, _) = parse_workbook_xml(&xml, &mut Budget::new(100 * each, 0)).unwrap();
+        assert_eq!(sheets.len(), 100);
+        assert!(parse_workbook_xml(&xml, &mut Budget::new(100 * each - 1, 0)).is_err());
+    }
 
     const NS: &str = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
 
@@ -1681,7 +2806,11 @@ mod tests {
     /// Styles 0: body; 1: bold body; 2: bold 16pt; 3: 9pt; 4: percent with
     /// one decimal; 5: date; 6: date-time.
     fn styles() -> Styles {
-        let st = |format, bold, size| CellStyle { format, bold, size };
+        let st = |format, bold, size| CellStyle {
+            format: Arc::new(format),
+            bold,
+            size,
+        };
         Styles {
             xfs: vec![
                 st(NumFmt::General, false, 11.0),
@@ -1712,6 +2841,51 @@ mod tests {
                 None => e.kind.clone(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_cell_past_the_grid_is_no_cell() {
+        // `MWLQKWU` is column 4,294,967,294: the cell after it, which names
+        // none, is the last column a u32 holds, whose neighbour past it was
+        // column 0, one island over four billion columns.
+        let t = |r: &str, v: &str| {
+            let r = if r.is_empty() {
+                String::new()
+            } else {
+                format!(" r=\"{r}\"")
+            };
+            format!("<c{r} t=\"inlineStr\"><is><t>{v}</t></is></c>")
+        };
+        let xml = format!(
+            "<worksheet {NS}><sheetData><row r=\"1\">{}{}{}</row><row r=\"2\">{}{}</row><row r=\"1048577\">{}</row></sheetData><mergeCells><mergeCell ref=\"C2:ZZZZ9999999\"/><mergeCell ref=\"XFE1:XFF2\"/></mergeCells></worksheet>",
+            t("A1", "a"),
+            t("MWLQKWU1", "far"),
+            t("", "next"),
+            t("A2", "b"),
+            t("B2", "c"),
+            t("A1048577", "below")
+        );
+        let els = parse_sheet(&xml);
+        let all: String = els.iter().map(|e| e.text.as_str()).collect();
+        assert!(all.contains('a') && all.contains('c'), "{els:#?}");
+        for gone in ["far", "next", "below"] {
+            assert!(!all.contains(gone), "{els:#?}");
+        }
+        assert_eq!(
+            parse_range("C2:ZZZZ9999999"),
+            Some(Range {
+                r0: 1,
+                c0: 2,
+                r1: MAX_ROWS - 1,
+                c1: MAX_COLUMNS - 1
+            })
+        );
+        assert_eq!(parse_range("XFE1:XFF2"), None);
+        // The corners have no neighbour past them.
+        let corners: HashSet<(u32, u32)> =
+            [(0, 0), (0, u32::MAX), (u32::MAX, 0)].into_iter().collect();
+        let islands = islands(&corners, &mut Budget::default()).unwrap();
+        assert_eq!(islands.len(), 3);
     }
 
     #[test]
@@ -1746,6 +2920,13 @@ mod tests {
         assert_eq!(format_general(-3.0), "-3");
         assert_eq!(format_general(0.5), "0.5");
         assert_eq!(format_general(1e-7), "0.0000001");
+        // A computed value's last binary digits: fifteen figures show.
+        assert_eq!(
+            format_general("6.2432000000000015E-2".parse().unwrap()),
+            "0.062432"
+        );
+        assert_eq!(format_general(0.1 + 0.2), "0.3");
+        assert_eq!(format_general(1.0 / 3.0), "0.333333333333333");
     }
 
     #[test]
@@ -1760,6 +2941,27 @@ mod tests {
         assert_eq!(format_serial(61.0, NumFmt::Date, false), "1900-03-01");
         assert_eq!(format_serial(0.0, NumFmt::Date, true), "1904-01-01");
         assert_eq!(format_serial(-1.0, NumFmt::Date, false), "-1");
+        // Excel's last day, and past it a number: a serial of 1e300 days
+        // overflowed the count.
+        assert_eq!(
+            format_serial(2_958_465.0, NumFmt::Date, false),
+            "9999-12-31"
+        );
+        assert_eq!(format_serial(2_958_466.0, NumFmt::Date, false), "2958466");
+        // The 1904 system reaches it 1,462 days sooner.
+        assert_eq!(format_serial(2_957_003.0, NumFmt::Date, true), "9999-12-31");
+        assert_eq!(format_serial(2_957_004.0, NumFmt::Date, true), "2957004");
+        assert_eq!(serial_datum(2_957_004.0, &NumFmt::Date, true), None);
+        // A time that rounds into the day after the last is no date either.
+        assert_eq!(
+            format_serial(2_958_465.999_999_9, NumFmt::DateTime, false),
+            format_general(2_958_465.999_999_9)
+        );
+        assert_eq!(
+            format_serial(1e300, NumFmt::Date, true),
+            format_general(1e300)
+        );
+        assert_eq!(serial_datum(1e300, &NumFmt::Date, false), None);
     }
 
     #[test]
@@ -1859,7 +3061,7 @@ mod tests {
         assert_eq!(
             st.xfs[0],
             CellStyle {
-                format: NumFmt::General,
+                format: Arc::new(NumFmt::General),
                 bold: false,
                 size: 11.0
             }
@@ -1867,12 +3069,12 @@ mod tests {
         assert_eq!(
             st.xfs[1],
             CellStyle {
-                format: NumFmt::Date,
+                format: Arc::new(NumFmt::Date),
                 bold: true,
                 size: 14.0
             }
         );
-        assert_eq!(st.xfs[2].format, NumFmt::Percent(2));
+        assert_eq!(*st.xfs[2].format, NumFmt::Percent(2));
         // A quoted currency arrives entity-escaped in the attribute.
         let xml = format!(
             "<styleSheet {NS}><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"&quot;$&quot;#,##0.00\"/></numFmts>\
@@ -1880,7 +3082,7 @@ mod tests {
         );
         let quoted = parse_styles(&xml).unwrap();
         assert_eq!(format_number("14.5", &quoted.xfs[0], false), "$14.50");
-        assert_eq!(st.xfs[3].format, NumFmt::DateTime);
+        assert_eq!(*st.xfs[3].format, NumFmt::DateTime);
         assert!(st.xfs[3].bold);
     }
 
@@ -1923,7 +3125,7 @@ mod tests {
     #[test]
     fn a_cell_stores_its_value_typed_beneath_what_it_shows() {
         let st = |format| CellStyle {
-            format,
+            format: Arc::new(format),
             ..Default::default()
         };
         let datum = |kind: &str, v: &str, format| cell_datum(kind, v, &st(format), false);
@@ -2656,5 +3858,447 @@ mod tests {
         let bytes = zw.finish().unwrap().into_inner();
         assert!(matches!(parse(&bytes), Err(XlsxError::NoWorkbook)));
         assert!(matches!(parse(b"not a zip"), Err(XlsxError::Zip(_))));
+    }
+
+    /// A workbook listing `listed` sheets, each by the relationship id
+    /// `rId1`, and relating `rels` ids no sheet names before the sheet's
+    /// part, `rId1`, once external and then within the package.
+    fn listing(listed: usize, rels: usize) -> Vec<u8> {
+        use std::io::Write;
+        let list: String = (0..listed)
+            .map(|i| format!("<sheet name=\"S{i}\" r:id=\"rId1\"/>"))
+            .collect();
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
+        let others = "<Relationship Id=\"p\" Target=\"a\"/>".repeat(rels);
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [
+            (
+                "xl/workbook.xml",
+                format!("<workbook {NS}><sheets>{list}</sheets></workbook>"),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                format!(
+                    "<Relationships>{others}\
+                     <Relationship Id=\"rId1\" Type=\"{rel}\" Target=\"https://example.com/x.xml\" TargetMode=\"External\"/>\
+                     <Relationship Id=\"rId1\" Type=\"{rel}\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+                ),
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                sheet(&[text("A1", 0, "cell")], ""),
+            ),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_sheet_listed_again_is_read_once() {
+        // Its first internal relationship names its part; listed again,
+        // under any name, it is not read again.
+        let els = parse(&listing(3, 0)).unwrap();
+        let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, vec!["S0", "cell"]);
+    }
+
+    #[test]
+    fn a_sheet_is_found_among_the_relationships_in_one_lookup() {
+        // 20,000 listings and 200,000 relationships, 21 KB zipped: each
+        // listing scanning them all took 15 s in a release build.
+        assert_eq!(parse(&listing(2_000, 20_000)).unwrap().len(), 2);
+        fluree_doc_model::scaling::assert_linear(
+            "sheets listed among relationships",
+            1_000,
+            |n| listing(n, 10 * n),
+            |b| assert_eq!(parse(b).unwrap().len(), 2),
+        );
+    }
+
+    const XDR: &str = r#"xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+    /// A picture anchored at (row, col), 0-based, of the image `rid`.
+    fn anchored(row: u32, col: u32, descr: &str, rid: &str) -> String {
+        format!(
+            "<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>\
+             <xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>\
+             <xdr:to><xdr:col>9</xdr:col><xdr:row>40</xdr:row></xdr:to>\
+             <xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"2\" name=\"Picture 1\" descr=\"{descr}\"/></xdr:nvPicPr>\
+             <xdr:blipFill><a:blip r:embed=\"{rid}\"/></xdr:blipFill></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>"
+        )
+    }
+
+    /// A workbook of `sheets` (name, sheet XML, drawing XML), each sheet's
+    /// drawing relating its images as `rId<k>` to `media/image<k>.png`, and
+    /// the parts `extra`.
+    fn workbook(sheets: &[(&str, String, Option<String>)], extra: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+        let list: String = (1..=sheets.len())
+            .map(|i| {
+                format!(
+                    "<sheet name=\"{}\" sheetId=\"{i}\" r:id=\"rId{i}\"/>",
+                    sheets[i - 1].0
+                )
+            })
+            .collect();
+        parts.push((
+            "xl/workbook.xml".into(),
+            format!("<workbook {NS}><sheets>{list}</sheets></workbook>").into_bytes(),
+        ));
+        let rels: String = (1..=sheets.len())
+            .map(|i| {
+                format!("<Relationship Id=\"rId{i}\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>")
+            })
+            .collect();
+        parts.push((
+            "xl/_rels/workbook.xml.rels".into(),
+            format!("<Relationships>{rels}</Relationships>").into_bytes(),
+        ));
+        for (i, (_, xml, drawing)) in sheets.iter().enumerate() {
+            let i = i + 1;
+            parts.push((
+                format!("xl/worksheets/sheet{i}.xml"),
+                xml.clone().into_bytes(),
+            ));
+            if let Some(d) = drawing {
+                parts.push((
+                    format!("xl/worksheets/_rels/sheet{i}.xml.rels"),
+                    format!(
+                        "<Relationships><Relationship Id=\"rIdD\" Type=\"{rel}/drawing\" \
+                         Target=\"../drawings/drawing{i}.xml\"/></Relationships>"
+                    )
+                    .into_bytes(),
+                ));
+                parts.push((
+                    format!("xl/drawings/drawing{i}.xml"),
+                    format!("<xdr:wsDr {XDR}>{d}</xdr:wsDr>").into_bytes(),
+                ));
+                let images: String = (1..=4)
+                    .map(|k| {
+                        format!("<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/image{k}.png\"/>")
+                    })
+                    .collect();
+                parts.push((
+                    format!("xl/drawings/_rels/drawing{i}.xml.rels"),
+                    format!("<Relationships>{images}</Relationships>").into_bytes(),
+                ));
+            }
+        }
+        parts.extend(extra.iter().map(|(n, b)| (n.to_string(), b.clone())));
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in parts {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&bytes).unwrap();
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    /// A sheet that names its drawing.
+    fn drawn(cells: &[String]) -> String {
+        sheet(cells, "").replace("</sheetData>", "</sheetData><drawing r:id=\"rIdD\"/>")
+    }
+
+    #[test]
+    fn a_picture_is_a_figure_where_it_is_anchored() {
+        // A table on rows 3-4, a screenshot anchored at row 6, a note on
+        // row 9; a second sheet with a picture of its own.
+        let first = drawn(&[
+            text("A3", 1, "Item"),
+            text("B3", 1, "Amount"),
+            text("A4", 0, "Fee"),
+            num("B4", 0, "12"),
+            text("A9", 0, "See the screenshot above."),
+        ]);
+        let second = drawn(&[text("A1", 0, "Notes")]);
+        let bytes = workbook(
+            &[
+                (
+                    "Summary",
+                    first,
+                    Some(anchored(5, 0, "Account screen", "rId1")),
+                ),
+                ("Detail", second, Some(anchored(3, 2, "", "rId2"))),
+            ],
+            &[
+                ("xl/media/image1.png", b"1".to_vec()),
+                ("xl/media/image2.png", b"2".to_vec()),
+            ],
+        );
+        let (els, _, media) = parse_with_media(&bytes).unwrap();
+        let got: Vec<(&str, &str, usize)> = els
+            .iter()
+            .map(|e| {
+                (
+                    e.kind.as_str(),
+                    e.figure.as_deref().unwrap_or(&e.text),
+                    e.page,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("doco:SectionTitle", "Summary", 0),
+                ("doco:Table", els[1].text.as_str(), 0),
+                ("doco:Figure", "figure-0-1", 0),
+                ("doco:Paragraph", "See the screenshot above.", 0),
+                ("doco:SectionTitle", "Detail", 1),
+                ("doco:Paragraph", "Notes", 1),
+                ("doco:Figure", "figure-1-2", 1),
+            ]
+        );
+        assert_eq!(els[2].text, "Account screen");
+        let listed: Vec<(&str, Option<&str>, String)> = media
+            .iter()
+            .map(|m| (m.figure.as_str(), m.source.part(), m.tag()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("figure-0-1", Some("xl/media/image1.png"), "m1".to_string()),
+                ("figure-1-2", Some("xl/media/image2.png"), "m2".to_string()),
+            ]
+        );
+        let mut pkg = Package::open(&bytes).unwrap();
+        assert_eq!(read_media(&mut pkg, "xl/media/image2.png").unwrap(), b"2");
+        // The plain reader reads the same elements, figures and all.
+        let plain: Vec<String> = parse(&bytes)
+            .unwrap()
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let full: Vec<String> = els.iter().map(|e| format!("{e:?}")).collect();
+        assert_eq!(plain, full);
+    }
+
+    #[test]
+    fn a_pictures_images_are_each_kept_once_in_one_lookup_and_spent() {
+        // One picture naming 200,000 images, each its own id, and the first
+        // named again: a scan of those kept for each took 15 s in a release
+        // build, and none of them was spent.
+        let blips: String = (0..200_000)
+            .map(|i| format!("<a:blip r:embed=\"r{i}\"/>"))
+            .collect();
+        let xml = format!(
+            "<xdr:wsDr><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>0</xdr:row></xdr:from>\
+             <xdr:pic><xdr:blipFill>{blips}<a:blip r:embed=\"r0\"/></xdr:blipFill></xdr:pic>\
+             </xdr:twoCellAnchor></xdr:wsDr>"
+        );
+        let got = pictures(&xml, &mut Budget::default()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].rids.len(), 200_000);
+        assert_eq!(got[0].rids[199_999], "r199999");
+        let drawing = |n: usize| {
+            let blips: String = (0..n)
+                .map(|i| format!("<a:blip r:embed=\"r{i}\"/>"))
+                .collect();
+            format!(
+                "<xdr:wsDr><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>0</xdr:row></xdr:from>\
+                 <xdr:pic><xdr:blipFill>{blips}<a:blip r:embed=\"r0\"/></xdr:blipFill></xdr:pic>\
+                 </xdr:twoCellAnchor></xdr:wsDr>"
+            )
+        };
+        fluree_doc_model::scaling::assert_linear("a picture of many images", 5_000, drawing, |x| {
+            pictures(x, &mut Budget::default()).unwrap();
+        });
+        // Each spent before it is kept.
+        assert!(pictures(&xml, &mut Budget::new(16 << 20, 0)).is_err());
+    }
+
+    #[test]
+    fn only_a_drawings_pictures_are_read_once_each() {
+        let pic = |rid: &str, attr: &str| {
+            format!(
+                "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"2\" name=\"P\" title=\"T{rid}\"/></xdr:nvPicPr>\
+                 <xdr:blipFill><a:blip r:{attr}=\"{rid}\"/></xdr:blipFill></xdr:pic>"
+            )
+        };
+        let from = |row: u32, col: u32| {
+            format!("<xdr:from><xdr:col>{col}</xdr:col><xdr:row>{row}</xdr:row></xdr:from>")
+        };
+        let xml = format!(
+            "<xdr:wsDr {XDR}>\
+             <xdr:oneCellAnchor>{}<xdr:grpSp>{}{}</xdr:grpSp></xdr:oneCellAnchor>\
+             <xdr:twoCellAnchor>{}<xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id=\"rId9\"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor>\
+             <xdr:twoCellAnchor>{}<xdr:sp><xdr:spPr><a:blipFill><a:blip r:embed=\"rId8\"/></a:blipFill></xdr:spPr></xdr:sp></xdr:twoCellAnchor>\
+             <mc:AlternateContent><mc:Choice Requires=\"a14\"><xdr:twoCellAnchor>{}{}</xdr:twoCellAnchor></mc:Choice>\
+             <mc:Fallback><xdr:twoCellAnchor>{}{}</xdr:twoCellAnchor></mc:Fallback></mc:AlternateContent>\
+             <xdr:absoluteAnchor><xdr:pos x=\"0\" y=\"0\"/>{}</xdr:absoluteAnchor>\
+             </xdr:wsDr>",
+            from(2, 1),
+            pic("rId1", "embed"),
+            pic("rId2", "embed"),
+            from(4, 0),
+            from(5, 0),
+            from(7, 3),
+            pic("rId3", "embed"),
+            from(7, 3),
+            pic("rId6", "embed"),
+            pic("rId4", "link"),
+        );
+        let got: Vec<((u32, u32), String, Vec<String>)> = pictures(&xml, &mut Budget::default())
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.at, p.alt, p.rids))
+            .collect();
+        let rids = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [
+                ((2, 1), "TrId1".to_string(), rids(&["rId1", "rId2"])),
+                ((7, 3), "TrId3".to_string(), rids(&["rId3"])),
+                ((u32::MAX, u32::MAX), "TrId4".to_string(), rids(&["rId4"])),
+            ]
+        );
+        assert!(
+            pictures("<xdr:wsDr><xdr:twoCellAnchor>", &mut Budget::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_pictures_image_not_in_the_package_is_listed_as_such() {
+        let bytes = workbook(
+            &[(
+                "S",
+                drawn(&[text("A1", 0, "x")]),
+                Some(anchored(0, 0, "", "rId3") + &anchored(1, 0, "", "rId7")),
+            )],
+            &[("xl/media/IMAGE3.PNG", b"3".to_vec())],
+        );
+        let (_, _, media) = parse_with_media(&bytes).unwrap();
+        let listed: Vec<&MediaSource> = media.iter().map(|m| &m.source).collect();
+        assert_eq!(
+            listed,
+            [
+                &MediaSource::Part("xl/media/IMAGE3.PNG".into()),
+                &MediaSource::Missing("rId7".into())
+            ]
+        );
+    }
+
+    #[cfg(feature = "ocr")]
+    #[test]
+    fn a_pictures_text_is_read_after_its_figure() {
+        /// Reads one line across whatever it is shown.
+        struct OneLine;
+        impl fluree_doc_vision::OcrEngine for OneLine {
+            fn name(&self) -> &str {
+                "one-line"
+            }
+            fn read(
+                &self,
+                image: &fluree_doc_vision::Pixels,
+            ) -> Result<fluree_doc_vision::WordReading, String> {
+                let (w, h) = (image.width as f64, image.height as f64);
+                Ok(fluree_doc_vision::WordReading {
+                    coords: fluree_doc_vision::Coords::Px,
+                    width: Some(w),
+                    height: Some(h),
+                    engine: None,
+                    words: vec![fluree_doc_vision::OcrWord {
+                        text: "Reference 4417-0093-21".into(),
+                        bbox: [w * 0.1, h * 0.4, w * 0.9, h * 0.6],
+                        angle: None,
+                        conf: Some(0.9),
+                        ink: None,
+                    }],
+                    rules: Vec::new(),
+                })
+            }
+        }
+        let mut png = Vec::new();
+        // Lines of strokes a letter wide on a light ground: text, to the
+        // pixel probe, which a picture is read only when it is.
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 120, |x, y| {
+            let ink = (12..24).contains(&(y % 40)) && x % 10 < 6 && x < 300;
+            image::Rgb(if ink { [40, 40, 40] } else { [240, 240, 240] })
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let bytes = workbook(
+            &[(
+                "S",
+                drawn(&[text("A1", 0, "Before"), text("A9", 0, "After")]),
+                Some(anchored(3, 0, "", "rId1") + &anchored(4, 0, "", "rId4")),
+            )],
+            &[("xl/media/image1.png", png)],
+        );
+        let read = parse_with_ocr(&bytes, &OneLine).unwrap();
+        let texts: Vec<(&str, &str)> = read
+            .elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("doco:SectionTitle", "S"),
+                ("doco:Paragraph", "Before"),
+                ("doco:Figure", ""),
+                ("doco:Paragraph", "Reference 4417-0093-21"),
+                ("doco:Figure", ""),
+                ("doco:Paragraph", "After"),
+            ]
+        );
+        assert_eq!(read.elements[3].provenance, "ocr");
+        // Its reading, by the picture's name, as the CLI lists it; the
+        // picture not read has none.
+        assert_eq!(
+            read.ocr,
+            [fluree_doc_model::OcrReading {
+                page: None,
+                image: Some("m1".into()),
+                crop: "full".into(),
+                engine: None,
+                words: 1,
+                mean_confidence: Some(0.9),
+                min_confidence: Some(0.9),
+                set_aside: None,
+            }]
+        );
+        // The second picture's part is not in the package: named, it fails
+        // to read.
+        assert_eq!(read.unread.len(), 1);
+        assert_eq!(
+            (
+                read.unread[0].image.as_str(),
+                read.unread[0].reason.as_str()
+            ),
+            ("m2", "Failed")
+        );
+    }
+
+    #[test]
+    fn a_long_value_merged_down_is_refused_rather_than_copied_into_each_row() {
+        // A2 merged down to the last row, beside columns of numbers, the
+        // cells it covers written (their text hidden): DoCO writes A2's
+        // value in each row of the merge, and beside it as each row's
+        // label.
+        const LONG: usize = 20_000;
+        let workbook = |rows: u32| {
+            let mut cells = vec![
+                text("A1", 0, "Name"),
+                text("B1", 0, "Q1"),
+                text("C1", 0, "Q2"),
+            ];
+            cells.push(text("A2", 0, &"y".repeat(LONG)));
+            cells.extend((3..=rows).map(|r| text(&format!("A{r}"), 0, "x")));
+            cells.extend((2..=rows).map(|r| num(&format!("B{r}"), 0, "1")));
+            cells.extend((2..=rows).map(|r| num(&format!("C{r}"), 0, "2")));
+            let merge = format!("<mergeCells><mergeCell ref=\"A2:A{rows}\"/></mergeCells>");
+            package(&[("S", &sheet(&cells, &merge))])
+        };
+        assert!(parse(&workbook(4)).is_ok());
+        let err = parse(&workbook(5_000)).unwrap_err();
+        assert!(err.to_string().contains("copies"), "{err}");
     }
 }

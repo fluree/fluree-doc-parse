@@ -12,7 +12,9 @@
 //!   PP-OCRv6 through oar-ocr, on an ONNX Runtime loaded from an assets
 //!   directory rather than linked in;
 //! - how an image is sized for an OCR engine ([`sizing`]): at its own
-//!   resolution, in passes within a pixel cap.
+//!   resolution, in passes within a pixel cap;
+//! - the probe that tells whether an image looks like text at all
+//!   ([`texty`]), and so is worth reading.
 //!
 //! Laying the words out as text is the layout engine's job
 //! (`fluree_doc_pdf::ocr`).
@@ -21,9 +23,12 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "oar")]
 pub mod assets;
+pub mod ink;
 #[cfg(feature = "oar")]
 pub mod oar;
+pub mod rules;
 pub mod sizing;
+pub mod texty;
 
 /// How each pixel of [`Pixels`] is laid out: 8 bits a channel.
 ///
@@ -110,6 +115,13 @@ pub trait OcrEngine: Send + Sync {
 
     /// Read one image.
     fn read(&self, image: &Pixels) -> Result<WordReading, String>;
+
+    /// The most memory, in bytes, the engine may hold at once while it
+    /// reads as many images together as it will: what a caller running
+    /// other work beside it sets aside. None of note by default.
+    fn most_memory(&self) -> u64 {
+        0
+    }
 }
 
 /// One word, or one line, as an OCR engine read it.
@@ -125,9 +137,16 @@ pub struct OcrWord {
     /// than wide and holds several characters: that is text set sideways.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<f64>,
-    /// The engine's confidence in the reading, 0-1, when it gives one.
+    /// The engine's confidence in the reading, 0-1, when it gives one. A
+    /// score outside 0-1 says the reading is on another scale: none of its
+    /// words' scores is then used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conf: Option<f64>,
+    /// The word's ink measured in the image read ([`ink::measure`]), in its
+    /// pixels: what sizes its type more closely than its box. An engine that
+    /// does not measure leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<ink::Ink>,
 }
 
 /// The frame a reading's boxes are in.
@@ -162,6 +181,11 @@ pub struct WordReading {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     pub words: Vec<OcrWord>,
+    /// The rules the image draws, read from its pixels ([`rules::drawn`]):
+    /// a table set as an image is ruled by them. Absent in a reading made
+    /// without them, which reads as no rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<rules::DrawnRule>,
 }
 
 impl WordReading {
@@ -176,6 +200,29 @@ impl WordReading {
         Ok(r)
     }
 
+    /// How many words carry a confidence outside 0-1: a Tesseract reading
+    /// converted without dividing its 0-100 scores by 100, say. One is
+    /// enough for the reading to report no confidence at all. A word with
+    /// no text is not counted: it is never placed, and Tesseract scores the
+    /// rows of its blocks and lines, which hold none, -1 on any scale.
+    pub fn scores_out_of_range(&self) -> usize {
+        self.with_text()
+            .filter(|w| w.conf.is_some_and(|c| !(0.0..=1.0).contains(&c)))
+            .count()
+    }
+
+    /// How many words hold text: those [`scores_out_of_range`] counts
+    /// among, the total its count is of.
+    ///
+    /// [`scores_out_of_range`]: WordReading::scores_out_of_range
+    pub fn words_with_text(&self) -> usize {
+        self.with_text().count()
+    }
+
+    fn with_text(&self) -> impl Iterator<Item = &OcrWord> {
+        self.words.iter().filter(|w| !w.text.trim().is_empty())
+    }
+
     /// Write the sidecar format, as [`WordReading::from_json`] reads it.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a reading is plain data")
@@ -185,6 +232,23 @@ impl WordReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scores_outside_zero_to_one_are_counted() {
+        let r = WordReading::from_json(
+            r#"{"coords": "page", "words": [
+                {"text": "a", "box": [0, 0, 1, 1], "conf": 96},
+                {"text": "b", "box": [0, 0, 1, 1], "conf": 1},
+                {"text": "c", "box": [0, 0, 1, 1], "conf": 0},
+                {"text": "d", "box": [0, 0, 1, 1], "conf": -1},
+                {"text": "e", "box": [0, 0, 1, 1]},
+                {"text": " ", "box": [0, 0, 1, 1], "conf": -1}
+            ]}"#,
+        )
+        .unwrap();
+        // Not the row with no text, which no word is placed from.
+        assert_eq!((r.scores_out_of_range(), r.words_with_text()), (2, 5));
+    }
 
     #[test]
     fn a_box_reads_back_as_the_number_written() {
@@ -201,6 +265,7 @@ mod tests {
                 ],
                 angle: Some(-0.123_456_789_012_345_67 * i as f64),
                 conf: Some(0.987_654_321_098_765_4),
+                ink: None,
             })
             .collect();
         let reading = WordReading {
@@ -209,6 +274,7 @@ mod tests {
             height: Some(1584.0),
             engine: None,
             words,
+            rules: Vec::new(),
         };
         let back = WordReading::from_json(&reading.to_json()).unwrap();
         for (a, b) in reading.words.iter().zip(&back.words) {
@@ -226,6 +292,25 @@ mod tests {
         assert_eq!(r.coords, Coords::Px);
         assert_eq!(r.words[1].angle, Some(0.0));
         assert_eq!(r.words[0].angle, None);
+        assert_eq!(WordReading::from_json(&r.to_json()).unwrap(), r);
+    }
+
+    #[test]
+    fn a_sidecar_without_rules_reads_as_before_and_one_with_them_round_trips() {
+        // Written before readings carried rules: no rules, and written back
+        // without the field.
+        let old = r#"{"width": 640, "height": 480, "words": [{"text": "Tube", "box": [56, 86, 112, 116]}]}"#;
+        let r = WordReading::from_json(old).unwrap();
+        assert!(r.rules.is_empty());
+        assert!(!r.to_json().contains("rules"));
+        // With rules: read and written as they are.
+        let new = r#"{"width": 640, "height": 480, "words": [{"text": "Tube", "box": [56, 86, 112, 116]}],
+            "rules": [{"box": [35, 61, 903, 64], "axis": "horizontal"},
+                      {"box": [35, 61, 38, 249], "axis": "vertical"}]}"#;
+        let r = WordReading::from_json(new).unwrap();
+        assert_eq!(r.rules.len(), 2);
+        assert_eq!(r.rules[1].axis, rules::Axis::Vertical);
+        assert_eq!(r.rules[0].bbox, [35.0, 61.0, 903.0, 64.0]);
         assert_eq!(WordReading::from_json(&r.to_json()).unwrap(), r);
     }
 

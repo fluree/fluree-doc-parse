@@ -86,6 +86,13 @@ x-axis and looks for a band that stays empty over vertical extent. That is a
 different measurement from any single gap, and it is why the pass runs before
 lines rather than trying to repair them after.
 
+Rows are the body's height, and a heading straddling the gutter is allowed
+for: a row or two that is not empty does not veto it. A line of display type
+is still one line, however many body rows its height would fill, so a glyph
+fills at most two rows, about its middle. Counted by its height, a poster's
+title and the word set huge under it took 21 of its 78 rows, and the two
+columns of numbered panels below read as one, line across line.
+
 ## Columns a rank of rules states
 
 Decks, brochures and datasheets set panels side by side under a rule each,
@@ -258,6 +265,114 @@ the piece, and each part is read at the gutter. Turned text, a side tab's
 labels at the page's edge, is not weighed, either for the gutter or for the
 width a line must span.
 
+**A panel beside the column.** A fact sheet sets a shaded box beside its
+text (`Highlights`, a list of facts), and the text under the box runs the
+page's width. The page-wide pass then sees one column, no gutter stands
+over the stretch, and read row by row, the box's lines fell between the
+column's. A panel is a box drawn to be seen: shaded in a colour other than
+white, or outlined, and shorter than four-fifths of the page, with no rule
+or other shape drawn inside it. A white fill laid under a page or a half of
+a spread is no panel, nor is a figure's frame or a chart's plot, which hold
+the drawing's axes, lines and marks. A stretch's panel is read apart from
+the column's text when all of these hold:
+- it holds three lines or more, wholly inside it, half of them three words
+  or more, and no line runs into it from outside;
+- three lines of prose (five words or more) stand beside it, level with its
+  lines;
+- it is between a fifth and three-quarters of the stretch's width, at the
+  stretch's edge, and holds under half its lines;
+- no line over or under it stands on its own side of the column (a heading
+  over a box makes the box part of its column), and the text beside it is
+  one column, with no gutter of its own.
+
+The column's lines read first, to the panel's foot and on to the end of the
+sentence running past it, then the panel, then the rest. The column's lines
+beside the panel set their own measure: the page column's takes in the
+panel's width, and against it every line of the column would read short.
+
+**A picture's caption beside the column.** A photo set at the column's side,
+the text under it running the page's width, leaves the same single column,
+and its caption, set under it level with the column's last narrow lines,
+fell between them: `Luna's flagship fiber optic sensing instruments; the`
+inside a sentence, or a radar image's caption between a list item and its
+last word. The caption is read apart as a panel is, after the text beside it
+and the sentence running past its foot. When that text is a list, it reads
+on to the list's last item. A caption is the lines under a picture, or a
+row of pictures, within its width, each following the last within a line's
+leading, the first within one and a half of its lines of the picture's foot.
+It is read apart when:
+- the text level with it, outside the picture's width, is set a size larger
+  (by a tenth or more). A caption set at its text's size is left to the
+  region pass;
+- no line runs into the caption from outside, as a paragraph's line joined
+  to one of the caption's does;
+- no line over or under the picture and its caption stands on its own side
+  of the column: a column's own text, or a page's folio under a figure set at
+  the left;
+- the paragraph beside it runs on across the column under the picture for a
+  line at most, the line closing it, list items aside. A paragraph that runs
+  on further is one paragraph of two measures, narrow beside the picture and
+  the column's under it, and against the wider its narrow lines would read
+  as ended by hand. Its caption stays where the region pass reads it, between
+  the two.
+
+The column beside the caption keeps the measure its own reading gives it:
+text above and below the picture runs across the column.
+
+So that the caption's lines reach the region pass apart, a line is parted at
+a gap wider than a block's where the text either side of it is set in
+another size and on another baseline, each side's largest glyph compared (so
+a note's mark raised at a word's end says nothing). This holds even where
+lines nearby run across the gap: a paragraph's line keeps one size and
+baseline across its widest space.
+
+**A row of icons and their labels.** A fact sheet sets a row of round
+icons, three or more, a short label centred under each (`FISHERY AND /
+PROTECTED / SPECIES STOCK / ASSESSMENTS` under one, `ECOSYSTEM / MODELING`
+under the next). Read across, alignment lined the labels' lines up into a
+table, and the page read them row by row: `FISHERY AND ECOSYSTEM PROTECTED
+MODELING`. Such a row is found before the page's lines are assembled:
+- the icons are drawn shapes of one size (within 15%), level, side by side
+  and apart, each larger than twice the page's text size, narrower than a
+  quarter of the page, no more than twice as wide as tall, and none inside
+  another;
+- an icon holds no words: a box with words in it is a flowchart's step or a
+  card. A mark set on it, a `$` or a `?`, is its lettering;
+- no text stands level with the icons, between them: an outlined title's
+  round letters are no icons, nor are a chart's plots with the axis numbers
+  between them. This and the last are weighed over all the page's text, a
+  chart's numbers read into a grid among it;
+- each icon has a label: the lines under it in its slot (to halfway to each
+  neighbour), the first within one and a half lines of its foot, each next
+  within a line's leading, five words a line at most, with a word of two
+  letters or more. Lone letters under shapes are a diagram's symbols;
+- across a slot's edge the labels stand an em or more apart: words closing
+  up across it are a line of text running under the row;
+- a label ends under its icon: a line following it in its slot as close as
+  a label stands under its icon makes it the head of a column of text, a
+  list set under each icon. A paragraph running on across the slots' edges,
+  under the whole row, is the page's text after it.
+
+Lines crossing a slot's edge in the labels' band are cut there, and a grid
+read from alignment over the labels alone is no table. The region pass then
+reads the labels whole, a row at a time, left to right: the lines over the
+rows first, then each label, then the rest. A stretch with text level with
+the rows and beside them (another column's lines) is parted into its
+columns first, and the rows read in their own. A mark set aslant in a
+label's box reads apart, before the label.
+
+A label set centred over two lines, its first line the shorter, still reads
+as two paragraphs (`CLIMATE`, `SCIENCE AND ASSESSMENTS`): block assembly
+reads centred lines at body size as ended by hand, as an address's are.
+
+Where the page-wide pass does see the panel's column, the box is read after
+the column's region, and the column's last paragraph, running on under the
+box across the page, was cut by it. A group lying wholly in a panel, three
+lines of words or more, is read after the lines that run on: when the group
+before it ends a line of prose beside the panel without closing a sentence,
+the group after it opens in lower case at that group's left edge under the
+panel's foot, and a line of the sentence it runs on reaches under the panel.
+
 **What downstream passes keep.** Blocks are assembled per group, but a
 group that is a stretch of its page column takes the column's measure: a
 two-line display title read as a region of its own reaches the column's
@@ -267,7 +382,11 @@ margin. Only a box read at its own gutter sets its own measure. Side heads
 are paired over whole page columns, consecutive groups of one column taken
 together, as before. A list marker must also stand within five of its
 item's sizes of the text it marks; a number farther off is a label of its
-own, a drawing's callout beside another.
+own, a drawing's callout beside another. A number set larger than its item
+shares the item's baseline, its middle within the item's first line; one
+standing over the text, only its foot reaching into that line, is a
+numbered panel's number (a poster's `8` over the panel's text) and stays
+in the text as a paragraph of its own.
 
 ## Missing spaces
 

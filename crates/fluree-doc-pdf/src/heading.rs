@@ -1121,6 +1121,97 @@ fn byline(t: &str) -> bool {
     names > 0 && marked && (names >= 2 || strong)
 }
 
+/// Degrees set after an author's name (`John Woodside, PhD`).
+const DEGREES: &[&str] = &[
+    "PhD", "MD", "DPhil", "DSc", "MSc", "BSc", "MS", "BS", "MA", "BA", "MBA", "MPH", "MBBS",
+    "MBChB", "MRCP", "FRCP", "FRCS", "FACS", "FACP", "DVM", "PharmD", "RN",
+];
+
+/// A line naming a work's authors, which no subtitle does: a byline
+/// ([`byline`]), or a short citation of them (`Smiderle et al.`), or
+/// people's names with a mark for an affiliation or the corresponding
+/// author, or with their degrees. Under a title it is often set as a
+/// subtitle would be, a step smaller.
+///
+/// It is looser than [`byline`], which weighs a line anywhere on the page:
+/// one name with a star (`Onjefu Okidu*`), affiliations by letter (`Katharina
+/// Janek a, Agathe Niewienda a`), degrees (`Edwin Jabbari, BSc, MBBS, MRCP,¹
+/// John Woodside, PhD,1`), and a group named after the people (`Brad Evans¹,
+/// Erin Griner2, Reproducibility Project: Cancer Biology`), and a name with
+/// an initial (`Grace E. Rice`). Directly under a title, a starred pair of
+/// capitalised words is a person's name.
+pub(crate) fn authors_line(t: &str) -> bool {
+    if byline(t) || t.contains(" et al") {
+        return true;
+    }
+    // TeX sets the corresponding author's star as the operator `∗`.
+    let units = t
+        .replace('\u{2217}', "*")
+        .replace(" and ", ", ")
+        .replace(" & ", ", ")
+        .replace(" \u{00B7} ", ", ")
+        .replace(';', ",");
+    let (mut names, mut others, mut marked) = (0, 0, false);
+    for unit in units.split(',') {
+        let mut words: Vec<&str> = unit.split_whitespace().collect();
+        // Marks before the name are the name's before it, after its comma
+        // (`MRCP,¹ John Woodside`).
+        while words
+            .first()
+            .is_some_and(|w| w.chars().all(affiliation_mark))
+        {
+            words.remove(0);
+            marked = true;
+        }
+        // Marks after the name: raised or set apart, or a letter.
+        while let Some(last) = words.last() {
+            let name = last.trim_end_matches(affiliation_mark);
+            // A number past two figures is no affiliation's: a year.
+            if last[name.len()..].chars().filter(|&c| figure(c)).count() > 2 {
+                break;
+            }
+            let letter = name.chars().count() == 1 && name.chars().all(|c| c.is_ascii_lowercase());
+            if name.len() < last.len() || letter {
+                marked = true;
+            }
+            if name.is_empty() || (letter && words.len() > 1) {
+                words.pop();
+            } else {
+                let n = words.len();
+                words[n - 1] = name;
+                break;
+            }
+        }
+        if words.is_empty() {
+            continue;
+        }
+        if words
+            .iter()
+            .all(|w| DEGREES.contains(&w.trim_end_matches('.')))
+        {
+            marked = true;
+            continue;
+        }
+        let name_word = |w: &&str| {
+            NAME_PARTICLES.contains(w)
+                || (w.chars().next().is_some_and(char::is_uppercase)
+                    && w.chars()
+                        .all(|c| c.is_alphabetic() || matches!(c, '.' | '-' | '\'' | '\u{2019}')))
+        };
+        if (2..=4).contains(&words.len()) && words.iter().all(name_word) {
+            names += 1;
+            // An initial is a person's: `Grace E. Rice`, `J. Ponce`.
+            marked |= words.iter().any(|w| {
+                let mut c = w.chars();
+                matches!((c.next(), c.next(), c.next()), (Some(i), Some('.'), None) if i.is_uppercase())
+            });
+        } else {
+            others += 1;
+        }
+    }
+    marked && names > 0 && names > others
+}
+
 /// A mark only an author's name carries: an affiliation's number with a
 /// symbol for the corresponding author (`2*`), or a list of affiliations
 /// (`1,2`). A symbol alone is as often a note's (`Posted Transactions*`).
@@ -1777,6 +1868,18 @@ pub fn detect_with_body(
     body: f32,
     body_bold: Option<bool>,
 ) -> Vec<Heading> {
+    detect_with_kickers(pages, outline, body, body_bold).0
+}
+
+/// Detect headings as [`detect_with_body`] does, and name the blocks of the
+/// first page read as kickers over the title ([`drop_kickers`]), by their
+/// index: text, set apart from the body as the line over the title.
+pub fn detect_with_kickers(
+    pages: &[Vec<Block>],
+    outline: &[OutlineItem],
+    body: f32,
+    body_bold: Option<bool>,
+) -> (Vec<Heading>, Vec<usize>) {
     // Numbered lines that recur, by their text; see the check in the loop
     // below. Counted as occurrences rather than pages: a form answers
     // several items on one page with the same code. A contents entry does
@@ -2035,19 +2138,29 @@ pub fn detect_with_body(
     // plausible density the signal is measuring something else and is dropped
     // for the document. Counted before emission because one page's misuse
     // discredits the cue everywhere in the document, not just on that page.
+    //
+    // The file's own text and what OCR read are counted apart, each over
+    // the pages it is on: OCR weighs its words by their ink, and one scanned
+    // form of bold labels says nothing of how the file sets its own text.
     let heading_styles = heading_styles(pages, body);
-    let bold_candidates = pages
-        .iter()
-        .flatten()
-        .filter(|b| {
-            let t = b.text();
-            b.bold
-                && b.lines.len() <= MAX_FONTSIZE_HEADING_LINES
-                && t.chars().count() <= MAX_FONTSIZE_HEADING_CHARS
-                && title_like(&t)
-        })
-        .count();
-    let bold_is_structural = bold_candidates <= MAX_BOLD_HEADINGS_PER_PAGE * pages.len().max(1);
+    let structural = |read: bool| {
+        let of = |b: &&Block| b.ocr().is_some() == read;
+        let candidates = pages
+            .iter()
+            .flatten()
+            .filter(of)
+            .filter(|b| {
+                let t = b.text();
+                b.bold
+                    && b.lines.len() <= MAX_FONTSIZE_HEADING_LINES
+                    && t.chars().count() <= MAX_FONTSIZE_HEADING_CHARS
+                    && title_like(&t)
+            })
+            .count();
+        let on = pages.iter().filter(|p| p.iter().any(|b| of(&b))).count();
+        candidates <= MAX_BOLD_HEADINGS_PER_PAGE * on.max(1)
+    };
+    let (own_bold_structural, ocr_bold_structural) = (structural(false), structural(true));
 
     // If most body text is already bold, weight carries no information.
     // Read from the blocks only where the glyphs were not consulted: what
@@ -2269,7 +2382,11 @@ pub fn detect_with_body(
             if b.bold
                 && !body_is_bold
                 && b.font_size as f64 <= body as f64 * (1.0 + HEADING_SIZE_MARGIN)
-                && bold_is_structural
+                && if b.ocr().is_some() {
+                    ocr_bold_structural
+                } else {
+                    own_bold_structural
+                }
                 && n_chars <= MAX_FONTSIZE_HEADING_CHARS
                 && b.lines.len() <= MAX_FONTSIZE_HEADING_LINES
                 && !starts_like_list_item(&text)
@@ -2357,16 +2474,18 @@ pub fn detect_with_body(
         out.sort_by_key(|h| (h.page, h.block_index));
     }
     open_merged_parts(&mut out, pages, outline);
-    drop_kickers(&mut out, pages, document_title);
+    let kickers = drop_kickers(&mut out, pages, document_title);
     normalize_levels(&mut out, pages);
-    out
+    (out, kickers)
 }
 
 /// Text an OCR engine read in a picture set on a page that has text of its
 /// own: the picture's, as a drawing's labels are, and never the page's
 /// heading or its title, however large it is set. A logo's `LAW LIBRARY`
 /// over a report's title, a funder's `Co-funded by the European Union`, a
-/// callout in a photograph. A page read whole is the page's text.
+/// callout in a photograph. A page read whole, or a scan stored as a
+/// region over half its page, is the page's text
+/// ([`crate::glyph::OcrSource`]).
 fn from_picture(b: &Block) -> bool {
     b.ocr() == Some(crate::glyph::OcrSource::Region)
 }
@@ -3751,13 +3870,16 @@ const ADDRESS_WORDS: usize = 10;
 /// title with nothing in it. Read as text, it stays where the page sets it.
 ///
 /// Only typography makes a kicker a heading, and only blocks with no text
-/// between them and the title, and smaller than it, are kickers.
-fn drop_kickers(out: &mut Vec<Heading>, pages: &[Vec<Block>], title: Option<usize>) {
+/// between them and the title, and smaller than it, are kickers. Their
+/// blocks on the first page are returned, top first, for the text to say
+/// what they are.
+fn drop_kickers(out: &mut Vec<Heading>, pages: &[Vec<Block>], title: Option<usize>) -> Vec<usize> {
+    let mut kickers = Vec::new();
     let (Some(t), Some(blocks)) = (title, pages.first()) else {
-        return;
+        return kickers;
     };
     let Some(title_block) = blocks.get(t) else {
-        return;
+        return kickers;
     };
     for k in (0..t).rev() {
         let b = &blocks[k];
@@ -3781,7 +3903,9 @@ fn drop_kickers(out: &mut Vec<Heading>, pages: &[Vec<Block>], title: Option<usiz
             continue;
         }
         out.remove(pos);
+        kickers.insert(0, k);
     }
+    kickers
 }
 
 /// Words that name a division of a document, in the languages the corpus
@@ -4021,9 +4145,26 @@ pub enum NumberKind {
 pub struct LevelInfo {
     rank: RankKey,
     source: LevelSource,
+    /// Set on a page an OCR engine read whole in a document that has text of
+    /// its own (a scanned screenshot printed into a memo): content inside
+    /// the document's outline, nested under its own headings and never over
+    /// them ([`settle_levels`]).
+    pub inside: bool,
     /// The kinds of its section number's parts (`2.1` two figures, `IV.A`
     /// a numeral and a letter), where it opens on one.
     number: Option<Vec<NumberKind>>,
+    /// Those parts' values (`IV.A` 4 and 1), to tell a number that carries
+    /// on another's count (`7` after `6`, `6.1` under `6`).
+    values: Option<Vec<u32>>,
+}
+
+impl LevelInfo {
+    /// Whether it is set inside the document's outline ([`Self::inside`]):
+    /// on a page OCR read whole, and not the author's bookmark, whose span
+    /// is the author's wherever the page was read.
+    fn is_inside(&self) -> bool {
+        self.inside && !matches!(self.source, LevelSource::Outline(_))
+    }
 }
 
 impl Heading {
@@ -4034,14 +4175,71 @@ impl Heading {
             Evidence::Outline => LevelSource::Outline(self.level),
             _ => LevelSource::Set,
         };
+        let numbered = source != LevelSource::Title;
         LevelInfo {
+            inside: false,
             rank: self.rank,
-            number: (source != LevelSource::Title)
-                .then(|| number_kinds(&self.text))
-                .flatten(),
+            number: numbered.then(|| number_kinds(&self.text)).flatten(),
+            values: numbered.then(|| number_values(&self.text)).flatten(),
             source,
         }
     }
+}
+
+/// The values of a section number's parts, as [`number_kinds`] reads
+/// them: a figure's, a letter's place in the alphabet, a numeral's; `None`
+/// without one, or with a part that has none.
+fn number_values(text: &str) -> Option<Vec<u32>> {
+    numbering_depth(text)?;
+    let head: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+        .collect();
+    let roman = |p: &str| -> Option<u32> {
+        let digit = |c: char| match c.to_ascii_uppercase() {
+            'I' => Some(1),
+            'V' => Some(5),
+            'X' => Some(10),
+            'L' => Some(50),
+            'C' => Some(100),
+            'D' => Some(500),
+            'M' => Some(1000),
+            _ => None,
+        };
+        let ds: Vec<u32> = p.chars().map(digit).collect::<Option<_>>()?;
+        Some(ds.iter().enumerate().fold(0i64, |v, (i, &d)| {
+            if ds.get(i + 1).is_some_and(|&n| n > d) {
+                v - i64::from(d)
+            } else {
+                v + i64::from(d)
+            }
+        }) as u32)
+    };
+    let values: Option<Vec<u32>> = head
+        .split('.')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            if p.chars().all(|c| c.is_ascii_digit()) {
+                p.parse().ok()
+            } else if p.len() > 1 || matches!(p, "I" | "V" | "X") {
+                roman(p)
+            } else {
+                let c = p.chars().next()?.to_ascii_lowercase();
+                Some(u32::from(c) - u32::from('a') + 1)
+            }
+        })
+        .collect();
+    values.filter(|v| !v.is_empty())
+}
+
+/// Whether a section number `own` carries on the count of `open`: the next
+/// at its depth (`7` after `6`, `2.4` after `2.3`) or the first under it
+/// (`6.1` under `6`).
+fn carries_on(open: &[u32], own: &[u32]) -> bool {
+    let (Some((&o, o_head)), Some((&n, n_head))) = (open.split_last(), own.split_last()) else {
+        return false;
+    };
+    (o_head == n_head && n == o + 1) || (n_head == open && n == 1)
 }
 
 /// The kinds of a section number's parts, `None` without one.
@@ -4093,6 +4291,20 @@ const TITLE_HEADS_SECTIONS: bool = false;
 ///   by none set stronger, only by another bookmark, by its number or by
 ///   one set alike: the outline's span is the author's.
 ///
+/// - A heading set [`LevelInfo::inside`], on a page OCR read whole in a
+///   document with text of its own, is a child of the nearest open heading
+///   of the document's own and nests among those like it by their style
+///   alone. It heads none of the document's own: one of those closes it.
+///   Its sizes are its page's, set at the body ([`crate::document`]), and a
+///   screenshot's title bar set larger than the memo's sections would
+///   otherwise push the memo's next section under it. Two exceptions: a
+///   number that carries on the count of an open heading of the document's
+///   own ([`carries_on`]: `7. Notices` after `6. Term`) is that heading's
+///   sibling or child, and a section of the document's own from there on,
+///   as it would be on a page of the file's own text: the file's `7.1`
+///   after it is its child; and a bookmarked heading is the author's,
+///   never inside.
+///
 /// Levels run as deep as the headings nest, to [`MAX_LEVEL`], however many
 /// styles the document sets them in. `fallback` is a heading's level where
 /// nothing is known of it.
@@ -4100,6 +4312,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
     struct Open<'a> {
         level: usize,
         info: Option<&'a LevelInfo>,
+        /// Inside the document's outline ([`LevelInfo::is_inside`]), unless
+        /// its number carries on the count of one of the document's own:
+        /// then it is that heading's sibling or child, a section of the
+        /// document's own, and nothing of its own closes it as inside.
+        inside: bool,
     }
     let top = hs
         .iter()
@@ -4114,6 +4331,26 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
     let mut under_title = 0;
     let mut out = Vec::with_capacity(hs.len());
     for &(info, fallback) in hs {
+        // A heading on a page read whole is the document's own where its
+        // number carries on the count of one of the document's own open.
+        let inside = info.is_some_and(|i| {
+            i.is_inside()
+                && !stack.iter().any(|o| {
+                    let carried = o.info.zip(i.number.as_ref()).is_some_and(|(oi, own)| {
+                        let values = oi.values.as_deref().zip(i.values.as_deref());
+                        oi.number
+                            .as_ref()
+                            .is_some_and(|open| same_scheme(open, own))
+                            && values.is_some_and(|(open, own)| carries_on(open, own))
+                    });
+                    !o.inside && carried
+                })
+        });
+        if !inside {
+            while stack.last().is_some_and(|o| o.inside) {
+                stack.pop();
+            }
+        }
         let level = match info {
             None => fallback,
             Some(LevelInfo {
@@ -4123,7 +4360,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                 stack.clear();
                 if TITLE_HEADS_SECTIONS {
                     under_title = 1;
-                    stack.push(Open { level: 1, info });
+                    stack.push(Open {
+                        level: 1,
+                        info,
+                        inside: false,
+                    });
                 }
                 out.push(1);
                 continue;
@@ -4137,7 +4378,17 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                 // parts of its number and of this one's.
                 let numbered = info.number.as_ref().and_then(|own| {
                     stack.iter().rev().find_map(|o| {
-                        let open = o.info?.number.as_ref()?;
+                        let oi = o.info?;
+                        // Across the edge of a page read whole, only a
+                        // number carrying on the count of one open on the
+                        // file's own text.
+                        if o.inside != inside {
+                            let values = oi.values.as_deref().zip(info.values.as_deref());
+                            if !values.is_some_and(|(open, own)| carries_on(open, own)) {
+                                return None;
+                            }
+                        }
+                        let open = oi.number.as_ref()?;
                         same_scheme(open, own).then_some((o.level, open.len(), own.len()))
                     })
                 });
@@ -4151,6 +4402,10 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
                                 level = o.level + 1;
                                 break;
                             };
+                            if inside && !o.inside {
+                                level = o.level + 1;
+                                break;
+                            }
                             if open.rank == info.rank {
                                 level = o.level;
                                 break;
@@ -4175,7 +4430,11 @@ pub fn settle_levels(hs: &[(Option<&LevelInfo>, usize)]) -> Vec<usize> {
         while stack.last().is_some_and(|o| o.level >= level) {
             stack.pop();
         }
-        stack.push(Open { level, info });
+        stack.push(Open {
+            level,
+            info,
+            inside,
+        });
         out.push(level);
     }
     out
@@ -4453,6 +4712,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         };
         Block {
             lines: vec![l; lines.max(1)],
@@ -4616,13 +4876,130 @@ mod tests {
     }
 
     #[test]
+    fn a_page_read_whole_by_ocr_nests_under_the_documents_headings() {
+        let set = |size: i32, inside: bool| LevelInfo {
+            inside,
+            rank: (-size * 4, false, false, false, 0),
+            source: LevelSource::Set,
+            number: None,
+            values: None,
+        };
+        // A memo's sections at 14 pt; a screenshot page read whole between
+        // them, its title bar at 20 and its panels at 16 once set at the
+        // memo's body.
+        let hs = [
+            set(14, false),
+            set(20, true),
+            set(16, true),
+            set(16, true),
+            set(14, false),
+            set(12, false),
+        ];
+        let refs: Vec<(Option<&LevelInfo>, usize)> = hs.iter().map(|h| (Some(h), 1)).collect();
+        // The screenshot's headings under the open section, by their own
+        // styles; the memo's next section closes them and stays at 1.
+        assert_eq!(settle_levels(&refs), [1, 2, 3, 3, 1, 2]);
+        // Read as the document's own, the title bar would have headed the
+        // memo's next section.
+        let own: Vec<LevelInfo> = hs
+            .iter()
+            .map(|h| LevelInfo {
+                inside: false,
+                ..h.clone()
+            })
+            .collect();
+        let refs: Vec<(Option<&LevelInfo>, usize)> = own.iter().map(|h| (Some(h), 1)).collect();
+        assert_eq!(settle_levels(&refs), [1, 1, 2, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_number_on_a_page_read_whole_carries_on_the_documents_count() {
+        let at = |source: LevelSource, size: i32, text: &str, inside: bool| LevelInfo {
+            inside,
+            rank: (-size * 4, false, false, false, 0),
+            source,
+            number: number_kinds(text),
+            values: number_values(text),
+        };
+        let levels = |hs: &[LevelInfo]| {
+            let hs: Vec<(Option<&LevelInfo>, usize)> = hs.iter().map(|h| (Some(h), 1)).collect();
+            settle_levels(&hs)
+        };
+        // `7. Notices` on a page read whole, between the file's `6. Term`
+        // and `8. Law`, all set alike: a sibling, as read anywhere else.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 14, "8. Law", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 1]);
+        // Carrying on the count, it is the file's own section: the file's
+        // next heading, numbered under it or set smaller, stays under it,
+        // as it would after `7.` read from the file's own text.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 12, "7.1 Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2]);
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 12, "Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2]);
+        // A screenshot's own heading after it on its page still nests
+        // under it, and the file's next heading closes that one alone.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 14, "7. Notices", true),
+            at(LevelSource::Set, 20, "Inbox", true),
+            at(LevelSource::Set, 12, "7.1 Addresses", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2, 2]);
+        // `6.1` under `6`, across the edge too.
+        let hs = [
+            at(LevelSource::Set, 14, "6. Term", false),
+            at(LevelSource::Set, 12, "6.1 Renewal", true),
+        ];
+        assert_eq!(levels(&hs), [1, 2]);
+        // A screenshot's own `1.` counts nothing of the memo's `2.`: it
+        // stays inside, under it.
+        let hs = [
+            at(LevelSource::Set, 14, "2. Findings", false),
+            at(LevelSource::Set, 14, "1. Overview", true),
+            at(LevelSource::Set, 14, "3. Next steps", false),
+        ];
+        assert_eq!(levels(&hs), [1, 2, 1]);
+        // A bookmark on a page read whole keeps its section open.
+        let hs = [
+            at(LevelSource::Outline(1), 16, "Conclusions", false),
+            at(LevelSource::Outline(1), 16, "Appendix", true),
+            at(LevelSource::Set, 12, "Results", false),
+        ];
+        assert_eq!(levels(&hs), [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_section_numbers_values_are_read() {
+        assert_eq!(number_values("6. Term"), Some(vec![6]));
+        assert_eq!(number_values("2.4 Scope"), Some(vec![2, 4]));
+        assert_eq!(number_values("IV.A Risks"), Some(vec![4, 1]));
+        assert!(carries_on(&[6], &[7]) && carries_on(&[6], &[6, 1]));
+        assert!(carries_on(&[2, 3], &[2, 4]));
+        assert!(!carries_on(&[2], &[1]) && !carries_on(&[6], &[8]) && !carries_on(&[6], &[6, 2]));
+    }
+
+    #[test]
     fn levels_are_set_against_the_headings_open_above() {
         // A heading set at `size` points, bold, numbered by its text where
         // it opens on a number.
         let at = |source: LevelSource, size: i32, text: &str| LevelInfo {
+            inside: false,
             rank: (-size * 4, false, false, false, 0),
             source,
             number: number_kinds(text),
+            values: number_values(text),
         };
         let set = |size: i32, text: &str| at(LevelSource::Set, size, text);
         let levels = |hs: &[LevelInfo]| {
@@ -5076,6 +5453,37 @@ mod tests {
         b.bbox.y1 = y + fs as f64;
         b.bold = bold;
         b
+    }
+
+    #[test]
+    fn a_line_of_authors_is_no_subtitle() {
+        for t in [
+            "Edwin Jabbari, BSc, MBBS, MRCP,\u{00B9} John Woodside, PhD,1",
+            "Brad Evans\u{00B9}, Erin Griner2, Reproducibility Project: Cancer Biology",
+            "Onjefu Okidu*",
+            "Katharina Janek a, Agathe Niewienda a, Johannes W\u{00F6}stemeyer b",
+            "Smiderle et al.",
+            "Linke Ouyang1\u{2217}",
+            "Grace E. Rice",
+            "J. Ponce,\u{00B9} V. Garrigues,1",
+        ] {
+            assert!(authors_line(t), "{t}");
+        }
+        for t in [
+            "July 2026",
+            "End User Guide",
+            "Standard Reference Material 1648a",
+            "Fluree, PBC For the months ended January Through August 2021",
+            "Exterior Continuous Insulation",
+            "Fast acceleration and exceptional precision",
+            "Graph Databases for AI Agents: vendor demonstration",
+            "LED Wall Pack",
+            "Quarries Regulations 1999",
+            "The Drive Behind AI",
+            "Phase 2: Partner Pilot Package (Ontology)",
+        ] {
+            assert!(!authors_line(t), "{t}");
+        }
     }
 
     #[test]
@@ -6434,6 +6842,45 @@ mod tests {
         let hs = detect(&pages, &[]);
         assert_eq!(hs.len(), 1);
         assert_eq!(hs[0].evidence, Evidence::Bold);
+    }
+
+    #[test]
+    fn a_scanned_form_of_bold_labels_leaves_the_files_bold_headings() {
+        // The file's own page: a bold heading over prose. A page OCR read
+        // whole: thirty bold labels, past what any page carries as
+        // sections. Counted apart, the scan's labels say nothing of how the
+        // file sets its headings.
+        let mut h = blk("Market Penetration", 10.0, 1);
+        h.bold = true;
+        let own = vec![h, blk("ordinary body prose", 10.0, 30)];
+        let mut scan: Vec<Block> = (0..30)
+            .map(|i| {
+                let mut b = blk(&format!("Field Label {i}"), 10.0, 1);
+                b.page = 1;
+                b.bold = true;
+                for l in &mut b.lines {
+                    l.ocr = Some(crate::glyph::OcrSource::Page);
+                }
+                b
+            })
+            .collect();
+        let mut prose = blk("ordinary body prose read", 10.0, 30);
+        prose.page = 1;
+        for l in &mut prose.lines {
+            l.ocr = Some(crate::glyph::OcrSource::Page);
+        }
+        scan.push(prose);
+        let hs = detect(&[own, scan], &[]);
+        let own_bold: Vec<&str> = hs
+            .iter()
+            .filter(|h| h.page == 0 && h.evidence == Evidence::Bold)
+            .map(|h| h.text.as_str())
+            .collect();
+        assert_eq!(own_bold, ["Market Penetration"], "{hs:?}");
+        // The scan's thirty bold labels are no headings.
+        assert!(!hs
+            .iter()
+            .any(|h| h.page == 1 && h.evidence == Evidence::Bold));
     }
 
     #[test]

@@ -77,12 +77,44 @@ pub struct Group {
 /// at the gap between them once the pair stands alone. A region of one
 /// column is cut across too, and each piece is read at a gutter only it
 /// has.
+#[cfg(test)]
 pub fn read_order(
     cols: Vec<Vec<Line>>,
     rules: &[Rule],
     tables: &[BBox],
     pictures: &[BBox],
     frames: &[BBox],
+) -> Vec<Group> {
+    read_order_with_panels(cols, rules, tables, pictures, frames, &[])
+}
+
+/// [`read_order`], with the page's `panels`: boxes drawn to be seen, shaded
+/// or outlined, a sidebar set in one beside the column's text reading
+/// apart from it ([`sidebar`], [`panel_after_its_sentence`]). A page's or
+/// a half-spread's white background is no panel.
+#[cfg(test)]
+pub fn read_order_with_panels(
+    cols: Vec<Vec<Line>>,
+    rules: &[Rule],
+    tables: &[BBox],
+    pictures: &[BBox],
+    frames: &[BBox],
+    panels: &[BBox],
+) -> Vec<Group> {
+    read_order_with_labels(cols, rules, tables, pictures, frames, panels, &[])
+}
+
+/// [`read_order_with_panels`], with the boxes of a row of icons and their
+/// labels: each icon's slot, from its top to its label's foot. A row of
+/// them is read box by box, left to right ([`labelled_row`]).
+pub fn read_order_with_labels(
+    cols: Vec<Vec<Line>>,
+    rules: &[Rule],
+    tables: &[BBox],
+    pictures: &[BBox],
+    frames: &[BBox],
+    panels: &[BBox],
+    labels: &[BBox],
 ) -> Vec<Group> {
     let total: usize = cols.iter().map(Vec::len).sum();
     if total < 2 {
@@ -104,11 +136,107 @@ pub fn read_order(
         tables,
         pictures,
         frames,
+        panels,
+        labels,
         h,
     };
     let mut out = Vec::new();
     page.read(0, cols.len() - 1, f64::MIN, f64::MAX, &mut out, 0);
+    panel_after_its_sentence(&mut out, panels, h);
     out
+}
+
+/// A panel read between a paragraph and the lines it runs on into: a
+/// sidebar standing beside a column whose last paragraph goes on under the
+/// panel across the page's width (`… implementing water efficiency` /
+/// `improvements. Projects include …`). The region under the panel is cut
+/// apart from the columns beside it, and the panel was read in the middle
+/// of the sentence.
+///
+/// Where a group lies wholly in one drawn box, the group before it ends
+/// without closing a sentence (`.`, `!`, `?`, `:`), and the group after it
+/// opens in lower case at the left edge of the group before (within a
+/// line's height), the lines that run on, to the one closing the sentence,
+/// are read before the panel, and the panel after them.
+fn panel_after_its_sentence(out: &mut Vec<Group>, frames: &[BBox], h: f64) {
+    let within = |b: &BBox, f: &BBox| {
+        b.x0 >= f.x0 - 1.0 && b.x1 <= f.x1 + 1.0 && b.y0 >= f.y0 - 1.0 && b.y1 <= f.y1 + 1.0
+    };
+    let closes = |l: &Line| l.text.trim_end().ends_with(['.', '!', '?', ':']);
+    let opens_lower = |l: &Line| {
+        l.text
+            .trim_start()
+            .trim_start_matches(['(', '[', '"', '\'', '“', '‘'])
+            .chars()
+            .next()
+            .is_some_and(char::is_lowercase)
+    };
+    let mut i = 1;
+    while i + 1 < out.len() {
+        let panel = &out[i];
+        let frame = if panel.lines.len() >= PANEL_LINES
+            && panel_text(&panel.lines.iter().collect::<Vec<_>>())
+        {
+            frames
+                .iter()
+                .find(|f| panel.lines.iter().all(|l| within(&l.bbox, f)))
+        } else {
+            None
+        };
+        let (prev, next) = (&out[i - 1], &out[i + 1]);
+        let left = prev
+            .lines
+            .iter()
+            .map(|p| p.bbox.x0)
+            .fold(f64::MAX, f64::min);
+        // The paragraph stands beside the panel, level with it, and runs on
+        // under it, across under it.
+        let level = |a: &BBox, b: &BBox| a.y1.min(b.y1) - a.y0.max(b.y0) > 0.0;
+        let runs_on = frame.is_some_and(|f| {
+            prev.lines.last().is_some_and(|l| {
+                !closes(l)
+                    && words(l) >= PROSE_LINE_WORDS
+                    && level(&l.bbox, f)
+                    && (l.bbox.x1 <= f.x0 || l.bbox.x0 >= f.x1)
+            }) && next.lines.first().is_some_and(|l| {
+                opens_lower(l)
+                    && words(l) >= PROSE_LINE_WORDS
+                    && (l.bbox.x0 - left).abs() <= h
+                    && (l.bbox.y0 + l.bbox.y1) / 2.0 >= f.y1
+            }) && {
+                // A line of the sentence running on reaches under the panel.
+                let end = next
+                    .lines
+                    .iter()
+                    .position(|l| closes(l))
+                    .map_or(next.lines.len(), |k| k + 1);
+                next.lines[..end]
+                    .iter()
+                    .any(|l| l.bbox.x1 > f.x0 && l.bbox.x0 < f.x1)
+            }
+        });
+        if runs_on {
+            let mut next = out.remove(i + 1);
+            let end = next
+                .lines
+                .iter()
+                .position(|l| closes(l))
+                .map_or(next.lines.len(), |k| k + 1);
+            let rest = next.lines.split_off(end);
+            let run = Group {
+                lines: std::mem::take(&mut next.lines),
+                column: next.column,
+                own_measure: next.own_measure,
+            };
+            out.insert(i, run);
+            if !rest.is_empty() {
+                next.lines = rest;
+                out.insert(i + 2, next);
+            }
+            i += 1;
+        }
+        i += 1;
+    }
 }
 
 struct Page<'a> {
@@ -118,6 +246,8 @@ struct Page<'a> {
     tables: &'a [BBox],
     pictures: &'a [BBox],
     frames: &'a [BBox],
+    panels: &'a [BBox],
+    labels: &'a [BBox],
     h: f64,
 }
 
@@ -273,14 +403,56 @@ impl Page<'_> {
                     // A stretch all in drawn boxes reads box by box; any
                     // other at a gutter only it has, then block by block
                     // where two stand side by side.
-                    let parts: Vec<(Vec<Line>, bool)> = match boxed(&group, self.frames) {
-                        Some(boxes) => boxes.into_iter().map(|b| (b, true)).collect(),
-                        None => split_local(group, self.h, 3)
-                            .into_iter()
-                            .flat_map(|(lines, own)| {
-                                side_blocks(lines, own, self.h, self.frames, 2)
-                            })
-                            .collect(),
+                    let read_plain = |group: Vec<Line>| -> Vec<(Vec<Line>, bool)> {
+                        match boxed(&group, self.frames) {
+                            Some(boxes) => boxes
+                                .into_iter()
+                                .flat_map(|b| {
+                                    with_labels(b, true, self.labels, |l, o| vec![(l, o)])
+                                })
+                                .collect(),
+                            None => split_local(group, self.h, 3)
+                                .into_iter()
+                                .flat_map(|(lines, own)| {
+                                    // A row of icons in one of the
+                                    // stretch's columns reads there.
+                                    with_labels(lines, own, self.labels, |l, o| {
+                                        side_blocks(l, o, self.h, self.frames, 2)
+                                    })
+                                })
+                                .collect(),
+                        }
+                    };
+                    // A row of icons' labels reads label by label first.
+                    let read_stretch = |group: Vec<Line>| -> Vec<(Vec<Line>, bool)> {
+                        with_labels(group, false, self.labels, |l, _| read_plain(l))
+                    };
+                    // A panel set beside the column's text reads apart from
+                    // it, after the text beside it.
+                    // So does a picture's caption set beside it. The column
+                    // beside a caption keeps its measure: text runs on above
+                    // and below the picture across the column.
+                    let parts: Vec<(Vec<Line>, bool)> = match sidebar(group, self.panels) {
+                        Ok((before, panel, after)) => {
+                            // The column beside the panel is narrower than
+                            // its page column: it sets its own measure.
+                            let mut parts: Vec<(Vec<Line>, bool)> = read_stretch(before)
+                                .into_iter()
+                                .map(|(lines, _)| (lines, true))
+                                .collect();
+                            parts.push((panel, true));
+                            parts.extend(read_stretch(after));
+                            parts
+                        }
+                        Err(group) => match caption_beside(group, self.pictures) {
+                            Ok((before, caption, after)) => {
+                                let mut parts = read_stretch(before);
+                                parts.push((caption, true));
+                                parts.extend(read_stretch(after));
+                                parts
+                            }
+                            Err(group) => read_stretch(group),
+                        },
                     };
                     out.extend(parts.into_iter().map(|(lines, own_measure)| Group {
                         lines,
@@ -1290,6 +1462,463 @@ fn overlap(a: &BBox, b: &BBox) -> bool {
     a.x1.min(b.x1) > a.x0.max(b.x0) && a.y1.min(b.y1) > a.y0.max(b.y0)
 }
 
+/// Most share of a stretch's width a sidebar's panel takes: a box across
+/// the column is a banner or a callout in the text's flow.
+const PANEL_WIDTH: f64 = 0.75;
+
+/// Least share of a stretch's width a sidebar's panel takes: a chart's bar
+/// or a key's swatch holding a label is narrower.
+const PANEL_MIN_WIDTH: f64 = 0.2;
+
+/// Fewest lines a sidebar's panel holds, and fewest lines of the column's
+/// prose beside it: a chart's bars hold a label or a figure each.
+const PANEL_LINES: usize = 3;
+
+/// Fewest words in a line of prose; a panel's lines of text hold
+/// [`PANEL_WORDS`] or more, half of them.
+const PROSE_LINE_WORDS: usize = 5;
+const PANEL_WORDS: usize = 3;
+
+fn words(l: &Line) -> usize {
+    l.text.split_whitespace().count()
+}
+
+/// Half or more of the panel's lines are lines of words, as a sidebar's
+/// list or paragraph is: not a chart's labels and figures.
+fn panel_text(lines: &[&Line]) -> bool {
+    lines.iter().filter(|l| words(l) >= PANEL_WORDS).count() * 2 >= lines.len()
+}
+
+/// A drawn box, shaded or outlined, set beside the column's text and holding
+/// lines of its own: a fact sheet's `Highlights` beside its project summary.
+/// The page-wide pass sees one column where the text under the box runs the
+/// page's width, and read row by row, the box's lines fell between the
+/// column's. Split out of `group`: the column's lines before the panel, the
+/// panel's lines, and the column's lines after it.
+///
+/// A panel holds two lines or more wholly inside it, no line runs into it
+/// from outside, a line outside it shares a row with one inside, it is
+/// narrower than the stretch ([`PANEL_WIDTH`]), and it holds under half the
+/// stretch's lines. A banner across the column has nothing beside it; a tint
+/// laid under the page's body text holds most of it; a table's cells are
+/// read apart before this.
+///
+/// The panel reads after the column's text that stands beside it, and after
+/// the paragraph running on past its foot: the column's lines go on until
+/// one closes a sentence (`.`, `!`, `?`, `:`).
+fn sidebar(
+    group: Vec<Line>,
+    frames: &[BBox],
+) -> Result<(Vec<Line>, Vec<Line>, Vec<Line>), Vec<Line>> {
+    let upright: Vec<&Line> = group.iter().filter(|l| l.rotation_bucket == 0).collect();
+    if upright.len() < 4 {
+        return Err(group);
+    }
+    let left = upright.iter().map(|l| l.bbox.x0).fold(f64::MAX, f64::min);
+    let right = upright.iter().map(|l| l.bbox.x1).fold(f64::MIN, f64::max);
+    let within = |b: &BBox, f: &BBox| {
+        b.x0 >= f.x0 - 1.0 && b.x1 <= f.x1 + 1.0 && b.y0 >= f.y0 - 1.0 && b.y1 <= f.y1 + 1.0
+    };
+    let level = |a: &BBox, b: &BBox| a.y1.min(b.y1) - a.y0.max(b.y0) > 0.0;
+    let panel = frames.iter().find(|f| {
+        if f.width() > (right - left) * PANEL_WIDTH {
+            return false;
+        }
+        if f.width() < (right - left) * PANEL_MIN_WIDTH {
+            return false;
+        }
+        let inside: Vec<&Line> = group.iter().filter(|l| within(&l.bbox, f)).collect();
+        let into = group
+            .iter()
+            .any(|l| overlap(&l.bbox, f) && !within(&l.bbox, f));
+        let beside = group
+            .iter()
+            .filter(|o| {
+                !overlap(&o.bbox, f)
+                    && (o.bbox.x1 <= f.x0 || o.bbox.x0 >= f.x1)
+                    && words(o) >= PROSE_LINE_WORDS
+                    && inside.iter().any(|i| level(&i.bbox, &o.bbox))
+            })
+            .count();
+        inside.len() >= PANEL_LINES
+            && panel_text(&inside)
+            && inside.len() * 2 < group.len()
+            && !into
+            && beside >= PANEL_LINES
+    });
+    let Some(f) = panel.copied() else {
+        return Err(group);
+    };
+    // At the column's edge, the column beside it one column of text: a
+    // panel between two columns, or one in a spread of two pages, is read
+    // as the region pass reads them.
+    let h = upright
+        .iter()
+        .map(|l| l.font_size as f64)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    let at_edge = f.x0 <= left + h || f.x1 >= right - h;
+    let beside: Vec<Line> = group
+        .iter()
+        .filter(|l| !within(&l.bbox, &f))
+        .cloned()
+        .collect();
+    // Text over or under the panel on its own side of the column is the
+    // panel's column's (a heading over a box, the text after it): the box
+    // is part of a column, not set beside one. A line reaching across into
+    // the column beside it, the page's full width, says nothing.
+    let right_side = f.x0 - left > right - f.x1;
+    let own_side = beside.iter().any(|l| {
+        l.bbox.x1 > f.x0
+            && l.bbox.x0 < f.x1
+            && if right_side {
+                l.bbox.x0 >= f.x0 - h
+            } else {
+                l.bbox.x1 <= f.x1 + h
+            }
+    });
+    if !at_edge || own_side || local_gutter(&beside, h).is_some() {
+        return Err(group);
+    }
+    // The column's lines keep their order.
+    let (panel, mut rest): (Vec<Line>, Vec<Line>) =
+        group.into_iter().partition(|l| within(&l.bbox, &f));
+    let closes = |l: &Line| l.text.trim_end().ends_with(['.', '!', '?', ':']);
+    let mut at = rest.iter().take_while(|l| l.bbox.y0 < f.y1).count();
+    while at > 0 && at < rest.len() && !closes(&rest[at - 1]) {
+        at += 1;
+    }
+    let after = rest.split_off(at);
+    Ok((rest, panel, after))
+}
+
+/// Farthest, in a caption's line height, a picture's foot stands over its
+/// caption's first line: the space a caption is set under its picture.
+const CAPTION_REACH: f64 = 1.5;
+
+/// A picture's caption set beside a column's text: the lines under a
+/// picture, or a row of pictures, within its width, set smaller than the
+/// text level with them. A photo set at the column's side, the column's
+/// text running on full width under it, leaves no gutter down the stretch,
+/// and read row by row, the caption's lines fell between the text's: a
+/// paragraph's sentence broken by `Luna's flagship fiber optic sensing
+/// instruments; the`, a list's first item parted from its last word by a
+/// radar image's caption.
+///
+/// Split out of `group` as [`sidebar`] splits a panel: the column's lines
+/// before the caption, and the paragraph running on past its foot to a line
+/// closing a sentence; the caption's lines; and the column's lines after.
+///
+/// The caption's lines follow on from each other, a line's leading apart at
+/// most. A line level with one of them stands beside it, outside the
+/// picture's width, and every such line is larger: a caption is set a size
+/// down from its text. Captions set at their text's size are read as the
+/// region pass reads them.
+fn caption_beside(
+    group: Vec<Line>,
+    pictures: &[BBox],
+) -> Result<(Vec<Line>, Vec<Line>, Vec<Line>), Vec<Line>> {
+    let level = |a: &BBox, b: &BBox| a.y1.min(b.y1) - a.y0.max(b.y0) > 0.0;
+    let mut found: Option<(Vec<usize>, BBox)> = None;
+    for p in pictures {
+        // The row of pictures this one stands in: those level with it and
+        // ending where it ends, its foot.
+        let row: Vec<&BBox> = pictures
+            .iter()
+            .filter(|q| level(p, q) && (q.y1 - p.y1).abs() <= BOX_SLACK)
+            .collect();
+        let x0 = row.iter().map(|q| q.x0).fold(f64::MAX, f64::min);
+        let x1 = row.iter().map(|q| q.x1).fold(f64::MIN, f64::max);
+        let under = |l: &Line| {
+            l.rotation_bucket == 0
+                && l.bbox.x0 >= x0 - BOX_SLACK
+                && l.bbox.x1 <= x1 + BOX_SLACK
+                && l.bbox.y0 >= p.y1 - BOX_SLACK
+        };
+        let mut order: Vec<usize> = (0..group.len()).filter(|&i| under(&group[i])).collect();
+        order.sort_by(|&i, &j| group[i].bbox.y0.total_cmp(&group[j].bbox.y0));
+        let mut caption: Vec<usize> = Vec::new();
+        for i in order {
+            let l = &group[i];
+            let fs = (l.font_size as f64).max(1.0);
+            let reach = match caption.last() {
+                None => p.y1 + CAPTION_REACH * fs,
+                Some(&k) => group[k].bbox.y1 + fs,
+            };
+            if l.bbox.y0 > reach {
+                break;
+            }
+            caption.push(i);
+        }
+        if caption.is_empty() {
+            continue;
+        }
+        let size = caption
+            .iter()
+            .map(|&i| group[i].font_size)
+            .fold(0.0f32, f32::max) as f64;
+        let beside: Vec<&Line> = group
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| {
+                !caption.contains(i)
+                    && o.rotation_bucket == 0
+                    && (o.bbox.x1 <= x0 || o.bbox.x0 >= x1)
+                    && caption.iter().any(|&k| level(&group[k].bbox, &o.bbox))
+            })
+            .map(|(_, o)| o)
+            .collect();
+        let smaller = !beside.is_empty()
+            && beside
+                .iter()
+                .all(|o| o.font_size as f64 > size * (1.0 + CAPTION_SIZE_STEP));
+        if smaller
+            && caption
+                .iter()
+                .all(|&k| group[k].text.split_whitespace().count() >= 2)
+        {
+            // The picture and its caption, as one box.
+            let top = row.iter().map(|q| q.y0).fold(f64::MAX, f64::min);
+            let frame = caption.iter().map(|&k| group[k].bbox).fold(
+                BBox {
+                    x0,
+                    y0: top,
+                    x1,
+                    y1: p.y1,
+                },
+                |a, b| a.union(&b),
+            );
+            found = Some((caption, frame));
+            break;
+        }
+    }
+    let Some((caption, frame)) = found else {
+        return Err(group);
+    };
+    // As a panel is read apart ([`sidebar`]): no line runs into the caption
+    // from outside it, a paragraph's line fused with one of its own, and no
+    // text stands over or under the picture and its caption on their own
+    // side of the column, as a column's own text, or its page's folio, does.
+    let into = group.iter().enumerate().any(|(i, l)| {
+        !caption.contains(&i)
+            && l.rotation_bucket == 0
+            && overlap(&l.bbox, &frame)
+            && !(l.bbox.x0 >= frame.x0 - BOX_SLACK && l.bbox.x1 <= frame.x1 + BOX_SLACK)
+    });
+    let left = group.iter().map(|l| l.bbox.x0).fold(f64::MAX, f64::min);
+    let right = group.iter().map(|l| l.bbox.x1).fold(f64::MIN, f64::max);
+    let h = group
+        .iter()
+        .map(|l| l.font_size as f64)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    let right_side = frame.x0 - left > right - frame.x1;
+    let own_side = group.iter().enumerate().any(|(i, l)| {
+        !caption.contains(&i)
+            && l.rotation_bucket == 0
+            && !overlap(&l.bbox, &frame)
+            && (l.bbox.y1 <= frame.y0 || l.bbox.y0 >= frame.y1)
+            && l.bbox.x1 > frame.x0
+            && l.bbox.x0 < frame.x1
+            && if right_side {
+                l.bbox.x0 >= frame.x0 - h
+            } else {
+                l.bbox.x1 <= frame.x1 + h
+            }
+    });
+    if into || own_side {
+        return Err(group);
+    }
+    let foot = caption
+        .iter()
+        .map(|&i| group[i].bbox.y1)
+        .fold(f64::MIN, f64::max);
+    let original = group.clone();
+    let mut lines: Vec<(bool, Line)> = group
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| (caption.contains(&i), l))
+        .collect();
+    let panel: Vec<Line> = lines
+        .iter()
+        .filter(|(c, _)| *c)
+        .map(|(_, l)| l.clone())
+        .collect();
+    lines.retain(|(c, _)| !*c);
+    let mut rest: Vec<Line> = lines.into_iter().map(|(_, l)| l).collect();
+    let closes = |l: &Line| l.text.trim_end().ends_with(['.', '!', '?', ':']);
+    let item = |l: &Line| {
+        l.text
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(crate::block::is_bullet)
+    };
+    let mut at = rest.iter().take_while(|l| l.bbox.y0 < foot).count();
+    while at > 0 && at < rest.len() && !closes(&rest[at - 1]) {
+        at += 1;
+    }
+    // A list beside the caption runs on to its last item: the caption
+    // follows the list, not one of its items.
+    if at > 0 && rest[..at].iter().any(item) {
+        while at < rest.len() && item(&rest[at]) {
+            at += 1;
+            while at < rest.len() && !item(&rest[at]) && !closes(&rest[at - 1]) {
+                at += 1;
+            }
+        }
+    }
+    // The paragraph beside the caption may close a line under the picture,
+    // as the column widens there. Where it runs on across the column for
+    // more lines, its narrow lines and its wide ones read as one paragraph
+    // of two measures, and against the wider one its narrow lines read as
+    // ended by hand. Read as the region pass reads it, the caption's lines
+    // part the two measures, and the paragraph keeps its lines.
+    let narrow = rest[..at]
+        .iter()
+        .filter(|l| l.bbox.y1 > frame.y0 && l.bbox.y0 < frame.y1)
+        .map(|l| l.bbox.width())
+        .fold(0.0, f64::max);
+    let widened = rest[..at]
+        .iter()
+        .filter(|l| l.bbox.y0 >= frame.y1 && !item(l) && l.bbox.width() > narrow + h)
+        .count();
+    if widened > CAPTION_RUN_ON_LINES {
+        return Err(original);
+    }
+    let after = rest.split_off(at);
+    Ok((rest, panel, after))
+}
+
+/// Most lines the paragraph beside a caption may run on across the column
+/// under the picture ([`caption_beside`]): the line that closes it.
+const CAPTION_RUN_ON_LINES: usize = 1;
+
+/// How much smaller, as a share of the caption's size, the text beside a
+/// caption is set larger by at the least: a size step, as a heading's.
+const CAPTION_SIZE_STEP: f64 = 0.1;
+
+/// `lines` read by `read`, but for a row of icons with their labels among
+/// them ([`labelled_row`]): the lines over the row read first, each label
+/// whole, then the rest.
+fn with_labels(
+    lines: Vec<Line>,
+    own: bool,
+    labels: &[BBox],
+    read: impl Fn(Vec<Line>, bool) -> Vec<(Vec<Line>, bool)>,
+) -> Vec<(Vec<Line>, bool)> {
+    let Some((over, row, rest)) = labelled_row(&lines, labels) else {
+        return read(lines, own);
+    };
+    let mut parts = Vec::new();
+    if !over.is_empty() {
+        parts.extend(read(over, own));
+    }
+    parts.extend(row.into_iter().map(|b| (b, true)));
+    if !rest.is_empty() {
+        parts.extend(read(rest, own));
+    }
+    parts
+}
+
+/// A row of icons with their labels in `group`: the boxes of `labels`
+/// ([`crate::document`]'s icon rows) holding some of its lines, two or more.
+/// Read row by row, the labels' lines took turns (`FISHERY AND ECOSYSTEM
+/// PROTECTED MODELING`); each label is read whole instead, left to right,
+/// a row at a time. The lines over the rows read before them, the rest
+/// after. A stretch with text beside the rows has none here: the rows read
+/// in their own column once the stretch is parted. Returns the lines
+/// over the row, each label's lines, and the rest.
+fn labelled_row(group: &[Line], labels: &[BBox]) -> Option<(Vec<Line>, Vec<Vec<Line>>, Vec<Line>)> {
+    if labels.len() < 2 {
+        return None;
+    }
+    // Each line to the first box that holds it, once.
+    let mut claimed = vec![false; group.len()];
+    let mut boxes: Vec<(BBox, Vec<usize>)> = labels
+        .iter()
+        .map(|b| {
+            let v: Vec<usize> = (0..group.len())
+                .filter(|&i| !claimed[i] && group[i].rotation_bucket == 0 && holds(b, &group[i]))
+                .collect();
+            for &i in &v {
+                claimed[i] = true;
+            }
+            (*b, v)
+        })
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    if boxes.len() < 2 {
+        return None;
+    }
+    // The row spans the stretch: a line level with it and beside it is
+    // another column's, and the row reads once the stretch is parted into
+    // its columns.
+    let top = boxes.iter().map(|(b, _)| b.y0).fold(f64::MAX, f64::min);
+    let foot = boxes.iter().map(|(b, _)| b.y1).fold(f64::MIN, f64::max);
+    let x0 = boxes.iter().map(|(b, _)| b.x0).fold(f64::MAX, f64::min);
+    let x1 = boxes.iter().map(|(b, _)| b.x1).fold(f64::MIN, f64::max);
+    let beside = group.iter().enumerate().any(|(i, l)| {
+        let cx = (l.bbox.x0 + l.bbox.x1) / 2.0;
+        !claimed[i] && l.bbox.y0 < foot && l.bbox.y1 > top && (cx < x0 || cx > x1)
+    });
+    if beside {
+        return None;
+    }
+    // Row by row, each left to right: a row's boxes stand level, the next
+    // row's under them all.
+    boxes.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+    let mut rows: Vec<Vec<(BBox, Vec<usize>)>> = Vec::new();
+    for b in boxes {
+        match rows.last_mut() {
+            Some(row) if b.0.y0 < row.iter().map(|(r, _)| r.y1).fold(f64::MAX, f64::min) => {
+                row.push(b)
+            }
+            _ => rows.push(vec![b]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+    }
+    let boxes: Vec<(BBox, Vec<usize>)> = rows.into_iter().flatten().collect();
+    let mut taken = vec![false; group.len()];
+    let mut out = Vec::new();
+    for (b, v) in &boxes {
+        // Marks set aslant among the label's lines are the icon's
+        // lettering run down into its slot: they read apart, before it.
+        let held: Vec<usize> = (0..group.len())
+            .filter(|&i| {
+                !claimed[i] && !taken[i] && group[i].rotation_bucket != 0 && holds(b, &group[i])
+            })
+            .collect();
+        let marks: Vec<Line> = held.iter().map(|&i| group[i].clone()).collect();
+        for &i in &held {
+            taken[i] = true;
+        }
+        if !marks.is_empty() {
+            out.push(marks);
+        }
+        let mut lines: Vec<Line> = v.iter().map(|&i| group[i].clone()).collect();
+        lines.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        for &i in v {
+            taken[i] = true;
+        }
+        out.push(lines);
+    }
+    let (mut over, mut rest) = (Vec::new(), Vec::new());
+    for (i, l) in group.iter().enumerate() {
+        if taken[i] {
+            continue;
+        }
+        if l.bbox.y1 <= top + BOX_SLACK {
+            over.push(l.clone());
+        } else {
+            rest.push(l.clone());
+        }
+    }
+    Some((over, out, rest))
+}
+
 /// A stretch of a column whose every upright line stands in a drawn box,
 /// the outermost boxes two or more and apart, one holding two rows of text:
 /// a box diagram, a flowchart, a page of cards. The region pass reads its
@@ -1500,7 +2129,243 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
+    }
+
+    #[test]
+    fn icons_labels_read_whole_a_row_at_a_time() {
+        // Two rows of three icons in a column, a two-line label under each:
+        // a heading over them, a line of text under them.
+        let slots = [(300.0, 380.0), (380.0, 460.0), (460.0, 540.0)];
+        let mut labels = Vec::new();
+        let mut group = vec![line("Signs and symptoms", 300.0, 80.0, 540.0)];
+        for (r, top) in [100.0, 150.0].into_iter().enumerate() {
+            for (k, &(x0, x1)) in slots.iter().enumerate() {
+                labels.push(BBox {
+                    x0,
+                    y0: top,
+                    x1,
+                    y1: top + 30.0,
+                });
+                group.push(line(
+                    &format!("LABEL {r}{k}"),
+                    x0 + 10.0,
+                    top + 8.0,
+                    x1 - 10.0,
+                ));
+                group.push(line(
+                    &format!("SECOND {r}{k}"),
+                    x0 + 10.0,
+                    top + 18.0,
+                    x1 - 10.0,
+                ));
+            }
+        }
+        group.push(line("Practice good hygiene.", 300.0, 200.0, 540.0));
+        // Read across, the rows' lines sort by height: row by row instead,
+        // each label whole.
+        group.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        let (over, row, rest) = labelled_row(&group, &labels).expect("a labelled row");
+        assert_eq!(over.len(), 1);
+        assert_eq!(rest.len(), 1);
+        let read: Vec<String> = row
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                "LABEL 00 SECOND 00",
+                "LABEL 01 SECOND 01",
+                "LABEL 02 SECOND 02",
+                "LABEL 10 SECOND 10",
+                "LABEL 11 SECOND 11",
+                "LABEL 12 SECOND 12"
+            ]
+        );
+        // A mark set aslant in a label's box reads apart, before it.
+        let mut marked = group.clone();
+        let mut mark = line("?", 330.0, 104.0, 334.0);
+        mark.rotation_bucket = 1;
+        marked.push(mark);
+        let (_, row, _) = labelled_row(&marked, &labels).expect("a labelled row");
+        assert_eq!(row[0][0].text, "?");
+        assert_eq!(row[1][0].text, "LABEL 00");
+        // Another column's text level with the rows: the stretch is parted
+        // first, and the rows read in their own column.
+        let mut beside = group.clone();
+        beside.push(line("Adults 65 or older", 60.0, 118.0, 250.0));
+        assert!(labelled_row(&beside, &labels).is_none());
+    }
+
+    /// A column of prose beside a shaded panel, the column's last paragraph
+    /// running on under the panel across the page.
+    fn page_with_sidebar() -> (Vec<Line>, BBox) {
+        let mut lines: Vec<Line> = (0..8)
+            .map(|i| {
+                line(
+                    &format!("the column of prose goes on here {i} words"),
+                    50.0,
+                    100.0 + 10.0 * i as f64,
+                    330.0,
+                )
+            })
+            .collect();
+        let panel = BBox {
+            x0: 355.0,
+            y0: 95.0,
+            x1: 545.0,
+            y1: 175.0,
+        };
+        for i in 0..4 {
+            lines.push(line(
+                &format!("Highlight item number {i}"),
+                360.0,
+                102.0 + 12.0 * i as f64,
+                520.0,
+            ));
+        }
+        lines.push(line(
+            "still going on under the panel across the page.",
+            50.0,
+            180.0,
+            540.0,
+        ));
+        lines.push(line(
+            "A new paragraph across the page opens here",
+            50.0,
+            195.0,
+            540.0,
+        ));
+        lines.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        (lines, panel)
+    }
+
+    #[test]
+    fn a_panel_beside_the_column_reads_after_the_text_beside_it() {
+        let (lines, panel) = page_with_sidebar();
+        let out = texts(&read_order_with_panels(
+            vec![lines],
+            &[],
+            &[],
+            &[],
+            &[panel],
+            &[panel],
+        ));
+        let at = |t: &str| out.iter().position(|l| l.starts_with(t)).unwrap();
+        // The column, then the sentence running on under the panel, then
+        // the panel, then what follows.
+        assert!(at("the column of prose goes on here 7") < at("still going on"));
+        assert!(at("still going on") < at("Highlight item number 0"));
+        assert!(at("Highlight item number 3") < at("A new paragraph"));
+        let items: Vec<usize> = (0..4)
+            .map(|i| at(&format!("Highlight item number {i}")))
+            .collect();
+        assert!(
+            items.windows(2).all(|w| w[1] == w[0] + 1),
+            "the panel reads whole"
+        );
+    }
+
+    /// A column of prose at 10pt beside a photo, its 8pt caption under the
+    /// photo level with the column's last lines, the paragraph running on
+    /// across the page under it.
+    fn page_with_caption(caption_size: f32) -> (Vec<Line>, BBox) {
+        let sized = |mut l: Line, fs: f32| {
+            l.font_size = fs;
+            l
+        };
+        let mut lines: Vec<Line> = (0..8)
+            .map(|i| {
+                sized(
+                    line(
+                        &format!("the column of prose goes on here {i} words"),
+                        50.0,
+                        100.0 + 12.0 * i as f64,
+                        330.0,
+                    ),
+                    10.0,
+                )
+            })
+            .collect();
+        let photo = BBox {
+            x0: 355.0,
+            y0: 95.0,
+            x1: 545.0,
+            y1: 180.0,
+        };
+        lines.push(sized(
+            line("The photo's caption, its first line", 360.0, 182.0, 540.0),
+            caption_size,
+        ));
+        lines.push(sized(
+            line("and its second line under it", 360.0, 191.0, 520.0),
+            caption_size,
+        ));
+        lines.push(sized(
+            line(
+                "still going on under the photo across the page.",
+                50.0,
+                200.0,
+                540.0,
+            ),
+            10.0,
+        ));
+        lines.push(sized(
+            line(
+                "A new paragraph across the page opens here",
+                50.0,
+                215.0,
+                540.0,
+            ),
+            10.0,
+        ));
+        lines.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        (lines, photo)
+    }
+
+    #[test]
+    fn a_pictures_caption_beside_the_column_reads_after_its_sentence() {
+        let (lines, photo) = page_with_caption(8.0);
+        let out = texts(&read_order_with_panels(
+            vec![lines],
+            &[],
+            &[],
+            &[photo],
+            &[],
+            &[],
+        ));
+        let at = |t: &str| out.iter().position(|l| l.starts_with(t)).unwrap();
+        // The column, its sentence running on under the photo, the caption
+        // whole, then the next paragraph.
+        assert!(at("the column of prose goes on here 7") < at("still going on"));
+        assert!(at("still going on") < at("The photo's caption"));
+        assert_eq!(at("and its second line"), at("The photo's caption") + 1);
+        assert!(at("and its second line") < at("A new paragraph"));
+        // A caption set at its text's size is left to the region pass, and
+        // so is text under no picture.
+        let (lines, photo) = page_with_caption(10.0);
+        assert!(caption_beside(lines, &[photo]).is_err());
+        let (lines, _) = page_with_caption(8.0);
+        assert!(caption_beside(lines, &[]).is_err());
+    }
+
+    #[test]
+    fn a_box_in_a_column_of_its_own_is_no_sidebar() {
+        // A heading over the box on its own side: the box is part of that
+        // column.
+        let (mut lines, panel) = page_with_sidebar();
+        lines.push(line("A heading over the box", 360.0, 85.0, 500.0));
+        assert!(sidebar(lines.clone(), &[panel]).is_err());
+        // No panels, no sidebar.
+        let (lines, _) = page_with_sidebar();
+        assert!(sidebar(lines, &[]).is_err());
     }
 
     fn texts(groups: &[Group]) -> Vec<String> {

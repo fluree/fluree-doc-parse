@@ -590,7 +590,7 @@ fn replace_read_pages(
         // A page read whole with no element before this one, a scan: its
         // reading goes where its page falls.
         while let Some((page, text)) = pending.next_if(|(page, _)| *page < e.page) {
-            out.push(page_reading(page, None, text));
+            out.extend(page_reading(page, None, text));
         }
         if taken == Some(e.page) {
             continue;
@@ -599,32 +599,70 @@ fn replace_read_pages(
             // The first element of a page read whole: the reading takes the
             // place of the page's run, and the rest of the run goes.
             Some((page, text)) => {
-                out.push(page_reading(page, e.bbox, text));
+                out.extend(page_reading(page, e.bbox, text));
                 taken = Some(page);
             }
             None => out.push(e),
         }
     }
-    out.extend(pending.map(|(page, text)| page_reading(page, None, text)));
+    out.extend(pending.flat_map(|(page, text)| page_reading(page, None, text)));
     *elements = out;
 }
 
-/// A whole-page reading as the one element that stands for its page.
-fn page_reading(page: usize, bbox: Option<crate::geom::BBox>, text: String) -> Element {
-    Element {
+/// A whole-page reading as the elements that stand for its page.
+///
+/// The reader answers in Markdown: headings, lists and tables are marked up
+/// in it. Carried as one paragraph, that markup is the paragraph's text, and
+/// the Markdown writer escapes it so that it reads back as text (`\# Title`)
+/// rather than as the heading the reader meant. So a reading with markup is
+/// read as Markdown, by the same reader as a Markdown file, and each block
+/// becomes its own element.
+///
+/// A reading with no markup, only prose, stays one paragraph as before.
+///
+/// Every element is a text-bearing leaf, as every other one this crate
+/// emits (`overlay.rs`, `link.rs`, `document.rs`), never a container
+/// `doco:Section`: in DoCO a Section holds a `doco:SectionTitle`, and
+/// consumers treat it as one. Solo's embedder recurses into a Section's
+/// children for text and never reads the node's own `nif:isString`, so an
+/// escalated page produced zero chunks and failed the run with "empty
+/// document body?" while carrying the full text.
+///
+/// The reading has no geometry of its own. The first element takes the box
+/// the page's run had; the rest carry none rather than a box that would
+/// claim a position they do not have.
+fn page_reading(page: usize, bbox: Option<crate::geom::BBox>, text: String) -> Vec<Element> {
+    let base = Element {
         page,
         bbox,
-        // A whole-page VLM reading is a block of prose, so it is a
-        // text-bearing leaf like every other one this crate emits
-        // (`overlay.rs`, `link.rs`, `document.rs`). It was
-        // `doco:Section`, which in DoCO is a *container* holding a
-        // `doco:SectionTitle` — and consumers treat it as one:
-        // Solo's embedder recurses into a Section's children for
-        // text and never reads the node's own `nif:isString`, so an
-        // escalated page produced zero chunks and failed the run
-        // with "empty document body?" while carrying the full text.
-        ..Element::new("doco:Paragraph", text, "vlm", "page-tier")
+        ..Element::new("doco:Paragraph", String::new(), "vlm", "page-tier")
+    };
+    reading_elements(base, text, "page-tier")
+}
+
+/// A model reading, Markdown, as the elements it stands for in place of
+/// `base`: each block its own text-bearing leaf on `base`'s page, the first
+/// with `base`'s box. A reading of prose alone is `base` as one paragraph
+/// holding it, as every reading was before. So is a reading too large for
+/// the Markdown reader's budget: its text is kept whole, unparsed.
+fn reading_elements(base: Element, text: String, evidence: &'static str) -> Vec<Element> {
+    let mut read = fluree_doc_markdown::parse(&text).unwrap_or_default();
+    if read.is_empty() || read.iter().all(|e| e.kind == "doco:Paragraph") {
+        return vec![Element {
+            kind: "doco:Paragraph".into(),
+            text,
+            provenance: "vlm",
+            evidence,
+            ..base
+        }];
     }
+    for (i, e) in read.iter_mut().enumerate() {
+        e.page = base.page;
+        e.bbox = if i == 0 { base.bbox } else { None };
+        e.provenance = "vlm";
+        e.evidence = evidence;
+    }
+    read
 }
 
 /// As [`splice`], with each page's own text so a reading can be checked
@@ -784,18 +822,22 @@ fn splice_anchors(
                     if let Some(promoted) = chart_title {
                         text = promoted;
                     }
-                    let mut el = elements[i].clone();
                     // Same reasoning as the whole-page substitution above: a
                     // spliced region reading is text-bearing, not a container.
-                    el.kind = "doco:Paragraph".into();
-                    el.text = text;
-                    el.provenance = "vlm";
-                    el.evidence = if is_chart {
-                        "region-chart"
+                    if is_chart {
+                        // A chart's promoted title and its legend stay one
+                        // paragraph, as they were read.
+                        let mut el = elements[i].clone();
+                        el.kind = "doco:Paragraph".into();
+                        el.text = text;
+                        el.provenance = "vlm";
+                        el.evidence = "region-chart";
+                        out.push(el);
                     } else {
-                        "region-splice"
-                    };
-                    out.push(el);
+                        // Markdown, as a page reading is: its headings,
+                        // lists and tables are elements, not escaped text.
+                        out.extend(reading_elements(elements[i].clone(), text, "region-splice"));
+                    }
                 } else if keep_unanswered && !answered {
                     out.push(elements[i].clone());
                 }
@@ -1032,16 +1074,118 @@ mod tests {
             None,
             &[Vec::new()],
         );
-        assert_eq!(elements.len(), 1);
-        assert_eq!(elements[0].page, 0);
-        assert_eq!(elements[0].evidence, "page-tier");
-        assert!(elements[0].text.contains("the whole page"));
+        let read: Vec<(&str, &str)> = elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("doco:SectionTitle", "Santa Fe New Mexican"),
+                ("doco:Paragraph", "the whole page"),
+            ]
+        );
+        assert!(elements
+            .iter()
+            .all(|e| e.page == 0 && e.evidence == "page-tier"));
 
         // Without a page count nothing changes: the caller offered no pages,
         // so there is nothing to place a reading on.
         let mut none: Vec<Element> = Vec::new();
         splice_with_page(&mut none, "scan", &OneReading("p0_full", "x"), None, &[]);
         assert!(none.is_empty());
+    }
+
+    /// A page reading is Markdown. Carried as one paragraph, its markup was
+    /// that paragraph's text, and the Markdown writer escaped it: headings
+    /// came out as `\\#` lines. Read as Markdown, each block is its own
+    /// element: headings with their levels, list items and a table with its
+    /// cells, all on the page, all from the page tier.
+    #[test]
+    fn a_page_reading_in_markdown_is_read_as_its_blocks() {
+        let reading = "# Annual report\n\n## Results\n\nRevenue rose.\n\n\
+                       - first point\n- second point\n\n\
+                       | Year | Revenue |\n|---|---|\n| 2024 | 12 |\n| 2025 | 15 |";
+        let bbox = crate::geom::BBox {
+            x0: 10.0,
+            y0: 20.0,
+            x1: 300.0,
+            y1: 400.0,
+        };
+        let mut elements = vec![Element {
+            bbox: Some(bbox),
+            ..on_page(0, "deterministic text")
+        }];
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &OneReading("p0_full", reading),
+            None,
+            &[vec!["Annual report Results Revenue rose.".into()]],
+        );
+        let read: Vec<(&str, &str, Option<usize>)> = elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str(), e.level))
+            .collect();
+        assert_eq!(
+            read[..5],
+            [
+                ("doco:SectionTitle", "Annual report", Some(1)),
+                ("doco:SectionTitle", "Results", Some(2)),
+                ("doco:Paragraph", "Revenue rose.", None),
+                ("doc:ListItem", "first point", None),
+                ("doc:ListItem", "second point", None),
+            ]
+        );
+        assert_eq!(read.len(), 6);
+        assert_eq!(elements[5].kind, "doco:Table");
+        assert_eq!(
+            elements[5].cells,
+            Some(vec![
+                vec!["Year".to_string(), "Revenue".to_string()],
+                vec!["2024".to_string(), "12".to_string()],
+                vec!["2025".to_string(), "15".to_string()],
+            ])
+        );
+        assert!(elements.iter().all(|e| e.page == 0
+            && e.provenance == "vlm"
+            && e.evidence == "page-tier"
+            && e.kind != "doco:Section"));
+        // The reading has no geometry: the first element takes the box of
+        // the run it replaced, the rest claim none.
+        assert_eq!(elements[0].bbox, Some(bbox));
+        assert!(elements[1..].iter().all(|e| e.bbox.is_none()));
+
+        let md = fluree_doc_model::emit::to_markdown(&elements);
+        assert!(!md.contains("\\#"), "{md}");
+        assert!(md.contains("# Annual report\n"), "{md}");
+        assert!(md.contains("## Results\n"), "{md}");
+        assert!(md.contains("- first point\n- second point\n"), "{md}");
+        assert!(
+            md.contains("|Year|Revenue|\n|---|---|\n|2024|12|\n"),
+            "{md}"
+        );
+    }
+
+    /// A reading with no markup is prose: one paragraph, as it always was,
+    /// paragraph breaks and all.
+    #[test]
+    fn a_page_reading_with_no_markup_stays_one_paragraph() {
+        let reading = "The whole page, read.\nIts second line.\n\nA second paragraph.";
+        let mut elements = vec![on_page(0, "deterministic text")];
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &OneReading("p0_full", reading),
+            None,
+            &[vec![
+                "The whole page read Its second line A second paragraph".into(),
+            ]],
+        );
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].kind, "doco:Paragraph");
+        assert_eq!(elements[0].text, reading);
+        assert_eq!(elements[0].evidence, "page-tier");
     }
 
     /// A read page keeps its place among pages that were read
@@ -1247,6 +1391,142 @@ mod tests {
                 content: (*content).into(),
             }])
         }
+    }
+
+    /// A region anchor on page 0 with a box, and prose after it.
+    fn region(anchor: &str) -> Vec<Element> {
+        vec![
+            Element {
+                bbox: Some(crate::geom::BBox {
+                    x0: 50.0,
+                    y0: 60.0,
+                    x1: 250.0,
+                    y1: 360.0,
+                }),
+                ..on_page(0, anchor)
+            },
+            on_page(0, "prose after it"),
+        ]
+    }
+
+    fn kinds(elements: &[Element]) -> Vec<(&str, &str, &str)> {
+        elements
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str(), e.evidence))
+            .collect()
+    }
+
+    /// A region reading is Markdown, as a page reading is. Carried as one
+    /// paragraph, a table in it came out of the Markdown writer as escaped
+    /// tags (`\\<table>`, `\\<tr>`) and was no table at all. Read as
+    /// Markdown, it is a table with its cells, in the region's place.
+    #[test]
+    fn a_table_in_a_region_reading_is_a_table() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        const READING: &str = "<table><tr><td>Temperature</td><td>Viscosity</td></tr>\
+                       <tr><td>20</td><td>1.004</td></tr></table>";
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", READING)]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(elements.len(), 2);
+        assert_eq!(elements[0].kind, "doco:Table");
+        assert_eq!(
+            elements[0].cells,
+            Some(vec![
+                vec!["Temperature".to_string(), "Viscosity".to_string()],
+                vec!["20".to_string(), "1.004".to_string()],
+            ])
+        );
+        assert_eq!(elements[0].evidence, "region-splice");
+        assert_eq!(elements[0].provenance, "vlm");
+        assert!(elements[0].bbox.is_some());
+        assert_eq!(elements[1].text, "prose after it");
+        let md = fluree_doc_model::emit::to_markdown(&elements);
+        assert!(!md.contains("\\<"), "{md}");
+        assert!(md.contains("Temperature") && md.contains("1.004"), "{md}");
+    }
+
+    /// Headings and lists in a region reading are elements too: no `\\#`.
+    /// The first takes the region's box; the rest claim none.
+    #[test]
+    fn a_region_reading_in_markdown_is_read_as_its_blocks() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", "## Screen title\n\n- first item\n- second item")]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                ("doco:SectionTitle", "Screen title", "region-splice"),
+                ("doc:ListItem", "first item", "region-splice"),
+                ("doc:ListItem", "second item", "region-splice"),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
+        assert_eq!(elements[0].level, Some(2));
+        assert!(elements[0].bbox.is_some());
+        assert!(elements[1..3].iter().all(|e| e.bbox.is_none()));
+        let md = fluree_doc_model::emit::to_markdown(&elements);
+        assert!(!md.contains("\\#"), "{md}");
+        assert!(md.contains("## Screen title\n"), "{md}");
+    }
+
+    /// A region read as prose is one paragraph, as it always was: the
+    /// anchor's place, box and all.
+    #[test]
+    fn a_region_reading_with_no_markup_stays_one_paragraph() {
+        const READING: &str = "A caption read off the picture.\nIts second line.";
+        let mut elements = region("[[VLM:p0:r0]]");
+        let anchor_box = elements[0].bbox;
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", READING)]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                ("doco:Paragraph", READING, "region-splice"),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
+        assert_eq!(elements[0].bbox, anchor_box);
+    }
+
+    /// A survey chart's promoted title stays with its legend in one
+    /// paragraph, as before: the title is the chart's, not a heading of the
+    /// document.
+    #[test]
+    fn a_chart_region_stays_one_paragraph() {
+        let mut elements = region("[[VLM:p0:r0]]");
+        splice_with_page(
+            &mut elements,
+            "doc",
+            &Crops(&[("p0_r0", "Education Level\n122 responses\n76.2%\nPrimary")]),
+            None,
+            &[Vec::new()],
+        );
+        assert_eq!(
+            kinds(&elements),
+            [
+                (
+                    "doco:Paragraph",
+                    "# Education Level 122 responses\n\n76.2%\nPrimary",
+                    "region-chart"
+                ),
+                ("doco:Paragraph", "prose after it", "layout"),
+            ]
+        );
     }
 
     /// A region anchor, then a table anchor labelling the 2x2 grid after it.

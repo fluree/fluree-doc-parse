@@ -166,6 +166,11 @@ pub struct Element {
     /// matrix into sections. Empty where there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_headers: Option<Vec<usize>>,
+    /// Row indices where a section the sub-headers open ends: the table set
+    /// a blank row there between its groups, and the rows from it on are no
+    /// part of the section over them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_breaks: Option<Vec<usize>>,
     /// Row indices, below the header block, set like a header row: they
     /// name the columns afresh for the rows beneath them, until the next
     /// such row (`By wt | By vol` under a `LB/Gal | g/L` header). They are
@@ -206,6 +211,12 @@ pub struct Element {
     /// that column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues: Option<String>,
+    /// The part [`Element::continues`] names is read apart from this one,
+    /// not just before it: a foot note going on at the next page's foot,
+    /// that page's text between them. The writers link the two
+    /// (`doc:continues`) without joining their text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continues_apart: bool,
     /// What each cell holds, typed, where the source declares it: same
     /// shape as `cells`, and `None` for a cell the source holds as text.
     ///
@@ -264,6 +275,14 @@ pub struct Element {
     /// people the message discusses.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub signature: bool,
+    /// Part of a slide's speaker notes, on an element read from them: the
+    /// slide's index, its `page`. A deck's notes are what the presenter
+    /// says over a slide, not what the slide shows. A reader puts them after
+    /// the deck's last slide, in slide order, so the body reads as the
+    /// slides do and every body element keeps its place in the text; the
+    /// writers set them apart from the body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_for: Option<usize>,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -353,11 +372,13 @@ impl Element {
             cells: None,
             header_rows: None,
             sub_headers: None,
+            section_breaks: None,
             restated_headers: None,
             merged_down: None,
             merged_left: None,
             spread_left: None,
             continues: None,
+            continues_apart: false,
             datums: None,
             figure: None,
             links: None,
@@ -365,6 +386,7 @@ impl Element {
             message: None,
             resumes: None,
             signature: false,
+            notes_for: None,
             provenance,
             evidence,
         }
@@ -385,6 +407,17 @@ impl Element {
                 .iter()
                 .flatten()
                 .all(|c| !c.chars().any(char::is_alphanumeric))
+    }
+
+    /// Whether each of a table's first `n` rows is a sub-header band
+    /// ([`Element::sub_headers`]), a band past `n` left out: one pass, so a
+    /// writer asks of a row in constant time rather than searching the list.
+    pub(crate) fn sub_header_rows(&self, n: usize) -> Vec<bool> {
+        let mut bands = vec![false; n];
+        for &r in self.sub_headers.iter().flatten().filter(|&&r| r < n) {
+            bands[r] = true;
+        }
+        bands
     }
 
     /// The element's box, or an empty one for sources without geometry.
@@ -440,8 +473,192 @@ pub struct UnreadPage {
     /// What the router saw: `Scanned`, `NearBlank` or `BrokenText`; or
     /// `OcrSparse`, a page an OCR reading read whole that still holds next
     /// to no text; or `LaterPage`, a page after the first of a multi-page
-    /// image file, which is not read.
+    /// image file, which is not read; or `PastPageLimit`, a page past the
+    /// most a document is read to (`budget::Limits::pages`): of a multi-page
+    /// image file, the first page past it, after which its pages are not
+    /// counted; or `PastMemoryLimit` or `PastWorkLimit`, a page of a PDF on
+    /// or after the one its budget ran out on (`budget::Limits::memory`,
+    /// `work`), before the page limit (see [`past_limit_reason`]).
     pub reason: String,
+}
+
+/// The reason a page past the page limit is listed unread
+/// ([`UnreadPage::reason`]).
+pub const PAST_PAGE_LIMIT: &str = "PastPageLimit";
+
+/// The reason a page is listed unread where the memory a document may take
+/// ran out before it ([`UnreadPage::reason`]).
+pub const PAST_MEMORY_LIMIT: &str = "PastMemoryLimit";
+
+/// The reason a page is listed unread where the work a document may take
+/// ran out before it ([`UnreadPage::reason`]).
+pub const PAST_WORK_LIMIT: &str = "PastWorkLimit";
+
+/// The reason a page left unread by `limit` is listed by: a document read
+/// short, to the page before the one the limit was passed on (a PDF whose
+/// budget runs out), or to the page limit. A page past both is past the
+/// page limit: raising the budget alone leaves it unread.
+pub fn past_limit_reason(limit: crate::budget::Limit) -> &'static str {
+    use crate::budget::Limit;
+    match limit {
+        Limit::Memory => PAST_MEMORY_LIMIT,
+        Limit::Work => PAST_WORK_LIMIT,
+        _ => PAST_PAGE_LIMIT,
+    }
+}
+
+/// Whether `reason` lists a page a limit left unread ([`past_limit_reason`]): the
+/// document was read short of it, and the page never looked at.
+pub fn is_past_limit(reason: &str) -> bool {
+    [PAST_MEMORY_LIMIT, PAST_WORK_LIMIT, PAST_PAGE_LIMIT].contains(&reason)
+}
+
+/// A raster region of a page whose content nothing read.
+///
+/// The page-level [`UnreadPage`] cannot say this: a page of prose with a
+/// screenshot or a scanned table pasted into it has plenty of text, so it is
+/// never an unread page, and the region's content is simply absent. The
+/// router lists such a region for a reader; when none reads it (no OCR, no
+/// model reading of the region or of its whole page), it is reported here,
+/// with its box, so a consumer can crop it, read it, or at least know the
+/// output may be missing what it holds. A probe that takes a photograph for
+/// text routes it too, so a region is a place to look, not a loss: `fdoc
+/// convert` warns about it on stderr and writes it into its output only with
+/// `--unread-regions`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UnreadRegion {
+    /// 0-based physical page, the same space as [`Element::page`].
+    #[serde(rename = "pageIndex")]
+    pub page: usize,
+    /// Where on the page, in the same frame and the same `"x0,y0,x1,y1"`
+    /// form as an element's `doc:bbox`: PDF units, top-left origin, the
+    /// page as displayed.
+    #[serde(serialize_with = "bbox_string")]
+    pub bbox: crate::geom::BBox,
+    /// `Region`: a raster region the text layer does not cover, large
+    /// enough for the router to send a model. Or one the router declined,
+    /// listed so a caller can decide: `Small`, whose pixels look like text
+    /// but which covers under a tenth of the page, half an inch or more on
+    /// its longer side; `NotTexty`, a tenth of the page or more whose
+    /// pixels the probe did not take for text (a photograph, a chart). An
+    /// OCR engine reads the first, nothing reads the second. Or
+    /// `Unprobed`, an image nothing examined, half an inch or more on its
+    /// longer side: the parse decoded no image (a plain run), or none under
+    /// a tenth of the page (a run without OCR), so nothing tells a capture
+    /// of text from a photograph. Only `Region` is warned about.
+    pub reason: String,
+}
+
+/// Something the source's parser reported while reading a page.
+///
+/// A PDF interpreter that cannot decode an image still places it, so the
+/// page looks exactly like one whose image decoded and held nothing to
+/// read; only the parser knows the difference. Listed once per page and
+/// kind, with how many times it was reported there.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ParseWarning {
+    /// 0-based physical page, the same space as [`Element::page`].
+    #[serde(rename = "pageIndex")]
+    pub page: usize,
+    /// As the parser names it: `ImageDecodeFailure`, an image it could not
+    /// decode. Any other kind is passed on as named; the PDF interpreter
+    /// also declares `UnsupportedFont`, but the version used never reports
+    /// it.
+    pub kind: String,
+    pub count: usize,
+}
+
+/// A box as `doc:bbox` writes it, so one parser reads both.
+fn bbox_string<S: serde::Serializer>(b: &crate::geom::BBox, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&format!("{:.2},{:.2},{:.2},{:.2}", b.x0, b.y0, b.x1, b.y1))
+}
+
+/// An image placed in a document's flow whose text nothing read.
+///
+/// The image's counterpart of [`UnreadPage`]: a pasted screenshot nothing
+/// read leaves its figure and the text around it, and the output would
+/// otherwise not say that its content is missing. Like it, carried beside
+/// the elements rather than as one of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnreadImage {
+    /// The figure it is drawn as (`doc:figure`). An image several figures
+    /// draw is read once, and listed once for each of them.
+    pub figure: String,
+    /// The name its crop and its words go by ([`crate::Picture::tag`], the
+    /// first figure drawing it): a reading of it is `<stem>_<image>.json`.
+    pub image: String,
+    /// Where the file keeps it, as the file names it
+    /// ([`crate::MediaSource::name`]).
+    pub part: String,
+    /// Why it was not read, one of eight:
+    ///
+    /// - `NotRead`: nothing was asked to read it, no reading of it was
+    ///   supplied, or the configured model was not sent it, past the images
+    ///   one document may send it (`escalation.max_crops`);
+    /// - `Missing`: the file does not hold it (a link to an outside file, a
+    ///   relationship it does not define);
+    /// - `UnsupportedFormat`: not a PNG, JPEG or TIFF (a vector drawing kept
+    ///   as EMF or WMF, a GIF);
+    /// - `PastAllowance`: past the pictures, bytes or pixels one document may have
+    ///   read ([`crate::Allowance::DOCUMENT`]);
+    /// - `PastMemoryLimit` ([`PAST_MEMORY_LIMIT`]): read, but what its
+    ///   reading makes is past what the document, and the pictures read
+    ///   before it, left of its budget (`budget::Limits::memory`);
+    /// - `Small`: nothing else read it, and it is under the pixels the
+    ///   configured model is sent;
+    /// - `NotTexty`: nothing else read it, and the pixel probe does not take
+    ///   it for text, so the configured model was not sent it, or OCR read
+    ///   it and what it read was noise;
+    /// - `Failed`: its reading failed, the part it names is not there or
+    ///   cannot be read, its part ends before its format can be told, or
+    ///   its header does not parse, so the configured model was not sent it.
+    pub reason: String,
+}
+
+/// One OCR reading whose words were laid into the output, with the engine's
+/// own confidence in the words it took.
+///
+/// Information, not a verdict. The built-in engine's confidence is packed
+/// near 1 and drops on a reading that failed as a whole, not on one misread
+/// digit; no threshold is applied to any engine's here, and nothing is
+/// routed on it. Only a reading of pixels that need not hold any text (a
+/// PDF region the pixel probe does not take for text, a picture a document
+/// places) is set aside as noise under a mean of 0.5, before it is taken:
+/// it is then listed with [`set_aside`](OcrReading::set_aside), its words
+/// and their confidence those it held, none of them in the output.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct OcrReading {
+    /// 0-based physical page read, the space of [`Element::page`]; absent
+    /// for a picture inside a document without pages.
+    #[serde(rename = "pageIndex", skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    /// The picture read, by the name its words go by (`m0`, `m3_1`), for a
+    /// picture placed in a document's flow (a DOCX's, an XLSX's, an e-mail's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Which crop of the page or picture was read: `full`, or `r{i}` for the
+    /// page's region *i* as an OCR engine numbers them: the routed regions,
+    /// numbered as a model's crops are, then those no model is sent.
+    pub crop: String,
+    /// The engine that read it, when the reading names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// Words taken into the output, or lines for an engine that boxes lines
+    /// rather than words (the built-in one does). For a reading set aside
+    /// ([`set_aside`](OcrReading::set_aside)), the words it held, none of
+    /// which is in the output.
+    pub words: usize,
+    /// Mean and lowest confidence (0-1) of the words (or lines) counted in
+    /// `words`, to four decimals; absent when the engine gave none.
+    #[serde(rename = "meanConfidence", skip_serializing_if = "Option::is_none")]
+    pub mean_confidence: Option<f64>,
+    #[serde(rename = "minConfidence", skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<f64>,
+    /// Why the reading's words were set aside, none of them taken: `noise`,
+    /// a photograph's grain or a gradient read for text. Absent for a
+    /// reading taken, even one that took no word.
+    #[serde(rename = "setAside", skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<String>,
 }
 
 /// What a document says about itself: its title, who made it, and when.
@@ -590,10 +807,19 @@ pub struct Attachment {
 /// Facts about a document that are not elements of it.
 ///
 /// Additive: the emitters take this where they can carry it, and their
-/// existing signatures stay valid with an empty one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// existing signatures stay valid with an empty one. Not `Eq`: a region's
+/// box and a reading's confidence are floating-point.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Notes {
     pub unread: Vec<UnreadPage>,
+    /// Raster regions of pages otherwise read, which nothing read.
+    pub unread_regions: Vec<UnreadRegion>,
+    /// What the parser reported while reading the pages.
+    pub warnings: Vec<ParseWarning>,
+    /// Images placed in the flow whose text nothing read.
+    pub unread_images: Vec<UnreadImage>,
+    /// The OCR readings taken into the output, with their confidence.
+    pub ocr: Vec<OcrReading>,
     /// Running header and footer text, kept once because it identifies the
     /// document even though it is noise inside the body.
     pub running_text: Vec<String>,
@@ -604,6 +830,10 @@ pub struct Notes {
 impl Notes {
     pub fn is_empty(&self) -> bool {
         self.unread.is_empty()
+            && self.unread_regions.is_empty()
+            && self.warnings.is_empty()
+            && self.unread_images.is_empty()
+            && self.ocr.is_empty()
             && self.running_text.is_empty()
             && self.info.is_empty()
             && self.attachments.is_empty()
@@ -612,24 +842,107 @@ impl Notes {
     /// One line a human or a model can act on, or `None` when nothing is
     /// wrong. Deliberately prose: it ends up in a comment, and a comment
     /// nobody understands is not a warning.
+    ///
+    /// An unread page is said to be missing from the output: the router
+    /// found its text is pixels, and nothing read them. A raster region
+    /// only may hold content: a pixel probe that takes a photograph for text
+    /// routes it like a capture, and nothing tells the two apart until a
+    /// reader has read it. So a writer is given the regions only when its
+    /// caller asks for them (`fdoc convert --unread-regions`); otherwise
+    /// they are said on stderr alone, beside the output, not in it.
     pub fn summary(&self) -> Option<String> {
-        if self.unread.is_empty() {
-            return None;
+        let mut said: Vec<String> = Vec::new();
+        // What the output is missing: the pages nothing read, then those a
+        // limit left unread, said in one sentence each, and that they are
+        // missing said once after them.
+        let mut missing: Vec<String> = Vec::new();
+        // The pages a limit left unread were never looked at: said apart,
+        // as one run for each limit, however many there are; the budget's
+        // first, as its pages come first.
+        let (past, unread): (Vec<&UnreadPage>, Vec<&UnreadPage>) =
+            self.unread.iter().partition(|u| is_past_limit(&u.reason));
+        if !unread.is_empty() {
+            let mut pages: Vec<usize> = unread.iter().map(|u| u.index + 1).collect();
+            pages.sort_unstable();
+            pages.dedup();
+            let mut reasons: Vec<&str> = unread.iter().map(|u| u.reason.as_str()).collect();
+            reasons.sort_unstable();
+            reasons.dedup();
+            missing.push(format!(
+                "page{} {} carr{} content no reader transcribed ({})",
+                if pages.len() == 1 { "" } else { "s" },
+                page_runs(&pages),
+                if pages.len() == 1 { "ies" } else { "y" },
+                reasons.join(", ")
+            ));
         }
-        let mut pages: Vec<usize> = self.unread.iter().map(|u| u.index + 1).collect();
-        pages.sort_unstable();
-        pages.dedup();
-        let mut reasons: Vec<&str> = self.unread.iter().map(|u| u.reason.as_str()).collect();
-        reasons.sort_unstable();
-        reasons.dedup();
-        Some(format!(
-            "fluree-doc-parse: page{} {} carr{} content no reader transcribed ({}). \
-             This output is missing it.",
-            if pages.len() == 1 { "" } else { "s" },
-            page_runs(&pages),
-            if pages.len() == 1 { "ies" } else { "y" },
-            reasons.join(", ")
-        ))
+        for (reason, limit) in [
+            (PAST_MEMORY_LIMIT, "memory limit"),
+            (PAST_WORK_LIMIT, "work limit"),
+            (PAST_PAGE_LIMIT, "page limit"),
+        ] {
+            let pages = past.iter().filter(|u| u.reason == reason);
+            let (first, last, n) = pages.fold((usize::MAX, 0, 0), |(f, l, n), u| {
+                (f.min(u.index + 1), l.max(u.index + 1), n + 1)
+            });
+            match n {
+                0 => {}
+                1 => missing.push(format!("page {first} is past the {limit}, not read")),
+                _ => missing.push(format!(
+                    "pages {first}-{last} are past the {limit}, not read ({n} pages)"
+                )),
+            }
+        }
+        if !missing.is_empty() {
+            said.push(format!(
+                "{}. This output is missing it.",
+                missing.join(". ")
+            ));
+        }
+        // Only the regions the router sent a reader to: one it declined is a
+        // logo or a photograph as often as content, listed in
+        // `doc:unreadRegions` for a caller to judge, not warned about. So is
+        // an image no pixel of which was looked at (`Unprobed`): a plain run
+        // examines none, and saying so in every document with a logo would
+        // warn about most of them for what a parse that reads nothing never
+        // meant to read.
+        let mut regions: Vec<&UnreadRegion> = self
+            .unread_regions
+            .iter()
+            .filter(|r| r.reason == "Region")
+            .collect();
+        if !regions.is_empty() {
+            // Each with its page (1-based, as above) and its box, to the
+            // unit: enough to find it on the page, and the exact box is in
+            // `doc:unreadRegions`.
+            regions.sort_by(|a, b| {
+                (a.page, a.bbox.y0, a.bbox.x0)
+                    .partial_cmp(&(b.page, b.bbox.y0, b.bbox.x0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let at: Vec<String> = regions
+                .iter()
+                .map(|r| {
+                    let b = r.bbox;
+                    format!(
+                        "page {} at {:.0},{:.0},{:.0},{:.0}",
+                        r.page + 1,
+                        b.x0,
+                        b.y0,
+                        b.x1,
+                        b.y1
+                    )
+                })
+                .collect();
+            let one = at.len() == 1;
+            said.push(format!(
+                "{} raster region{} may hold content no reader transcribed: {}.",
+                at.len(),
+                if one { "" } else { "s" },
+                at.join("; ")
+            ));
+        }
+        (!said.is_empty()).then(|| format!("fluree-doc-parse: {}", said.join(" ")))
     }
 }
 
@@ -657,6 +970,40 @@ fn page_runs(pages: &[usize]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pages_a_limit_left_unread_are_said_as_a_run_for_each_limit() {
+        use super::*;
+        use crate::budget::Limit;
+        let page = |index: usize, reason: &str| UnreadPage {
+            index,
+            reason: reason.into(),
+        };
+        // Read to page 3, the memory out on page 4; the page limit 6.
+        let mut unread = vec![page(1, "Scanned")];
+        unread.extend((3..6).map(|i| page(i, past_limit_reason(Limit::Memory))));
+        unread.extend((6..9).map(|i| page(i, PAST_PAGE_LIMIT)));
+        let notes = Notes {
+            unread,
+            ..Default::default()
+        };
+        assert_eq!(
+            notes.summary().unwrap(),
+            "fluree-doc-parse: page 2 carries content no reader transcribed (Scanned). \
+             pages 4-6 are past the memory limit, not read (3 pages). \
+             pages 7-9 are past the page limit, not read (3 pages). This output is missing it."
+        );
+        let notes = Notes {
+            unread: vec![page(9, PAST_WORK_LIMIT)],
+            ..Default::default()
+        };
+        assert_eq!(
+            notes.summary().unwrap(),
+            "fluree-doc-parse: page 10 is past the work limit, not read. \
+             This output is missing it."
+        );
+        assert!(is_past_limit(PAST_WORK_LIMIT) && !is_past_limit("LaterPage"));
+    }
+
     #[test]
     fn a_stray_control_goes_and_the_links_move_with_the_text() {
         let mut e = Element {

@@ -29,7 +29,7 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `type` | yes | DoCO class, or `doc:ListItem` for a member of a list — in the [DoCO graph](doco.md), a `doco:Paragraph` its `doco:List` contains |
 | `page` | yes | 0-based; `0` for formats without pages |
 | `text` | yes | the characters as printed; a PDF's ligatures read as letters (see [normalization](text.md#normalization)) |
-| `provenance` | yes | which reader: `rust`, `vlm`, `markdown`, `html`, `docx`, `pptx`, `xlsx`, `vtt`, `srt`, `eml`, `msg` |
+| `provenance` | yes | which reader: `rust`, `vlm`, `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, `xls`, `xlsb`, `doc`, `ppt`, `odt`, `ods`, `odp`, `rtf`, `csv`, `vtt`, `srt`, `eml`, `msg` |
 | `evidence` | yes | which signal classified it |
 | `bbox` | **PDF only** | omitted entirely otherwise |
 | `level` | headings | 1–6 |
@@ -48,6 +48,7 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `message` | [email](../inputs/email.md), on the element opening each message | the message's header: `from`, `to`, `cc`, `date`, `subject`, … |
 | `resumes` | email, where a message goes on after a quote nested in it | the `id` of the element that opened that message |
 | `signature` | email | `true` on each element of a message's signature |
+| `notes_for` | [PPTX](../inputs/office-and-web.md#pptx) speaker notes | the index of the slide whose notes the element is part of; such elements come after the deck's last slide |
 
 Absent fields are **omitted**, not null. `bbox` in particular: an element with
 no geometry has no `bbox` key, and this is load-bearing — see [Measured vs

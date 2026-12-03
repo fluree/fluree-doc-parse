@@ -19,18 +19,22 @@
 
 mod numbering;
 
+use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{symbols, DocumentInfo, Element};
 use fluree_doc_ooxml::{attr, local};
 use numbering::Numbering;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 #[derive(Debug)]
 pub enum DocxError {
     Zip(String),
     Xml(String),
     NoDocument,
+    /// Past what one document may make ([`Budget`]), naming it.
+    TooLarge(TooLarge),
 }
 
 impl std::fmt::Display for DocxError {
@@ -39,11 +43,26 @@ impl std::fmt::Display for DocxError {
             Self::Zip(e) => write!(f, "not a readable .docx: {e}"),
             Self::Xml(e) => write!(f, "malformed document.xml: {e}"),
             Self::NoDocument => write!(f, "package has no main document part"),
+            Self::TooLarge(e) => write!(f, "DOCX document too large: {e}"),
         }
     }
 }
 
-impl std::error::Error for DocxError {}
+/// A bound passed is the error's source: [`TooLarge::limit`] says which.
+impl std::error::Error for DocxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<TooLarge> for DocxError {
+    fn from(e: TooLarge) -> Self {
+        Self::TooLarge(e)
+    }
+}
 
 /// Parse a `.docx` file's bytes into document elements in reading order.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, DocxError> {
@@ -60,272 +79,19 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Doc
     parse_with_media(bytes).map(|(elements, info, _)| (elements, info))
 }
 
-/// The opened package [`read_media`] and [`read_pictures`] read from.
-pub use fluree_doc_ooxml::Package;
+/// The opened package [`read_media`] and [`read_pictures`] read from; the
+/// bytes of one image part, at most [`MAX_MEDIA_BYTES`] of them, or only its
+/// first, to tell its format by; and the loop a document's pictures are
+/// read through.
+pub use fluree_doc_ooxml::{read_media, read_media_head, read_pictures, Package, MAX_MEDIA_BYTES};
 
-/// Where a figure's image is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MediaSource {
-    /// A part of the package, as named in it, e.g. `word/media/image1.png`.
-    Part(String),
-    /// A file outside the package (`r:link`, `TargetMode="External"`), as
-    /// the relationship names it: never read, even when it is spelled like
-    /// one of the package's parts.
-    External(String),
-    /// A relationship id the document's relationships do not define.
-    Missing(String),
-}
-
-impl MediaSource {
-    /// The package part, for an image the package holds.
-    pub fn part(&self) -> Option<&str> {
-        match self {
-            MediaSource::Part(p) => Some(p),
-            MediaSource::External(_) | MediaSource::Missing(_) => None,
-        }
-    }
-}
-
-impl std::fmt::Display for MediaSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MediaSource::Part(p) => f.write_str(p),
-            MediaSource::External(url) => write!(f, "{url} (outside the package)"),
-            MediaSource::Missing(rid) => write!(f, "{rid} (no such relationship)"),
-        }
-    }
-}
-
-/// An image placed in the document's flow: the figure it is drawn as and
-/// where the image is. Its bytes are read on demand ([`read_media`]), one
-/// image at a time, so a document of many large pictures is never held
-/// decompressed all at once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Media {
-    /// The figure element it is drawn as (`Element::figure`).
-    pub figure: String,
-    /// Where its image is.
-    pub source: MediaSource,
-    /// Its place among the figure's images: a group of pictures is one
-    /// figure holding several.
-    pub index: usize,
-}
-
-impl Media {
-    /// The name its crop and its words go by, `m<n>` for the figure
-    /// `figure-0-<n>`, `m<n>_<k>` for the figure's `k`-th image after the
-    /// first.
-    pub fn tag(&self) -> String {
-        let n = self.figure.rsplit('-').next().unwrap_or("0");
-        match self.index {
-            0 => format!("m{n}"),
-            k => format!("m{n}_{k}"),
-        }
-    }
-}
-
-/// The most bytes one image part is read to: 64 MiB, more than any picture
-/// a document pastes in.
-pub const MAX_MEDIA_BYTES: u64 = 64 << 20;
-
-/// The bytes of a media part of an opened package, at most
-/// [`MAX_MEDIA_BYTES`] of them. The package is opened once for all of a
-/// document's pictures: opening it reads the archive's whole directory.
-pub fn read_media(pkg: &mut Package<'_>, part: &str) -> Result<Vec<u8>, String> {
-    pkg.read_bytes(part, MAX_MEDIA_BYTES)
-}
-
-/// One image of the document, however many figures draw it: a logo or a
-/// screenshot pasted several times is read once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Picture {
-    /// Where the image is.
-    pub source: MediaSource,
-    /// Each place the document draws it, in reading order. The first names
-    /// its crop and its words ([`Picture::tag`]).
-    pub uses: Vec<Media>,
-}
-
-impl Picture {
-    /// The name its crop and its words go by: its first use's
-    /// ([`Media::tag`]).
-    pub fn tag(&self) -> String {
-        self.uses[0].tag()
-    }
-
-    /// The figures it is drawn as, each once, in reading order.
-    pub fn figures(&self) -> Vec<&str> {
-        let mut out: Vec<&str> = Vec::new();
-        for m in &self.uses {
-            if !out.contains(&m.figure.as_str()) {
-                out.push(&m.figure);
-            }
-        }
-        out
-    }
-
-    /// What was read in it, once after each figure it is drawn as: the
-    /// readings `fluree_doc_image::place_after_figures` takes.
-    pub fn after_each_figure<T: Clone>(&self, read: Vec<T>) -> Vec<(String, Vec<T>)> {
-        let figures = self.figures();
-        let last = figures.len().saturating_sub(1);
-        let mut read = Some(read);
-        figures
-            .into_iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let r = if i == last {
-                    read.take().unwrap_or_default()
-                } else {
-                    read.clone().unwrap_or_default()
-                };
-                (f.to_string(), r)
-            })
-            .collect()
-    }
-}
-
-/// The document's pictures: its media grouped by where their image is, in
-/// the order each is first drawn.
-pub fn pictures(media: Vec<Media>) -> Vec<Picture> {
-    let mut at: HashMap<MediaSource, usize> = HashMap::new();
-    let mut out: Vec<Picture> = Vec::new();
-    for m in media {
-        match at.get(&m.source) {
-            Some(&i) => out[i].uses.push(m),
-            None => {
-                at.insert(m.source.clone(), out.len());
-                out.push(Picture {
-                    source: m.source.clone(),
-                    uses: vec![m],
-                });
-            }
-        }
-    }
-    out
-}
-
-/// How much one document may ask a reader of its pictures to decode: past
-/// it, pictures are left unread ([`Unread::PastAllowance`]). Each picture is
-/// bounded on its own (the bytes of its part, the pixels of its image), but
-/// a document can hold hundreds of them in a few kilobytes each, so the
-/// document is bounded too, the way a PDF page bounds its crops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Allowance {
-    /// Pictures whose part is read.
-    pub pictures: usize,
-    /// Pixels the pictures read hold together, as their headers state them.
-    pub pixels: u64,
-}
-
-impl Allowance {
-    /// A document's: 256 pictures and 512 million pixels, four images at the
-    /// most one image may hold, or some sixty pages scanned at 300 dpi.
-    pub const DOCUMENT: Allowance = Allowance {
-        pictures: 256,
-        pixels: 512_000_000,
-    };
-}
-
-/// Why a picture was not read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unread {
-    /// The package does not hold its image: a file outside it, or a
-    /// relationship the document does not define. Nothing is fetched.
-    NotInPackage,
-    /// The reader had nothing to read it with (no words written for it).
-    NotAsked,
-    /// Past the document's [`Allowance`].
-    PastAllowance,
-    /// Reading it failed: its part missing or too large, not a raster image
-    /// (EMF, WMF), or refused by the reader.
-    Failed(String),
-}
-
-impl std::fmt::Display for Unread {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unread::NotInPackage => f.write_str("its image is not in the package"),
-            Unread::NotAsked => f.write_str("nothing was given to read it with"),
-            Unread::PastAllowance => {
-                f.write_str("past the pictures or pixels one document may have read")
-            }
-            Unread::Failed(e) => f.write_str(e),
-        }
-    }
-}
-
-/// What reads a document's pictures, for [`read_pictures`].
-pub trait PictureReader {
-    type Reading;
-    /// Whether there is anything to read `picture` with (an engine always
-    /// has; words written for it may not be there). Asked before its bytes
-    /// are read.
-    fn ready(&mut self, _picture: &Picture) -> bool {
-        true
-    }
-    /// The pixels an image holds, from its header, without decoding it; an
-    /// error for what this reader cannot read.
-    fn pixels(&mut self, image: &[u8]) -> Result<u64, String>;
-    /// Read the image.
-    fn read(&mut self, picture: &Picture, image: &[u8]) -> Result<Self::Reading, String>;
-}
-
-/// What [`read_pictures`] gives.
-#[derive(Debug, Clone)]
-pub struct PictureReads<R> {
-    /// The pictures read, in the order they are first drawn, each with its
-    /// reading.
-    pub read: Vec<(Picture, R)>,
-    /// The pictures not read, each with why.
-    pub unread: Vec<(Picture, Unread)>,
-}
-
-/// Read a document's pictures ([`pictures`]): each image once, however
-/// many figures draw it, one at a time (its bytes read, measured, read by
-/// `reader` and dropped), within `allowance`. A picture is charged to the
-/// allowance before its part is read, and its pixels once its header is.
-pub fn read_pictures<R: PictureReader>(
-    pkg: &mut Package<'_>,
-    media: Vec<Media>,
-    reader: &mut R,
-    allowance: Allowance,
-) -> PictureReads<R::Reading> {
-    let mut out = PictureReads {
-        read: Vec::new(),
-        unread: Vec::new(),
-    };
-    let (mut pictures_left, mut pixels_left) = (allowance.pictures, allowance.pixels);
-    for picture in pictures(media) {
-        let Some(part) = picture.source.part() else {
-            out.unread.push((picture, Unread::NotInPackage));
-            continue;
-        };
-        if !reader.ready(&picture) {
-            out.unread.push((picture, Unread::NotAsked));
-            continue;
-        }
-        if pictures_left == 0 {
-            out.unread.push((picture, Unread::PastAllowance));
-            continue;
-        }
-        pictures_left -= 1;
-        let got = read_media(pkg, part).and_then(|image| {
-            let pixels = reader.pixels(&image)?;
-            if pixels > pixels_left {
-                return Ok(None);
-            }
-            pixels_left -= pixels;
-            reader.read(&picture, &image).map(Some)
-        });
-        match got {
-            Ok(Some(r)) => out.read.push((picture, r)),
-            Ok(None) => out.unread.push((picture, Unread::PastAllowance)),
-            Err(e) => out.unread.push((picture, Unread::Failed(e))),
-        }
-    }
-    out
-}
+/// The images a document places in its flow and the loop that reads them,
+/// shared with the other containers of pictures (a workbook, an e-mail):
+/// each image read once however many figures draw it, within an allowance
+/// per document.
+pub use fluree_doc_model::{
+    pictures, Allowance, Media, MediaSource, Picture, PictureReader, PictureReads, Unread,
+};
 
 /// What [`parse_with_ocr`] gives.
 #[cfg(feature = "ocr")]
@@ -333,103 +99,191 @@ pub fn read_pictures<R: PictureReader>(
 pub struct OcrParse {
     pub elements: Vec<Element>,
     pub info: DocumentInfo,
-    /// The pictures not read, each with why ([`Unread`]). Each is left as
-    /// its figures.
-    pub unread: Vec<(Picture, Unread)>,
+    /// The images not read, as `doc:unreadImages` lists them, once for each
+    /// figure drawing them, with why: `Missing` (not in the package),
+    /// `UnsupportedFormat` (a drawing kept as EMF or WMF, a GIF),
+    /// `PastAllowance` (past [`Allowance::DOCUMENT`]), `PastMemoryLimit`
+    /// (its reading past what the document left of its budget) or
+    /// `Failed`. Each is
+    /// left as its figures.
+    pub unread: Vec<fluree_doc_model::UnreadImage>,
+    /// What went wrong with each image `UnsupportedFormat` or `Failed`, by
+    /// the name it goes by (`m1`).
+    pub errors: Vec<(String, String)>,
     /// Images of more than one page (a multi-page TIFF), of which only the
     /// first was read.
-    pub first_page_only: Vec<Picture>,
+    pub first_page_only: Vec<fluree_doc_model::Picture>,
+    /// The readings taken, with the engine's confidence, as
+    /// `doc:ocrReadings` lists them: by the name each picture goes by (`m1`).
+    pub ocr: Vec<fluree_doc_model::OcrReading>,
 }
 
 /// [`parse_with_info`], with the text in the document's pictures read by
 /// `engine` and placed right after each figure that draws them
 /// ([`fluree_doc_image::place_after_figures`]), each picture read once,
-/// within [`Allowance::DOCUMENT`].
+/// within [`Allowance::DOCUMENT`] and what the document left of its
+/// budget.
 #[cfg(feature = "ocr")]
 pub fn parse_with_ocr(
     bytes: &[u8],
     engine: &dyn fluree_doc_vision::OcrEngine,
 ) -> Result<OcrParse, DocxError> {
-    struct Engine<'e>(&'e dyn fluree_doc_vision::OcrEngine);
-    impl PictureReader for Engine<'_> {
-        type Reading = fluree_doc_image::ImageElements;
-        fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-            fluree_doc_image::header(image).map(|h| u64::from(h.width) * u64::from(h.height))
-        }
-        fn read(&mut self, _: &Picture, image: &[u8]) -> Result<Self::Reading, String> {
-            fluree_doc_image::elements(image, self.0)
-        }
-    }
-    let (mut elements, info, media) = parse_with_media(bytes)?;
     let mut pkg = Package::open(bytes).map_err(DocxError::Zip)?;
-    let reads = read_pictures(&mut pkg, media, &mut Engine(engine), Allowance::DOCUMENT);
-    let mut placed = Vec::new();
-    let mut first_page_only = Vec::new();
-    for (picture, r) in reads.read {
-        placed.extend(picture.after_each_figure(r.elements));
-        if r.more_pages {
-            first_page_only.push(picture);
-        }
-    }
-    fluree_doc_image::place_after_figures(&mut elements, placed);
+    // The pictures' readings are spent from what the document left of its
+    // budget: together, they take no more than one document may.
+    let mut budget = Budget::default();
+    let (mut elements, info, media) =
+        parse_package_within(&mut pkg, &Options::default(), &mut budget)?;
+    let r = fluree_doc_image::read_placed(
+        media,
+        &mut |part| read_media(&mut pkg, part),
+        engine,
+        &mut budget,
+    );
+    fluree_doc_image::place_after_figures(&mut elements, r.read);
     Ok(OcrParse {
         elements,
         info,
-        unread: reads.unread,
-        first_page_only,
+        unread: r.unread,
+        errors: r.errors,
+        first_page_only: r.first_page_only,
+        ocr: r.ocr,
     })
+}
+
+/// What a document is read with beyond its printed text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Read the comments reviewers left (`word/comments.xml`), each after
+    /// the footer, `evidence` `comment`, opening with its author. Off by
+    /// default: Word does not print them, and they are not the document's
+    /// text.
+    pub comments: bool,
 }
 
 /// [`parse_with_info`], with the images of each figure in the body that has
 /// any, in reading order: what an OCR engine or a model can read, and the
 /// figure its text belongs after. Only where they are is read here; their
 /// bytes are read by [`read_pictures`], each image once, or one at a time
-/// by [`read_media`].
+/// by [`read_media`]. Read with the default [`Options`]: no comments.
 pub fn parse_with_media(
     bytes: &[u8],
 ) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), DocxError> {
-    let mut pkg = Package::open(bytes).map_err(DocxError::Zip)?;
+    parse_with_media_options(bytes, &Options::default())
+}
+
+/// [`parse_with_media`], with what is read beyond the printed text as
+/// `options` says.
+pub fn parse_with_media_options(
+    bytes: &[u8],
+    options: &Options,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), DocxError> {
+    parse_package_options(&mut Package::open(bytes).map_err(DocxError::Zip)?, options)
+}
+
+/// [`parse_with_media`] from a package already opened, for a caller that
+/// goes on to read the images' bytes from it ([`read_media`]): opening it
+/// reads the archive's whole directory, once. Read with the default
+/// [`Options`]: no comments.
+pub fn parse_package(
+    pkg: &mut Package<'_>,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), DocxError> {
+    parse_package_options(pkg, &Options::default())
+}
+
+/// [`parse_package`], with what is read beyond the printed text as
+/// `options` says.
+pub fn parse_package_options(
+    pkg: &mut Package<'_>,
+    options: &Options,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), DocxError> {
+    parse_package_within(pkg, options, &mut Budget::default())
+}
+
+/// [`parse_package_options`], spending from `budget`, the document's, and
+/// leaving it spent: a caller that goes on to read the document's pictures
+/// spends what their readings make from what the document left of it
+/// (`fluree_doc_image::read_placed`, as `parse_with_ocr` does), so a
+/// document and its pictures are bounded together.
+pub fn parse_package_within(
+    pkg: &mut Package<'_>,
+    options: &Options,
+    budget: &mut Budget,
+) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), DocxError> {
     let main = pkg.main_part("word/document.xml");
-    let xml = pkg.read(&main).ok_or(DocxError::NoDocument)?;
+    // What the document makes, its body, header, footer and notes, is spent
+    // from one budget as it is made, and the parts it is read from, each
+    // inflated whole, before.
+    let xml = pkg
+        .read_within(&main, budget)?
+        .ok_or(DocxError::NoDocument)?;
     // Styles refine what a table's first row is and which paragraphs are
     // the title; a package without them, or with ones that do not parse,
     // still reads.
-    let styles = pkg.related(&main, "styles", "word/styles.xml");
-    let styles = pkg.read(&styles);
+    let styles = pkg
+        .related(&main, "styles", "word/styles.xml")
+        .map_err(DocxError::Zip)?;
+    let styles = pkg.read_within(&styles, budget)?;
     let (header_styles, title_styles) = match &styles {
         Some(styles) => (header_row_styles(styles), title_styles(styles)),
-        None => (HashSet::new(), HashSet::new()),
+        None => (HashSet::new(), TitleStyles::new()),
     };
     // List numbering, which Word computes rather than stores; without the
     // part the document numbers nothing.
-    let numbering = pkg.related(&main, "numbering", "word/numbering.xml");
-    let numbering = Numbering::new(pkg.read(&numbering).as_deref(), styles.as_deref());
-    let (body, figure_rids) = parse_body(&xml, &header_styles, &title_styles, numbering)?;
+    let numbering = pkg
+        .related(&main, "numbering", "word/numbering.xml")
+        .map_err(DocxError::Zip)?;
+    let numbering = pkg.read_within(&numbering, budget)?;
+    let numbering = Numbering::new(numbering.as_deref(), styles.as_deref());
+    let (body, figure_rids) = parse_body(&xml, &header_styles, &title_styles, numbering, budget)?;
     // The page header and footer: where a controlled document keeps its
     // number, revision and title, which its body never repeats. Each is
     // read once, the header before the body and the footer after it, and
     // marked as what it is.
-    let settings = pkg.related(&main, "settings", "word/settings.xml");
-    let even_odd = pkg
-        .read(&settings)
-        .is_some_and(|x| toggled_on(&x, "evenAndOddHeaders"));
-    let rels = pkg.relationships(&main);
-    let mut read_parts = |kind: &str, evidence: &'static str| -> Vec<Element> {
+    // The parts read beside the document, each within the bound an XML part
+    // of its kind has: a few kilobytes of archive can inflate to gigabytes.
+    let aside = |pkg: &mut Package<'_>, part: &str| {
+        pkg.read_capped(part, fluree_doc_ooxml::MAX_XML_BYTES)
+            .map_err(DocxError::Zip)
+    };
+    let settings = pkg
+        .related(&main, "settings", "word/settings.xml")
+        .map_err(DocxError::Zip)?;
+    let settings_xml = aside(pkg, &settings)?;
+    let even_odd = settings_xml
+        .as_deref()
+        .is_some_and(|x| toggled_on(x, "evenAndOddHeaders"));
+    let rels = pkg.relationships(&main).map_err(DocxError::Zip)?;
+    // Each header, footer and image the document names found in one lookup
+    // among its relationships, not a scan of them all for each.
+    let relations = fluree_doc_ooxml::Relations::new(&rels);
+    let mut read_parts = |kind: &str,
+                          evidence: &'static str,
+                          budget: &mut Budget|
+     -> Result<Vec<Element>, DocxError> {
         let mut out: Vec<Element> = Vec::new();
+        // The elements kept so far, by the hash of their kind and text, so
+        // a part of many lines is checked against the others in constant
+        // time per line rather than against every line before it.
+        let hashes = std::collections::hash_map::RandomState::new();
+        let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
         for rid in shown_parts(&xml, kind, even_odd) {
-            let Some(part) = rels.iter().find(|r| r.id == rid && !r.external) else {
+            let Some(part) = relations.part(&rid) else {
                 continue;
             };
-            let Some(part_xml) = pkg.read(&part.target) else {
+            let Some(part_xml) = pkg.read_within(part, budget)? else {
                 continue;
             };
-            let Ok(found) = parse_with_styles(
+            let found = match parse_part(
                 &part_xml,
                 &header_styles,
                 &title_styles,
                 Numbering::default(),
-            ) else {
-                continue;
+                budget,
+            ) {
+                Ok(found) => found,
+                Err(e @ DocxError::TooLarge(_)) => return Err(e),
+                Err(_) => continue,
             };
             for mut e in found {
                 // A header's picture is its logo.
@@ -444,18 +298,51 @@ pub fn parse_with_media(
                 }
                 e.evidence = evidence;
                 // The first page's header and the rest's often share lines.
-                if !out.iter().any(|o| o.kind == e.kind && o.text == e.text) {
+                let same = seen.entry(hashes.hash_one((&e.kind, &e.text))).or_default();
+                if !same
+                    .iter()
+                    .any(|&i| out[i].kind == e.kind && out[i].text == e.text)
+                {
+                    same.push(out.len());
                     out.push(e);
                 }
             }
         }
-        out
+        Ok(out)
     };
-    let header = read_parts("header", "header");
-    let footer = read_parts("footer", "footer");
+    let header = read_parts("header", "header", budget)?;
+    let footer = read_parts("footer", "footer", budget)?;
+    // Footnotes and endnotes, after the body, each labelled with the
+    // number Word shows it by; then the footer; then the comments, which
+    // Word does not print, when asked for. Each marked as what it is, so a
+    // consumer that wants the body alone leaves them out.
+    let mut notes = Vec::new();
+    let kinds = [&FOOTNOTES, &ENDNOTES, &COMMENTS];
+    for kind in kinds
+        .into_iter()
+        .filter(|k| options.comments || k.item != "comment")
+    {
+        let part = pkg
+            .related(&main, kind.rel, kind.fallback)
+            .map_err(DocxError::Zip)?;
+        let Some(part_xml) = aside(pkg, &part)? else {
+            continue;
+        };
+        notes.extend(read_notes(
+            kind,
+            &part_xml,
+            &xml,
+            settings_xml.as_deref(),
+            &header_styles,
+            &title_styles,
+            budget,
+        )?);
+    }
     let mut elements = header;
     elements.extend(body);
+    elements.extend(notes.iter().filter(|e| e.evidence != "comment").cloned());
     elements.extend(footer);
+    elements.extend(notes.into_iter().filter(|e| e.evidence == "comment"));
     for (i, e) in elements.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
     }
@@ -466,32 +353,11 @@ pub fn parse_with_media(
     // file outside it, a relationship not defined) is still listed, so it
     // is counted among those not read; a part that is not there is listed
     // under the name it was given, and fails to read.
-    let names = pkg.part_names();
-    let exact: HashSet<&str> = names.iter().map(String::as_str).collect();
-    let folded: HashMap<String, &str> = names
-        .iter()
-        .map(|p| (p.to_lowercase(), p.as_str()))
-        .collect();
-    // By id, so a document naming many images resolves each in one lookup;
-    // the first definition of an id wins, as a scan would have it.
-    let mut by_id: HashMap<&str, &fluree_doc_ooxml::Relationship> = HashMap::new();
-    for r in &rels {
-        by_id.entry(r.id.as_str()).or_insert(r);
-    }
+    let names = fluree_doc_ooxml::PartNames::new(pkg);
     let media = figure_rids
         .into_iter()
         .map(|(figure, rid, index)| {
-            let source = match by_id.get(rid.as_str()) {
-                Some(r) if !r.external => MediaSource::Part(if exact.contains(r.target.as_str()) {
-                    r.target.clone()
-                } else {
-                    folded
-                        .get(&r.target.to_lowercase())
-                        .map_or_else(|| r.target.clone(), |p| p.to_string())
-                }),
-                Some(r) => MediaSource::External(r.target.clone()),
-                None => MediaSource::Missing(rid),
-            };
+            let source = names.resolve(&relations, &rid);
             Media {
                 figure,
                 source,
@@ -500,6 +366,237 @@ pub fn parse_with_media(
         })
         .collect();
     Ok((elements, pkg.info(), media))
+}
+
+/// What a note part's notes, or the comments part's comments, are read as:
+/// the part's relationship type, its conventional name, the element each
+/// note is, the body's reference to one, and the `evidence` they carry.
+struct NoteKind {
+    rel: &'static str,
+    fallback: &'static str,
+    item: &'static str,
+    reference: &'static str,
+    evidence: &'static str,
+}
+
+const FOOTNOTES: NoteKind = NoteKind {
+    rel: "footnotes",
+    fallback: "word/footnotes.xml",
+    item: "footnote",
+    reference: "footnoteReference",
+    evidence: "footnote",
+};
+
+const ENDNOTES: NoteKind = NoteKind {
+    rel: "endnotes",
+    fallback: "word/endnotes.xml",
+    item: "endnote",
+    reference: "endnoteReference",
+    evidence: "endnote",
+};
+
+const COMMENTS: NoteKind = NoteKind {
+    rel: "comments",
+    fallback: "word/comments.xml",
+    item: "comment",
+    reference: "commentReference",
+    evidence: "comment",
+};
+
+/// The ids the body cites notes of `kind` by, in the order it cites them,
+/// each once. A reference inside a tracked deletion is not the document's.
+fn cited(document_xml: &str, reference: &str) -> Vec<String> {
+    let mut r = Reader::from_str(document_xml);
+    let mut buf = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut deleted = 0usize;
+    loop {
+        match r.read_event_into(&mut buf) {
+            Err(_) | Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) if matches!(local(e.name().as_ref()), "del" | "moveFrom") => {
+                deleted += 1
+            }
+            Ok(Event::End(e)) if matches!(local(e.name().as_ref()), "del" | "moveFrom") => {
+                deleted = deleted.saturating_sub(1)
+            }
+            Ok(Event::Start(e)) | Ok(Event::Empty(e))
+                if deleted == 0 && local(e.name().as_ref()) == reference =>
+            {
+                if let Some(id) = attr(&e, "id").filter(|id| seen.insert(id.clone())) {
+                    out.push(id);
+                }
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Each note of a note or comments part: its id, its attributes' `author`,
+/// and its XML, in the part's order. Separators (`w:type`) are no notes.
+fn note_bodies<'x>(xml: &'x str, item: &str) -> Vec<(String, Option<String>, &'x str)> {
+    let mut r = Reader::from_str(xml);
+    r.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    // The note being read: id, author, where it starts, nesting depth.
+    let mut open: Option<(String, Option<String>, usize, usize)> = None;
+    loop {
+        let before = r.buffer_position() as usize;
+        let event = r.read_event_into(&mut buf);
+        match event {
+            Err(_) | Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) if local(e.name().as_ref()) == item => match &mut open {
+                Some(o) => o.3 += 1,
+                None if attr(&e, "type").is_some_and(|t| t != "normal") => {
+                    open = Some((String::new(), None, usize::MAX, 1));
+                }
+                None => {
+                    let id = attr(&e, "id").unwrap_or_default();
+                    open = Some((id, attr(&e, "author"), before, 1));
+                }
+            },
+            Ok(Event::End(e)) if local(e.name().as_ref()) == item => {
+                if let Some(o) = &mut open {
+                    o.3 -= 1;
+                    if o.3 == 0 {
+                        let (id, author, start, _) = open.take().unwrap();
+                        let end = r.buffer_position() as usize;
+                        if start != usize::MAX {
+                            if let Some(slice) = xml.get(start..end) {
+                                out.push((id, author, slice));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// The number format Word labels notes of `item` with, as the settings or
+/// the document's last section set it, else Word's default: decimal for
+/// footnotes, lower-case roman for endnotes.
+fn note_format(settings: Option<&str>, document_xml: &str, item: &str) -> String {
+    let want = format!("{item}Pr");
+    let find = |xml: &str| -> Option<String> {
+        let mut r = Reader::from_str(xml);
+        let mut buf = Vec::new();
+        let mut inside = false;
+        let mut found = None;
+        loop {
+            match r.read_event_into(&mut buf) {
+                Err(_) | Ok(Event::Eof) => break,
+                Ok(Event::Start(e)) if local(e.name().as_ref()) == want => inside = true,
+                Ok(Event::End(e)) if local(e.name().as_ref()) == want => inside = false,
+                Ok(Event::Start(e)) | Ok(Event::Empty(e))
+                    if inside && local(e.name().as_ref()) == "numFmt" =>
+                {
+                    found = attr(&e, "val").or(found);
+                }
+                _ => {}
+            }
+            buf.clear();
+        }
+        found
+    };
+    find(document_xml)
+        .or_else(|| settings.and_then(find))
+        .unwrap_or_else(|| {
+            if item == "endnote" {
+                "lowerRoman"
+            } else {
+                "decimal"
+            }
+            .into()
+        })
+}
+
+/// The notes of one note or comments part, as elements in the order the body
+/// cites them, each labelled: a footnote or an endnote by the number Word
+/// shows it by, in the format the document sets (decimal footnotes and
+/// lower-case roman endnotes by default), a comment by its author. A note the
+/// body does not cite is not shown, and not read; a comment the body does not
+/// anchor (one on a header, say) follows those it does, in the part's order.
+///
+/// Each element a note makes is spent from `budget`, with its text, as it is
+/// read, and its label too: a part of a few megabytes can hold a million
+/// notes.
+fn read_notes(
+    kind: &NoteKind,
+    part_xml: &str,
+    document_xml: &str,
+    settings: Option<&str>,
+    header_styles: &HashSet<String>,
+    title_styles: &TitleStyles,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, DocxError> {
+    let bodies = note_bodies(part_xml, kind.item);
+    // Each note by its id, the first of the part's where two share one:
+    // looked up once per citation, not searched for.
+    let mut by_id: HashMap<&str, (Option<&String>, &str)> = HashMap::new();
+    for (id, author, xml) in &bodies {
+        by_id.entry(id.as_str()).or_insert((author.as_ref(), xml));
+    }
+    let mut order = cited(document_xml, kind.reference);
+    if kind.item == "comment" {
+        let mut listed: HashSet<String> = order.iter().cloned().collect();
+        for (id, _, _) in &bodies {
+            if listed.insert(id.clone()) {
+                order.push(id.clone());
+            }
+        }
+    }
+    let format = note_format(settings, document_xml, kind.item);
+    let mut out = Vec::new();
+    let mut n = 0u32;
+    for id in order {
+        let Some(&(author, xml)) = by_id.get(id.as_str()) else {
+            continue;
+        };
+        n += 1;
+        let label = match (kind.item, author) {
+            ("comment", Some(a)) if !a.trim().is_empty() => format!("{}:", a.trim()),
+            ("comment", _) => String::new(),
+            _ => numbering::format_number(n, &format),
+        };
+        let found = match parse_part(
+            xml,
+            header_styles,
+            title_styles,
+            Numbering::default(),
+            budget,
+        ) {
+            Ok(found) => found,
+            Err(e @ DocxError::TooLarge(_)) => return Err(e),
+            Err(_) => continue,
+        };
+        let mut first = true;
+        for mut e in found {
+            if e.kind == "doco:Figure" {
+                continue;
+            }
+            // A heading set in a note heads no section of the document.
+            if e.kind != "doco:Table" {
+                e.kind = "doco:Paragraph".into();
+                e.level = None;
+                if first && !label.is_empty() {
+                    // The label and the space after it.
+                    budget.spend_chars(label.chars().chain([' ']))?;
+                    e.text = format!("{label} {}", e.text.trim_start());
+                }
+            }
+            first = false;
+            e.evidence = kind.evidence;
+            out.push(e);
+        }
+    }
+    Ok(out)
 }
 
 /// A toggle element in a part, present and not switched off.
@@ -528,11 +625,17 @@ fn shown_parts(document_xml: &str, kind: &str, even_odd: bool) -> Vec<String> {
     let mut buf = Vec::new();
     let want = format!("{kind}Reference");
     let mut out: Vec<String> = Vec::new();
+    // The ids already in `out`: a scan of it for each reference made a
+    // document's cost the square of the references it names.
+    let mut listed: HashSet<String> = HashSet::new();
     // The section being read: its references by type, and its title page.
     let mut refs: Vec<(String, String)> = Vec::new();
     let mut title_page = false;
     let mut in_sect = false;
-    let flush = |refs: &mut Vec<(String, String)>, title_page: bool, out: &mut Vec<String>| {
+    let flush = |refs: &mut Vec<(String, String)>,
+                 title_page: bool,
+                 out: &mut Vec<String>,
+                 listed: &mut HashSet<String>| {
         for want_type in ["first", "default", "even"] {
             let shown = match want_type {
                 "first" => title_page,
@@ -543,7 +646,7 @@ fn shown_parts(document_xml: &str, kind: &str, even_odd: bool) -> Vec<String> {
                 continue;
             }
             for (t, id) in refs.iter() {
-                if t == want_type && !out.contains(id) {
+                if t == want_type && listed.insert(id.clone()) {
                     out.push(id.clone());
                 }
             }
@@ -570,7 +673,7 @@ fn shown_parts(document_xml: &str, kind: &str, even_odd: bool) -> Vec<String> {
             },
             Ok(Event::End(e)) if local(e.name().as_ref()) == "sectPr" => {
                 in_sect = false;
-                flush(&mut refs, title_page, &mut out);
+                flush(&mut refs, title_page, &mut out, &mut listed);
             }
             _ => {}
         }
@@ -579,14 +682,19 @@ fn shown_parts(document_xml: &str, kind: &str, even_odd: bool) -> Vec<String> {
     out
 }
 
-/// The paragraph styles that are Word's built-in Title.
+/// Paragraph styles by id, each with the DoCO class it declares: `doco:Title`
+/// or `doco:Subtitle`.
+type TitleStyles = HashMap<String, &'static str>;
+
+/// The paragraph styles that are Word's built-in Title and Subtitle.
 ///
-/// A localised Word writes its own id for the style (`Titel`) but keeps the
-/// built-in name, `Title`, so the name is what says which style it is.
-fn title_styles(xml: &str) -> HashSet<String> {
+/// A localised Word writes its own id for the style (`Titel`, `Untertitel`)
+/// but keeps the built-in name, `Title` or `Subtitle`, so the name is what
+/// says which style it is.
+fn title_styles(xml: &str) -> TitleStyles {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
-    let mut out = HashSet::new();
+    let mut out = TitleStyles::new();
     let mut style: Option<String> = None;
     loop {
         match r.read_event_into(&mut buf) {
@@ -597,8 +705,15 @@ fn title_styles(xml: &str) -> HashSet<String> {
                         .then(|| attr(&e, "styleId"))
                         .flatten();
                 }
-                "name" if attr(&e, "val").is_some_and(|v| v.eq_ignore_ascii_case("title")) => {
-                    out.extend(style.clone());
+                "name" => {
+                    let kind = match attr(&e, "val").map(|v| v.to_ascii_lowercase()).as_deref() {
+                        Some("title") => Some("doco:Title"),
+                        Some("subtitle") => Some("doco:Subtitle"),
+                        _ => None,
+                    };
+                    if let (Some(id), Some(kind)) = (style.clone(), kind) {
+                        out.insert(id, kind);
+                    }
                 }
                 _ => {}
             },
@@ -726,30 +841,22 @@ struct Pic {
 }
 
 impl Pic {
-    /// Name an image of it, once however often it is named.
-    fn name_image(&mut self, rid: String) {
-        if self.named.insert(rid.clone()) {
-            self.embed.push(rid);
+    /// Name an image of it, once however often it is named, spent from
+    /// `budget` first: one picture may name millions, each its own id.
+    fn name_image(&mut self, rid: String, budget: &mut Budget) -> Result<(), TooLarge> {
+        if self.named.contains(&rid) {
+            return Ok(());
         }
+        budget.spend_media(&rid)?;
+        self.named.insert(rid.clone());
+        self.embed.push(rid);
+        Ok(())
     }
 
     /// What the figure says in words: its alternative text, or its title,
     /// without the notice Word appends to text it wrote itself.
     fn text(&self) -> String {
-        let alt = if self.alt.trim().is_empty() {
-            &self.title
-        } else {
-            &self.alt
-        };
-        alt.lines()
-            .map(str::trim)
-            .filter(|l| {
-                !l.is_empty()
-                    && !l.starts_with("Description automatically generated")
-                    && !l.starts_with("AI-generated content may be incorrect")
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+        fluree_doc_ooxml::alt_text(&self.alt, &self.title)
     }
 }
 
@@ -824,7 +931,12 @@ pub fn info(bytes: &[u8]) -> DocumentInfo {
 }
 
 pub fn parse_document_xml(xml: &str) -> Result<Vec<Element>, DocxError> {
-    parse_with_styles(xml, &HashSet::new(), &HashSet::new(), Numbering::default())
+    parse_with_styles(
+        xml,
+        &HashSet::new(),
+        &TitleStyles::new(),
+        Numbering::default(),
+    )
 }
 
 /// [`parse_document_xml`], knowing which table styles set their first row
@@ -834,10 +946,23 @@ pub fn parse_document_xml(xml: &str) -> Result<Vec<Element>, DocxError> {
 fn parse_with_styles(
     xml: &str,
     header_styles: &HashSet<String>,
-    title_styles: &HashSet<String>,
+    title_styles: &TitleStyles,
     numbering: Numbering,
 ) -> Result<Vec<Element>, DocxError> {
-    parse_body(xml, header_styles, title_styles, numbering).map(|(elements, _)| elements)
+    let mut budget = Budget::default();
+    parse_part(xml, header_styles, title_styles, numbering, &mut budget)
+}
+
+/// [`parse_with_styles`], a part of a document, what it makes spent from
+/// the document's `budget`.
+fn parse_part(
+    xml: &str,
+    header_styles: &HashSet<String>,
+    title_styles: &TitleStyles,
+    numbering: Numbering,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, DocxError> {
+    parse_body(xml, header_styles, title_styles, numbering, budget).map(|(elements, _)| elements)
 }
 
 /// A figure's id (`Element::figure`) and the relationship id naming its
@@ -845,12 +970,14 @@ fn parse_with_styles(
 type FigureImage = (String, String, usize);
 
 /// [`parse_with_styles`], with each figure's image relationship, in reading
-/// order.
+/// order. Each element is spent from `budget` as it is made, a table's
+/// cells before its grid is.
 fn parse_body(
     xml: &str,
     header_styles: &HashSet<String>,
-    title_styles: &HashSet<String>,
+    title_styles: &TitleStyles,
     mut numbering: Numbering,
+    budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<FigureImage>), DocxError> {
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
@@ -864,10 +991,15 @@ fn parse_body(
     // stolen by the outer one; nested tables are flattened in reading order,
     // which is what a flat cell grid can express.
     let mut table_depth = 0usize;
+    // Whether the subtitle a document may have is read ([`flush_para`]).
+    let mut subtitled = false;
     let mut rows: Vec<Row> = Vec::new();
     let mut row = Row::default();
     let mut cell = Cell::default();
     let mut in_cell = false;
+    // The cell slots the table's cells and rows were spent at as they were
+    // read, which its grid's spending counts as its own.
+    let mut held = 0u64;
     let mut look = TableLook::default();
     // Run formatting: whether the run being read is bold. Only a run's own
     // `w:rPr` counts; the one inside `w:pPr` formats the paragraph mark.
@@ -891,8 +1023,8 @@ fn parse_body(
     // Inside `mc:Fallback`: what Word reads in place of content it cannot,
     // a second copy of what `mc:Choice` already holds.
     let mut fallback = 0usize;
-    // A picture, chart or embedded object being read, and the figures read
-    // in the current paragraph or table, which follow it.
+    // A picture, chart or embedded object being read, and what follows the
+    // current paragraph or table: the figures and text boxes read in it.
     let mut pic_depth = 0usize;
     let mut pic = Pic::default();
     // Inside a picture's `pic:pic`, the one place its image is: a shape's
@@ -905,12 +1037,61 @@ fn parse_body(
     // Drawings opened inside a deletion, which are no figure: their ends
     // close nothing.
     let mut skipped = 0usize;
-    let mut figures: Vec<Element> = Vec::new();
+    let mut following = Following::default();
+    // Where in `following` the picture being read goes: before the content
+    // of its own text boxes, which is read before the picture ends.
+    let mut pic_at = 0usize;
+    // Where in `following` the cell being read starts: what its text boxes
+    // hold comes after it, and goes back into the cell when the cell has
+    // no text of its own (see [`Following::take_text`]).
+    let mut cell_following = 0usize;
     let mut figure_count = 0usize;
     let mut media: Vec<FigureImage> = Vec::new();
     // Each list item read, by its place in `out`: the level its number is
     // counted at and whether it reads as a title, where it is numbered.
-    let mut outline: Vec<(usize, Option<Numbered>)> = Vec::new();
+    let mut outline: Vec<Outlined> = Vec::new();
+    // The paragraphs a text box is anchored in, innermost last, each set
+    // aside while its box is read (see [`Anchor`]).
+    let mut anchors: Vec<Anchor> = Vec::new();
+    // Trade the state being read for `a`'s, both ways: entering a text box
+    // sets the anchor's aside and starts the box afresh, and leaving it
+    // takes the anchor's back and leaves `a` with the box's content.
+    macro_rules! swap_anchor {
+        ($a:expr) => {{
+            let a: &mut Anchor = $a;
+            std::mem::swap(&mut out, &mut a.out);
+            std::mem::swap(&mut outline, &mut a.outline);
+            std::mem::swap(&mut following, &mut a.following);
+            std::mem::swap(&mut para, &mut a.para);
+            std::mem::swap(&mut table_depth, &mut a.table_depth);
+            std::mem::swap(&mut rows, &mut a.rows);
+            std::mem::swap(&mut row, &mut a.row);
+            std::mem::swap(&mut cell, &mut a.cell);
+            std::mem::swap(&mut in_cell, &mut a.in_cell);
+            std::mem::swap(&mut look, &mut a.look);
+            std::mem::swap(&mut cell_para_start, &mut a.cell_para_start);
+            std::mem::swap(&mut run_bold, &mut a.run_bold);
+            std::mem::swap(&mut run_font, &mut a.run_font);
+            std::mem::swap(&mut fields, &mut a.fields);
+            std::mem::swap(&mut pic_depth, &mut a.pic_depth);
+            std::mem::swap(&mut pic, &mut a.pic);
+            std::mem::swap(&mut in_pic, &mut a.in_pic);
+            std::mem::swap(&mut pic_at, &mut a.pic_at);
+            std::mem::swap(&mut cell_following, &mut a.cell_following);
+            std::mem::swap(&mut held, &mut a.held);
+        }};
+    }
+    // Leave the innermost text box: its last paragraph and what follows it
+    // end the box's content, which then follows its anchor's paragraph.
+    macro_rules! leave_box {
+        ($a:expr) => {{
+            let mut a: Anchor = $a;
+            flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
+            following.place(&mut out, &mut outline);
+            swap_anchor!(&mut a);
+            following.extend(a.out, a.outline);
+        }};
+    }
     let page_field = |instr: &str| {
         let i = instr.trim_start().to_ascii_uppercase();
         ["PAGE", "NUMPAGES", "SECTIONPAGES"]
@@ -961,6 +1142,7 @@ fn parse_body(
                     "drawing" | "pict" | "object" if matches!(ev_kind, Kind::Start) => {
                         if pic_depth == 0 {
                             pic = Pic::default();
+                            pic_at = following.len();
                         }
                         pic.object |= tag == "object";
                         pic_depth += 1;
@@ -980,13 +1162,13 @@ fn parse_body(
                         // names it by `r:link`: listed, so it is counted
                         // among those not read.
                         if let Some(rid) = attr(&e, "embed").or_else(|| attr(&e, "link")) {
-                            pic.name_image(rid);
+                            pic.name_image(rid, budget)?;
                         }
                     }
                     "imagedata" if pic_depth > 0 && deleted == 0 => {
                         pic.image = true;
                         if let Some(rid) = attr(&e, "id") {
-                            pic.name_image(rid);
+                            pic.name_image(rid, budget)?;
                         }
                         if pic.title.is_empty() {
                             pic.title = attr(&e, "title").unwrap_or_default();
@@ -994,6 +1176,19 @@ fn parse_body(
                     }
                     "shape" if pic_depth > 0 && deleted == 0 && pic.alt.is_empty() => {
                         pic.alt = attr(&e, "alt").unwrap_or_default();
+                    }
+                    // A text box (DrawingML's `wps:txbx`, VML's
+                    // `v:textbox`) is anchored in a paragraph's run but
+                    // holds paragraphs of its own, which are not that
+                    // paragraph's text: read in its place, the box's first
+                    // line ran onto the anchor's (`Anchor text.Boxed
+                    // words`). Its content is read as a body of its own and
+                    // follows the paragraph, or the table, it is anchored
+                    // in, as a picture does.
+                    "txbxContent" if matches!(ev_kind, Kind::Start) => {
+                        let mut a = Anchor::default();
+                        swap_anchor!(&mut a);
+                        anchors.push(a);
                     }
                     "fldChar" => match attr(&e, "fldCharType").as_deref() {
                         Some("begin") => fields.push((String::new(), false)),
@@ -1117,6 +1312,7 @@ fn parse_body(
                             span: 1,
                             ..Default::default()
                         };
+                        cell_following = following.len();
                     }
                     _ => {}
                 }
@@ -1171,12 +1367,18 @@ fn parse_body(
                         if pic_depth == 0 && (pic.image || pic.object) {
                             figure_count += 1;
                             let mut f = element("doco:Figure", pic.text(), None);
+                            spend(budget, &f)?;
                             let id = format!("figure-0-{figure_count}");
                             for (k, rid) in std::mem::take(&mut pic.embed).into_iter().enumerate() {
                                 media.push((id.clone(), rid, k));
                             }
                             f.figure = Some(id);
-                            figures.push(f);
+                            following.insert(pic_at, f);
+                        }
+                    }
+                    "txbxContent" => {
+                        if let Some(a) = anchors.pop() {
+                            leave_box!(a);
                         }
                     }
                     "fldSimple" => {
@@ -1217,7 +1419,7 @@ fn parse_body(
                             let at = out.len();
                             let (level, label) = (para.level, para.label.clone());
                             let list = para.list.clone().unwrap_or_default();
-                            flush_para(&mut out, &mut para, title_styles);
+                            flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
                             // Whether it reads as a title is a question about
                             // the element it became: a paragraph's lines after
                             // a blank one are paragraphs of their own.
@@ -1241,17 +1443,39 @@ fn parse_body(
                             {
                                 outline.push((at, numbered_at));
                             }
-                            // The paragraph's pictures follow its text.
+                            // The paragraph's pictures and text boxes
+                            // follow its text.
                             if table_depth == 0 {
-                                out.append(&mut figures);
+                                following.place(&mut out, &mut outline);
                             }
                         }
                     }
+                    // Each cell and row is spent as it is kept, not when
+                    // the table ends: a megabyte zipped of `<w:tc></w:tc>`
+                    // held gigabytes of cells before its grid was spent.
                     "tc" => {
                         in_cell = false;
+                        // A cell whose only text is in a text box holds
+                        // that text: a label sheet's addresses, a form's
+                        // `42 bar` beside `Pressure`. Taken out, the cell
+                        // reads blank and the value leaves its label. Only
+                        // at the cell's end is it known: its own text may
+                        // come after the box. A cell with text of its own
+                        // keeps it alone, and its boxes follow the table.
+                        if cell.text.trim().is_empty() {
+                            if let Some(text) = following.take_text(cell_following) {
+                                cell.text = text;
+                            }
+                        }
+                        budget.spend_cells(1)?;
+                        held += 1;
                         row.cells.push(std::mem::take(&mut cell));
                     }
-                    "tr" => rows.push(std::mem::take(&mut row)),
+                    "tr" => {
+                        budget.spend_cells(1)?;
+                        held += 1;
+                        rows.push(std::mem::take(&mut row));
+                    }
                     "tbl" => {
                         table_depth = table_depth.saturating_sub(1);
                         if table_depth == 0 {
@@ -1260,10 +1484,11 @@ fn parse_body(
                                     .style
                                     .as_ref()
                                     .is_some_and(|s| header_styles.contains(s));
-                            emit_table(&mut out, std::mem::take(&mut rows), styled);
-                            // A picture in a cell has no place in a grid of
-                            // text; it follows the table.
-                            out.append(&mut figures);
+                            let rows = std::mem::take(&mut rows);
+                            emit_table(&mut out, rows, styled, std::mem::take(&mut held), budget)?;
+                            // A picture or a text box in a cell has no
+                            // place in a grid of text; it follows the table.
+                            following.place(&mut out, &mut outline);
                         }
                     }
                     _ => {}
@@ -1273,8 +1498,12 @@ fn parse_body(
         }
         buf.clear();
     }
-    flush_para(&mut out, &mut para, title_styles);
-    out.append(&mut figures);
+    // A text box the file leaves open ends with it.
+    while let Some(a) = anchors.pop() {
+        leave_box!(a);
+    }
+    flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
+    following.place(&mut out, &mut outline);
     promote_numbered_titles(&mut out, &outline);
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
@@ -1288,6 +1517,19 @@ fn push(para: &mut Para, cell: &mut Cell, in_cell: bool, s: &str) {
     } else {
         para.text.push_str(s);
     }
+}
+
+/// An element about to be kept, and its text, spent from `budget`.
+fn spend(budget: &mut Budget, e: &Element) -> Result<(), TooLarge> {
+    budget.spend_elements(1)?;
+    budget.spend_text(&e.text)
+}
+
+/// `e` kept, spent from `budget` first.
+fn keep(out: &mut Vec<Element>, e: Element, budget: &mut Budget) -> Result<(), TooLarge> {
+    spend(budget, &e)?;
+    out.push(e);
+    Ok(())
 }
 
 fn element(kind: &str, text: String, level: Option<usize>) -> Element {
@@ -1370,7 +1612,7 @@ fn titled(text: &str) -> bool {
 /// title only among siblings that are mostly titles heading something —
 /// the same list, at the same level, under the same parent — which is what
 /// an outline's sections are and a list's entries are not.
-fn promote_numbered_titles(out: &mut [Element], outline: &[(usize, Option<Numbered>)]) {
+fn promote_numbered_titles(out: &mut [Element], outline: &[Outlined]) {
     let numbered: Vec<(usize, &Numbered)> = outline
         .iter()
         .filter_map(|(i, n)| n.as_ref().map(|n| (*i, n)))
@@ -1413,6 +1655,134 @@ fn promote_numbered_titles(out: &mut [Element], outline: &[(usize, Option<Number
     }
 }
 
+/// A list item read, by its place among the elements read: the level its
+/// number is counted at and whether it reads as a title, where it is
+/// numbered.
+type Outlined = (usize, Option<Numbered>);
+
+/// What follows the paragraph or table being read, in reading order: its
+/// figures and the content of its text boxes, whose list items keep their
+/// place in the outline once they are placed.
+#[derive(Default)]
+struct Following {
+    elements: Vec<Element>,
+    /// The list items among `elements`, by their place in it.
+    outline: Vec<Outlined>,
+}
+
+impl Following {
+    fn len(&self) -> usize {
+        self.elements.len()
+    }
+
+    /// A figure, at `at`: before the content of its own text boxes, read
+    /// before the figure ends.
+    fn insert(&mut self, at: usize, e: Element) {
+        let at = at.min(self.elements.len());
+        self.elements.insert(at, e);
+        for (i, _) in &mut self.outline {
+            if *i >= at {
+                *i += 1;
+            }
+        }
+    }
+
+    /// A text box's content, after what is already here.
+    fn extend(&mut self, elements: Vec<Element>, outline: Vec<Outlined>) {
+        let base = self.elements.len();
+        self.outline
+            .extend(outline.into_iter().map(|(i, n)| (base + i, n)));
+        self.elements.extend(elements);
+    }
+
+    /// The text of the paragraphs from `start` on, taken out, joined as a
+    /// cell's paragraphs are; the figures among them stay. None when there
+    /// is no text, or a table is among them: a table has no place in a
+    /// cell's text, nor its text boxes' text away from it.
+    fn take_text(&mut self, start: usize) -> Option<String> {
+        let start = start.min(self.elements.len());
+        let text_kind = |e: &Element| {
+            matches!(
+                e.kind.as_str(),
+                "doco:Paragraph"
+                    | "doc:ListItem"
+                    | "doco:SectionTitle"
+                    | "doco:Title"
+                    | "doco:Subtitle"
+            )
+        };
+        let taken = &self.elements[start..];
+        if taken.iter().any(|e| e.kind == "doco:Table") || !taken.iter().any(text_kind) {
+            return None;
+        }
+        let mut texts: Vec<String> = Vec::new();
+        let mut kept: Vec<Element> = Vec::new();
+        // Each element's new place, for the outline: None for those taken.
+        let mut at: Vec<Option<usize>> = Vec::new();
+        for e in self.elements.drain(start..) {
+            if text_kind(&e) {
+                at.push(None);
+                let t = e.text.trim();
+                if !t.is_empty() {
+                    texts.push(t.to_string());
+                }
+            } else {
+                at.push(Some(start + kept.len()));
+                kept.push(e);
+            }
+        }
+        self.elements.extend(kept);
+        self.outline = std::mem::take(&mut self.outline)
+            .into_iter()
+            .filter_map(|(i, n)| {
+                if i < start {
+                    Some((i, n))
+                } else {
+                    at[i - start].map(|j| (j, n))
+                }
+            })
+            .collect();
+        Some(texts.join(" "))
+    }
+
+    /// Place it all after `out`, leaving it empty.
+    fn place(&mut self, out: &mut Vec<Element>, outline: &mut Vec<Outlined>) {
+        let base = out.len();
+        outline.extend(self.outline.drain(..).map(|(i, n)| (base + i, n)));
+        out.append(&mut self.elements);
+    }
+}
+
+/// The paragraph a text box is anchored in, with the table and picture it
+/// sits in, set aside while the box is read: the box's paragraphs are its
+/// own, and do not take the anchor's text, style or numbering, nor its
+/// table's cell. Each field is the `parse_body` local of the same name.
+#[derive(Default)]
+struct Anchor {
+    out: Vec<Element>,
+    outline: Vec<Outlined>,
+    following: Following,
+    para: Para,
+    table_depth: usize,
+    rows: Vec<Row>,
+    row: Row,
+    cell: Cell,
+    in_cell: bool,
+    look: TableLook,
+    cell_para_start: usize,
+    run_bold: bool,
+    run_font: Option<String>,
+    fields: Vec<(String, bool)>,
+    pic_depth: usize,
+    pic: Pic,
+    in_pic: usize,
+    pic_at: usize,
+    cell_following: usize,
+    /// The cells and rows of the table open around the box, spent as
+    /// they were read: a table in the box counts its own.
+    held: u64,
+}
+
 /// A numbered paragraph, as the outline sees it.
 struct Numbered {
     /// The level its number is counted at, from 0.
@@ -1425,7 +1795,17 @@ struct Numbered {
     capitals: bool,
 }
 
-fn flush_para(out: &mut Vec<Element>, para: &mut Para, title_styles: &HashSet<String>) {
+/// Make `para` into elements at the end of `out`. `subtitled` says whether
+/// a subtitle is among them already, kept rather than looked for in `out`
+/// at each paragraph after a title: a title and a subtitle repeated made
+/// that a scan of everything before for each.
+fn flush_para(
+    out: &mut Vec<Element>,
+    para: &mut Para,
+    title_styles: &TitleStyles,
+    subtitled: &mut bool,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let p = std::mem::take(para);
     // The number Word shows at the head of a numbered paragraph is part of
     // what it says: `9.1.5. Record the reading` is how it is cited.
@@ -1448,7 +1828,7 @@ fn flush_para(out: &mut Vec<Element>, para: &mut Para, title_styles: &HashSet<St
     }
     parts.retain(|p| !p.is_empty());
     let Some((first, rest)) = parts.split_first() else {
-        return;
+        return Ok(());
     };
     // `numId` 0 is a paragraph taken out of its list.
     let numbered = p.numbered && p.num_id.as_deref() != Some("0");
@@ -1456,11 +1836,23 @@ fn flush_para(out: &mut Vec<Element>, para: &mut Para, title_styles: &HashSet<St
     let title = first.join(" ");
     let lines = first.join("\n");
     // The title Word's Title style declares: the document's own, which
-    // DoCO holds as the document's header rather than as a section's.
-    if p.style == "Title" || title_styles.contains(&p.style) {
-        out.push(element("doco:Title", title, None));
+    // DoCO holds as the document's header rather than as a section's. Its
+    // Subtitle style declares the title's subtitle, directly after it; a
+    // paragraph in the style anywhere else is text.
+    let declared = match p.style.as_str() {
+        "Title" => Some("doco:Title"),
+        "Subtitle" => Some("doco:Subtitle"),
+        style => title_styles.get(style).copied(),
+    }
+    .filter(|&kind| {
+        kind != "doco:Subtitle"
+            || (out.last().is_some_and(|e| e.kind == "doco:Title") && !*subtitled)
+    });
+    *subtitled |= declared == Some("doco:Subtitle");
+    let e = if let Some(kind) = declared {
+        element(kind, title, None)
     } else if let Some(level) = heading_level(&p.style) {
-        out.push(element("doco:SectionTitle", title, Some(level)));
+        element("doco:SectionTitle", title, Some(level))
     } else if numbered || is_list_style(&p.style) {
         // A list style with no list of its own, its letters typed in
         // (`a.`, `b.` set under a numbered step), has no level: it sits at
@@ -1473,16 +1865,22 @@ fn flush_para(out: &mut Vec<Element>, para: &mut Para, title_styles: &HashSet<St
                     .map(|e| e.depth)
             })
             .unwrap_or(0);
-        out.push(Element {
+        Element {
             depth,
             ..element("doc:ListItem", lines, None)
-        });
+        }
     } else {
-        out.push(element("doco:Paragraph", lines, None));
-    }
+        element("doco:Paragraph", lines, None)
+    };
+    keep(out, e, budget)?;
     for part in rest {
-        out.push(element("doco:Paragraph", part.join("\n"), None));
+        keep(
+            out,
+            element("doco:Paragraph", part.join("\n"), None),
+            budget,
+        )?;
     }
+    Ok(())
 }
 
 /// Turn Word's row/cell tree into the flat grid the model uses, carrying the
@@ -1493,21 +1891,40 @@ fn flush_para(out: &mut Vec<Element>, para: &mut Para, title_styles: &HashSet<St
 /// convention the PDF engine derives from ruling. `w:vMerge` without
 /// `val="restart"` continues the cell above.
 ///
-/// `styled` says the table's style draws its first row as a header.
-fn emit_table(out: &mut Vec<Element>, rows: Vec<Row>, styled: bool) {
+/// `styled` says the table's style draws its first row as a header. The
+/// cells and rows `held` as they were read are spent already.
+fn emit_table(
+    out: &mut Vec<Element>,
+    rows: Vec<Row>,
+    styled: bool,
+    held: u64,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let rows: Vec<Row> = rows.into_iter().filter(|r| !r.cells.is_empty()).collect();
     if rows.is_empty() {
-        return;
+        return Ok(());
     }
     let width = rows
         .iter()
-        .map(|r| r.cells.iter().map(|c| c.span.max(1)).sum::<usize>())
+        .map(|r| {
+            r.cells
+                .iter()
+                .fold(0usize, |w, c| w.saturating_add(c.span.max(1)))
+        })
         .max()
         .unwrap_or(0);
     if width == 0 {
-        return;
+        return Ok(());
     }
     let n_rows = rows.len();
+    // The grid, as wide as the widest row's spans make it, before it is
+    // made: one cell spanning a billion columns asks for a billion. The
+    // cells and rows `held` as they were read are spent already.
+    budget.spend_cells(
+        (n_rows as u64)
+            .saturating_mul(width as u64)
+            .saturating_sub(held),
+    )?;
     let mut grid = vec![String::new(); n_rows * width];
     let mut m_left = vec![false; n_rows * width];
     let mut m_down = vec![false; n_rows * width];
@@ -1574,22 +1991,36 @@ fn emit_table(out: &mut Vec<Element>, rows: Vec<Row>, styled: bool) {
                     }
                 }
             }
-            push_table(out, part, left, down, vec![false; keep.len()], header_rows);
+            push_table(
+                out,
+                part,
+                (left, down, vec![false; keep.len()]),
+                header_rows,
+                budget,
+            )?;
         }
-        return;
+        return Ok(());
     }
-    push_table(out, cells, m_left, m_down, full_width, header_rows);
+    push_table(
+        out,
+        cells,
+        (m_left, m_down, full_width),
+        header_rows,
+        budget,
+    )
 }
 
-/// One table element from its grid.
+/// One table element from its grid and its merges (`merged_left`,
+/// `merged_down`, and the rows that are one cell across), kept once the
+/// element, its cells that hold text, their text, and what DoCO copies of
+/// them are spent from `budget`.
 fn push_table(
     out: &mut Vec<Element>,
     cells: Vec<Vec<String>>,
-    m_left: Vec<bool>,
-    m_down: Vec<bool>,
-    full_width: Vec<bool>,
+    (m_left, m_down, full_width): (Vec<bool>, Vec<bool>, Vec<bool>),
     header_rows: usize,
-) {
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let n_rows = cells.len();
     let width = cells.first().map_or(0, Vec::len);
     // A body row that is one cell across the whole table labels the rows
@@ -1608,7 +2039,11 @@ fn push_table(
     e.cells = Some(cells);
     e.merged_left = m_left.iter().any(|x| *x).then_some(m_left);
     e.merged_down = m_down.iter().any(|x| *x).then_some(m_down);
+    budget.spend_elements(1)?;
+    budget.spend_cell_texts(e.cells.iter().flatten().flatten().map(String::as_str))?;
+    budget.spend_copies(&e)?;
     out.push(e);
+    Ok(())
 }
 
 /// The column ranges of a table that sets one list side by side with
@@ -1801,6 +2236,7 @@ fn is_numeric(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::scaling::assert_linear;
 
     const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 
@@ -1847,7 +2283,7 @@ mod tests {
 
     fn numbered(body: &str, numbering: &str, styles: Option<&str>) -> Vec<String> {
         let n = Numbering::new(Some(numbering), styles);
-        parse_with_styles(&doc(body), &HashSet::new(), &HashSet::new(), n)
+        parse_with_styles(&doc(body), &HashSet::new(), &TitleStyles::new(), n)
             .unwrap()
             .into_iter()
             .map(|e| e.text)
@@ -1891,7 +2327,7 @@ mod tests {
             item("1", 0, "Vegetables"),
         );
         let n = Numbering::new(Some(&numbering), Some(&styles));
-        let els = parse_with_styles(&doc(&body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         let got: Vec<(&str, usize)> = els.iter().map(|e| (e.text.as_str(), e.depth)).collect();
         assert_eq!(
             got,
@@ -1980,16 +2416,19 @@ mod tests {
                         bbox: [w * 0.1, h * 0.4, w * 0.9, h * 0.6],
                         angle: None,
                         conf: Some(0.9),
+                        ink: None,
                     }],
+                    rules: Vec::new(),
                 })
             }
         }
         let mut png = Vec::new();
-        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-            400,
-            120,
-            image::Rgb([240, 240, 240]),
-        ))
+        // Lines of strokes a letter wide on a light ground: text, to the
+        // pixel probe, which a picture is read only when it is.
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 120, |x, y| {
+            let ink = (12..24).contains(&(y % 40)) && x % 10 < 6 && x < 300;
+            image::Rgb(if ink { [40, 40, 40] } else { [240, 240, 240] })
+        }))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -2020,6 +2459,20 @@ mod tests {
         z.finish().unwrap();
         let read = parse_with_ocr(&buf.into_inner(), &OneLine).unwrap();
         assert!(read.unread.is_empty(), "{:?}", read.unread);
+        // Its reading, by the picture's name, as the CLI lists it.
+        assert_eq!(
+            read.ocr,
+            [fluree_doc_model::OcrReading {
+                page: None,
+                image: Some("m1".into()),
+                crop: "full".into(),
+                engine: None,
+                words: 1,
+                mean_confidence: Some(0.9),
+                min_confidence: Some(0.9),
+                set_aside: None,
+            }]
+        );
         let els = read.elements;
         let got: Vec<(&str, &str)> = els
             .iter()
@@ -2154,6 +2607,21 @@ mod tests {
         assert_eq!(read_source(&docx, &media[1].source).unwrap(), [2]);
     }
 
+    #[test]
+    fn a_main_part_past_the_budget_left_is_too_large_not_missing() {
+        use fluree_doc_model::budget::{within, PART_BYTES};
+        let body = format!(
+            "<w:p><w:r><w:t>Kept</w:t></w:r></w:p>{}",
+            " ".repeat(1 << 16)
+        );
+        let bytes = package(&body, &[], &[]);
+        let read = |memory: u64| within(memory, || parse(&bytes));
+        let fits = read(2 * (1 << 16) * PART_BYTES).unwrap();
+        assert_eq!(fits[0].text, "Kept");
+        let err = read((1 << 16) * PART_BYTES).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+    }
+
     /// A package of `body` (inside `w:body`), the image relationships
     /// `rels` (id, target) and the parts `parts`.
     fn package(body: &str, rels: &[(&str, &str)], parts: &[(&str, &[u8])]) -> Vec<u8> {
@@ -2185,6 +2653,118 @@ mod tests {
              <pic:pic><pic:blipFill><a:blip r:embed=\"{rid}\"/></pic:blipFill></pic:pic>\
              </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
         )
+    }
+
+    #[test]
+    fn headers_and_images_are_found_among_the_relationships_in_one_lookup() {
+        // 100,000 header references and 10,000 pictures, each naming an id
+        // none of 30,000 relationships has: a scan of them all for each,
+        // and of the references listed for each reference, took 17 s in a
+        // release build. Each count grows with `n` here, so either scan
+        // grows with its square.
+        let docx = |n: usize| {
+            let rels: String = (0..3 * n)
+                .map(|i| format!("<Relationship Id=\"rId{i:07}\" Target=\"a\"/>"))
+                .collect();
+            let refs: String = (0..10 * n)
+                .map(|i| format!("<w:headerReference w:type=\"default\" r:id=\"hX{i:08}\"/>"))
+                .collect();
+            let body = format!(
+                "{}<w:sectPr>{refs}</w:sectPr>",
+                picture("rIdXXXXXXX").repeat(n)
+            );
+            zipped(&[
+                (
+                    "word/document.xml".to_string(),
+                    format!("<w:document><w:body>{body}</w:body></w:document>").into_bytes(),
+                ),
+                (
+                    "word/_rels/document.xml.rels".to_string(),
+                    format!("<Relationships>{rels}</Relationships>").into_bytes(),
+                ),
+            ])
+        };
+        assert_linear("headers and pictures among relationships", 500, docx, |d| {
+            parse_with_media(d).unwrap();
+        });
+        let (_, _, media) = parse_with_media(&docx(1_000)).unwrap();
+        assert_eq!(media.len(), 1_000);
+        assert_eq!(
+            media[0].source,
+            fluree_doc_model::MediaSource::Missing("rIdXXXXXXX".into())
+        );
+    }
+
+    #[test]
+    fn a_pictures_images_are_each_kept_once_in_one_lookup() {
+        // One picture of 100,000 images, each its own id, and the first
+        // named again: a scan of those kept for each took 6.4 s in a
+        // release build.
+        let docx = |n: usize| {
+            let blips: String = (0..n)
+                .map(|i| format!("<a:blip r:embed=\"rId{i:07}\"/>"))
+                .collect();
+            let body = format!(
+                "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"1\" name=\"P\"/><a:graphic><a:graphicData>\
+                 <pic:pic>{blips}<a:blip r:embed=\"rId0000000\"/></pic:pic>\
+                 </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+            );
+            package(&body, &[], &[])
+        };
+        assert_linear("a picture of many images", 5_000, docx, |d| {
+            parse_with_media(d).unwrap();
+        });
+        let (_, _, media) = parse_with_media(&docx(10_000)).unwrap();
+        assert_eq!(media.len(), 10_000);
+        assert_eq!(media[9_999].index, 9_999);
+    }
+
+    #[test]
+    fn each_image_a_picture_names_is_spent_before_it_is_kept() {
+        // One picture naming a million images, each its own id: unspent, a
+        // 21 MB .docx of eight million aborted the process at 4 GB.
+        let blips: String = (0..1_000_000)
+            .map(|i| format!("<a:blip r:embed=\"r{i}\"/>"))
+            .collect();
+        let body = format!(
+            "<w:body><w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"1\" name=\"P\"/><a:graphic>\
+             <a:graphicData><pic:pic>{blips}</pic:pic></a:graphicData></a:graphic></wp:inline>\
+             </w:drawing></w:r></w:p></w:body>"
+        );
+        let read = |budget: &mut Budget| {
+            parse_body(
+                &body,
+                &HashSet::new(),
+                &TitleStyles::new(),
+                Numbering::default(),
+                budget,
+            )
+        };
+        let err = read(&mut Budget::new(64 << 20, 0)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+        // An ordinary budget keeps them all.
+        let (_, media) = read(&mut Budget::default()).unwrap();
+        assert_eq!(media.len(), 1_000_000);
+    }
+
+    #[test]
+    fn a_header_named_again_is_listed_in_one_lookup() {
+        // 100,000 header references, each its own id and none of them a
+        // relationship: a scan of those listed for each took 7.6 s in a
+        // release build. Named again, a header is listed once.
+        let body = |n: usize| {
+            let refs: String = (0..n)
+                .map(|i| format!("<w:headerReference w:type=\"default\" r:id=\"hX{i:08}\"/>"))
+                .collect();
+            let body = format!("<w:sectPr>{refs}</w:sectPr>");
+            format!("<w:body>{body}{body}</w:body>")
+        };
+        assert_linear("header references", 5_000, body, |b| {
+            shown_parts(b, "header", false);
+        });
+        let shown = shown_parts(&body(10_000), "header", false);
+        assert_eq!(shown.len(), 10_000);
+        assert_eq!(shown[9_999], "hX00009999");
     }
 
     #[test]
@@ -2378,18 +2958,46 @@ mod tests {
                 Err("no engine".into())
             }
         }
+        let mut png = Vec::new();
+        // Text, to the pixel probe: the engine is asked, and fails.
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(100, 60, |x, y| {
+            let ink = (12..24).contains(&y) && x % 10 < 6 && x < 75;
+            image::Rgb(if ink { [40, 40, 40] } else { [240, 240, 240] })
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
         let docx = package(
-            &format!("{}{}", picture("rId1"), picture("rId2")),
-            &[("rId1", "media/image1.emf"), ("rId2", "media/gone.png")],
-            &[("word/media/image1.emf", b"\x01\x00\x00\x00 an EMF")],
+            &format!("{}{}{}", picture("rId1"), picture("rId2"), picture("rId3")),
+            &[
+                ("rId1", "media/image1.emf"),
+                ("rId2", "media/gone.png"),
+                ("rId3", "media/image3.png"),
+            ],
+            &[
+                ("word/media/image1.emf", &b"\x01\x00\x00\x00 an EMF"[..]),
+                ("word/media/image3.png", png.as_slice()),
+            ],
         );
         let read = parse_with_ocr(&docx, &Never).unwrap();
-        let why: Vec<(String, bool)> = read
+        // In the words `doc:unreadImages` uses.
+        let why: Vec<(&str, &str)> = read
             .unread
             .iter()
-            .map(|(p, e)| (p.tag(), matches!(e, Unread::Failed(e) if !e.is_empty())))
+            .map(|u| (u.image.as_str(), u.reason.as_str()))
             .collect();
-        assert_eq!(why, [("m1".to_string(), true), ("m2".to_string(), true)]);
+        assert_eq!(
+            why,
+            [
+                ("m1", "UnsupportedFormat"),
+                // A part that is not there fails to read.
+                ("m2", "Failed"),
+                ("m3", "Failed")
+            ]
+        );
+        // What went wrong, for the images the package names.
+        let errors: Vec<&str> = read.errors.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(errors, ["m1", "m2", "m3"]);
+        assert_eq!(read.errors[2].1, "no engine");
     }
 
     #[cfg(feature = "ocr")]
@@ -2418,16 +3026,18 @@ mod tests {
                         bbox: [w * 0.1, h * 0.4, w * 0.9, h * 0.6],
                         angle: None,
                         conf: Some(0.9),
+                        ink: None,
                     }],
+                    rules: Vec::new(),
                 })
             }
         }
+        // Lines of dark marks on white, which the pixel probe takes for text.
         let mut png = Vec::new();
-        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-            200,
-            60,
-            image::Rgb([240, 240, 240]),
-        ))
+        image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(200, 60, |x, y| {
+            let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+            image::Luma([if ink { 20 } else { 250 }])
+        }))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
         // Fifty figures of one image, by two relationships to it.
@@ -2551,6 +3161,7 @@ mod tests {
         let (reads, read, unread) = run(Allowance {
             pictures: 3,
             pixels: u64::MAX,
+            bytes: u64::MAX,
         });
         assert_eq!(reads, 3);
         assert_eq!(read, ["m1", "m3", "m4"]);
@@ -2565,6 +3176,7 @@ mod tests {
         let (reads, read, unread) = run(Allowance {
             pictures: usize::MAX,
             pixels: 80,
+            bytes: u64::MAX,
         });
         assert_eq!(reads, 3);
         assert_eq!(read, ["m1", "m3", "m5"]);
@@ -2725,6 +3337,239 @@ mod tests {
     }
 
     #[test]
+    fn a_tables_cells_are_spent_as_they_are_read() {
+        let cell = fluree_doc_model::budget::CELL_BYTES;
+        let read = |body: &str, budget: &mut Budget| {
+            parse_body(
+                &doc(body),
+                &HashSet::new(),
+                &TitleStyles::new(),
+                Numbering::default(),
+                budget,
+            )
+        };
+        // 100,000 empty cells in a table that never ends: held until it
+        // did, and never spent, they are refused by a budget of 10,000 as
+        // they are read. A megabyte zipped of them held gigabytes.
+        let open = format!("<w:tbl><w:tr>{}", "<w:tc></w:tc>".repeat(100_000));
+        let err = read(&open, &mut Budget::new(10_000 * cell, 0)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+        // A table that ends is spent at its grid, what it was spent at as
+        // it was read part of it, not on top: 3,000 cells and 1,000 rows
+        // read, a grid of 3,000, the table's element, and the 2,997 empty
+        // cells under its header DoCO writes as nodes all the same, each
+        // written once made, at a cell's cost.
+        let rows = "<w:tr><w:tc></w:tc><w:tc></w:tc><w:tc></w:tc></w:tr>".repeat(1_000);
+        let closed = format!("<w:tbl>{rows}</w:tbl>");
+        let (node, element) = (
+            fluree_doc_model::budget::FLAT_CELL_BYTES,
+            fluree_doc_model::budget::ELEMENT_BYTES,
+        );
+        read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 3_000 * node, 0),
+        )
+        .unwrap();
+        // Those nodes are spent: a budget short of them refuses it.
+        let err = read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 2_000 * node, 0),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn notes_and_comments_follow_the_body_as_what_they_are() {
+        use std::io::Write;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let fref = |id: &str| format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>");
+        // The body cites footnote 7, then 3, then 7 again; an endnote; and
+        // anchors a comment. A deleted reference cites nothing.
+        let body = doc(&format!(
+            "<w:p><w:commentRangeStart w:id=\"0\"/><w:r><w:t>Yield rose</w:t></w:r>{}\
+             <w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r></w:p>\
+             <w:p><w:r><w:t>Costs fell</w:t></w:r>{}{}<w:r><w:endnoteReference w:id=\"2\"/></w:r>\
+             <w:del><w:r><w:footnoteReference w:id=\"9\"/></w:r></w:del></w:p>",
+            fref("7"),
+            fref("3"),
+            fref("7")
+        ));
+        let note = |tag: &str, id: &str, attrs: &str, text: &str| {
+            format!(
+                "<w:{tag} w:id=\"{id}\"{attrs}><w:p><w:r><w:{tag}Ref/></w:r>\
+                 <w:r><w:t xml:space=\"preserve\"> {text}</w:t></w:r></w:p></w:{tag}>"
+            )
+        };
+        let footnotes = format!(
+            "<w:footnotes {NS}>{}{}{}{}{}</w:footnotes>",
+            "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>",
+            note("footnote", "3", "", "Annual report, p. 4."),
+            note("footnote", "7", "", "Survey of Alex Sample, 2026."),
+            note("footnote", "8", "", "Never cited."),
+            note("footnote", "9", "", "Cited only where deleted."),
+        );
+        let endnotes = format!(
+            "<w:endnotes {NS}>{}</w:endnotes>",
+            note("endnote", "2", "", "Method in the annex.")
+        );
+        let comments = format!(
+            "<w:comments {NS}>{}{}</w:comments>",
+            note("comment", "0", " w:author=\"Sam Example\"", "Source?"),
+            note(
+                "comment",
+                "5",
+                " w:author=\"Alex Sample\"",
+                "On the header."
+            )
+        );
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, xml) in [
+            ("word/document.xml", body),
+            (
+                "word/_rels/document.xml.rels",
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}/footnotes\" Target=\"footnotes.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}/endnotes\" Target=\"endnotes.xml\"/>\
+                     <Relationship Id=\"rId3\" Type=\"{rel}/comments\" Target=\"comments.xml\"/></Relationships>"
+                ),
+            ),
+            ("word/footnotes.xml", footnotes),
+            ("word/endnotes.xml", endnotes),
+            ("word/comments.xml", comments),
+        ] {
+            z.start_file(name, opts).unwrap();
+            z.write_all(xml.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let bytes = buf.into_inner();
+        let els = with_comments(&bytes).unwrap();
+        let got: Vec<(&str, &str)> = els.iter().map(|e| (e.text.as_str(), e.evidence)).collect();
+        let printed = [
+            ("Yield rose", "docx"),
+            ("Costs fell", "docx"),
+            ("1 Survey of Alex Sample, 2026.", "footnote"),
+            ("2 Annual report, p. 4.", "footnote"),
+            ("i Method in the annex.", "endnote"),
+        ];
+        let comments = [
+            ("Sam Example: Source?", "comment"),
+            ("Alex Sample: On the header.", "comment"),
+        ];
+        assert_eq!(got, [&printed[..], &comments[..]].concat());
+        assert!(els.iter().all(|e| e.kind == "doco:Paragraph"));
+        // Not asked for, the comments are not read: what Word prints is,
+        // under the same ids.
+        let els = parse(&bytes).unwrap();
+        let got: Vec<(&str, &str)> = els.iter().map(|e| (e.text.as_str(), e.evidence)).collect();
+        assert_eq!(got, printed);
+        assert_eq!(els.last().unwrap().id, "elem-00005");
+    }
+
+    /// The elements of `bytes`, its comments read.
+    fn with_comments(bytes: &[u8]) -> Result<Vec<Element>, DocxError> {
+        parse_with_media_options(bytes, &Options { comments: true }).map(|(els, ..)| els)
+    }
+
+    #[test]
+    fn notes_are_found_by_id_and_a_note_part_past_its_bound_is_refused() {
+        // A comment cited twice, two comments under one id (the first is
+        // the one read), and one the body does not anchor.
+        let body = doc("<w:p><w:r><w:t>Body</w:t></w:r>\
+             <w:r><w:commentReference w:id=\"4\"/></w:r><w:r><w:commentReference w:id=\"4\"/></w:r></w:p>");
+        let comment = |id: &str, text: &str| {
+            format!("<w:comment w:id=\"{id}\"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:comment>")
+        };
+        let comments = format!(
+            "<w:comments {NS}>{}{}{}</w:comments>",
+            comment("4", "First"),
+            comment("4", "Second"),
+            comment("6", "Unanchored")
+        );
+        let docx = |comments: Vec<u8>| {
+            zipped(&[
+                ("word/document.xml".into(), body.clone().into_bytes()),
+                ("word/comments.xml".into(), comments),
+            ])
+        };
+        let els = with_comments(&docx(comments.into_bytes())).unwrap();
+        let got: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(got, ["Body", "First", "Unanchored"]);
+        // Past the bound by a byte, deflated to a few kilobytes: refused as
+        // it inflates, not read whole; not asked for, not read at all.
+        let mut big = b"<w:comments>".to_vec();
+        big.resize(fluree_doc_ooxml::MAX_XML_BYTES as usize + 1, b' ');
+        let err = with_comments(&docx(big.clone())).unwrap_err().to_string();
+        assert!(err.contains("word/comments.xml"), "{err}");
+        assert!(parse(&docx(big)).is_ok());
+    }
+
+    #[test]
+    fn a_label_stays_short_however_large_its_number() {
+        use numbering::format_number;
+        assert_eq!(format_number(28, "lowerLetter"), "bb");
+        assert_eq!(format_number(16 * 26, "upperLetter"), "Z".repeat(16));
+        assert_eq!(format_number(16 * 26 + 1, "lowerLetter"), "417");
+        assert_eq!(format_number(3_999, "upperRoman"), "MMMCMXCIX");
+        assert_eq!(format_number(4_000, "lowerRoman"), "4000");
+        assert_eq!(format_number(u32::MAX, "lowerLetter"), u32::MAX.to_string());
+    }
+
+    #[test]
+    fn each_note_spends_the_documents_budget_before_it_is_kept() {
+        let cite = |id: usize| format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>");
+        let body = doc(&format!("<w:p>{}{}{}</w:p>", cite(1), cite(2), cite(3)));
+        let notes: String = (1..=3)
+            .map(|id| {
+                format!(
+                    "<w:footnote w:id=\"{id}\"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote>"
+                )
+            })
+            .collect();
+        let part = format!("<w:footnotes {NS}>{notes}</w:footnotes>");
+        let read = |budget: &mut Budget| {
+            read_notes(
+                &FOOTNOTES,
+                &part,
+                &body,
+                None,
+                &HashSet::new(),
+                &TitleStyles::new(),
+                budget,
+            )
+        };
+        assert_eq!(read(&mut Budget::default()).unwrap().len(), 3);
+        // Three elements and their text, `1 Note` and so on.
+        let need = 3 * fluree_doc_model::budget::ELEMENT_BYTES
+            + 3 * 6 * fluree_doc_model::budget::TEXT_BYTES;
+        assert_eq!(read(&mut Budget::new(need, 0)).unwrap().len(), 3);
+        let err = read(&mut Budget::new(need - 1, 0)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn a_documents_note_format_is_the_one_its_labels_take() {
+        let settings = format!(
+            "<w:settings {NS}><w:footnotePr><w:numFmt w:val=\"lowerLetter\"/></w:footnotePr></w:settings>"
+        );
+        assert_eq!(
+            note_format(Some(&settings), &doc(""), "footnote"),
+            "lowerLetter"
+        );
+        assert_eq!(
+            note_format(Some(&settings), &doc(""), "endnote"),
+            "lowerRoman"
+        );
+        let sect =
+            doc("<w:sectPr><w:endnotePr><w:numFmt w:val=\"decimal\"/></w:endnotePr></w:sectPr>");
+        assert_eq!(note_format(None, &sect, "endnote"), "decimal");
+        assert_eq!(note_format(None, &doc(""), "footnote"), "decimal");
+    }
+
+    #[test]
     fn headers_and_footers_are_read_once_as_what_they_are() {
         use std::io::Write;
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -2787,6 +3632,52 @@ mod tests {
     }
 
     #[test]
+    fn a_header_of_many_lines_is_read_in_linear_time() {
+        // Each line was compared with every line kept before it: 80,000
+        // took 38 s. Lines repeated across the two headers are still kept
+        // once.
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let docx = |n: usize| {
+            let lines: String = (0..n).map(|i| para(None, &format!("Line {i}"))).collect();
+            let body = doc(&format!(
+                "{}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId1\"/>\
+             <w:headerReference w:type=\"even\" r:id=\"rId2\"/></w:sectPr>",
+                para(None, "Body text")
+            ));
+            let settings = format!("<w:settings {NS}><w:evenAndOddHeaders/></w:settings>");
+            let docx = zipped(&[
+            ("word/document.xml".to_string(), body.into_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_string(),
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}/header\" Target=\"header1.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}/header\" Target=\"header2.xml\"/>\
+                     <Relationship Id=\"rId9\" Type=\"{rel}/settings\" Target=\"settings.xml\"/></Relationships>"
+                )
+                .into_bytes(),
+            ),
+            ("word/settings.xml".to_string(), settings.into_bytes()),
+            (
+                "word/header1.xml".to_string(),
+                format!("<w:hdr {NS}>{lines}</w:hdr>").into_bytes(),
+            ),
+            (
+                "word/header2.xml".to_string(),
+                format!("<w:hdr {NS}>{lines}{}</w:hdr>", para(None, "Even only")).into_bytes(),
+            ),
+        ]);
+            docx
+        };
+        assert_linear("a header of many lines", 2_000, docx, |d| {
+            parse(d).unwrap();
+        });
+        let n = 6_000;
+        let els = parse(&docx(n)).unwrap();
+        let header = els.iter().filter(|e| e.evidence == "header").count();
+        assert_eq!(header, n + 1);
+    }
+
+    #[test]
     fn numbered_titles_in_capitals_are_the_outline() {
         let numbering = numbering_xml(
             &[("0", OUTLINE)],
@@ -2807,7 +3698,7 @@ mod tests {
             item("1", 2, "Compare the lot number."),
         ]
         .concat();
-        let els = parse_with_styles(&doc(&body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         let got: Vec<(&str, Option<usize>, &str)> = els
             .iter()
             .map(|e| (e.kind.as_str(), e.level, e.text.as_str()))
@@ -2858,7 +3749,7 @@ mod tests {
             item("1", 1, "Appendix Notes"),
         ]
         .concat();
-        let els = parse_with_styles(&doc(&body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         let titles: Vec<&str> = els
             .iter()
             .filter(|e| e.kind == "doco:SectionTitle")
@@ -3061,7 +3952,7 @@ mod tests {
         ]
         .concat();
         let n = Numbering::new(Some(&nx), None);
-        let els = parse_with_styles(&doc(&body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         assert_eq!(els[1].text, "no longer listed");
         assert_eq!(els[1].kind, "doco:Paragraph");
         assert_eq!(els[2].text, "2. second");
@@ -3088,7 +3979,7 @@ mod tests {
             item("1", 1, "after the table")
         );
         let n = Numbering::new(Some(&nx), None);
-        let els = parse_with_styles(&doc(&body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         let cells = els[0].cells.as_ref().unwrap();
         assert_eq!(cells[0][0].trim(), "1.");
         assert_eq!(cells[1][0].trim(), "2.");
@@ -3105,7 +3996,7 @@ mod tests {
                     <w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:pPrChange></w:pPr>\
                     <w:r><w:t>Was a numbered heading</w:t></w:r></w:p>";
         let n = Numbering::new(Some(&nx), None);
-        let els = parse_with_styles(&doc(body), &HashSet::new(), &HashSet::new(), n).unwrap();
+        let els = parse_with_styles(&doc(body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
         assert_eq!(els[0].text, "Was a numbered heading");
         assert_eq!(els[0].kind, "doco:Paragraph");
     }
@@ -3136,6 +4027,93 @@ mod tests {
         )
         .unwrap();
         assert_eq!(els[0].kind, "doco:Title");
+    }
+
+    #[test]
+    fn titles_and_subtitles_repeated_are_read_in_linear_time() {
+        // A paragraph in the Subtitle style after a title looked for a
+        // subtitle among everything read before it, past `n` paragraphs
+        // to the one found after them.
+        let body = |n: usize| {
+            let pair = format!(
+                "{}{}",
+                para(Some("Title"), "Annual Report"),
+                para(Some("Subtitle"), "Fiscal year 2026")
+            );
+            doc(&format!(
+                "{}{}",
+                para(None, "Text").repeat(n),
+                pair.repeat(n)
+            ))
+        };
+        let kinds: Vec<String> = parse_document_xml(&body(2))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "doco:Paragraph",
+                "doco:Paragraph",
+                "doco:Title",
+                "doco:Subtitle",
+                "doco:Title",
+                "doco:Paragraph"
+            ]
+        );
+        fluree_doc_model::scaling::assert_linear("titles and subtitles", 5_000, body, |x| {
+            assert!(parse_document_xml(x).is_ok())
+        });
+    }
+
+    #[test]
+    fn the_subtitle_style_is_the_titles_subtitle() {
+        let x = doc(&format!(
+            "{}{}{}",
+            para(Some("Title"), "Annual Report"),
+            para(Some("Subtitle"), "Fiscal year 2026"),
+            para(None, "Body text")
+        ));
+        let kinds: Vec<String> = parse_document_xml(&x)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["doco:Title", "doco:Subtitle", "doco:Paragraph"]);
+        // Away from the title, the style sets text.
+        let x = doc(&format!(
+            "{}{}{}",
+            para(Some("Subtitle"), "Prepared for the board"),
+            para(Some("Title"), "Annual Report"),
+            para(Some("Heading1"), "Overview")
+        ));
+        let kinds: Vec<String> = parse_document_xml(&x)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["doco:Paragraph", "doco:Title", "doco:SectionTitle"]);
+        // A localised Word's own id for the style, by its built-in name.
+        let styles = format!(
+            "<w:styles {NS}><w:style w:type=\"paragraph\" w:styleId=\"Titel\">\
+             <w:name w:val=\"Title\"/></w:style><w:style w:type=\"paragraph\" \
+             w:styleId=\"Untertitel\"><w:name w:val=\"Subtitle\"/></w:style></w:styles>"
+        );
+        let localised = title_styles(&styles);
+        let els = parse_with_styles(
+            &doc(&format!(
+                "{}{}",
+                para(Some("Titel"), "Jahresbericht"),
+                para(Some("Untertitel"), "Geschäftsjahr 2026")
+            )),
+            &HashSet::new(),
+            &localised,
+            Numbering::default(),
+        )
+        .unwrap();
+        assert_eq!(els[0].kind, "doco:Title");
+        assert_eq!(els[1].kind, "doco:Subtitle");
     }
 
     #[test]
@@ -3454,7 +4432,7 @@ mod tests {
             ))
         };
         let header = |xml: String| {
-            parse_with_styles(&xml, &marked, &HashSet::new(), Numbering::default()).unwrap()[0]
+            parse_with_styles(&xml, &marked, &TitleStyles::new(), Numbering::default()).unwrap()[0]
                 .header_rows
         };
         assert_eq!(header(x("Mine", "w:firstRow=\"1\"")), Some(1));
@@ -3474,6 +4452,316 @@ mod tests {
         assert_eq!(header(kv), Some(0));
     }
 
+    /// A run holding a DrawingML text box (`wps:txbx`) of `content`.
+    fn drawing_box(content: &str) -> String {
+        format!(
+            "<w:r><w:drawing><wp:anchor><wp:docPr id=\"9\" name=\"Text Box 1\"/><a:graphic><a:graphicData>\
+             <wps:wsp><wps:txbx><w:txbxContent>{content}</w:txbxContent></wps:txbx></wps:wsp>\
+             </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+        )
+    }
+
+    /// A run holding a VML text box (`v:textbox`) of `content`.
+    fn vml_box(content: &str) -> String {
+        format!(
+            "<w:r><w:pict><v:shape><v:textbox><w:txbxContent>{content}</w:txbxContent>\
+             </v:textbox></v:shape></w:pict></w:r>"
+        )
+    }
+
+    fn kinds_and_texts(els: &[Element]) -> Vec<(&str, &str)> {
+        els.iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_text_box_is_read_as_paragraphs_after_its_anchor() {
+        let content = format!(
+            "{}{}",
+            para(None, "Boxed words Kappa"),
+            para(Some("ListBullet"), "A boxed item")
+        );
+        for boxed in [drawing_box(&content), vml_box(&content)] {
+            // The anchor's style is its own, not taken by the box's
+            // paragraphs.
+            let els = read(&format!(
+                "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>\
+                 <w:r><w:t>Anchor paragraph here.</w:t></w:r>{boxed}</w:p>{}",
+                para(None, "Next.")
+            ));
+            assert_eq!(
+                kinds_and_texts(&els),
+                [
+                    ("doco:SectionTitle", "Anchor paragraph here."),
+                    ("doco:Paragraph", "Boxed words Kappa"),
+                    ("doc:ListItem", "A boxed item"),
+                    ("doco:Paragraph", "Next."),
+                ],
+                "{boxed}"
+            );
+            assert_eq!(els[0].level, Some(1));
+        }
+    }
+
+    #[test]
+    fn a_text_box_anchored_mid_paragraph_leaves_the_paragraph_whole() {
+        let els = read(&format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">Text before </w:t></w:r>{}\
+             <w:r><w:t>and after.</w:t></w:r></w:p>",
+            drawing_box(&para(None, "In the box."))
+        ));
+        assert_eq!(
+            kinds_and_texts(&els),
+            [
+                ("doco:Paragraph", "Text before and after."),
+                ("doco:Paragraph", "In the box."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_box_in_a_table_cell_follows_the_table() {
+        let els = read(&format!(
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc>\
+             <w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc></w:tr>\
+             <w:tr><w:tc><w:p><w:r><w:t>Pump</w:t></w:r>{}</w:p></w:tc>\
+             <w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p></w:tc></w:tr></w:tbl>{}",
+            drawing_box(&format!(
+                "{}{}",
+                para(None, "Boxed note"),
+                para(None, "Second line")
+            )),
+            para(None, "After.")
+        ));
+        let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "doco:Table",
+                "doco:Paragraph",
+                "doco:Paragraph",
+                "doco:Paragraph"
+            ]
+        );
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[1],
+            ["Pump", "12"],
+            "the cell holds its own text only"
+        );
+        assert_eq!(els[1].text, "Boxed note");
+        assert_eq!(els[2].text, "Second line");
+        assert_eq!(els[3].text, "After.");
+    }
+
+    /// A two-column table of `rows`, each cell's runs as given.
+    fn table_of(rows: &[[&str; 2]]) -> String {
+        let cell = |c: &str| format!("<w:tc><w:p>{c}</w:p></w:tc>");
+        let rows: String = rows
+            .iter()
+            .map(|[a, b]| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b)))
+            .collect();
+        format!("<w:tbl>{rows}</w:tbl>")
+    }
+
+    fn run(t: &str) -> String {
+        format!("<w:r><w:t>{t}</w:t></w:r>")
+    }
+
+    #[test]
+    fn a_cell_whose_only_text_is_in_a_text_box_keeps_it() {
+        for boxed in [
+            drawing_box(&para(None, "42 bar")),
+            vml_box(&para(None, "42 bar")),
+        ] {
+            let els = read(&format!(
+                "{}{}",
+                table_of(&[[&run("Pressure"), &boxed], [&run("Flow"), &run("3 l/min")]]),
+                para(None, "After.")
+            ));
+            assert_eq!(
+                kinds_and_texts(&els)
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>(),
+                ["doco:Table", "doco:Paragraph"],
+                "{boxed}"
+            );
+            let cells = els[0].cells.as_ref().unwrap();
+            assert_eq!(cells[0], ["Pressure", "42 bar"], "{boxed}");
+            assert_eq!(els[1].text, "After.");
+        }
+    }
+
+    #[test]
+    fn a_cell_with_several_text_boxes_and_no_text_keeps_them_all() {
+        // An address label: each line its own box, and a box of two
+        // paragraphs.
+        let boxes = drawing_box(&para(None, "J. Smith"))
+            + &vml_box(&format!(
+                "{}{}",
+                para(None, "1 High Street"),
+                para(None, "Leeds")
+            ));
+        let els = read(&table_of(&[[&boxes, &run("Label 2")]]));
+        assert_eq!(els.len(), 1, "{:?}", kinds_and_texts(&els));
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0],
+            ["J. Smith 1 High Street Leeds", "Label 2"]
+        );
+    }
+
+    #[test]
+    fn a_cell_with_text_after_its_text_box_keeps_its_own_text_only() {
+        // The cell's own text comes after the box: only at the cell's end
+        // is it known the cell has text of its own.
+        let cell = drawing_box(&para(None, "checked")) + &run("42 bar");
+        let els = read(&table_of(&[[&run("Pressure"), &cell]]));
+        assert_eq!(
+            kinds_and_texts(&els),
+            [
+                ("doco:Table", els[0].text.as_str()),
+                ("doco:Paragraph", "checked")
+            ]
+        );
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
+        // A box of an earlier cell with text stays after the table: a later
+        // cell takes only its own boxes.
+        let first = run("Pressure") + &drawing_box(&para(None, "checked"));
+        let els = read(&table_of(&[[&first, &drawing_box(&para(None, "42 bar"))]]));
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
+        assert_eq!(els[1].text, "checked");
+        assert_eq!(els.len(), 2);
+    }
+
+    #[test]
+    fn a_text_box_holding_a_table_follows_the_table_it_sits_in() {
+        // A table has no place in a cell's text: the box follows the
+        // table, its text with it.
+        let inner = format!(
+            "{}{}",
+            para(None, "Readings"),
+            table_of(&[[&run("Min"), &run("2")]])
+        );
+        let els = read(&table_of(&[[&run("Pressure"), &drawing_box(&inner)]]));
+        let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["doco:Table", "doco:Paragraph", "doco:Table"]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", ""]);
+        assert_eq!(els[1].text, "Readings");
+    }
+
+    #[test]
+    fn a_cell_keeps_its_text_box_text_but_not_its_picture() {
+        // A picture grouped with the box still follows the table.
+        let group = "<w:r><w:drawing><wp:anchor>\
+             <wp:docPr id=\"1\" name=\"Group\" descr=\"A gauge\"/><a:graphic><a:graphicData><wpg:wgp>\
+             <wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>42 bar</w:t></w:r></w:p>\
+             </w:txbxContent></wps:txbx></wps:wsp><pic:pic/></wpg:wgp>\
+             </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
+        let els = read(&table_of(&[[&run("Pressure"), group]]));
+        let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["doco:Table", "doco:Figure"]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0], ["Pressure", "42 bar"]);
+    }
+
+    #[test]
+    fn a_text_box_word_keeps_twice_is_read_once() {
+        // Word writes a text box as DrawingML, and again as VML for readers
+        // that cannot show DrawingML.
+        let content = para(None, "Boxed once");
+        let choice = drawing_box(&content);
+        let fallback = vml_box(&content);
+        let strip = |r: &str| {
+            r.strip_prefix("<w:r>")
+                .and_then(|r| r.strip_suffix("</w:r>"))
+                .unwrap()
+                .to_string()
+        };
+        let els = read(&format!(
+            "<w:p><w:r><w:t>Anchor.</w:t></w:r><w:r><mc:AlternateContent>\
+             <mc:Choice Requires=\"wps\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback>\
+             </mc:AlternateContent></w:r></w:p>",
+            strip(&choice),
+            strip(&fallback)
+        ));
+        assert_eq!(
+            kinds_and_texts(&els),
+            [
+                ("doco:Paragraph", "Anchor."),
+                ("doco:Paragraph", "Boxed once"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_comes_before_the_text_boxes_grouped_with_it() {
+        let els = read(
+            "<w:p><w:r><w:t>Anchor.</w:t></w:r><w:r><w:drawing><wp:anchor>\
+             <wp:docPr id=\"1\" name=\"Group\" descr=\"A diagram\"/><a:graphic><a:graphicData><wpg:wgp>\
+             <wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Its caption</w:t></w:r></w:p>\
+             </w:txbxContent></wps:txbx></wps:wsp><pic:pic/></wpg:wgp>\
+             </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>",
+        );
+        assert_eq!(
+            kinds_and_texts(&els),
+            [
+                ("doco:Paragraph", "Anchor."),
+                ("doco:Figure", "A diagram"),
+                ("doco:Paragraph", "Its caption"),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_follows_keeps_each_list_item_on_its_element() {
+        let p = |t: &str| element("doco:Paragraph", t.into(), None);
+        let mut f = Following::default();
+        // A box of a note and an item, then its group's figure before it.
+        f.extend(vec![p("note"), p("item")], vec![(1, None)]);
+        f.insert(0, element("doco:Figure", String::new(), None));
+        let mut out = vec![p("anchor")];
+        let mut outline: Vec<Outlined> = vec![(0, None)];
+        f.place(&mut out, &mut outline);
+        let at: Vec<&str> = outline.iter().map(|(i, _)| out[*i].text.as_str()).collect();
+        assert_eq!(at, ["anchor", "item"]);
+        assert_eq!(f.len(), 0);
+    }
+
+    #[test]
+    fn numbered_titles_in_a_text_box_keep_their_place_in_the_outline() {
+        let numbering = numbering_xml(
+            &[("0", OUTLINE)],
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>",
+        );
+        let n = Numbering::new(Some(&numbering), None);
+        // Two boxes in one paragraph: the second's items come after the
+        // first's content.
+        let boxed = drawing_box(&para(None, "A note."))
+            + &drawing_box(&[item("1", 1, "PUMP CHECKS"), item("1", 2, "Prime it.")].concat());
+        let body = format!(
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>\
+             <w:r><w:t>SCOPE</w:t></w:r>{boxed}</w:p>{}{}",
+            item("1", 0, "METHOD"),
+            para(None, "Body.")
+        );
+        let els = parse_with_styles(&doc(&body), &HashSet::new(), &TitleStyles::new(), n).unwrap();
+        let got: Vec<(&str, Option<usize>, &str)> = els
+            .iter()
+            .map(|e| (e.kind.as_str(), e.level, e.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("doco:SectionTitle", Some(1), "1. SCOPE"),
+                ("doco:Paragraph", None, "A note."),
+                ("doco:SectionTitle", Some(2), "1.1. PUMP CHECKS"),
+                ("doc:ListItem", None, "1.1.1. Prime it."),
+                ("doco:SectionTitle", Some(1), "2. METHOD"),
+                ("doco:Paragraph", None, "Body."),
+            ]
+        );
+    }
+
     #[test]
     fn runs_within_a_paragraph_join_without_spurious_breaks() {
         let x = doc("<w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>world</w:t></w:r></w:p>");
@@ -3486,5 +4774,113 @@ mod tests {
     fn a_missing_document_part_is_an_error_not_a_panic() {
         let empty: &[u8] = b"not a zip";
         assert!(parse(empty).is_err());
+    }
+
+    /// A table of one column: `first`, then `rows - 1` cells continuing
+    /// it (`w:vMerge`), each holding `rest`.
+    fn merged_down(first: &str, rest: &str, rows: usize) -> String {
+        let cell = |merge: &str, text: &str| {
+            format!(
+                "<w:tr><w:tc><w:tcPr><w:vMerge{merge}/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>"
+            )
+        };
+        let body = cell(" w:val=\"restart\"", first) + &cell("", rest).repeat(rows - 1);
+        doc(&format!("<w:tbl>{body}</w:tbl>"))
+    }
+
+    #[test]
+    fn a_long_value_merged_down_is_refused_rather_than_copied_into_each_row() {
+        // 200,000 characters over 3,000 rows: 600 million in DoCO, from a
+        // file of a few kilobytes zipped.
+        let long = "y".repeat(200_000);
+        assert!(parse_document_xml(&merged_down(&long, "", 3)).is_ok());
+        let err = parse_document_xml(&merged_down(&long, "", 3_000)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("copies"), "{err}");
+    }
+
+    #[test]
+    fn fragments_merged_down_are_counted_joined_on_each_row() {
+        // Each of n rows holds `x` and continues the one above: DoCO joins
+        // the n fragments and writes them on each row, n squared.
+        assert!(parse_document_xml(&merged_down("x", "x", 2_000)).is_ok());
+        let err = parse_document_xml(&merged_down("x", "x", 12_000)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn a_span_of_a_billion_columns_is_refused_before_its_grid_is_made() {
+        let row = |span: &str| {
+            format!(
+                "<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"{span}\"/></w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>\
+                 <w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr>"
+            )
+        };
+        let table = |span: &str| doc(&format!("<w:tbl>{}</w:tbl>", row(span).repeat(50)));
+        assert!(parse_document_xml(&table("3")).is_ok());
+        let err = parse_document_xml(&table("1000000000")).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+        // Spans past what a number holds add up without wrapping: the
+        // greatest and two more are not one column.
+        let cell = |span: &str| {
+            format!("<w:tc><w:tcPr><w:gridSpan w:val=\"{span}\"/></w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>")
+        };
+        let wrapped = format!(
+            "<w:tbl><w:tr>{}{}</w:tr></w:tbl>",
+            cell(&usize::MAX.to_string()),
+            cell("2")
+        );
+        let err = parse_document_xml(&doc(&wrapped)).unwrap_err();
+        assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn each_element_of_the_body_spends_the_documents_budget() {
+        use fluree_doc_model::budget::{ELEMENT_BYTES, TEXT_BYTES};
+        let xml = doc(&para(None, "word").repeat(100));
+        let read = |memory: u64| {
+            let mut budget = Budget::new(memory, 0);
+            parse_part(
+                &xml,
+                &HashSet::new(),
+                &TitleStyles::new(),
+                Numbering::default(),
+                &mut budget,
+            )
+        };
+        let need = 100 * (ELEMENT_BYTES + 4 * TEXT_BYTES);
+        assert_eq!(read(need).unwrap().len(), 100);
+        assert!(matches!(read(need - 1), Err(DocxError::TooLarge(_))));
+    }
+
+    #[test]
+    fn a_tables_cell_costs_what_a_sheets_does() {
+        use fluree_doc_model::budget::{
+            Output, CELL_BYTES, ELEMENT_BYTES, FLAT_CELL_BYTES, TEXT_BYTES,
+        };
+        let cell = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let xml = doc(&format!(
+            "<w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+            cell("ab"),
+            cell("c"),
+            cell("d"),
+            "<w:tc><w:p/></w:tc>"
+        ));
+        let read = |memory: u64| {
+            let mut budget = Budget::new(memory, 0).for_output(Output::Flat);
+            parse_part(
+                &xml,
+                &HashSet::new(),
+                &TitleStyles::new(),
+                Numbering::default(),
+                &mut budget,
+            )
+        };
+        // Its four cells and two rows as they are read, which its grid of
+        // four is made within, the table, and its three cells that hold
+        // text, each written once in its row.
+        let need = 6 * CELL_BYTES + ELEMENT_BYTES + 3 * FLAT_CELL_BYTES + 4 * TEXT_BYTES;
+        assert_eq!(read(need).unwrap()[0].kind, "doco:Table");
+        assert!(matches!(read(need - 1), Err(DocxError::TooLarge(_))));
     }
 }

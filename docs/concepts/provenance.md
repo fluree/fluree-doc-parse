@@ -16,7 +16,7 @@ configure it — not in the sense that you cannot audit it.
 | `rust` | the deterministic PDF engine |
 | `vlm` | spliced in from a model tier |
 | `ocr` | assembled by the deterministic engine from [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words) |
-| `markdown` / `html` / `docx` / `pptx` / `xlsx` / `vtt` / `srt` / `eml` / `msg` | the corresponding reader |
+| `markdown` / `html` / `docx` / `pptx` / `xlsx` / `xls` / `xlsb` / `doc` / `ppt` / `odt` / `ods` / `odp` / `rtf` / `csv` / `vtt` / `srt` / `eml` / `msg` | the corresponding reader |
 
 So `provenance` answers "which reader", and for PDF specifically it
 distinguishes deterministic output from escalated output. An `ocr` element
@@ -51,6 +51,8 @@ Roughly in order of how often you will see them:
 | `outline` | the PDF bookmark tree named this heading |
 | `metadata` | a PDF's `doco:Title` that the file's own title (`/Title`) names |
 | `type` | a PDF's `doco:Title` set apart as the first page's title by its type, nothing doubting it |
+| `subtitle` | a PDF's `doco:Subtitle`: a line set as the sure title's subtitle, directly under it |
+| `kicker` | a PDF's `doco:Paragraph` set over its `doco:Title`, smaller than it: a category, series name or tagline |
 | `header`, `footer` | a line repeated at the top or bottom of every page, kept once; see [furniture](../design/furniture.md#removed-from-the-body-kept-about-the-document) |
 
 A PDF's `doco:Title` carries `metadata`, `outline` or `type`: how sure it
@@ -72,8 +74,11 @@ From the escalation path:
 | `table-confidence` | a table escalated because its reading is in doubt: structure that disagrees with itself, or a header other than one plain row |
 | `layout-demoted` | a grid read as no table (a drawing's labels, a chart's scales), kept as prose in its reading order |
 
-And from the declared formats: `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, and
-`header` and `footer` for what a Word file's page header and footer hold. These are
+And from the declared formats: `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, `xls`, `xlsb`, `doc`, `ppt`, `odt`, `ods`, `odp`, `rtf`, `csv`, and
+`header` and `footer` for what a Word file's page header and footer hold,
+and `footnote`, `endnote` and `comment` for its notes and comments.
+A PDF's annotations carry `annotation`, and a `.ppt` slide's speaker notes
+`notes`. These are
 the honest ones — an element marked `docx` was not inferred at all, and no
 amount of escalation would improve it. `vtt` and `srt` are nearly so: the
 file declares the words, the times and usually the speaker, and what the

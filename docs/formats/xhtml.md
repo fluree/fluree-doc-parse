@@ -45,8 +45,8 @@ document, and where the file declares its structure the set is nearly empty:
 | a magazine with none | 0 | 33 | 30 |
 
 The same fact is in [`json`](json.md) and [`doco`](doco.md) as
-`evidence` — `outline`, `numbering` and `title` are declared, `font-size` and
-`bold` are inferred.
+`evidence` — `outline` and `numbering` are declared, `font-size` and `bold`
+are inferred.
 
 ## Links
 
@@ -68,13 +68,28 @@ A page carrying content the output does not hold gets a comment:
 
 ```html
 <!-- fluree-doc-parse: page 1 carries content no reader transcribed
-     (NearBlank). This output is missing it. -->
+     (Scanned). This output is missing it. -->
 ```
 
-A comment rather than text, so extracting text from this file does not read a
-sentence this library wrote as though the document had said it. The
-machine-readable form is [`doc:unreadPages`](doco.md). Escalating the page
-clears it.
+A raster region of a page otherwise read — a screenshot pasted into prose —
+that nothing read is said on stderr, with its page and its box, in PDF
+units, top-left origin. It may hold content or not: a pixel probe can take a
+photograph for text, and nothing tells the two apart until a reader has read
+it. So it is said beside the output, not in it. `--unread-regions` writes it
+into the comment as well:
+
+```html
+<!-- fluree-doc-parse: 1 raster region may hold content no reader
+     transcribed: page 3 at 56,582,556,732. -->
+```
+
+One comment says both when there are both. A comment rather than text, so
+extracting text from this file does not read a sentence this library wrote
+as though the document had said it. The machine-readable forms are
+[`doc:unreadPages`](doco.md#pages-nothing-read) and
+[`doc:unreadRegions`](doco.md#regions-nothing-read) (with
+`--unread-regions`). Escalating the page or the region, or reading it by
+OCR, clears it.
 
 ## Why this exists
 
@@ -91,25 +106,30 @@ lossy in a specific way worth knowing:
 | DoCO | tag | what is lost |
 |---|---|---|
 | `doco:Title` | `<h1>` | that it is the document's title rather than a top-level heading |
+| `doco:Subtitle` | `<p>` | that it is the title's subtitle |
 | `doco:SectionTitle` | `<h1>`–`<h6>` | nothing |
 | `doco:Paragraph` | `<p>` | nothing |
 | a [transcript](../inputs/transcripts.md) turn | `<p data-speaker="…" data-start-ms="…" data-end-ms="…">`, the label in `<b>` | nothing |
 | an [email](../inputs/email.md) message's header | `<p data-from="…" data-sent-at="…">`, with `<hr/>` above each quoted message | the other header fields, which are in the text |
 | `doc:ListItem` | `<li>`, with a nested list's `<ul>` inside its parent's `<li>` | nothing |
-| figure fragment | `<span>` | that it is prose at all |
+| figure fragment | `<div class="doco-figure-text">` | nothing: fdoc's HTML reader reads each back as one fragment of its drawing |
 | `doco:Table` | `<table>` | sub-header bands; merges survive as `rowspan`/`colspan` |
 | `doco:Figure` | `<figure data-figure="…">` | **that it is an escalation anchor** |
 | `doco:Section` | — | containment is implicit in heading order |
+| a deck's `doc:SpeakerNotes` | after the slides in `<section class="speaker-notes">`, each slide's in `<section data-slide="4">` under `<h2>Slide 4: <its title></h2>` | that the slide contains them |
 | — | — | page, bbox, evidence: nowhere to put them |
 
 Consecutive figure fragments sharing a `figure` id are wrapped in one
 `<figure>` element, which is the one piece of grouping this format keeps that
-Markdown does not:
+Markdown does not. Each fragment is a block of its own, classed as a
+drawing's text: a block so that each reads back as one fragment, not run
+together with the next as inline text would be, and classed so that a reader
+can tell it from a paragraph of prose:
 
 ```xml
 <figure data-figure="figure-0-0">
-<span>• 2mV input offset voltage maximum at 25°C (BA</span>
-<span>version)</span>
+<div class="doco-figure-text">• 2mV input offset voltage maximum at 25°C (BA</div>
+<div class="doco-figure-text">version)</div>
 </figure>
 ```
 

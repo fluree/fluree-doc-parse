@@ -11,6 +11,7 @@ use crate::mime::{self, Headers};
 use crate::{address, date, eml, markup, AttachedFile, Body, EmailError, Read};
 use cfb::CompoundFile;
 use encoding_rs::Encoding;
+use fluree_doc_model::budget::Budget;
 use fluree_doc_model::{Mailbox, Message};
 use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
@@ -44,12 +45,20 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     if !cf.is_stream("/__properties_version1.0") {
         return Err(EmailError::Msg("no message properties".into()));
     }
-    let m = message(&mut cf, "", 32, 0);
+    // One budget for the message and those embedded in it, spent by each
+    // HTML body read to choose the text, then by the body.
+    let mut budget = Budget::default();
+    let m = message(&mut cf, "", 32, 0, &mut budget);
     Ok(Read {
         own: m.own,
         header: m.header,
         body: m.body,
         attachments: m.attachments,
+        set_aside: Vec::new(),
+        shown: Vec::new(),
+        shown_unread: false,
+        budget,
+        around: Vec::new(),
         provenance: "msg",
     })
 }
@@ -234,7 +243,7 @@ fn encoding(cp: u32) -> &'static Encoding {
     }
 }
 
-fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize) -> Msg {
+fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut Budget) -> Msg {
     let props = Store::open(cf, dir, header_len, None);
     let transport = props
         .string(cf, TRANSPORT_HEADERS)
@@ -297,12 +306,12 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize) -> Msg {
         props.string(cf, BODY).map(|b| b.replace("\r\n", "\n")),
         html(cf, &props),
     ) {
-        (Some(p), Some(h)) if markup::unrendered(&p, &h) => Body::Html(h),
+        (Some(p), Some(h)) if markup::unrendered(&p, &h, budget) => Body::Html(h),
         (Some(p), _) => Body::Plain(p),
         (None, Some(h)) => Body::Html(h),
         (None, None) => Body::None,
     };
-    let attachments = attachments(cf, &props, depth);
+    let attachments = attachments(cf, &props, depth, budget);
     Msg {
         own,
         header,
@@ -374,7 +383,7 @@ fn html(cf: &mut Cf, props: &Store) -> Option<String> {
     props.string(cf, HTML)
 }
 
-fn attachments(cf: &mut Cf, props: &Store, depth: usize) -> Vec<AttachedFile> {
+fn attachments(cf: &mut Cf, props: &Store, depth: usize, budget: &mut Budget) -> Vec<AttachedFile> {
     let mut out = Vec::new();
     for dir in props.children(cf, "__attach_version1.0_") {
         let a = Store::open(cf, &dir, 8, Some(props.codepage));
@@ -389,7 +398,7 @@ fn attachments(cf: &mut Cf, props: &Store, depth: usize) -> Vec<AttachedFile> {
             }
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
-            let inner = message(cf, &embedded, 24, depth + 1);
+            let inner = message(cf, &embedded, 24, depth + 1, budget);
             let bytes = write_eml(&inner);
             let stem = inner
                 .own
@@ -417,9 +426,12 @@ fn attachments(cf: &mut Cf, props: &Store, depth: usize) -> Vec<AttachedFile> {
             .map(|t| t.to_ascii_lowercase())
             .unwrap_or_else(|| guess_type(filename.as_deref()).to_string());
         let hidden = a.fixed.get(&ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
-        let inline = hidden
-            || (content_type.starts_with("image/") && a.string(cf, ATTACH_CONTENT_ID).is_some());
-        out.push(AttachedFile::new(filename, content_type, inline, bytes));
+        let content_id = a.string(cf, ATTACH_CONTENT_ID);
+        let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
+        out.push(
+            AttachedFile::new(filename, content_type, inline, bytes)
+                .with_content_id(content_id.as_deref()),
+        );
     }
     out
 }
@@ -505,8 +517,16 @@ fn write_eml(m: &Msg) -> Vec<u8> {
             .as_deref()
             .unwrap_or("attachment")
             .replace('"', "'");
+        // The id its body shows it by, so the message written keeps its
+        // images where they are drawn. A line break would end the header.
+        let cid = a
+            .content_id
+            .as_deref()
+            .filter(|id| !id.contains(['\r', '\n']))
+            .map(|id| format!("Content-ID: <{id}>\r\n"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "--{boundary}\r\nContent-Type: {}\r\nContent-Disposition: {}; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            "--{boundary}\r\nContent-Type: {}\r\n{cid}Content-Disposition: {}; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
             a.info.content_type,
             if a.info.inline { "inline" } else { "attachment" },
             base64_lines(&a.bytes)
@@ -681,6 +701,65 @@ pub(crate) mod tests {
         let inner = crate::parse(&fwd.bytes).unwrap();
         assert_eq!(inner.info.title.as_deref(), Some("Kickoff"));
         assert_eq!(inner.elements[1].text, "See you Tuesday.");
+    }
+
+    #[test]
+    fn an_outlook_screenshot_is_drawn_where_its_body_marks_it() {
+        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+        put(&mut cf, "/__substg1.0_0037001F", &unicode("Record"));
+        put(&mut cf, "/__substg1.0_0C1A001F", &unicode("Lena Holt"));
+        put(
+            &mut cf,
+            "/__substg1.0_1000001F",
+            &unicode("The record:\r\n\r\n[cid:image001.png@01DC0000.00000000]\r\n\r\nLena\r\n"),
+        );
+        let a0 = "/__attach_version1.0_#00000000";
+        cf.create_storage(a0).unwrap();
+        let mut p = vec![0u8; 8];
+        p.extend(prop(ATTACH_METHOD, 0x0003, 1));
+        put(&mut cf, &format!("{a0}/__properties_version1.0"), &p);
+        put(
+            &mut cf,
+            &format!("{a0}/__substg1.0_3707001F"),
+            &unicode("image001.png"),
+        );
+        put(
+            &mut cf,
+            &format!("{a0}/__substg1.0_370E001F"),
+            &unicode("image/png"),
+        );
+        put(
+            &mut cf,
+            &format!("{a0}/__substg1.0_3712001F"),
+            &unicode("image001.png@01DC0000.00000000"),
+        );
+        put(&mut cf, &format!("{a0}/__substg1.0_37010102"), b"pixels");
+        cf.flush().unwrap();
+        let email = crate::parse(&cf.into_inner().into_inner()).unwrap();
+        let got: Vec<(&str, &str)> = email
+            .elements
+            .iter()
+            .skip(1)
+            .map(|e| (e.kind.as_str(), e.figure.as_deref().unwrap_or(&e.text)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("doco:Paragraph", "The record:"),
+                ("doco:Figure", "figure-0-1"),
+                ("doco:Paragraph", "Lena"),
+            ]
+        );
+        assert_eq!(
+            email.media[0].source.name(),
+            "cid:image001.png@01DC0000.00000000"
+        );
+        assert_eq!(
+            email.media_bytes(email.media[0].source.name()),
+            Some(&b"pixels"[..])
+        );
+        assert!(email.attachments[0].info.inline);
     }
 
     #[test]

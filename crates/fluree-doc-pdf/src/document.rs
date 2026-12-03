@@ -12,7 +12,7 @@
 //!    blocks or a footer is absorbed into the last paragraph.
 //! 5. **headings** — over blocks, using the outline tree where present.
 
-use crate::block::{self, Block};
+use crate::block::{self, Block, HyphenJoin};
 use crate::dedup;
 use crate::extract::Document as RawDoc;
 use crate::extract::Page;
@@ -167,21 +167,13 @@ fn table_title(
     // between columns (`Hex Cap Screws` over four of them). Labels set
     // apart, each within its column, are the columns' own (`Area |
     // Competence` under one ruled cell).
-    let row_lines = || {
-        let inside: Vec<crate::glyph::Glyph> = page
-            .glyphs
-            .iter()
-            .filter(|gl| {
-                gl.bbox.is_some() && !gl.text.trim().is_empty() && gl.is_horizontal() && {
-                    let (x, y) = gl.center();
-                    g.cell_at(x, y).is_some_and(|(r, _)| r == 0)
-                }
-            })
-            .cloned()
-            .collect();
-        crate::line::assemble(&inside)
+    // The row's glyphs are those its cells read, its words whole: the grid
+    // takes them from the page, and the title is all that reads them.
+    let lines = if across {
+        crate::line::assemble(&g.row_glyphs(&page.glyphs, 0))
+    } else {
+        Vec::new()
     };
-    let lines = if across { row_lines() } else { Vec::new() };
     let runs_across = lines.iter().any(|l| {
         g.xs[1..g.xs.len() - 1]
             .iter()
@@ -231,6 +223,67 @@ fn table_title(
 /// The table goes on from the row under it, its layout moved up a row: its
 /// spans, the labels set down its rows and its row bands with it. The
 /// header the reading found under the band stays the header.
+/// A first row [`table_title`] reads as the table's title is the first of
+/// the table's section bands: one label across the row, as each band further
+/// down is (`Carrier Gas Settings (helium)` over `Injection parameters`,
+/// `GC parameters`; a continued table's `Gastrointestinal disorders` over
+/// `Eye disorders`). Each band names the rows under it, and read out as a
+/// title, the first named none.
+///
+/// It is the first band where a later row of the table, taken without it,
+/// is a band (the ruling leaves it open across, or it is a group's label),
+/// set as the first row is ([`table::Grid::rows_set_alike`]: size, weight,
+/// shading, drawn edges), and the row under the first names itself in its
+/// first column and does not head the table ([`table::Grid::heads_its_rows`],
+/// the test a row under a title must pass). A title set apart from the
+/// bands, or over a header, stays a title.
+fn opens_first_section(
+    g: &table::Grid,
+    trimmed: &table::Grid,
+    page: &crate::extract::Page,
+) -> bool {
+    if g.layout.is_some() || trimmed.rows() < 2 || g.rows() != trimmed.rows() + 1 {
+        return false;
+    }
+    let cols = trimmed.cols();
+    let rows: Vec<Vec<String>> = trimmed
+        .cell_texts(&page.glyphs)
+        .chunks(cols)
+        .map(<[String]>::to_vec)
+        .collect();
+    // The row under a band names itself in its first column, as the rows
+    // under every band do. A row of column names under a title leaves that
+    // corner empty (`· | · | 2024 | 2023` under `Expressed in years`).
+    if rows[0].first().is_none_or(|t| t.trim().is_empty()) {
+        return false;
+    }
+    let header = trimmed.header_rows(&rows, &page.glyphs, &page.rules, &page.fills);
+    if trimmed.heads_its_rows(header, &rows, &page.glyphs, &page.rules, &page.fills) {
+        return false;
+    }
+    let mut merges = trimmed.merges(&page.rules, &page.fills);
+    trimmed.text_merges(&page.glyphs, &page.rules, &mut merges);
+    // A list's bold label alone over its fields is a band too
+    // ([`table::Grid::bold_section_rows`]).
+    let by_weight = trimmed.bold_section_rows(&rows, &page.glyphs, 0);
+    (1..rows.len()).any(|r| {
+        (section_band(&rows, &merges, r) || by_weight.contains(&r))
+            && g.rows_set_alike(&page.glyphs, &page.rules, &page.fills, 0, r + 1)
+    })
+}
+
+/// Row `r` of a ruled table is a band over a section of its rows, labelling
+/// them rather than the columns: a row the ruling leaves open across every
+/// column, set as one, with text; or a group's label ([`group_label`]).
+fn section_band(rows: &[Vec<String>], merges: &table::CellMerges, r: usize) -> bool {
+    let cols = rows.first().map_or(0, Vec::len);
+    let spans = (1..cols).all(|c| merges.continues_left.get(r * cols + c) == Some(&true));
+    (merges.full_width_row.get(r) == Some(&true)
+        && spans
+        && rows[r].iter().any(|t| !t.trim().is_empty()))
+        || group_label(rows, r)
+}
+
 fn layout_title(
     g: &table::Grid,
     lay: &table::TableLayout,
@@ -318,6 +371,11 @@ fn layout_title(
             .iter()
             .filter_map(|&(r, c0, c1)| up(r).map(|r| (r, c0, c1)))
             .collect(),
+        spread: lay
+            .spread
+            .iter()
+            .filter_map(|&(r, c)| up(r).map(|r| (r, c)))
+            .collect(),
         downs: lay
             .downs
             .iter()
@@ -332,6 +390,71 @@ fn layout_title(
         claimed: lay.claimed.clone(),
     }));
     Some((text, trimmed))
+}
+
+/// Rows opening a table nested in a table's rows: the first cell's label
+/// set down the rows under it (`Gradient` in a list of conditions), the
+/// row's other cells naming columns (`Time (min) | A% | B%`) that the rows
+/// in the label's span fill with figures. Set plain or bold, the row is
+/// the nested table's header.
+///
+/// A group's first row of data holds a figure among its values, or names
+/// nothing the rows under it fill with figures.
+fn nested_header_rows(
+    rows: &[Vec<String>],
+    continues_above: &[bool],
+    header_rows: usize,
+) -> Vec<usize> {
+    let cols = rows.first().map_or(0, Vec::len);
+    if cols < 3 || continues_above.len() != rows.len() * cols {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for r in header_rows..rows.len() {
+        let label = rows[r][0].trim();
+        if label.is_empty() || table::is_numeric_cell(label) {
+            continue;
+        }
+        // The label's span: the rows its cell runs on through, two at least.
+        let mut end = r;
+        while end + 1 < rows.len() && continues_above[(end + 1) * cols] {
+            end += 1;
+        }
+        if end < r + 2 {
+            continue;
+        }
+        let named: Vec<usize> = (1..cols)
+            .filter(|&c| !rows[r][c].trim().is_empty())
+            .collect();
+        let names: Vec<&str> = named.iter().map(|&c| rows[r][c].trim()).collect();
+        let distinct: std::collections::HashSet<&&str> = names.iter().collect();
+        // Words, more letters than digits: a count is a value (`N=175` over
+        // a subgroup's rates), a name is not (`A%`, `IL-8 (pg/mL)`).
+        let worded = |t: &str| {
+            let letters = t.chars().filter(|c| c.is_alphabetic()).count();
+            letters > t.chars().filter(|c| c.is_ascii_digit()).count()
+        };
+        if names.len() < 2
+            || distinct.len() != names.len()
+            || names
+                .iter()
+                .any(|t| !worded(t) || table::is_numeric_cell(t))
+        {
+            continue;
+        }
+        // Figures under every name, on most of the span's rows.
+        let figures = (r + 1..=end)
+            .filter(|&k| {
+                named
+                    .iter()
+                    .all(|&c| table::is_numeric_cell(rows[k][c].trim()))
+            })
+            .count();
+        if figures * 2 > end - r {
+            out.push(r);
+        }
+    }
+    out
 }
 
 fn names_spanned_columns(
@@ -372,11 +495,34 @@ fn names_spanned_columns(
             .count()
             * 2
             >= rows.len() - 2;
+    // A boundary the ruling leaves open on every row parts columns read
+    // from their text, not a span: `Label Claim | % of Label Claim` under
+    // each ingredient, no rule between them from the header down. Only
+    // inside a group ruled off from the next in the second row too, and
+    // with the same labels under every group: a table ruled with no
+    // verticals at all leaves every boundary open, and its first row spans
+    // nothing; a row of data under a banner names no columns twice over.
+    let open_throughout = |k: usize| {
+        (1..rows.len()).all(|r| continues_left.get(r * cols + k).copied().unwrap_or(false))
+    };
+    let under =
+        |a: usize, b: usize| -> Vec<&str> { rows[1][a..b].iter().map(|t| t.trim()).collect() };
+    let repeated = spans.len() >= 2
+        && spans
+            .iter()
+            .all(|&(a, b)| under(a, b) == under(spans[0].0, spans[0].1));
+    let ruled_off = |a: usize, b: usize| {
+        repeated
+            && b - a < cols
+            && (a == 0 || !continues_left[cols + a])
+            && (b >= cols || !continues_left[cols + b])
+    };
     let labels = |a: usize, b: usize| {
         let names: Vec<&str> = rows[1][a..b].iter().map(|t| t.trim()).collect();
         let short = b - a < cols || names.iter().all(|t| t.split_whitespace().count() <= 4);
         short
-            && (a + 1..b).all(|k| !continues_left[cols + k])
+            && (a + 1..b)
+                .all(|k| !continues_left[cols + k] || (open_throughout(k) && ruled_off(a, b)))
             && names
                 .iter()
                 .all(|t| !t.is_empty() && (keyed || !table::is_numeric_cell(t)))
@@ -460,6 +606,7 @@ fn group_label(rows: &[Vec<String>], r: usize) -> bool {
 
 /// A table's frame on its page: where its columns are drawn, and whether
 /// its first row is set apart the way a header is.
+#[derive(Clone)]
 struct TableFrame {
     page: usize,
     bbox: crate::geom::BBox,
@@ -515,11 +662,16 @@ const MAX_FIELD_LABEL_WORDS: usize = 4;
 /// the line taken, that heading is the title: a journal's mark (`materials`)
 /// set larger than the article's title, a pharmacy's name over a drug's
 /// label. A line in doubt stays a level-1 heading.
-fn settle_title(
+///
+/// Around a title that is sure, its subtitle ([`read_subtitle`]) and its
+/// kickers ([`settle_kickers`]) are read. `block` gives a heading's block,
+/// and `body` the body's size.
+fn settle_title<'a>(
     elements: &mut [Element],
     meta: Option<&str>,
     outline: &[OutlineItem],
-    size: impl Fn(&Element) -> Option<f32>,
+    block: impl Fn(&Element) -> Option<&'a Block>,
+    body: f32,
 ) {
     let meta = meta.filter(|m| heading::meaningful_title(m));
     let bookmarked = |text: &str| {
@@ -582,7 +734,7 @@ fn settle_title(
                 "TITLE\t{}\t{}\t{:.2}\t{}\t{}",
                 decision.0,
                 decision.1,
-                size(&elements[i]).unwrap_or(0.0),
+                block(&elements[i]).map_or(0.0, |b| b.font_size / body.max(1.0)),
                 text,
                 meta.unwrap_or("")
             );
@@ -595,6 +747,95 @@ fn settle_title(
         } else {
             e.evidence = "font-size";
             e.level = Some(1);
+        }
+    }
+    read_subtitle(elements, &block);
+    settle_kickers(elements);
+}
+
+/// Most lines a subtitle runs to.
+const MAX_SUBTITLE_LINES: usize = 2;
+
+/// Largest a subtitle is set, against its title: a step down. A line as
+/// large as the title is more of it.
+const SUBTITLE_STEP: f32 = 0.95;
+
+/// Most space between a title and its subtitle, in the title's size: a
+/// subtitle is set close under its title, as one more line of the display.
+/// A heading set further down opens the text.
+const SUBTITLE_GAP: f64 = 1.0;
+
+/// The title's subtitle: an explanatory or alternative title set directly
+/// under it (`July 2026` under `Monetary Policy Report`, `Quarries
+/// Regulations 1999` under a guide's title, `LED Wall Pack` under a product
+/// series), a `doco:Subtitle`. Read until here as a heading by its size, it
+/// opened a section holding the front matter or nothing.
+///
+/// The element after the document's title is its subtitle when:
+/// - it is a heading by its size alone, on the title's page;
+/// - it is set close under the title and across it, a step smaller than the
+///   title, in one or two lines;
+/// - nothing marks it a section's head (a number, a section's or a
+///   division's name, a lead-in) or the authors' names.
+///
+/// How the rest of the document's headings are set says nothing of it: a
+/// deck sets its title slide's date as its slides' headings, and a spec
+/// sheet its product line as its sections' heads.
+fn read_subtitle<'a>(elements: &mut [Element], block: &impl Fn(&Element) -> Option<&'a Block>) {
+    let Some(t) = elements.iter().position(|e| e.kind == "doco:Title") else {
+        return;
+    };
+    let s = t + 1;
+    let (Some(title), Some(sub)) = (block(&elements[t]), elements.get(s).and_then(|e| block(e)))
+    else {
+        return;
+    };
+    let e = &elements[s];
+    if e.kind != "doco:SectionTitle" || e.evidence != "font-size" || e.page != elements[t].page {
+        return;
+    }
+    let size = title.font_size as f64;
+    let under = sub.bbox.y0 >= title.bbox.y1 - size * 0.2
+        && sub.bbox.y0 - title.bbox.y1 <= size * SUBTITLE_GAP
+        && sub.bbox.x1.min(title.bbox.x1) > sub.bbox.x0.max(title.bbox.x0);
+    let set =
+        sub.font_size <= title.font_size * SUBTITLE_STEP && sub.lines.len() <= MAX_SUBTITLE_LINES;
+    let sectional = matches!(
+        heading::title_doubt(&e.text),
+        Some("numbered" | "section-name" | "division" | "continued" | "lead-in")
+    ) || heading::authors_line(&e.text);
+    if std::env::var_os("FDOC_TITLE_DEBUG").is_some() {
+        eprintln!(
+            "SUBTITLE\t{}\t{}\t{}\t{}\t{}\t{}",
+            under && set && !sectional,
+            under,
+            set,
+            sectional,
+            e.text,
+            elements[t].text
+        );
+    }
+    if under && set && !sectional {
+        let e = &mut elements[s];
+        e.kind = "doco:Subtitle".into();
+        e.level = None;
+        e.evidence = "subtitle";
+    }
+}
+
+/// A kicker is a kicker over the document's title. Over a line in doubt,
+/// which stays a heading, it is text as any line is.
+fn settle_kickers(elements: &mut [Element]) {
+    for i in 0..elements.len() {
+        if elements[i].evidence != "kicker" {
+            continue;
+        }
+        let over_title = elements[i + 1..]
+            .iter()
+            .find(|e| e.evidence != "kicker")
+            .is_some_and(|e| e.kind == "doco:Title");
+        if !over_title {
+            elements[i].evidence = "layout";
         }
     }
 }
@@ -626,6 +867,191 @@ fn is_splice_anchor(e: &Element) -> bool {
     matches!(e.evidence, "route" | "table-confidence")
 }
 
+/// How far apart, in points, two copies of a page's running line may stand
+/// and still be its template's: a template sets them to the point.
+const RUNNING_PLACE: f64 = 1.5;
+
+/// Which elements are the page's running head over a table's part carried
+/// on from the page before: blocks between the two parts, on the second
+/// part's page and over it, each set word for word at the same place on
+/// another page.
+///
+/// The reading of furniture finds a running head by its repeating on most
+/// pages, or, in a short document, on every page or every page but one. A
+/// document whose head is left off some pages (a schedule's page of rows
+/// carried on with no head, between two pages with one) falls short of
+/// both, and its head was read as text between the parts, which ended the
+/// link. Text that repeats elsewhere does not land at the same place to the
+/// point, as a template's does.
+fn running_over_parts(elements: &[Element]) -> Vec<bool> {
+    let mut running = vec![false; elements.len()];
+    let content: Vec<usize> = (0..elements.len())
+        .filter(|&i| !is_splice_anchor(&elements[i]))
+        .collect();
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let at_place = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        (a.x0 - b.x0).abs() <= RUNNING_PLACE
+            && (a.x1 - b.x1).abs() <= RUNNING_PLACE
+            && (a.y0 - b.y0).abs() <= RUNNING_PLACE
+            && (a.y1 - b.y1).abs() <= RUNNING_PLACE
+    };
+    // Inside another page's copy: its words a run of the copy's, set in a
+    // box holding its own, at the same place. A template's line read in
+    // two pieces on one page (`Location:` and `Lawton State #001`) and
+    // whole on the other, or its box read into the table beside it.
+    let within = |a: &crate::geom::BBox, o: &crate::geom::BBox| {
+        o.x0 <= a.x0 + RUNNING_PLACE
+            && o.y0 <= a.y0 + RUNNING_PLACE
+            && o.x1 >= a.x1 - RUNNING_PLACE
+            && o.y1 >= a.y1 - RUNNING_PLACE
+    };
+    let words_of = |t: &str| {
+        t.split_whitespace()
+            .filter(|w| *w != "|")
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let repeated = |i: usize| {
+        let e = &elements[i];
+        let (Some(b), t) = (e.bbox, norm(&e.text)) else {
+            return false;
+        };
+        let w = words_of(&e.text);
+        !t.is_empty()
+            && elements.iter().any(|o| {
+                o.page != e.page
+                    && o.bbox.is_some_and(|ob| {
+                        (o.kind != "doco:Table" && at_place(&ob, &b) && norm(&o.text) == t)
+                            || (within(&b, &ob)
+                                && words_of(&o.text).windows(w.len()).any(|run| run == w))
+                    })
+            })
+    };
+    let table = |i: usize| elements[i].kind == "doco:Table";
+    for (k, &j) in content.iter().enumerate() {
+        if !table(j) {
+            continue;
+        }
+        // The next table after this one, and the blocks between them.
+        let Some(m) = content[k + 1..].iter().position(|&n| table(n)) else {
+            continue;
+        };
+        let between = &content[k + 1..k + 1 + m];
+        let next = content[k + 1 + m];
+        let (a, b) = (&elements[j], &elements[next]);
+        if between.is_empty() || b.page != a.page + 1 {
+            continue;
+        }
+        // Over the second part on its page, or under the first on its own:
+        // the page's head, or its foot (a form's box set under the items on
+        // every page).
+        let over = |n: usize| {
+            (elements[n].page == b.page
+                && elements[n]
+                    .bbox
+                    .zip(b.bbox)
+                    .is_some_and(|(r, t)| r.y1 <= t.y0 + RUNNING_PLACE))
+                || (elements[n].page == a.page
+                    && elements[n]
+                        .bbox
+                        .zip(a.bbox)
+                        .is_some_and(|(r, t)| r.y0 >= t.y1 - RUNNING_PLACE))
+        };
+        // A page that sets its head as another page does, over a part
+        // opening as the part before it opened, on the label its first row
+        // opens with (`Form Factor` over each page's list of drives, a
+        // form's `1 a Form 8949 …` box by box), prints its own copy of the
+        // block, and the head is the copy's. Only a header repeated whole
+        // opens the rest of the table.
+        fn words(t: &String) -> Vec<&str> {
+            t.split_whitespace().collect()
+        }
+        let opens_alike = match (a.cells.as_deref(), b.cells.as_deref()) {
+            (Some([x, ..]), Some([y, ..])) => x.first().zip(y.first()).is_some_and(|(p, q)| {
+                !p.trim().is_empty() && !table::is_numeric_cell(p.trim()) && words(p) == words(q)
+            }),
+            _ => false,
+        };
+        let n = a.header_rows.unwrap_or(0);
+        let head_again = n > 0
+            && a.cells
+                .as_ref()
+                .zip(b.cells.as_ref())
+                .is_some_and(|(x, y)| {
+                    x.len() >= n
+                        && y.len() > n
+                        && x[..n]
+                            .iter()
+                            .zip(&y[..n])
+                            .all(|(p, q)| p.iter().map(words).eq(q.iter().map(words)))
+                });
+        // A part with a header of its own that is not that one again (a
+        // title band set into the first page's grid, read out as text over
+        // the next) is a table set on the page in its own right: the link
+        // over a page's head is for a part carried on as rows alone, or
+        // under its header repeated whole.
+        let headless = b.header_rows.unwrap_or(0) == 0;
+        // Or it opens on the rest of the names the break cut in a head
+        // that is all the part before it holds.
+        let cut = a.header_only()
+            && n > 0
+            && a.cells
+                .as_ref()
+                .zip(b.cells.as_ref())
+                .is_some_and(|(x, y)| {
+                    x.len() >= n && !y.is_empty() && rest_of_names(&x[n - 1], &y[0])
+                });
+        if (opens_alike || !headless) && !head_again && !cut {
+            continue;
+        }
+        // A caption over the second part that says the table goes on
+        // (`Table 3 (continued)`, `(2 of 3)`) carries it on too, where the
+        // part sets the header again whole: panels of a table, each under
+        // a header of its own, are tables of their own.
+        let caption = |n: usize| says_continued(&elements[n].text);
+        let carried = between.iter().all(|&n| over(n) && repeated(n))
+            || (head_again
+                && between.iter().any(|&n| caption(n))
+                && between
+                    .iter()
+                    .all(|&n| over(n) && (repeated(n) || caption(n))));
+        if carried {
+            for &n in between {
+                running[n] = true;
+            }
+        }
+    }
+    running
+}
+
+/// Most words a caption saying a table goes on may hold.
+const CONTINUED_CAPTION_WORDS: usize = 25;
+
+/// A caption saying the table over it goes on from the page before: a
+/// line of few words that says it is continued (`Table 3 (continued)`,
+/// `cont'd`, `contd.`), or numbers the part after the first (`(2 of 3)`).
+fn says_continued(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() || words.len() > CONTINUED_CAPTION_WORDS {
+        return false;
+    }
+    let said = words.iter().any(|w| {
+        matches!(
+            *w,
+            "continued" | "cont" | "contd" | "cont'd" | "cont’d" | "continuation"
+        )
+    });
+    let part = words.windows(3).any(|w| {
+        let (n, m) = (w[0].parse::<u32>(), w[2].parse::<u32>());
+        matches!((n, m), (Ok(n), Ok(m)) if w[1] == "of" && n >= 2 && n <= m)
+    });
+    said || part
+}
+
 /// Link a table the page break split to its part on the page before.
 ///
 /// A table that fills the foot of one page and goes on at the head of the
@@ -651,7 +1077,11 @@ fn is_splice_anchor(e: &Element) -> bool {
 /// table's anchor goes in just before the table, so with anchors on the
 /// second part follows its own anchor, not the first part, and comparing
 /// neighbours alone lost the link on every run that minted anchors.
+///
+/// Nor is the page's running head over the second part
+/// ([`running_over_parts`]).
 fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
+    let running = running_over_parts(elements);
     let frame = |e: &Element| {
         frames
             .iter()
@@ -664,8 +1094,14 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
                 .all(|(x, y)| x.split_whitespace().eq(y.split_whitespace()))
     };
     let mut last = None;
+    // Each linked part's table's own header rows, as its first part sets
+    // them: a part carried on from a part with no header of its own (a
+    // page of rows) is headed by those, and a later page repeating them
+    // repeats the table's header.
+    let mut table_heads: std::collections::HashMap<String, Vec<Vec<String>>> =
+        std::collections::HashMap::new();
     for i in 0..elements.len() {
-        if is_splice_anchor(&elements[i]) {
+        if is_splice_anchor(&elements[i]) || running[i] {
             continue;
         }
         let Some(p) = last.replace(i) else {
@@ -682,42 +1118,186 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
             }
             continue;
         }
-        let (prev, next) = (&before[p], &mut after[0]);
+        let (prev, next) = (&mut before[p], &mut after[0]);
         if prev.kind != "doco:Table" || next.kind != "doco:Table" || next.page != prev.page + 1 {
             continue;
         }
         let (Some(a), Some(b)) = (frame(prev), frame(next)) else {
             continue;
         };
-        let (Some(head), Some(rows)) = (prev.cells.as_ref(), next.cells.as_ref()) else {
+        let (Some(prev_cells), Some(rows)) = (prev.cells.as_ref(), next.cells.as_ref()) else {
             continue;
         };
-        let aligned = a.xs.len() == b.xs.len()
-            && a.xs
-                .iter()
-                .zip(&b.xs)
-                .all(|(x, y)| (x - y).abs() <= CONTINUED_EDGE_TOLERANCE);
-        if !aligned {
+        if !table::columns_carry_on(&a.xs, &b.xs, CONTINUED_EDGE_TOLERANCE) {
             continue;
         }
+        // Edges a little off carry on a part that reads as the rest: rows
+        // with no header of their own, or under the header repeated whole.
+        // A part opening on a head of its own there is a table set on its
+        // page alike (a budget's next function under its title and years).
+        let shifted = a.xs.len() != b.xs.len()
+            || a.xs
+                .iter()
+                .zip(&b.xs)
+                .any(|(x, y)| (x - y).abs() > CONTINUED_EDGE_TOLERANCE);
+        let headless = next.header_rows.unwrap_or(0) == 0;
         // A second part that is the first one over again, every row, is
         // the next copy of a form printed box after box down the pages, not
         // the rest of the first: no table carries on by repeating its body.
-        if head.len() == rows.len() && head.iter().zip(rows).all(|(a, b)| same(a, b)) {
+        if prev_cells.len() == rows.len() && prev_cells.iter().zip(rows).all(|(a, b)| same(a, b)) {
             continue;
         }
-        let n = prev.header_rows.unwrap_or(0).min(head.len());
+        // A part with no header of its own that opens on a section's band
+        // (`Base Period 2: …` across the columns) carries on a table set in
+        // bands: one whose body holds them, or whose header ends on one. The
+        // band heads its section's rows and names no column.
+        //
+        // A header ending on a band set as this one is, its label alone in
+        // the first cell, ended on the table's first band (`Base Period 1:
+        // …` under `CLIN | Funding Amount | Date`). The header's reading
+        // tells a first band from a second header row by a band further
+        // down ([`table::Grid::header_rows`]), and the break put that one
+        // on this page.
+        let lone = |row: &[String]| {
+            row.first().is_some_and(|t| !t.trim().is_empty())
+                && row.iter().skip(1).all(|t| t.trim().is_empty())
+        };
+        let opens_band = next.sub_headers.as_ref().is_some_and(|s| s.contains(&0));
+        let mut own = prev.header_rows.unwrap_or(0).min(prev_cells.len());
+        let band_head = own >= 2 && lone(&prev_cells[own - 1]) && lone(&rows[0]);
+        let in_bands = opens_band
+            && next.header_rows == Some(0)
+            && rows.len() > 1
+            && (band_head || prev.sub_headers.as_ref().is_some_and(|s| !s.is_empty()));
+        let first_band = in_bands && band_head;
+        if first_band {
+            own -= 1;
+        }
+        let head: Vec<Vec<String>> = if own > 0 {
+            prev_cells[..own].to_vec()
+        } else {
+            table_heads.get(&prev.id).cloned().unwrap_or_default()
+        };
+        let n = head.len();
         let repeats = n > 0 && rows.len() > n && (0..n).all(|r| same(&head[r], &rows[r]));
+        // The header repeated with a cell of it read on into the label under
+        // it: the stub's head drawn open into the first group's cell
+        // (`Limit Level` over `100%`, read whole as `Limit Level 100%`).
+        // What runs on past the repeated head is the first row's label,
+        // where that row's own cell is empty.
+        let run_on = |r: usize, c: usize| -> Option<String> {
+            let h: Vec<&str> = head[r].get(c)?.split_whitespace().collect();
+            let t: Vec<&str> = rows[r].get(c)?.split_whitespace().collect();
+            let rest = t.get(h.len()..)?.join(" ");
+            (!h.is_empty()
+                && t[..h.len()] == h[..]
+                && rows[n].get(c).is_some_and(|t| t.trim().is_empty())
+                && table::opens_a_label(&rest))
+            .then_some(rest)
+        };
+        let mut runs_on: Vec<(usize, usize, String)> = Vec::new();
+        let repeats_run_on = !repeats
+            && n > 0
+            && rows.len() > n
+            && (0..n).all(|r| {
+                head[r].len() == rows[r].len()
+                    && (0..rows[r].len()).all(|c| {
+                        if head[r][c]
+                            .split_whitespace()
+                            .eq(rows[r][c].split_whitespace())
+                        {
+                            return true;
+                        }
+                        run_on(r, c)
+                            .map(|rest| runs_on.push((r, c, rest)))
+                            .is_some()
+                    })
+            })
+            && !runs_on.is_empty();
+        let repeats = repeats || repeats_run_on;
+        // Edges a little off, a part that sets the header again and then
+        // starts its body over, on the label the part before opens its
+        // body with and other values (`Terrains | 524` under the next
+        // year's opening balances, `Terrains | 503` the year before), is
+        // the table's next copy, not its rest. The same row whole, every
+        // value again, is more of the header repeated, a row of it read as
+        // the body's.
+        let starts_over = shifted
+            && repeats
+            && own < prev_cells.len()
+            && rows.len() > n
+            && prev_cells[own].len() == rows[n].len()
+            && prev_cells[own]
+                .first()
+                .zip(rows[n].first())
+                .is_some_and(|(p, q)| {
+                    !p.trim().is_empty()
+                        && !table::is_numeric_cell(p.trim())
+                        && p.split_whitespace().eq(q.split_whitespace())
+                })
+            && !same(&prev_cells[own], &rows[n]);
+        if starts_over {
+            continue;
+        }
+        // A part opening on a section's band under a part that is all
+        // header (`Monotherapy` across the columns under `Indication |
+        // Recommended Dosage | Duration`) carries on under that header: the
+        // band heads its section's rows and names no column.
+        let under_head = prev.header_only() && opens_band;
+        // A column's name the break cut: the rest of its words open the
+        // next part, set as the head is, under the names they finish
+        // (`Estimated Completion Date (for` over `information only)`), each
+        // going on in lowercase or closing a bracket the name leaves open.
+        // The row is neither a header row nor data: it is the head's.
+        let cut_head = prev.header_only()
+            && b.bold
+            && own > 0
+            && rows.len() > 1
+            && rest_of_names(&prev_cells[own - 1], &rows[0]);
+        let rest_of_head: Option<Vec<String>> = cut_head.then(|| rows[0].clone());
         let finishes_header = prev.header_only()
+            && !cut_head
+            && !opens_band
             && rows.len() > 1
             && b.bold
             && rows[0]
                 .iter()
                 .all(|t| t.trim().is_empty() || !table::is_numeric_cell(t.trim()));
-        if b.styled && !repeats && !finishes_header {
+        if b.styled && !repeats && !finishes_header && !under_head && !in_bands && !cut_head {
             continue;
         }
+        if shifted && !headless && !repeats && !cut_head {
+            continue;
+        }
+        let heads: Vec<(usize, usize, String, String)> = runs_on
+            .into_iter()
+            .filter(|_| repeats_run_on)
+            .map(|(r, c, rest)| (r, c, head[r][c].clone(), rest))
+            .collect();
+        if first_band {
+            prev.header_rows = Some(own);
+            let mut subs = prev.sub_headers.take().unwrap_or_default();
+            subs.push(own);
+            subs.sort_unstable();
+            subs.dedup();
+            prev.sub_headers = Some(subs);
+        }
         next.continues = Some(prev.id.clone());
+        if let Some(rest) = rest_of_head {
+            finish_cut_head(prev, own - 1, next, &rest);
+        }
+        if let Some(cells) = next.cells.as_mut() {
+            let cols = cells.first().map_or(0, Vec::len);
+            for (r, c, h, rest) in heads {
+                cells[r][c] = h;
+                cells[n][c] = rest;
+                if let Some(m) = next.merged_down.as_mut() {
+                    if let Some(k) = m.get_mut(n * cols + c) {
+                        *k = false;
+                    }
+                }
+            }
+        }
         next.header_rows = Some(if repeats {
             n
         } else if finishes_header {
@@ -725,6 +1305,125 @@ fn link_continued_tables(elements: &mut [Element], frames: &[TableFrame]) {
         } else {
             0
         });
+        // A row further down that sets the table's header again (a new
+        // period's label row under its band, `Labor Category | Hours | …`)
+        // names the columns for the rows under it.
+        if n > 0 {
+            let start = next.header_rows.unwrap_or(0);
+            let subs = next.sub_headers.clone().unwrap_or_default();
+            let again: Vec<usize> = next
+                .cells
+                .as_ref()
+                .map(|cells| {
+                    (start..cells.len())
+                        .filter(|r| !subs.contains(r))
+                        .filter(|&r| {
+                            cells[r].iter().filter(|t| !t.trim().is_empty()).count() >= 2
+                                && same(&head[n - 1], &cells[r])
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !again.is_empty() {
+                let mut restated = next.restated_headers.clone().unwrap_or_default();
+                restated.extend(again);
+                restated.sort_unstable();
+                restated.dedup();
+                next.restated_headers = Some(restated);
+            }
+            table_heads.insert(next.id.clone(), head);
+        }
+    }
+}
+
+/// Row `first`, opening a part, holds the rest of the names in `names`,
+/// the last row of the head before it, that the page break cut: some of
+/// them, each finishing the name over it ([`finishes_name`]).
+fn rest_of_names(names: &[String], first: &[String]) -> bool {
+    let filled = |r: &[String]| r.iter().filter(|t| !t.trim().is_empty()).count();
+    names.len() == first.len()
+        && filled(first) > 0
+        && filled(first) < filled(names)
+        && first
+            .iter()
+            .zip(names)
+            .all(|(rest, name)| rest.trim().is_empty() || finishes_name(name, rest))
+}
+
+/// Most words a line cut by the page break and printed on both pages may
+/// repeat at the next page's head.
+const MAX_CUT_OVERLAP_WORDS: usize = 4;
+
+/// `rest` finishes the column's name `name` the page break cut: it goes on
+/// in lowercase, or closes a bracket the name leaves open, and is no
+/// figure.
+fn finishes_name(name: &str, rest: &str) -> bool {
+    let (name, rest) = (name.trim(), rest.trim());
+    !name.is_empty()
+        && !table::is_numeric_cell(rest)
+        && (rest.starts_with(char::is_lowercase)
+            || (name.matches('(').count() > name.matches(')').count() && rest.contains(')')))
+}
+
+/// The rest of a head's names, cut by the page break, joined to the names
+/// in row `row` of the head part `head`, and taken out of the part `body`
+/// that opened on it.
+fn finish_cut_head(head: &mut Element, row: usize, body: &mut Element, rest: &[String]) {
+    let table_text = |cells: &[Vec<String>]| {
+        cells
+            .iter()
+            .map(|r| r.join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if let Some(cells) = head.cells.as_mut() {
+        for (name, more) in cells[row].iter_mut().zip(rest) {
+            if more.trim().is_empty() {
+                continue;
+            }
+            // A line the break cut through prints on both pages: the rest
+            // opening on the words the name ends with (`… with or without
+            // bevacizumab` over `bevacizumab n=275`) says them once.
+            let head: Vec<&str> = name.split_whitespace().collect();
+            let tail: Vec<&str> = more.split_whitespace().collect();
+            let overlap = (1..=head.len().min(tail.len()).min(MAX_CUT_OVERLAP_WORDS))
+                .rev()
+                .find(|&k| head[head.len() - k..] == tail[..k])
+                .unwrap_or(0);
+            *name = head
+                .iter()
+                .chain(&tail[overlap..])
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        head.text = table_text(cells);
+    }
+    let Some(cells) = body.cells.as_mut() else {
+        return;
+    };
+    let cols = cells.first().map_or(0, Vec::len);
+    cells.remove(0);
+    body.text = table_text(cells);
+    for flags in [
+        body.merged_down.as_mut(),
+        body.merged_left.as_mut(),
+        body.spread_left.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        flags.drain(..cols.min(flags.len()));
+    }
+    for rows in [
+        body.sub_headers.as_mut(),
+        body.section_breaks.as_mut(),
+        body.restated_headers.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *rows = rows.iter().filter_map(|r| r.checked_sub(1)).collect();
     }
 }
 
@@ -1507,6 +2206,11 @@ fn interleave_tables(mut content: Vec<Element>, mut table_elements: Vec<Element>
 /// The size most of a page's text is set in: its prose, against which a
 /// drawing's labels are set smaller.
 fn prose_size(blocks: &[Block]) -> f32 {
+    prose_size_of(blocks.iter())
+}
+
+/// [`prose_size`] over some of a page's blocks.
+fn prose_size_of<'a>(blocks: impl Iterator<Item = &'a Block>) -> f32 {
     let mut by_size: Vec<(f32, usize)> = Vec::new();
     for b in blocks {
         let size = (b.font_size * 2.0).round() / 2.0;
@@ -1530,6 +2234,45 @@ const RULED_TABLE_FILL: f64 = 0.5;
 /// How far, as a share of the page's height, a block may stand from a
 /// running line's row and still be on it: a baseline's wobble between pages.
 const FURNITURE_ROW_SLACK: f64 = 0.005;
+
+/// The running strings of `scrub` a box `at` (`[x0, y0, x1, y1]`, as shares
+/// of the page's width and height) reaches: those standing, on a page they
+/// run on, at a place (`places`, by [`furniture_key`]) that overlaps the
+/// box, within [`FURNITURE_ROW_SLACK`]. A string with no place known is
+/// kept. A form's first page sets its order number in a box of its own,
+/// the number every later page carries as its head beside that box's row:
+/// the box is no place of the head's.
+fn furniture_reaching(
+    scrub: &[(String, bool)],
+    places: &std::collections::HashMap<String, Vec<[f64; 4]>>,
+    at: [f64; 4],
+) -> Vec<(String, bool)> {
+    let slack = FURNITURE_ROW_SLACK;
+    let [x0, y0, x1, y1] = at;
+    scrub
+        .iter()
+        .filter(|(t, vary)| {
+            places.get(&furniture_key(t, *vary)).is_none_or(|places| {
+                places.iter().any(|&[a, b, c, d]| {
+                    a < x1 + slack && x0 < c + slack && b < y1 + slack && y0 < d + slack
+                })
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Least share of a page's text lying on its pictures for the page to be
+/// pictures and a caption: all but a caption's or a title's line or two.
+const PICTURE_PAGE_TEXT: f64 = 0.9;
+
+/// Most share of the page's height a panel spans: a tint laid under most of
+/// the page is its background, not a box set on it.
+const PANEL_PAGE_SHARE: f64 = 0.8;
+
+/// A colour channel at or above this, in all three, is white or near it: a
+/// fill painted to blank the page, not to set a box apart.
+const PANEL_WHITE: u8 = 245;
 
 /// Fraction of a block that must lie inside a figure's drawing for the
 /// block to belong to it without being taken as a label. High enough that a
@@ -1863,6 +2606,38 @@ pub(crate) fn axis_scale(cells: &[String]) -> bool {
 
 /// Fewest numbers a grid's column holds for it to be read as a chart's scale.
 const SCALE_VALUES: usize = 3;
+
+/// Most rows a displayed equation lined up into a grid takes: its
+/// numerators', its denominators' under the bars, and a line between them
+/// for an index or a term set level with the bars.
+const EQUATION_ROWS: usize = 3;
+
+/// Fewest cells of a displayed equation that open or close on an operator,
+/// its terms joined across the grid's cuts.
+const EQUATION_JOINS: usize = 2;
+
+/// Is the grid a displayed equation, its numerators set in a row over their
+/// denominators (`A_spl / A_s × C_s × 1 mg / 1×10⁶ ng`)? That is
+/// [`EQUATION_ROWS`] rows or fewer, a relation (`=`) in a cell, and
+/// [`EQUATION_JOINS`] cells or more opening or closing on an operator (`×`,
+/// `÷`, `·`, `+`) or holding one alone: the terms run on across the cuts
+/// (`× Cs ×`, `× 10`, `+ 1000]`). A table's cell may hold an equality
+/// (`R² = 0.9976`, or a header's `(2021 = 100)` its grid cuts after the
+/// sign) or a product (`2 × 10⁶`); its cells do not open or close on an
+/// operator.
+fn equation_grid(rows: usize, cells: &[String]) -> bool {
+    if rows > EQUATION_ROWS {
+        return false;
+    }
+    let operator = |c: char| matches!(c, '×' | '÷' | '·' | '∙' | '+');
+    let relation = cells.iter().any(|c| c.contains('='));
+    let joins = cells
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| c.starts_with(operator) || c.ends_with(operator))
+        .count();
+    relation && joins >= EQUATION_JOINS
+}
 
 /// Fewest words in a line of prose, as a cell reads one.
 const PROSE_WORDS: usize = 5;
@@ -2758,6 +3533,90 @@ fn reads_as_rows(grid: &Grid, glyphs: &[Glyph]) -> bool {
 /// at which a ruled grid's cell counts as coarse.
 const PROSE_CELL_WORDS: usize = 25;
 
+/// Drop the rows of a table that hold nothing: a blank row a table sets
+/// between its groups of rows, ruled as its own
+/// ([`table::Grid::trim_to_content_ruled`]). The row is the ruling's
+/// spacing, not data: it is not emitted, and the rows under it number on
+/// from the rows over it. A row a merged cell spans, its text read into the
+/// cell's first row, is part of that cell and stays.
+fn drop_blank_rows(e: &mut Element) {
+    let Some(rows) = e.cells.as_ref() else {
+        return;
+    };
+    let (n, cols) = (rows.len(), rows.first().map_or(0, Vec::len));
+    if n < 3 || cols == 0 || rows.iter().any(|r| r.len() != cols) {
+        return;
+    }
+    let per_cell = |v: &Option<Vec<bool>>| v.as_ref().is_none_or(|v| v.len() == n * cols);
+    if !(per_cell(&e.merged_down) && per_cell(&e.merged_left) && per_cell(&e.spread_left)) {
+        return;
+    }
+    let down = |r: usize, c: usize| e.merged_down.as_ref().is_some_and(|m| m[r * cols + c]);
+    // A form's table to fill in, its header over rows that are all blank,
+    // keeps them: they are its rows ([`table::Grid::trim_to_content_ruled`]).
+    let holds = |r: usize| rows[r].iter().any(|t| !t.trim().is_empty());
+    let head = e.header_rows.unwrap_or(0).max(1);
+    if (head..n).all(|r| !holds(r)) {
+        return;
+    }
+    let blank: Vec<usize> = (1..n - 1)
+        .filter(|&r| {
+            rows[r].iter().all(|t| t.trim().is_empty())
+                && (0..cols).all(|c| !down(r, c) && !down(r + 1, c))
+        })
+        .collect();
+    if blank.is_empty() {
+        return;
+    }
+    let keep = |r: &usize| !blank.contains(r);
+    let up = |r: usize| r - blank.iter().filter(|&&b| b < r).count();
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .enumerate()
+        .filter(|(r, _)| keep(r))
+        .map(|(_, row)| row.clone())
+        .collect();
+    let flat = |v: &mut Option<Vec<bool>>| {
+        if let Some(v) = v.as_mut() {
+            *v = v
+                .chunks(cols)
+                .enumerate()
+                .filter(|(r, _)| keep(r))
+                .flat_map(|(_, row)| row.iter().copied())
+                .collect();
+        }
+    };
+    flat(&mut e.merged_down);
+    flat(&mut e.merged_left);
+    flat(&mut e.spread_left);
+    let indexes = |v: &mut Option<Vec<usize>>| {
+        if let Some(v) = v.as_mut() {
+            *v = v.iter().copied().filter(keep).map(up).collect();
+        }
+    };
+    indexes(&mut e.sub_headers);
+    indexes(&mut e.restated_headers);
+    // In a list whose sections a bold label opens (the table asks for its
+    // breaks), each blank row ends the group over it: the section stops at
+    // the row that follows. A band across a wider table runs on past a
+    // blank row set between its lines, as a statement sets one before a
+    // summary line of the same section.
+    if e.section_breaks.is_some() {
+        let mut breaks: Vec<usize> = blank.iter().map(|&b| up(b + 1)).collect();
+        breaks.dedup();
+        e.section_breaks = Some(breaks);
+    }
+    if let Some(h) = e.header_rows.as_mut() {
+        *h = up(*h);
+    }
+    e.text = rows
+        .iter()
+        .map(|r| r.join(" | "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    e.cells = Some(rows);
+}
+
 /// The table a grid nested in a ruled cell reads as: its own header row,
 /// then a band naming the property it sits under (`Acoustical
 /// Performance`), so its cells carry that as their section, then its rows.
@@ -2810,6 +3669,192 @@ fn nested_table(
         sub_headers: (!sub_headers.is_empty()).then_some(sub_headers),
         merged_left: merged_left.iter().any(|x| *x).then_some(merged_left),
         ..Element::new("doco:Table", text, "rust", "rules")
+    }
+}
+
+/// Share of a table's height, either way of its middle, within which the
+/// middle of a field's label beside it sits: a list sets a field's label
+/// level with the middle of a value of several lines, as a cell centres
+/// its text; a side head starts level with the first line of what it heads.
+const LABEL_LEVEL_SHARE: f64 = 0.25;
+
+/// A table set as one field's value in a list of fields, its label alone at
+/// the list's edge beside it (`Gradient` beside `Time (min) | Mobile Phase
+/// A(%) | …`, between `Flow Rate | 1.0 mL/min` and `Run Time | ~ 30 min`):
+/// the label names the table's rows. It reads as a band under the table's
+/// header, as the label of a table nested in a ruled field's cell does
+/// ([`nested_table`]), and is no paragraph of its own.
+///
+/// The label is a field's few words on one line, wholly left of the table,
+/// level with its middle, and nothing else is beside the table on that
+/// side. Fields of the same list stand over the table and under it, at the
+/// label's edge, their values in the column the table stands in: a label
+/// of a few words with its value beside it, or the list read as a table of
+/// two columns. A chart's axis title has no such neighbours, nor a side
+/// head in a margin over prose, nor a row's label left out of a table
+/// read short of its stub.
+fn label_tables_beside(elements: &mut Vec<Element>) {
+    let row_of = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
+        overlap > 0.0 && overlap >= (a.y1 - a.y0).min(b.y1 - b.y0) * 0.5
+    };
+    let few_words = |t: &str| {
+        let n = t.split_whitespace().count();
+        n >= 1 && n <= MAX_FIELD_LABEL_WORDS
+    };
+    let mut labelled: Vec<(usize, usize)> = Vec::new();
+    for ti in 0..elements.len() {
+        let t = &elements[ti];
+        let (Some(tb), Some(rows)) = (t.bbox, t.cells.as_ref()) else {
+            continue;
+        };
+        let h = t.header_rows.unwrap_or(0);
+        let cols = rows.first().map_or(0, Vec::len);
+        if t.kind != "doco:Table"
+            || t.continues.is_some()
+            || t.sub_headers.as_ref().is_some_and(|s| !s.is_empty())
+            || h == 0
+            || h >= rows.len()
+            || cols < 2
+            || rows.iter().any(|r| r.len() != cols)
+            || t.merged_down.as_ref().is_some_and(|m| {
+                m.len() != rows.len() * cols || m[h * cols..(h + 1) * cols].iter().any(|x| *x)
+            })
+        {
+            continue;
+        }
+        let page = t.page;
+        let on_page = |e: &&Element| e.page == page;
+        let beside: Vec<usize> = (0..elements.len())
+            .filter(|&i| {
+                i != ti
+                    && elements[i].page == page
+                    && elements[i]
+                        .bbox
+                        .is_some_and(|b| b.x1 <= tb.x0 && b.y1 > tb.y0 && b.y0 < tb.y1)
+            })
+            .collect();
+        let [li] = beside[..] else {
+            continue;
+        };
+        let l = &elements[li];
+        let Some(lb) = l.bbox else {
+            continue;
+        };
+        let text = l.text.trim();
+        let line = lb.y1 - lb.y0;
+        let mid = |b: &crate::geom::BBox| (b.y0 + b.y1) / 2.0;
+        if l.kind != "doco:Paragraph"
+            || !few_words(text)
+            || text.ends_with(['.', ';', '!', '?'])
+            || heading::is_caption(text)
+            || lb.y0 < tb.y0
+            || lb.y1 > tb.y1
+            || (mid(&lb) - mid(&tb)).abs() > (tb.y1 - tb.y0) * LABEL_LEVEL_SHARE
+        {
+            continue;
+        }
+        // A field of the list at the label's edge, its value in the column
+        // the table stands in: its own label with a value beside it, the
+        // value starting where the table does or before; or the list read
+        // as a table of two columns, reaching over the table's column.
+        let field = |e: &Element| {
+            let Some(b) = e.bbox else {
+                return false;
+            };
+            (b.x0 - lb.x0).abs() <= line
+                && match e.kind.as_str() {
+                    "doco:Table" => {
+                        b.x1 > tb.x0
+                            && e.cells
+                                .as_ref()
+                                .is_some_and(|r| r.first().is_some_and(|r| r.len() == 2))
+                    }
+                    "doco:Paragraph" => {
+                        few_words(e.text.trim())
+                            && elements.iter().filter(on_page).any(|v| {
+                                v.bbox.is_some_and(|vb| {
+                                    vb.x0 > b.x1 && vb.x0 <= tb.x0 + line && row_of(&b, &vb)
+                                })
+                            })
+                    }
+                    _ => false,
+                }
+        };
+        // The nearest over the table and under it, on its left; on one
+        // line, the leftmost: a field's label before its value.
+        let left = |e: &&Element| e.bbox.is_some_and(|b| b.x0 < tb.x0);
+        let key = |e: &Element| e.bbox.map_or((0.0, 0.0), |b| (b.y0, b.x0));
+        let above = elements
+            .iter()
+            .filter(on_page)
+            .filter(left)
+            .filter(|e| e.bbox.is_some_and(|b| b.y1 <= tb.y0))
+            .max_by(|a, b| {
+                let (ka, kb) = (a.bbox.unwrap(), b.bbox.unwrap());
+                ka.y1.total_cmp(&kb.y1).then(kb.x0.total_cmp(&ka.x0))
+            });
+        let below = elements
+            .iter()
+            .filter(on_page)
+            .filter(left)
+            .filter(|e| e.bbox.is_some_and(|b| b.y0 >= tb.y1))
+            .min_by(|a, b| {
+                let (ka, kb) = (key(a), key(b));
+                ka.0.total_cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+            });
+        // Fields over the table and under it: the table stands in a list.
+        if above.is_some_and(field) && below.is_some_and(field) {
+            labelled.push((ti, li));
+        }
+    }
+    let mut gone: Vec<usize> = Vec::new();
+    for (ti, li) in labelled {
+        if gone.contains(&li) {
+            continue;
+        }
+        let label = elements[li].text.trim().to_string();
+        let t = &mut elements[ti];
+        let Some(rows) = t.cells.as_mut() else {
+            continue;
+        };
+        let (h, cols) = (t.header_rows.unwrap_or(0), rows[0].len());
+        let mut band = vec![String::new(); cols];
+        band[0] = label;
+        rows.insert(h, band);
+        let at = h * cols;
+        let mut left = t
+            .merged_left
+            .take()
+            .unwrap_or_else(|| vec![false; (rows.len() - 1) * cols]);
+        left.splice(at..at, (0..cols).map(|c| c > 0));
+        t.merged_left = Some(left);
+        for flags in [&mut t.merged_down, &mut t.spread_left] {
+            if let Some(f) = flags.as_mut() {
+                f.splice(at..at, std::iter::repeat_n(false, cols));
+            }
+        }
+        if let Some(d) = t.datums.as_mut() {
+            d.insert(h, vec![None; cols]);
+        }
+        for idx in [&mut t.section_breaks, &mut t.restated_headers] {
+            if let Some(v) = idx.as_mut() {
+                for r in v.iter_mut().filter(|r| **r >= h) {
+                    *r += 1;
+                }
+            }
+        }
+        t.sub_headers = Some(vec![h]);
+        t.text = rows
+            .iter()
+            .map(|r| r.join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        gone.push(li);
+    }
+    gone.sort_unstable();
+    for li in gone.into_iter().rev() {
+        elements.remove(li);
     }
 }
 
@@ -2916,6 +3961,116 @@ fn lists_its_rows(g: &Grid, glyphs: &[Glyph]) -> bool {
                 .all(|t| t.trim().chars().count() <= 1)
     };
     bulleted(&cells) || (g.rows() >= 3 && bulleted(&cells[2..]))
+}
+
+/// How far left of its column a bullet may hang, in its own font size: a
+/// bullet stands about an em before its item's text, and the rest leaves
+/// room for a wider indent.
+const HANGING_BULLET_EMS: f64 = 2.0;
+
+/// A grid read from alignment that is bulleted lists set side by side, a
+/// list to a column. Where the lists' lines fall level, their items line up
+/// into rows, the gap between the lists reading as a gutter. Each column's
+/// cells open on a bullet, or carry on the item above in lower case, and
+/// each column holds two bullets or more. Read as prose, the page's columns
+/// part the lists, each item whole under its own heading.
+///
+/// A bullet may hang just left of its column, its centre outside the grid's
+/// edge, so no cell reads it; it is looked for beside the cell, on the
+/// cell's row, within [`HANGING_BULLET_EMS`].
+///
+/// Bullets only, as in [`lists_its_rows`]. A row of other text, a head over
+/// a column of points, keeps the grid a table; so do rules across it above
+/// and below ([`in_a_ruled_row`]): it is a ruled table's row whose cells
+/// hold points, read in part.
+fn lists_side_by_side(g: &Grid, glyphs: &[Glyph], rules: &[crate::rule::Rule]) -> bool {
+    if in_a_ruled_row(g, rules) {
+        return false;
+    }
+    let cols = g.cols();
+    let cells = g.cell_texts(glyphs);
+    let hangs = |r: usize, c: usize| {
+        let (edge, top, foot) = (g.xs[c], g.ys[r], g.ys[r + 1]);
+        glyphs.iter().any(|gl| {
+            let mut chars = gl.text.chars();
+            let bullet = chars.next().is_some_and(block::is_bullet) && chars.next().is_none();
+            bullet
+                && gl.bbox.is_some_and(|b| {
+                    let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                    x < edge
+                        && x > edge - HANGING_BULLET_EMS * f64::from(gl.font_size)
+                        && (top..foot).contains(&y)
+                })
+        })
+    };
+    (0..cols).all(|c| {
+        let mut bullets = 0;
+        let mut in_item = false;
+        for r in 0..g.rows() {
+            let t = cells[r * cols + c].trim();
+            let first = t.chars().next();
+            if t.is_empty() {
+                in_item = false;
+            } else if first.is_some_and(block::is_bullet) || hangs(r, c) {
+                bullets += 1;
+                in_item = true;
+            } else if !(in_item && first.is_some_and(char::is_lowercase)) {
+                return false;
+            }
+        }
+        bullets >= 2
+    })
+}
+
+/// Share of a grid's width a rule must draw across to rule it: a table's
+/// rules are often drawn a cell at a time, meeting at the column edges.
+const RULED_ROW_SHARE: f64 = 0.9;
+
+/// Whether `g` lies in a ruled row: a rule across it above and another
+/// below, each within the grid's own height of it. The rules that close a
+/// table's row lie by its lines; one further off bounds something else.
+/// Rules drawn a cell at a time count together when they stand within a
+/// quarter of the grid's shortest row of one another.
+fn in_a_ruled_row(g: &Grid, rules: &[crate::rule::Rule]) -> bool {
+    use crate::rule::Orientation;
+    let b = g.bbox;
+    let (width, height) = (b.x1 - b.x0, b.y1 - b.y0);
+    if width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    let row = (0..g.rows())
+        .map(|r| g.ys[r + 1] - g.ys[r])
+        .fold(f64::INFINITY, f64::min);
+    let level = 0.25 * row;
+    let flat: Vec<&crate::rule::Rule> = rules
+        .iter()
+        .filter(|r| r.orientation == Orientation::Horizontal)
+        .collect();
+    let across = |at: f64| {
+        let mut spans: Vec<(f64, f64)> = flat
+            .iter()
+            .filter(|r| (r.axis_pos() - at).abs() <= level)
+            .map(|r| (r.bbox.x0.max(b.x0), r.bbox.x1.min(b.x1)))
+            .filter(|(x0, x1)| x1 > x0)
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let (mut got, mut reach) = (0.0, b.x0);
+        for (x0, x1) in spans {
+            let x0 = x0.max(reach);
+            if x1 > x0 {
+                got += x1 - x0;
+                reach = x1;
+            }
+        }
+        got >= RULED_ROW_SHARE * width
+    };
+    let ruled = |near: &dyn Fn(f64) -> bool| {
+        flat.iter()
+            .map(|r| r.axis_pos())
+            .any(|y| near(y) && across(y))
+    };
+    ruled(&|y| y <= b.y0 + level && y >= b.y0 - height)
+        && ruled(&|y| y >= b.y1 - level && y <= b.y1 + height)
 }
 
 /// Run the pipeline over an already-extracted document.
@@ -3035,6 +4190,9 @@ struct PageLayout {
     /// Per grid, rows whose text crosses a column boundary read from
     /// alignment rather than drawn; see [`Grid::split_by_alignment`].
     spanning_rows: Vec<Vec<usize>>,
+    /// Per grid, the bands (`y0..y1`) of rows parted where they stack their
+    /// values one a line; see [`Grid::split_stacked_rows`].
+    stacked_bands: Vec<Vec<(f64, f64)>>,
     prose_columns: Vec<Vec<Line>>,
     /// Per prose column, the page column it is a stretch of, and whether it
     /// sets its own measure; see [`crate::region::Group`].
@@ -3043,6 +4201,13 @@ struct PageLayout {
     /// The lettering an OCR engine read in the page's artwork, set apart
     /// from the page's text; see [`take_lettering`].
     lettering: Vec<Lettering>,
+    /// The pictures read as tables ruled by the rules in their pixels
+    /// ([`picture_table`]): the page's text, as a picture read as text is,
+    /// and no figure.
+    picture_tables: Vec<crate::geom::BBox>,
+    /// The ruled rows kept as the head of the table the next page opens
+    /// on ([`table::stranded_head`]).
+    stranded_heads: Vec<crate::geom::BBox>,
 }
 
 /// A picture's lettering, read by OCR inside it and assembled on its own:
@@ -3134,10 +4299,12 @@ fn text_picture(bbox: &crate::geom::BBox, lines: &[Line]) -> bool {
 /// ([`text_picture`]) is read apart too, as the page's own text where it
 /// stands. A page read whole, and a letter drawn as an image of its own
 /// ([`LETTER_IMAGE_COVER`]), keep their text as the page's.
-fn take_lettering(p: &mut Page) -> Vec<Lettering> {
+/// Returns too the pictures read as tables ([`picture_table`]), whose text
+/// stays the page's and whose rules join the page's.
+fn take_lettering(p: &mut Page) -> (Vec<Lettering>, Vec<crate::geom::BBox>) {
     let lettered = |g: &Glyph| g.ocr == Some(crate::glyph::OcrSource::Region);
     if !p.glyphs.iter().any(|g| lettered(g) && g.bbox.is_some()) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     // What the readings were taken for: the routed regions, each one
     // picture whatever images draw it (a chromatogram set a letter to an
@@ -3232,17 +4399,34 @@ fn take_lettering(p: &mut Page) -> Vec<Lettering> {
     }
     let mut taken = vec![false; p.glyphs.len()];
     let mut out = Vec::new();
+    // The rules of the pictures read as tables, laid on the page once all
+    // pictures are judged.
+    let mut ruling: Vec<crate::rule::Rule> = Vec::new();
+    let mut tables: Vec<crate::geom::BBox> = Vec::new();
     for (bbox, mut idx) in pictures {
         if idx.is_empty() {
             continue;
         }
         idx.sort_unstable();
-        for &i in &idx {
-            taken[i] = true;
-        }
         let glyphs: Vec<Glyph> = idx.iter().map(|&i| p.glyphs[i].clone()).collect();
         let lines = crate::line::assemble(&glyphs);
         let text = text_picture(&bbox, &lines);
+        // A table set as an image: its text stays the page's, and the rules
+        // drawn in its pixels join the page's, so the page's table passes
+        // read it as a table drawn with rules. Only here, and only for a
+        // picture whose own rules grid its own text ([`picture_table`]),
+        // do a picture's rules become the page's. Any picture is asked, a
+        // text picture or not: a table's cells are short runs, neither
+        // lines across it nor much of its area, and the test is the grid.
+        let rules = picture_rules(p, &bbox);
+        if picture_table(&glyphs, &rules, p.index) {
+            ruling.extend(rules);
+            tables.push(bbox);
+            continue;
+        }
+        for &i in &idx {
+            taken[i] = true;
+        }
         out.push(Lettering {
             bbox,
             glyphs,
@@ -3254,7 +4438,255 @@ fn take_lettering(p: &mut Page) -> Vec<Lettering> {
         let mut k = taken.iter();
         p.glyphs.retain(|_| !*k.next().unwrap_or(&false));
     }
-    out
+    p.rules.extend(ruling);
+    (out, tables)
+}
+
+/// Least share of a picture's words a grid of its rules holds for the
+/// picture to be a table. A table set as an image is most of the image: a
+/// title or a source note may stand over or under its ruling, but its words
+/// are in its cells. A diagram's boxes each hold a label or two, and its
+/// arrows' labels, legend and title stand outside them.
+const PICTURE_TABLE_WORDS: f64 = 0.8;
+
+/// Least share of a grid's cells, a merged cell counted once, that hold
+/// text for the grid to be a table's. A table leaves some cells empty (one
+/// figure a row across three columns leaves two of them empty in each row);
+/// a lattice of a diagram's boxes, or of a form's or a screen's frames, is
+/// mostly empty space between its labels.
+const PICTURE_TABLE_FILLED: f64 = 0.5;
+
+/// Least share of the extent of a picture's text, across and down, that the
+/// grid spans: a table's ruling runs across all of it. A box drawn around
+/// one part of a picture, a panel of a screenshot or a key, does not.
+const PICTURE_TABLE_SPAN: f64 = 0.75;
+
+/// Most share of a grid's filled cells, a merged cell counted once, whose
+/// text breaks apart along a line ([`SCATTER_EMS`]) for the grid to be a
+/// table's. A table's cell holds one run of text a line, a figure or a
+/// label, however wide the cell; a chart's plot, banded by its gridlines,
+/// holds its values set apart across each band (`58,1 … 58,3 … 57,4`),
+/// and the bands are cells only of the gridlines' making.
+const PICTURE_TABLE_SCATTERED: f64 = 0.25;
+
+/// Widest gap between two words on one line of a cell, in the size of
+/// their text, that is still the space between words: a tab's width, more
+/// than any justified line opens, less than the distance between two
+/// values a chart sets apart.
+const SCATTER_EMS: f64 = 2.5;
+
+/// Least share of the edges between a grid's cells, inside it, that its
+/// rules draw for the grid to be a table's. A table drawn with rules draws
+/// the edges between its cells, all but the few a merged cell spans; the
+/// boxes of a diagram, the buttons of a screen and the panels of a drawing
+/// line up, but leave the edges between them undrawn, and a chart's
+/// gridlines run one way only.
+const PICTURE_TABLE_DRAWN: f64 = 0.75;
+
+/// Least share of a grid's rows that hold two filled cells or more, side
+/// by side, for the grid to be a table's. A table sets things beside each
+/// other in its rows, a label and its figures; a framed list or a screen's
+/// panel holds one block of text a row, whatever its frame draws beside it.
+const PICTURE_TABLE_SIDE_BY_SIDE: f64 = 0.5;
+
+/// The rules the routed regions' readings found drawn in this picture
+/// ([`crate::extract::OcrRead::rules`]), cut to it.
+fn picture_rules(p: &Page, bbox: &crate::geom::BBox) -> Vec<crate::rule::Rule> {
+    let Some(read) = p.ocr.as_ref() else {
+        return Vec::new();
+    };
+    read.rules
+        .iter()
+        .filter_map(|r| {
+            let (cx, cy) = ((r.bbox.x0 + r.bbox.x1) * 0.5, (r.bbox.y0 + r.bbox.y1) * 0.5);
+            if cx < bbox.x0 || cx > bbox.x1 || cy < bbox.y0 || cy > bbox.y1 {
+                return None;
+            }
+            let cut = crate::geom::BBox {
+                x0: r.bbox.x0.max(bbox.x0),
+                y0: r.bbox.y0.max(bbox.y0),
+                x1: r.bbox.x1.min(bbox.x1),
+                y1: r.bbox.y1.min(bbox.y1),
+            };
+            (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(crate::rule::Rule { bbox: cut, ..*r })
+        })
+        .collect()
+}
+
+/// Is a picture's text a table ruled by the rules drawn in its pixels? Read
+/// as a drawn table is ([`table::detect_framed`]), on the picture's own
+/// glyphs and rules alone: a grid of two rows and two columns at least,
+/// header rows counted, that holds the picture's words
+/// ([`PICTURE_TABLE_WORDS`]), its cells mostly filled
+/// ([`PICTURE_TABLE_FILLED`]), each a run of text, not values set apart
+/// ([`PICTURE_TABLE_SCATTERED`]), most rows setting cells side by side
+/// ([`PICTURE_TABLE_SIDE_BY_SIDE`]), the edges between its cells drawn
+/// ([`PICTURE_TABLE_DRAWN`]), and its ruling across the picture's text
+/// ([`PICTURE_TABLE_SPAN`]).
+fn picture_table(glyphs: &[Glyph], rules: &[crate::rule::Rule], page: usize) -> bool {
+    use crate::rule::Orientation;
+    let axis = |o: Orientation| rules.iter().filter(|r| r.orientation == o).count();
+    if axis(Orientation::Horizontal) < 2 || axis(Orientation::Vertical) < 2 {
+        return false;
+    }
+    let words: Vec<crate::geom::BBox> = glyphs
+        .iter()
+        .filter(|g| !g.text.trim().is_empty())
+        .filter_map(|g| g.bbox)
+        .collect();
+    let Some(extent) = words.iter().copied().reduce(|a, b| a.union(&b)) else {
+        return false;
+    };
+    let mut sizes: Vec<f64> = glyphs
+        .iter()
+        .filter(|g| !g.text.trim().is_empty())
+        .map(|g| f64::from(g.font_size))
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    let size = sizes[sizes.len() / 2].max(1.0);
+    let mut grids = table::detect_framed(rules, &[], glyphs, page, &[]);
+    for g in grids.iter_mut() {
+        g.trim_to_content(glyphs);
+    }
+    grids.retain(|g| g.rows() >= 2 && g.cols() >= 2);
+    let judged = grids.iter().map(|g| {
+        let inside = |b: &crate::geom::BBox| {
+            let (x, y) = ((b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5);
+            x >= g.bbox.x0 && x <= g.bbox.x1 && y >= g.bbox.y0 && y <= g.bbox.y1
+        };
+        let held = words.iter().filter(|b| inside(b)).count() as f64 / words.len() as f64;
+        let cells = g.cell_texts(glyphs);
+        let m = g.merges(rules, &[]);
+        let cols = g.cols();
+        let owner = |mut i: usize| {
+            while m.continues_left[i] || m.continues_above[i] {
+                i -= if m.continues_left[i] { 1 } else { cols };
+            }
+            i
+        };
+        let mut full = vec![false; cells.len()];
+        for (i, c) in cells.iter().enumerate() {
+            if !c.trim().is_empty() {
+                full[owner(i)] = true;
+            }
+        }
+        let slots = (0..cells.len()).filter(|&i| owner(i) == i).count().max(1);
+        let filled = (0..cells.len())
+            .filter(|&i| owner(i) == i && full[i])
+            .count() as f64
+            / slots as f64;
+        // Each filled cell's glyphs, line by line, left to right: a line
+        // broken by a gap wider than SCATTER_EMS is text set apart.
+        let mut held_by: Vec<Vec<&Glyph>> = vec![Vec::new(); cells.len()];
+        for (gl, home) in glyphs.iter().zip(g.glyph_cells(glyphs)) {
+            if let (Some(i), Some(_)) = (home, gl.bbox) {
+                if !gl.text.trim().is_empty() {
+                    held_by[owner(i)].push(gl);
+                }
+            }
+        }
+        let broken = |cell: &Vec<&Glyph>| {
+            let mut lines: Vec<Vec<&Glyph>> = Vec::new();
+            let mut sorted = cell.clone();
+            sorted.sort_by(|a, b| a.origin.1.total_cmp(&b.origin.1));
+            for gl in sorted {
+                let size = f64::from(gl.font_size).max(1.0);
+                match lines.last_mut() {
+                    Some(l) if (l[0].origin.1 - gl.origin.1).abs() <= 0.5 * size => l.push(gl),
+                    _ => lines.push(vec![gl]),
+                }
+            }
+            lines.iter_mut().any(|l| {
+                l.sort_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
+                l.windows(2).any(|w| {
+                    let (a, b) = (w[0].bbox.unwrap(), w[1].bbox.unwrap());
+                    let size = f64::from(w[0].font_size.max(w[1].font_size)).max(1.0);
+                    b.x0 - a.x1 > SCATTER_EMS * size
+                })
+            })
+        };
+        let full_cells = (0..cells.len())
+            .filter(|&i| owner(i) == i && full[i])
+            .count()
+            .max(1);
+        let scattered = (0..cells.len())
+            .filter(|&i| owner(i) == i && full[i] && broken(&held_by[i]))
+            .count() as f64
+            / full_cells as f64;
+        // Rows with two filled cells or more.
+        let rows = g.rows();
+        let side_by_side = (0..rows)
+            .filter(|&r| {
+                (0..cols)
+                    .filter(|&c| owner(r * cols + c) == r * cols + c && full[r * cols + c])
+                    .count()
+                    >= 2
+            })
+            .count() as f64
+            / rows.max(1) as f64;
+        // The inner edges between cells a rule draws along half their
+        // length or more, a rule standing within a quarter of the text's
+        // size of the edge.
+        let near = 0.25 * size;
+        let drawn_along = |o: Orientation, at: f64, a: f64, b: f64| {
+            let mut spans: Vec<(f64, f64)> = rules
+                .iter()
+                .filter(|r| r.orientation == o && (r.axis_pos() - at).abs() <= near)
+                .map(|r| match o {
+                    Orientation::Horizontal => (r.bbox.x0.max(a), r.bbox.x1.min(b)),
+                    Orientation::Vertical => (r.bbox.y0.max(a), r.bbox.y1.min(b)),
+                })
+                .filter(|(x0, x1)| x1 > x0)
+                .collect();
+            spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let (mut got, mut reach) = (0.0, a);
+            for (x0, x1) in spans {
+                let x0 = x0.max(reach);
+                if x1 > x0 {
+                    got += x1 - x0;
+                    reach = x1;
+                }
+            }
+            got >= 0.5 * (b - a)
+        };
+        let mut edges = 0usize;
+        let mut drawn = 0usize;
+        for k in 1..g.xs.len().saturating_sub(1) {
+            for r in 0..rows {
+                edges += 1;
+                drawn += usize::from(drawn_along(
+                    Orientation::Vertical,
+                    g.xs[k],
+                    g.ys[r],
+                    g.ys[r + 1],
+                ));
+            }
+        }
+        for k in 1..g.ys.len().saturating_sub(1) {
+            for c in 0..cols {
+                edges += 1;
+                drawn += usize::from(drawn_along(
+                    Orientation::Horizontal,
+                    g.ys[k],
+                    g.xs[c],
+                    g.xs[c + 1],
+                ));
+            }
+        }
+        let drawn = drawn as f64 / edges.max(1) as f64;
+        let across =
+            (g.bbox.x1.min(extent.x1) - g.bbox.x0.max(extent.x0)) / extent.width().max(1e-9);
+        let down =
+            (g.bbox.y1.min(extent.y1) - g.bbox.y0.max(extent.y0)) / extent.height().max(1e-9);
+        held >= PICTURE_TABLE_WORDS
+            && filled >= PICTURE_TABLE_FILLED
+            && scattered <= PICTURE_TABLE_SCATTERED
+            && drawn >= PICTURE_TABLE_DRAWN
+            && side_by_side >= PICTURE_TABLE_SIDE_BY_SIDE
+            && across >= PICTURE_TABLE_SPAN
+            && down >= PICTURE_TABLE_SPAN
+    });
+    judged.fold(false, |a, b| a || b)
 }
 
 /// The blocks a picture's text reads into, assembled on their own: a
@@ -3408,7 +4840,8 @@ fn find_figures(
             .iter()
             .map(|&i| (blocks[i].bbox, blocks[i].font_size, block_texts[i].as_str()))
             .collect();
-        // A picture whose text was read as the page's own is no figure.
+        // A picture whose text was read as the page's own is no figure, nor
+        // one read as a table.
         let text_pictures: Vec<crate::geom::BBox> = layouts
             .get(pi)
             .map(|l| {
@@ -3416,6 +4849,7 @@ fn find_figures(
                     .iter()
                     .filter(|t| t.text)
                     .map(|t| t.bbox)
+                    .chain(l.picture_tables.iter().copied())
                     .collect()
             })
             .unwrap_or_default();
@@ -3429,12 +4863,42 @@ fn find_figures(
                     .any(|t| figure::share_inside(im, t) > 0.5)
             })
             .collect();
+        // A page that is pictures and a caption, nine-tenths of its text
+        // lying on its pictures (a figure of charts set as images, each
+        // lettered by a text layer of its own), has no prose of its own: its
+        // labels, measured against themselves, read as display type. Its
+        // text off the pictures, the caption or the title, is its prose.
+        let on_pictures = |b: &&Block| {
+            images
+                .iter()
+                .any(|im| figure::share_inside(&b.bbox, im) >= FIGURE_CONTAINMENT)
+        };
+        let chars = |bs: &mut dyn Iterator<Item = &Block>| -> usize {
+            bs.map(|b| {
+                b.lines
+                    .iter()
+                    .map(|l| l.text.chars().count())
+                    .sum::<usize>()
+            })
+            .sum()
+        };
+        let lettered = chars(&mut blocks.iter().filter(on_pictures)) as f64
+            >= PICTURE_PAGE_TEXT * chars(&mut blocks.iter()).max(1) as f64;
+        let off_pictures = if lettered {
+            prose_size_of(blocks.iter().filter(|b| !on_pictures(b)))
+        } else {
+            0.0
+        };
         let labelled = figure::pictures(
             &images,
             &block_boxes,
             pi,
             (page.width, page.height),
-            prose_size(blocks),
+            if off_pictures > 0.0 {
+                off_pictures
+            } else {
+                prose_size(blocks)
+            },
             &figures,
         );
         figures.extend(labelled);
@@ -3773,22 +5237,140 @@ fn drawn(page_figures: &[(Vec<figure::Figure>, Vec<Option<usize>>)]) -> Vec<Vec<
         .collect()
 }
 
+/// Fewest lines of the file's own text, outside drawings, for the body to be
+/// read from them alone in a document whose other pages are read by OCR
+/// ([`pages_read_at_text_body`]): a short paragraph under a heading or two.
+const TEXT_BODY_LINES: usize = 8;
+
+/// Fewest lines a page read whole by OCR needs to be sized by its own body
+/// ([`pages_read_at_text_body`]); a page of fewer (a signature, a slip) is
+/// sized with the document's other pages so read, and where they are fewer
+/// than this together (one page that says `APPENDIX B`), none is resized:
+/// so few lines say nothing of a body.
+const OCR_PAGE_BODY_LINES: usize = 8;
+
+/// How far a page's median may stand from the median of all the pages OCR
+/// read whole, as a share of it, and the page still be sized with them:
+/// pages of one scan differ by a point or two (10, 8 and 10 pt), and set
+/// apart they would set one heading's size, and its level, differently on
+/// each. A screenshot drawn at half size stands further off, at its own
+/// scale.
+const OCR_PAGE_OWN_SCALE: f32 = 0.25;
+
+/// The body of a document that has text of its own and pages an OCR engine
+/// read whole, and its blocks as heading detection is to see them: each such
+/// page set at that body. `None` where the document has no such page, or
+/// too little text of its own ([`TEXT_BODY_LINES`]): its body is read from
+/// every page, as a scan's is.
+///
+/// A page read whole by OCR (a scan, a screenshot printed into a memo) has
+/// no scale of its own: its type is as large as the image was drawn on the
+/// page, and only its sizes relative to each other say anything. Measured
+/// against the file's own text, a screenshot drawn at half size, its many
+/// short lines at 4.5 pt, outnumbered the memo's 11 pt prose; the body came
+/// out at 4.5, and the memo's prose read as headings (18 of 35 such memos
+/// in a corpus of generated business documents). The body is the file's
+/// own text, and each page read whole is set at it by its own median, so
+/// what stands larger than the rest of its page is a heading there and
+/// nothing else is. The blocks are a copy: their geometry, and their sizes
+/// anywhere but in deciding headings, are left as read.
+fn pages_read_at_text_body(
+    pages: &[Vec<Block>],
+    drawn: &[Vec<bool>],
+) -> Option<(f32, Vec<Vec<Block>>)> {
+    let read_whole = |b: &Block| b.ocr() == Some(crate::glyph::OcrSource::Page);
+    let lines =
+        |blocks: &mut dyn Iterator<Item = &Block>| -> usize { blocks.map(|b| b.lines.len()).sum() };
+    let ocr_pages: Vec<bool> = pages
+        .iter()
+        .map(|blocks| {
+            lines(&mut blocks.iter().filter(|b| read_whole(b))) * 2 > lines(&mut blocks.iter())
+        })
+        .collect();
+    let is_drawn = |p: usize, i: usize| drawn.get(p).and_then(|d| d.get(i)).copied() == Some(true);
+    let own: usize = pages
+        .iter()
+        .enumerate()
+        .flat_map(|(p, blocks)| blocks.iter().enumerate().map(move |(i, b)| (p, i, b)))
+        .filter(|&(p, i, b)| b.ocr().is_none() && !is_drawn(p, i))
+        .map(|(_, _, b)| b.lines.len())
+        .sum();
+    if !ocr_pages.contains(&true) || own < TEXT_BODY_LINES {
+        return None;
+    }
+    // The body, over the file's own text: whatever OCR read is set aside
+    // as a drawing's text is.
+    let own_only: Vec<Vec<bool>> = pages
+        .iter()
+        .enumerate()
+        .map(|(p, blocks)| {
+            (0..blocks.len())
+                .map(|i| is_drawn(p, i) || blocks[i].ocr().is_some())
+                .collect()
+        })
+        .collect();
+    let body = heading::body_font_size_outside(pages, &own_only);
+    // Each page read whole at its own median, by lines; one of few lines at
+    // the median of all such pages.
+    let median_of = |sizes: Vec<(f32, usize)>| -> Option<f32> {
+        let total: usize = sizes.iter().map(|(_, n)| n).sum();
+        let mut sizes = sizes;
+        sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen = 0;
+        sizes.into_iter().find_map(|(s, n)| {
+            seen += n;
+            (seen * 2 >= total && total > 0).then_some(s)
+        })
+    };
+    let read = |p: usize| -> Vec<(f32, usize)> {
+        pages[p]
+            .iter()
+            .filter(|b| read_whole(b))
+            .map(|b| (b.font_size, b.lines.len()))
+            .collect()
+    };
+    let all: Vec<(f32, usize)> = (0..pages.len())
+        .filter(|&p| ocr_pages[p])
+        .flat_map(read)
+        .collect();
+    let all_lines: usize = all.iter().map(|(_, n)| n).sum();
+    let document = median_of(all)?;
+    let mut sized = pages.to_vec();
+    for (p, blocks) in sized.iter_mut().enumerate().filter(|(p, _)| ocr_pages[*p]) {
+        let own = read(p);
+        let n: usize = own.iter().map(|(_, n)| n).sum();
+        let median = if n >= OCR_PAGE_BODY_LINES {
+            median_of(own).map(|m| {
+                if (m / document - 1.0).abs() > OCR_PAGE_OWN_SCALE {
+                    m
+                } else {
+                    document
+                }
+            })
+        } else if all_lines >= OCR_PAGE_BODY_LINES {
+            Some(document)
+        } else {
+            None
+        };
+        let Some(median) = median.filter(|m| m.is_finite() && *m > 0.0) else {
+            continue;
+        };
+        let factor = body / median;
+        for b in blocks.iter_mut().filter(|b| read_whole(b)) {
+            b.font_size *= factor;
+            for l in &mut b.lines {
+                l.font_size *= factor;
+            }
+        }
+    }
+    Some((body, sized))
+}
+
 fn timed<T>(slot: &mut std::time::Duration, f: impl FnOnce() -> T) -> T {
     let start = std::time::Instant::now();
     let out = f();
     *slot += start.elapsed();
     out
-}
-
-/// Does anything downstream read the routing verdict?
-///
-/// Only the splice anchors do, and they are asked for. A pure deterministic run
-/// reads neither, and [`crate::route::decide`] is not free — it scans every
-/// glyph, rasterises image coverage onto a grid, and tests glyph containment
-/// once per candidate region. Computing a verdict nobody consumes is the
-/// clearest kind of waste, even where the corpus is too noisy to time it.
-pub fn routing_is_consulted(opts: &AnalyzeOptions) -> bool {
-    opts.emit_anchors
 }
 
 /// Text that is dot leaders alone: a run of
@@ -4064,6 +5646,461 @@ fn side_of(
     (cut.rows() >= 2 && held >= 2 && ruled).then_some(cut)
 }
 
+/// Fewest icons in a row of them ([`icon_rows`]): two shapes side by side
+/// are as often a pair of logos or a chart's legend.
+const ICON_ROW: usize = 3;
+
+/// How far two icons of one row may differ in size, as a share of the size:
+/// one shape drawn again, its outline's width aside.
+const ICON_SIZE_SPREAD: f64 = 0.15;
+
+/// Farthest, in a label's line height, an icon's foot stands over its
+/// label's first line; a label's lines stand a line's leading apart.
+const ICON_LABEL_REACH: f64 = 1.5;
+
+/// Most words in a line of an icon's label: a name, not a sentence.
+const ICON_LABEL_WORDS: usize = 5;
+
+/// A row of icons, each with its label set under it.
+struct IconRow {
+    /// Where the labels stand: from the icons' feet to the lowest label's.
+    band: crate::geom::BBox,
+    /// Each icon's label's box: its slot's width, from the icon's foot to
+    /// the label's.
+    boxes: Vec<crate::geom::BBox>,
+    /// The most lines any label runs to.
+    lines: usize,
+}
+
+impl IconRow {
+    /// Where its labels' lines are cut: at each edge between two icons'
+    /// slots, from the icons' feet to the labels'.
+    fn cuts(&self) -> Vec<(f64, f64, f64)> {
+        self.boxes
+            .windows(2)
+            .map(|w| (w[0].x1, self.band.y0, self.band.y1))
+            .collect()
+    }
+
+    /// Is `g`, a grid read from alignment, the row's labels: within the
+    /// band they stand in, rows no more than the labels' lines?
+    fn labels_grid(&self, g: &Grid) -> bool {
+        let slack = 2.0;
+        g.bbox.y0 >= self.band.y0 - slack
+            && g.bbox.y1 <= self.band.y1 + slack
+            && g.bbox.x0 >= self.band.x0 - slack
+            && g.bbox.x1 <= self.band.x1 + slack
+            && g.rows() <= self.lines
+    }
+}
+
+/// Do words of one line close up across `cut`: a glyph left of it and one
+/// right of it, level, less than an em apart, as a word's space sets them?
+/// Labels side by side stand farther apart than that.
+fn closes_across(glyphs: &[crate::geom::BBox], cut: f64) -> bool {
+    glyphs.iter().any(|a| {
+        (a.x0 + a.x1) / 2.0 < cut
+            && glyphs.iter().any(|b| {
+                let em = a.height().max(b.height());
+                let level = ((a.y0 + a.y1) - (b.y0 + b.y1)).abs() / 2.0 <= em / 2.0;
+                (b.x0 + b.x1) / 2.0 >= cut && level && b.x0 - a.x1 < em
+            })
+    })
+}
+
+/// The page's rows of icons with their labels: [`ICON_ROW`] drawn shapes
+/// or more of one size ([`ICON_SIZE_SPREAD`]), level with each other, side
+/// by side and apart, each larger than the text and with a label of a
+/// word or a few set under it: a fact sheet's `HOW THE DATA IS USED`, five
+/// round icons over `FISHERY AND / PROTECTED / SPECIES STOCK /
+/// ASSESSMENTS`, `ECOSYSTEM / MODELING`, ….
+///
+/// Read across, alignment lined the labels' lines up into a table, and the
+/// page read them row by row: `FISHERY AND ECOSYSTEM PROTECTED MODELING`.
+/// A label is the lines under its icon, within its slot (to halfway to
+/// each neighbour), the first within [`ICON_LABEL_REACH`] of its lines of
+/// the icon's foot and each next within a line's leading, none of more
+/// than [`ICON_LABEL_WORDS`] words, one word of two letters or more. Every
+/// icon of the row has one, and each ends under its icon.
+///
+/// Not a row: shapes holding words (a flowchart's steps), shapes with text
+/// level between them (an outlined title's letters), labels whose words
+/// close up across a slot's edge (a paragraph run on under shapes), or a
+/// column of text run on under each icon (a list per icon).
+///
+/// The labels are read from `glyphs`, the page's prose; what stands on and
+/// between the shapes is weighed over all the page's glyphs, `page_glyphs`,
+/// a chart's axis numbers read into a grid among them.
+fn icon_rows(
+    fills: &[crate::rule::Fill],
+    glyphs: &[Glyph],
+    page_glyphs: &[Glyph],
+    page_width: f64,
+) -> Vec<IconRow> {
+    let inked: Vec<&Glyph> = glyphs
+        .iter()
+        .filter(|g| g.bbox.is_some() && g.is_horizontal() && !g.text.trim().is_empty())
+        .collect();
+    let all = || glyphs.iter().chain(page_glyphs);
+    let page_ink: Vec<crate::geom::BBox> = all()
+        .filter(|g| g.bbox.is_some() && !g.text.trim().is_empty())
+        .map(|g| g.bbox.unwrap())
+        .collect();
+    if inked.is_empty() || fills.len() < ICON_ROW {
+        return Vec::new();
+    }
+    let mut sizes: Vec<f64> = inked.iter().map(|g| g.font_size as f64).collect();
+    sizes.sort_by(f64::total_cmp);
+    let text = sizes[sizes.len() / 2].max(1.0);
+    // Shapes larger than the text, narrower than a quarter of the page,
+    // about as tall as wide, and not inside another such shape.
+    let shapes: Vec<crate::geom::BBox> = fills
+        .iter()
+        .map(|f| f.bbox)
+        .filter(|b| {
+            let (w, h) = (b.width(), b.height());
+            w >= 2.0 * text
+                && h >= 2.0 * text
+                && w <= page_width / 4.0
+                && w <= 2.0 * h
+                && h <= 2.0 * w
+        })
+        .collect();
+    let inside = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        a != b
+            && a.x0 >= b.x0 - 0.5
+            && a.x1 <= b.x1 + 0.5
+            && a.y0 >= b.y0 - 0.5
+            && a.y1 <= b.y1 + 0.5
+    };
+    // An icon is a picture, holding no words: a box with words in it is a
+    // flowchart's step or a card, and the text under it is the next one's.
+    // A mark set on the icon, a `$` or a `?`, is its own lettering.
+    let holds_text = |b: &crate::geom::BBox| {
+        all()
+            .filter(|g| {
+                let Some(gb) = g.bbox else {
+                    return false;
+                };
+                let (cx, cy) = ((gb.x0 + gb.x1) / 2.0, (gb.y0 + gb.y1) / 2.0);
+                cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1
+            })
+            .flat_map(|g| g.text.chars())
+            .filter(|c| c.is_alphabetic())
+            .count()
+            >= 2
+    };
+    let mut shapes: Vec<crate::geom::BBox> = shapes
+        .iter()
+        .filter(|a| !shapes.iter().any(|b| inside(a, b)) && !holds_text(a))
+        .copied()
+        .collect();
+    shapes.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+    shapes.dedup_by(|a, b| a == b);
+    let alike = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+        (a.width() - b.width()).abs() <= ICON_SIZE_SPREAD * a.width()
+            && (a.height() - b.height()).abs() <= ICON_SIZE_SPREAD * a.height()
+            && (a.y0 - b.y0).abs() <= ICON_SIZE_SPREAD * a.height()
+    };
+    let mut used = vec![false; shapes.len()];
+    let mut out = Vec::new();
+    for i in 0..shapes.len() {
+        if used[i] {
+            continue;
+        }
+        let mut row: Vec<usize> = (i..shapes.len())
+            .filter(|&j| !used[j] && alike(&shapes[i], &shapes[j]))
+            .collect();
+        row.sort_by(|&a, &b| shapes[a].x0.total_cmp(&shapes[b].x0));
+        // Side by side and apart: none overlaps the next.
+        let apart = row.windows(2).all(|w| shapes[w[0]].x1 < shapes[w[1]].x0);
+        if row.len() < ICON_ROW || !apart {
+            continue;
+        }
+        let icons: Vec<crate::geom::BBox> = row.iter().map(|&k| shapes[k]).collect();
+        // A row of icons stands alone in its band: text level with the
+        // icons, between them, makes them a line's letters (an outlined
+        // title's O's) or pictures set in running text.
+        let top = icons.iter().map(|b| b.y0).fold(f64::MAX, f64::min);
+        let foot = icons.iter().map(|b| b.y1).fold(f64::MIN, f64::max);
+        let (left, right) = (icons[0].x0, icons[icons.len() - 1].x1);
+        let level = page_ink.iter().any(|b| {
+            let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            cy > top
+                && cy < foot
+                && cx > left
+                && cx < right
+                && !icons.iter().any(|i| cx >= i.x0 && cx <= i.x1)
+        });
+        if level {
+            continue;
+        }
+        // Each icon's slot: to halfway to each neighbour, and as far out at
+        // the row's ends.
+        let slot = |k: usize| {
+            let a = &icons[k];
+            let half = |b: &crate::geom::BBox, c: &crate::geom::BBox| (c.x0 - b.x1) / 2.0;
+            let lo = if k == 0 {
+                a.x0 - half(a, &icons[1])
+            } else {
+                (icons[k - 1].x1 + a.x0) / 2.0
+            };
+            let hi = if k + 1 == icons.len() {
+                a.x1 + half(&icons[k - 1], a)
+            } else {
+                (a.x1 + icons[k + 1].x0) / 2.0
+            };
+            (lo, hi)
+        };
+        let mut boxes = Vec::new();
+        let mut most = 0;
+        for (k, icon) in icons.iter().enumerate() {
+            let (lo, hi) = slot(k);
+            // The glyphs under the icon in its slot, as lines of their own.
+            let under: Vec<Glyph> = inked
+                .iter()
+                .filter(|g| {
+                    let b = g.bbox.unwrap();
+                    let cx = (b.x0 + b.x1) / 2.0;
+                    cx >= lo && cx < hi && b.y0 >= icon.y1 - 1.0 && b.y0 <= icon.y1 + 8.0 * text
+                })
+                .map(|g| (*g).clone())
+                .collect();
+            let mut lines = crate::line::assemble(&under);
+            lines.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+            let mut label: Vec<&Line> = Vec::new();
+            for l in &lines {
+                let fs = (l.font_size as f64).max(1.0);
+                let reach = match label.last() {
+                    None => icon.y1 + ICON_LABEL_REACH * fs,
+                    Some(prev) => prev.bbox.y1 + fs,
+                };
+                if l.bbox.y0 > reach {
+                    break;
+                }
+                label.push(l);
+            }
+            // A label names its picture in words: a few to a line, one of
+            // two letters or more. Lone letters under shapes are a
+            // diagram's symbols.
+            let named = !label.is_empty()
+                && label
+                    .iter()
+                    .all(|l| l.text.split_whitespace().count() <= ICON_LABEL_WORDS)
+                && label.iter().any(|l| {
+                    l.text
+                        .split_whitespace()
+                        .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+                });
+            if !named {
+                boxes.clear();
+                break;
+            }
+            most = most.max(label.len());
+            let foot = label.iter().map(|l| l.bbox.y1).fold(f64::MIN, f64::max);
+            // A label ends under its icon: a line following it in the slot
+            // as close as a label stands under its icon makes it the head of
+            // a column of text, a list set under each icon. A paragraph
+            // running on across the slot's edges, under the whole row, is
+            // the page's text after it.
+            let leading = label.last().map_or(text, |l| (l.font_size as f64).max(1.0));
+            let next: Vec<crate::geom::BBox> = inked
+                .iter()
+                .map(|g| g.bbox.unwrap())
+                .filter(|b| b.y0 > foot && b.y0 <= foot + ICON_LABEL_REACH * leading)
+                .collect();
+            let in_slot = |b: &crate::geom::BBox| {
+                let cx = (b.x0 + b.x1) / 2.0;
+                cx >= lo && cx < hi
+            };
+            let across = [lo, hi].iter().any(|&cut| closes_across(&next, cut));
+            if next.iter().any(in_slot) && !across {
+                boxes.clear();
+                break;
+            }
+            boxes.push(crate::geom::BBox {
+                x0: lo,
+                y0: icon.y1 - 1.0,
+                x1: hi,
+                y1: foot + 0.5,
+            });
+        }
+        if boxes.len() != icons.len() {
+            continue;
+        }
+        // Each label reads whole in its slot: across a slot's edge, the
+        // words either side stand an em or more apart, wider than a word's
+        // space. Words closing up across it are a line of text running on
+        // under the row, its columns not the icons'.
+        let (lo_y, hi_y) = (foot, boxes.iter().map(|b| b.y1).fold(f64::MIN, f64::max));
+        let under_row: Vec<crate::geom::BBox> = inked
+            .iter()
+            .map(|g| g.bbox.unwrap())
+            .filter(|b| b.y0 >= lo_y - 1.0 && b.y1 <= hi_y + 0.5)
+            .collect();
+        let closes_up = boxes[1..]
+            .iter()
+            .any(|slot| closes_across(&under_row, slot.x0));
+        if closes_up {
+            continue;
+        }
+        for &k in &row {
+            used[k] = true;
+        }
+        let band = crate::geom::BBox {
+            x0: boxes[0].x0,
+            y0: icons.iter().map(|b| b.y1).fold(f64::MAX, f64::min),
+            x1: boxes[boxes.len() - 1].x1,
+            y1: boxes.iter().map(|b| b.y1).fold(f64::MIN, f64::max),
+        };
+        out.push(IconRow {
+            band,
+            boxes,
+            lines: most,
+        });
+    }
+    out
+}
+
+/// Fewest items a column of aligned rows holds to be a list ([`list_boxes`]):
+/// one bullet is an item, not a list.
+const LIST_COLUMN_ITEMS: usize = 2;
+
+/// Farthest, in the list's own font size, from one line's foot to the top
+/// of the next that carries its item on past the rows alignment read: a
+/// wrapped line's leading, short of a paragraph's gap.
+const LIST_TAIL_LEADING: f64 = 1.0;
+
+/// The boxes of bulleted lists set side by side, a list to each column of a
+/// run of rows alignment lined up but refused as a table
+/// ([`table::detect_aligned_with_refused`]).
+///
+/// Where two lists' lines fall level, the page has no gutter between them
+/// where its text runs on below them in one column, and the lists' lines
+/// were read across both by turns: a flyer's `What is the ACS?` items
+/// between its `ACS Webpage` items, each item's wrapped line parted from it.
+/// Given each list's box, the page reads them as boxes side by side, each
+/// whole, left to right, each under its own head.
+///
+/// Every column must be a bulleted list: [`LIST_COLUMN_ITEMS`] lines or
+/// more open on a bullet, every other line its head (its first) or set in
+/// past the bullets. A column's bullets may hang left of it: columns are
+/// parted at the middle of each gutter, and the outer ones run on outward.
+/// A list's last item may wrap past the run's last row: lines set where its
+/// items' wrapped lines are, a leading apart, carry it on.
+fn list_boxes(refused: &[Grid], glyphs: &[Glyph]) -> Vec<crate::geom::BBox> {
+    let mut out = Vec::new();
+    for g in refused.iter().filter(|g| g.cols() >= 2 && g.rows() >= 2) {
+        let cells = g.glyph_cells(glyphs);
+        let cols = g.cols();
+        // Each column's ink, from the glyphs its cells read.
+        let mut ink: Vec<(f64, f64)> = vec![(f64::MAX, f64::MIN); cols];
+        for (gl, home) in glyphs.iter().zip(&cells) {
+            if let (Some(i), Some(b)) = (home, gl.bbox) {
+                let e = &mut ink[i % cols];
+                *e = (e.0.min(b.x0), e.1.max(b.x1));
+            }
+        }
+        if ink.iter().any(|e| e.0 > e.1) {
+            continue;
+        }
+        let parts: Vec<(f64, f64)> = (0..cols)
+            .map(|c| {
+                let lo = if c == 0 {
+                    f64::MIN
+                } else {
+                    (ink[c - 1].1 + ink[c].0) / 2.0
+                };
+                let hi = if c + 1 == cols {
+                    f64::MAX
+                } else {
+                    (ink[c].1 + ink[c + 1].0) / 2.0
+                };
+                (lo, hi)
+            })
+            .collect();
+        let boxes: Vec<Option<crate::geom::BBox>> = parts
+            .iter()
+            .map(|&side| list_column(glyphs, side, (g.bbox.y0, g.bbox.y1)))
+            .collect();
+        if boxes.iter().all(Option::is_some) {
+            out.extend(boxes.into_iter().flatten());
+        }
+    }
+    out
+}
+
+/// The box of the bulleted list set between `x0` and `x1` over the rows
+/// `band`, its last item carried on below them; see [`list_boxes`].
+fn list_column(
+    glyphs: &[Glyph],
+    (x0, x1): (f64, f64),
+    band: (f64, f64),
+) -> Option<crate::geom::BBox> {
+    let at = |lo: f64, hi: f64| -> Vec<crate::line::Line> {
+        let side: Vec<Glyph> = glyphs
+            .iter()
+            .filter(|q| {
+                q.bbox.is_some_and(|b| {
+                    let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                    cx >= x0 && cx < x1 && cy >= lo && cy <= hi
+                })
+            })
+            .cloned()
+            .collect();
+        crate::line::assemble(&side)
+    };
+    let lines = at(band.0 - 1.0, band.1 + 1.0);
+    let opens = |l: &crate::line::Line| {
+        l.text
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(block::is_bullet)
+    };
+    let bullets: Vec<f64> = lines
+        .iter()
+        .filter(|l| opens(l))
+        .map(|l| l.bbox.x0)
+        .collect();
+    if bullets.len() < LIST_COLUMN_ITEMS {
+        return None;
+    }
+    let edge = bullets.iter().copied().fold(f64::MAX, f64::min);
+    let carried = |l: &crate::line::Line| l.bbox.x0 > edge + 1.0;
+    let top = lines.iter().map(|l| l.bbox.y0).fold(f64::MAX, f64::min);
+    if !lines
+        .iter()
+        .all(|l| opens(l) || carried(l) || l.bbox.y0 <= top)
+    {
+        return None;
+    }
+    let mut kept: Vec<crate::line::Line> = lines;
+    kept.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+    // The wrapped lines' indent: where an item's text carries on.
+    let indents: Vec<f64> = kept
+        .iter()
+        .filter(|l| !opens(l) && carried(l))
+        .map(|l| l.bbox.x0)
+        .collect();
+    let fs = kept
+        .iter()
+        .map(|l| l.font_size as f64)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    let mut foot = kept.last().map_or(band.1, |l| l.bbox.y1);
+    let mut tail = at(band.1 + 1.0, band.1 + 4.0 * fs);
+    tail.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+    for l in tail {
+        let wraps = indents.iter().any(|x| (l.bbox.x0 - x).abs() <= 2.0);
+        if l.bbox.y0 > foot - 1.0 && l.bbox.y0 - foot <= LIST_TAIL_LEADING * fs && wraps {
+            foot = l.bbox.y1;
+            kept.push(l);
+        }
+    }
+    kept.iter().map(|l| l.bbox).reduce(|a, b| a.union(&b))
+}
+
 /// Alignment's tables, each read across the page's gutter between two of
 /// its columns of text read again on each side of the gutter alone.
 fn aligned_by_columns<'a>(
@@ -4111,10 +6148,11 @@ pub fn analyze(raw: &mut RawDoc, outline: &[OutlineItem]) -> Analysis {
 }
 
 /// Each page's route as [`analyze_with`] decides it: once glyphs drawn twice
-/// at one spot (faux bold) are one, and a watermark laid over the text is
-/// taken out, and before any other cleaning. Those two take glyphs off an
-/// image: a label in faux bold or a watermark over a capture covers it as
-/// drawn, and not once cleaned.
+/// at one spot (faux bold) are one, an accent drawn over its letter is
+/// part of it, and a watermark laid over the text is taken out, and before
+/// any other cleaning. Those take glyphs off an image: a label in faux
+/// bold or a watermark over a capture covers it as drawn, and not once
+/// cleaned.
 ///
 /// A region is named by its place in its page's route (`r0`, `r1`, …), and
 /// an OCR reading is matched to its region by that name before the analysis
@@ -4124,18 +6162,26 @@ pub fn analyze(raw: &mut RawDoc, outline: &[OutlineItem]) -> Analysis {
 pub fn region_routes(doc: &RawDoc) -> Vec<crate::route::Route> {
     routing_pages(doc)
         .iter()
-        .map(|p| crate::route::decide(p).0)
+        .map(|p| p.routing().route.clone())
         .collect()
 }
 
 /// A copy of the document's pages as [`analyze_with`] routes them: faux
-/// bold counted once, a watermark laid over the text taken out. What an
-/// OCR engine's regions are found on ([`crate::route::ocr_regions`]), so
-/// they are numbered as the analysis's anchors are ([`region_routes`]).
+/// bold counted once, an accent drawn over its letter composed with it, a
+/// watermark laid over the text taken out. What an OCR engine's regions
+/// are found on ([`crate::route::ocr_regions`]), so they are numbered as
+/// the analysis's anchors are ([`region_routes`]).
+///
+/// The cleanings are [`analyze_with`]'s, in its order: one left out here
+/// changes how many glyphs stand over an image (`e` and `´` are two as
+/// drawn, `é` one once composed), and a caption near the handful that
+/// makes a glyph void would route its capture one way here and the other
+/// way in the analysis.
 pub fn routing_pages(doc: &RawDoc) -> Vec<crate::extract::Page> {
     let mut pages = doc.pages.clone();
     for p in pages.iter_mut() {
         dedup::remove_faux_bold(&mut p.glyphs, 8);
+        crate::accent::compose(&mut p.glyphs);
     }
     crate::watermark::strip_overlaid(&mut pages);
     pages
@@ -4162,29 +6208,27 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     timed(&mut timings.furniture, || {
         crate::watermark::strip_overlaid(&mut raw.pages)
     });
-    // Routed here, after the two cleanings that take glyphs off an image and
-    // before any other: the page an OCR reading numbers its regions on
-    // ([`region_routes`]), so a region's anchor and its reading carry one
-    // name. `Deterministic` is the right stand-in when nobody asks: both
-    // consumers act only on `VlmRegions`, and both are unreachable in the
-    // configurations that skip the call.
-    let routes: Vec<crate::route::Route> = raw
-        .pages
-        .iter()
-        .map(|p| {
-            timed(&mut timings.routing, || {
-                if routing_is_consulted(opts) {
-                    crate::route::decide(p).0
-                } else {
-                    crate::route::Route::Deterministic
-                }
-            })
-        })
-        .collect();
-    for (p, route) in raw.pages.iter_mut().zip(routes) {
+    // Routed here, after the cleanings that take glyphs off an image (faux
+    // bold, accents, a watermark) and before any other, and kept on the page
+    // for whatever reads it after this: the page an OCR reading numbers its
+    // regions on ([`routing_pages`], which makes the same cleanings), which
+    // kept its routing first when it read one, so a region's anchor, its
+    // crop, its reading and its report carry one name.
+    for p in raw.pages.iter_mut() {
+        timed(&mut timings.routing, || p.keep_routing());
+    }
+    // The ruled table ending the page before, its last row perhaps printed
+    // at the head of this one ([`table::continued_row`]).
+    let mut tail: Option<Grid> = None;
+    for i in 0..raw.pages.len() {
+        // The page, and the page after it: a table's head stranded at this
+        // page's foot is the head of the table opening the next.
+        let (pages, after) = raw.pages.split_at_mut(i + 1);
+        let p = &mut pages[i];
+        let next = after.first();
         // A picture's lettering is read apart from the page's text, before
         // any reader of the page's text sees it.
-        let lettering = take_lettering(p);
+        let (lettering, picture_tables) = take_lettering(p);
         // Before anything reads the geometry: a designer's baseline grid is
         // drawn with the same primitive a table's ruling is, and every
         // consumer of `rules` — grids, column rulers, row banding — would
@@ -4205,6 +6249,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // The page's glyphs are final from here: each grid's cells are read
         // from them once.
         let _cells = crate::cells::pin(&p.glyphs);
+        let route = p.routing().route.clone();
 
         // Tables first: a grid's glyphs must not also become paragraphs.
         // Two readings of the page's ruling, judged after trimming: a
@@ -4212,12 +6257,55 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // handful of cells after it, which is exactly what happens on a form
         // of separate labelled boxes. Whichever survives trimming with more
         // populated cells is the one that explains the page.
-        let trim = |mut gs: Vec<Grid>| -> Vec<Grid> {
-            for g in gs.iter_mut() {
-                g.trim_to_content(&p.glyphs);
-            }
-            gs.retain(|g| g.rows() >= 2 && g.cols() >= 1);
-            gs
+        //
+        // One ruled row is no table, unless it is the head of the table the
+        // next page opens on, stranded at this page's foot
+        // ([`table::stranded_head`]). The next page's ruled tables are read
+        // for it only then.
+        let next_grids = std::cell::OnceCell::new();
+        let opens_next = |g: &Grid| -> bool {
+            let Some(n) = next else {
+                return false;
+            };
+            let grids = next_grids.get_or_init(|| {
+                let mut gs = table::detect_framed(&n.rules, &n.fills, &n.glyphs, n.index, &[]);
+                for g in gs.iter_mut() {
+                    g.trim_to_content_shaded(&n.glyphs, &n.rules, &n.fills);
+                }
+                gs.retain(|g| g.rows() >= 2 && g.cols() >= 1);
+                gs
+            });
+            table::opens_under(g, grids, &n.glyphs, &p.glyphs, CONTINUED_EDGE_TOLERANCE)
+        };
+        let trim = |gs: Vec<Grid>| -> Vec<Grid> {
+            // Boxes set flush side by side are grids of their own
+            // (`Grid::split_flush_boxes`).
+            gs.into_iter()
+                .flat_map(|g| g.split_flush_boxes(&p.rules, &p.glyphs))
+                .filter_map(|mut g| {
+                    let drawn_to = g.bbox.y1;
+                    g.trim_to_content_shaded(&p.glyphs, &p.rules, &p.fills);
+                    // One ruled row holding entries one under another, under
+                    // ruled columns: a row each (`Grid::entry_cuts`).
+                    g.split_entry_row(&p.glyphs);
+                    // A head under its title bars at the page's foot: the
+                    // bars are text over the table, the head its next
+                    // page's.
+                    if g.rows() >= 2 {
+                        if let Some(h) = table::head_under_title_bars(&g, &p.glyphs, &p.fills) {
+                            if table::stranded_head(&h, drawn_to, &p.glyphs, &p.fills)
+                                && opens_next(&h)
+                            {
+                                return Some(h);
+                            }
+                        }
+                    }
+                    ((g.rows() >= 2 && g.cols() >= 1)
+                        || (table::stranded_head(&g, drawn_to, &p.glyphs, &p.fills)
+                            && opens_next(&g)))
+                    .then_some(g)
+                })
+                .collect()
         };
         let filled = |gs: &[Grid]| -> usize {
             gs.iter()
@@ -4256,6 +6344,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 grid_sources = vec![GridSource::Ruled; grids.len()];
             }
         }
+        // The ruled rows kept as the heads of the next page's table: one
+        // row is kept only as that.
+        let stranded_heads: Vec<crate::geom::BBox> = grids
+            .iter()
+            .filter(|g| g.rows() == 1)
+            .map(|g| g.bbox)
+            .collect();
 
         if grids.is_empty() {
             let mut fill_grids = timed(&mut timings.tables, || {
@@ -4290,6 +6385,14 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             grids = fill_grids;
             grid_sources = vec![GridSource::FillBand; grids.len()];
         }
+        // A table's last row printed over the page break, at the head of
+        // this page inside its ruling, is the table's row.
+        if let Some(t) = tail.take() {
+            if let Some(g) = table::continued_row(&t, &p.rules, &p.glyphs, &grids, p.index) {
+                grids.push(g);
+                grid_sources.push(GridSource::Ruled);
+            }
+        }
 
         // The page's lines as the text reader reads them, read once for the
         // readings below and for the runs of text `crossed_gutter` reads.
@@ -4320,9 +6423,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         let col_lines = || -> &[table::TextRun] {
             page_runs.get_or_init(|| crate::textgrid::runs(text_lines()))
         };
-        let page_aligned = timed(&mut timings.tables, || {
-            let found = table::detect_aligned(&p.glyphs, &p.rules, &p.fills, p.index);
-            aligned_by_columns(found, &p.glyphs, p, col_lines)
+        let (page_aligned, side_lists) = timed(&mut timings.tables, || {
+            let (found, refused) =
+                table::detect_aligned_with_refused(&p.glyphs, &p.rules, &p.fills, p.index);
+            (
+                aligned_by_columns(found, &p.glyphs, p, col_lines),
+                list_boxes(&refused, &p.glyphs),
+            )
         });
         // Alignment is read again below from the glyphs outside the grids
         // (`glyphs_outside_grids`, which keeps them in order). Where no grid
@@ -4784,8 +6891,16 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 crate::column::detect(&glyphs_outside_grids(&p.glyphs, &elsewhere))
             }
         });
+        // Rows of icons with their labels under them: no table, each label
+        // read whole, its lines cut at the edges of the icons' slots
+        // ([`icon_rows`]).
+        let icons = icon_rows(&p.fills, &prose, &p.glyphs, p.width);
+        let slot_cuts: Vec<(f64, f64, f64)> = icons.iter().flat_map(IconRow::cuts).collect();
         let mut cols = timed(&mut timings.columns, || {
             line::assemble_columns_in(&prose, &p.rules, p.index, &prose_cols)
+                .into_iter()
+                .map(|col| line::part_at(col, &prose, &slot_cuts))
+                .collect::<Vec<_>>()
         });
 
         // Second table strategy: alignment, for the 14 corpus documents whose
@@ -4808,6 +6923,8 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 && !table::reads_as_prose(g, &prose)
                 && !table::walled_in(&g.bbox, &walls)
                 && !lists_its_rows(g, &prose)
+                && !lists_side_by_side(g, &prose, &p.rules)
+                && !icons.iter().any(|row| row.labels_grid(g))
         });
         // Field lists set without rules, found between the page's gutters
         // where a row across the page holds more than a label and its
@@ -4870,6 +6987,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 } else {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
                 }
+                .into_iter()
+                .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                .collect()
             });
             grid_sources.extend(std::iter::repeat_n(GridSource::Aligned, aligned.len()));
             grids.extend(aligned);
@@ -4907,6 +7027,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 let remaining = glyphs_outside_grids(&p.glyphs, &grids);
                 cols = timed(&mut timings.columns, || {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
+                        .into_iter()
+                        .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                        .collect()
                 });
             }
         }
@@ -4934,18 +7057,44 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 let remaining = glyphs_outside_grids(&p.glyphs, &grids);
                 cols = timed(&mut timings.columns, || {
                     line::assemble_columns_with_rules(&remaining, &p.rules, p.index)
+                        .into_iter()
+                        .map(|col| line::part_at(col, &remaining, &slot_cuts))
+                        .collect()
                 });
             }
         }
 
         // A one-column grid — a key/value list ruled with horizontals only —
         // reads its columns from where its text sits.
-        let spanning_rows: Vec<Vec<usize>> = timed(&mut timings.tables, || {
-            grids
-                .iter_mut()
-                .map(|g| g.split_by_alignment(&p.glyphs))
-                .collect()
-        });
+        // Then a row stacking its values one a line is parted into rows
+        // (`Grid::split_stacked_rows`), the spanning rows numbered on past
+        // the rows added over them.
+        let (spanning_rows, stacked_bands): (Vec<Vec<usize>>, Vec<Vec<(f64, f64)>>) =
+            timed(&mut timings.tables, || {
+                grids
+                    .iter_mut()
+                    .map(|g| {
+                        let spanning = g.split_by_alignment(&p.glyphs);
+                        let before = g.ys.clone();
+                        let added = g.split_stacked_rows(&p.glyphs);
+                        let bands = added
+                            .iter()
+                            .map(|&(r, _)| (before[r], before[r + 1]))
+                            .collect();
+                        let spanning = spanning
+                            .into_iter()
+                            .map(|r| {
+                                r + added
+                                    .iter()
+                                    .filter(|&&(at, _)| at < r)
+                                    .map(|&(_, n)| n)
+                                    .sum::<usize>()
+                            })
+                            .collect();
+                        (spanning, bands)
+                    })
+                    .unzip()
+            });
 
         // A line of dot leaders alone, inside a table's box, is the gutter
         // between a label the table reads and its value, left between their
@@ -4966,8 +7115,54 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         let pictures: Vec<crate::geom::BBox> = p.images.iter().map(|im| im.bbox).collect();
         // Drawn boxes, outlined or filled: a stretch's lines read box by
         // box where they stand in boxes side by side.
-        let frames: Vec<crate::geom::BBox> = p.fills.iter().map(|f| f.bbox).collect();
-        let groups = crate::region::read_order(cols, &p.rules, &table_boxes, &pictures, &frames);
+        // Bulleted lists set side by side ([`list_boxes`]) are read as boxes
+        // side by side are, each list whole.
+        let frames: Vec<crate::geom::BBox> = p
+            .fills
+            .iter()
+            .map(|f| f.bbox)
+            .chain(side_lists.iter().copied())
+            .collect();
+        // Boxes drawn to be seen: shaded, not white, or outlined, and not
+        // the page's background nor a tint laid under most of it.
+        let panels: Vec<crate::geom::BBox> = p
+            .fills
+            .iter()
+            .filter(|f| f.bbox.height() < p.height * PANEL_PAGE_SHARE)
+            // A box holding a drawing's rules or shapes is a figure's frame
+            // or a chart's plot, not a panel of text.
+            .filter(|f| {
+                let inside = |b: &crate::geom::BBox| {
+                    b.x0 >= f.bbox.x0 - 0.5
+                        && b.x1 <= f.bbox.x1 + 0.5
+                        && b.y0 >= f.bbox.y0 - 0.5
+                        && b.y1 <= f.bbox.y1 + 0.5
+                };
+                !p.rules.iter().any(|r| inside(&r.bbox))
+                    && !p.fills.iter().any(|o| o.bbox != f.bbox && inside(&o.bbox))
+            })
+            .filter(|f| match f.paint {
+                Some(crate::rule::Paint::Solid([r, g, b, a])) => {
+                    a > 0 && r.min(g).min(b) < PANEL_WHITE
+                }
+                Some(_) => true,
+                None => f.stroked,
+            })
+            .map(|f| f.bbox)
+            .collect();
+        let label_boxes: Vec<crate::geom::BBox> = icons
+            .iter()
+            .flat_map(|row| row.boxes.iter().copied())
+            .collect();
+        let groups = crate::region::read_order_with_labels(
+            cols,
+            &p.rules,
+            &table_boxes,
+            &pictures,
+            &frames,
+            &panels,
+            &label_boxes,
+        );
         let prose_sources: Vec<(usize, bool)> =
             groups.iter().map(|g| (g.column, g.own_measure)).collect();
         let cols: Vec<Vec<Line>> = groups.into_iter().map(|g| g.lines).collect();
@@ -4995,15 +7190,26 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             }
         }
         suspect_tables.extend(table::suspect_tables(&grids, &p.glyphs));
+        tail = grids
+            .iter()
+            .zip(&grid_sources)
+            .filter(|(_, s)| **s == GridSource::Ruled)
+            .map(|(g, _)| g)
+            .max_by(|a, b| a.bbox.y1.total_cmp(&b.bbox.y1))
+            .filter(|g| table::ends_page(g, &p.glyphs))
+            .cloned();
         assert_eq!(grids.len(), grid_sources.len());
         layouts.push(PageLayout {
             grids,
             grid_sources,
             spanning_rows,
+            stacked_bands,
             prose_columns: cols,
             prose_sources,
             route,
             lettering,
+            picture_tables,
+            stranded_heads,
         });
     }
 
@@ -5127,6 +7333,27 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         }
     }
     let mut running: Vec<furniture::Running> = Vec::new();
+    // Furniture lines that key symbols their page uses (`• Standard`): read
+    // as running, and the page's too (see `keyed_lines`).
+    let mut keyed: Vec<furniture::Running> = Vec::new();
+    for (pi, m) in marks.iter().enumerate() {
+        let (lines, height) = &flat_lines[pi];
+        let mut at: Vec<usize> = m
+            .keys()
+            .copied()
+            .filter(|&li| furniture::keys_page_symbol(lines, li))
+            .collect();
+        at.sort_unstable();
+        for li in at {
+            let l = &lines[li];
+            keyed.push(furniture::Running {
+                page: pi,
+                bbox: l.bbox,
+                text: l.text.clone(),
+                top: (l.bbox.y0 + l.bbox.y1) / 2.0 < height / 2.0,
+            });
+        }
+    }
     for (pi, m) in marks.iter().enumerate() {
         let (lines, height) = &flat_lines[pi];
         let mut at: Vec<usize> = m
@@ -5198,18 +7425,32 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     // running head parted into its groups (`July 26, 2023`, `Chair Powell's
     // Press Conference`) is set again in the transcript's title under it.
     let mut furniture_rows: std::collections::HashMap<String, Vec<(f64, f64)>> = Default::default();
+    // And the places it stands at, its line's box as shares of the page's
+    // width and height: a table's cell takes it in only where the cell
+    // reaches one of them.
+    let mut furniture_places: std::collections::HashMap<String, Vec<[f64; 4]>> = Default::default();
     for (pi, page_marks) in marks.iter().enumerate() {
         let (lines, height) = &flat_lines[pi];
         if *height <= 0.0 {
             continue;
         }
+        let width = raw.pages[pi].width;
         for (li, kind) in page_marks.iter() {
             let l = &lines[*li];
+            let key = furniture_key(
+                l.text.trim(),
+                matches!(kind, furniture::Furniture::PageNumber),
+            );
+            if width > 0.0 {
+                furniture_places.entry(key.clone()).or_default().push([
+                    l.bbox.x0 / width,
+                    l.bbox.y0 / height,
+                    l.bbox.x1 / width,
+                    l.bbox.y1 / height,
+                ]);
+            }
             furniture_rows
-                .entry(furniture_key(
-                    l.text.trim(),
-                    matches!(kind, furniture::Furniture::PageNumber),
-                ))
+                .entry(key)
                 .or_default()
                 .push((l.bbox.y0 / height, l.bbox.y1 / height));
         }
@@ -5245,13 +7486,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     };
     let bare: Vec<Vec<Line>> = flat_lines.iter().map(|(l, _)| l.clone()).collect();
     let leading = block::modal_leading(&bare);
-    {
+    let compounds = {
         let mut lines: Vec<&mut Line> = layouts
             .iter_mut()
             .flat_map(|l| l.prose_columns.iter_mut().flatten())
             .collect();
-        crate::line::mark_compounds(&mut lines);
-    }
+        crate::line::mark_compounds(&mut lines)
+    };
 
     let mut blocks_per_page: Vec<Vec<Block>> = Vec::new();
     let mut furniture_removed = 0usize;
@@ -5464,26 +7705,54 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     // elsewhere. Gathering a numbered list rewrites the blocks, so the
     // figures follow it.
     let mut page_figures = find_figures(&raw.pages, &blocks_per_page, &layouts);
-    let mut body_font = heading::body_font_size_outside(&blocks_per_page, &drawn(&page_figures));
+    // The body, and the blocks headings are read from: a page read whole by
+    // OCR set at the body of the file's own text where there is one.
     let thin = thin_prose_body(&blocks_per_page, &raw.pages, &layouts);
-    if let Some(size) = thin {
-        body_font = size;
-    }
+    let sized_blocks =
+        |blocks: &[Vec<Block>], figures: &[(Vec<figure::Figure>, Vec<Option<usize>>)]| {
+            let drawn = drawn(figures);
+            match pages_read_at_text_body(blocks, &drawn) {
+                Some((body, sized)) => (body, Some(sized)),
+                None => (
+                    thin.unwrap_or_else(|| heading::body_font_size_outside(blocks, &drawn)),
+                    None,
+                ),
+            }
+        };
+    let (mut body_font, mut sized) = sized_blocks(&blocks_per_page, &page_figures);
     let body_bold = heading::body_is_bold(raw.pages.iter().flat_map(|p| p.glyphs.iter()));
-    let headings = timed(&mut timings.headings, || {
-        let first = heading::detect_with_body(&blocks_per_page, outline, body_font, body_bold);
+    let (headings, kickers) = timed(&mut timings.headings, || {
+        let first = heading::detect_with_kickers(
+            sized.as_deref().unwrap_or(&blocks_per_page),
+            outline,
+            body_font,
+            body_bold,
+        );
         let named = heading::outline_names(outline);
-        let in_section = heading::in_section(&first);
+        let in_section = heading::in_section(&first.0);
         if block::gather_counted_items(&mut blocks_per_page, &|t| named(t), &in_section) {
             page_figures = find_figures(&raw.pages, &blocks_per_page, &layouts);
-            body_font = thin.unwrap_or_else(|| {
-                heading::body_font_size_outside(&blocks_per_page, &drawn(&page_figures))
-            });
-            heading::detect_with_body(&blocks_per_page, outline, body_font, body_bold)
+            (body_font, sized) = sized_blocks(&blocks_per_page, &page_figures);
+            heading::detect_with_kickers(
+                sized.as_deref().unwrap_or(&blocks_per_page),
+                outline,
+                body_font,
+                body_bold,
+            )
         } else {
             first
         }
     });
+    // A block's size as headings were read at.
+    let size_of = |pi: usize, bi: usize| -> f32 {
+        sized
+            .as_ref()
+            .and_then(|s| s.get(pi)?.get(bi))
+            .map_or(blocks_per_page[pi][bi].font_size, |b| b.font_size)
+    };
+    // The first page's kickers, by block: text over the title.
+    let kickers: std::collections::HashSet<(usize, usize)> =
+        kickers.into_iter().map(|b| (0, b)).collect();
 
     // Heading lookup by source block. Text is not an identity: repeated chart
     // labels and form fields can have identical text on one page while only
@@ -5491,9 +7760,26 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     let mut is_heading: std::collections::HashMap<(usize, usize), (usize, Evidence)> =
         Default::default();
     let mut form_text: std::collections::HashSet<(usize, usize)> = Default::default();
+    // A heading on a page OCR read whole, where the document's body is its
+    // own text's, is content inside the document's outline; not on a page
+    // whose broken text layer the reading replaced, which is the file's own
+    // text read again.
+    let replaced = |p: usize| {
+        raw.pages
+            .get(p)
+            .and_then(|p| p.ocr.as_ref())
+            .is_some_and(|o| o.replaced)
+    };
     let level_info: std::collections::HashMap<(usize, usize), heading::LevelInfo> = headings
         .iter()
-        .map(|h| ((h.page, h.block_index), h.level_info()))
+        .map(|h| {
+            let mut info = h.level_info();
+            info.inside = sized.is_some()
+                && !replaced(h.page)
+                && blocks_per_page[h.page][h.block_index].ocr()
+                    == Some(crate::glyph::OcrSource::Page);
+            ((h.page, h.block_index), info)
+        })
         .collect();
     for h in &headings {
         is_heading.insert((h.page, h.block_index), (h.level, h.evidence));
@@ -5521,9 +7807,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     // document's heading, set near a drawing — `Operation` over a drawing
     // of the control it describes, a side-head level with a chair's — and
     // not a chart's title or legend, whose style is the chart's own.
-    let heading_style = |b: &Block| {
+    let heading_style = |pi: usize, bi: usize, b: &Block| {
         (
-            (b.font_size * 2.0).round() as i32,
+            (size_of(pi, bi) * 2.0).round() as i32,
             b.lines.iter().all(|l| l.bold),
         )
     };
@@ -5531,7 +7817,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
     for (pi, blocks) in blocks_per_page.iter().enumerate() {
         for (bi, b) in blocks.iter().enumerate() {
             if is_heading.contains_key(&(pi, bi)) && page_figures[pi].1[bi].is_none() {
-                free_styles.insert(heading_style(b));
+                free_styles.insert(heading_style(pi, bi, b));
             }
         }
     }
@@ -5574,19 +7860,31 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             // figure's, in whatever style it is set, and so is a title set
             // on one line with a caption's label: `FIGURE 17` small, then
             // the chart's title large.
-            let larger =
-                b.font_size as f64 > body_font as f64 * (1.0 + heading::HEADING_SIZE_MARGIN);
+            let larger = size_of(pi, block_idx) as f64
+                > body_font as f64 * (1.0 + heading::HEADING_SIZE_MARGIN);
             let documents_heading = !in_drawing
                 && larger
-                && free_styles.contains(&heading_style(b))
+                && free_styles.contains(&heading_style(pi, block_idx, b))
                 && !heading::is_caption(&text)
                 && !labelled_caption(blocks, block_idx);
             let weak_heading_in_figure = heading.is_some_and(|(_, ev)| {
                 heading_yields_to_figure(*ev, figure_idx.is_some(), in_drawing)
                     && !documents_heading
             });
+            // A note set inside a figure's shapes is the page's text: its
+            // key is carried by a line elsewhere (`Real-time clock 1)` over
+            // `1) Only supports the standard type CPU module`), and the
+            // limit it sets on the claim is read with the claim.
+            let keyed_note = figure_idx.is_some()
+                && note_key(&text).is_some_and(|key| {
+                    blocks
+                        .iter()
+                        .enumerate()
+                        .any(|(j, o)| j != block_idx && carries_key(&o.text(), key))
+                });
             let figure_of = figure_idx
                 .filter(|_| heading.is_none() || weak_heading_in_figure)
+                .filter(|_| !keyed_note)
                 .map(|fi| format!("figure-{pi}-{fi}"));
             let (kind, level, evidence) = match heading {
                 Some((l, ev)) if !weak_heading_in_figure => (
@@ -5613,6 +7911,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 None if block::strip_leading_bullet(&text).is_some() => {
                     ("doc:ListItem", None, "bullet")
                 }
+                // A line set over the title, smaller than it: the title's
+                // kicker, until the title is settled.
+                None if kickers.contains(&(pi, block_idx)) => ("doco:Paragraph", None, "kicker"),
                 None => ("doco:Paragraph", None, "layout"),
                 Some(_) => unreachable!("weak figure heading has figure membership"),
             };
@@ -5742,6 +8043,34 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             } else {
                 scrub_texts.clone()
             };
+            // And into a cell only where the cell reaches a place it stands
+            // at on the pages it runs on: a form's first page sets its
+            // order number in a box of its own, the number that heads every
+            // later page beside the box's row. Read from the cells' edges;
+            // a grid read by its layout scrubs as a whole.
+            let width = raw.pages[pi].width;
+            let cell_scrub = |g: &crate::table::Grid,
+                              rs: std::ops::Range<usize>,
+                              cs: std::ops::Range<usize>|
+             -> Vec<(String, bool)> {
+                if g.layout.is_some()
+                    || height <= 0.0
+                    || width <= 0.0
+                    || rs.end > g.rows()
+                    || cs.end > g.cols()
+                    || rs.is_empty()
+                    || cs.is_empty()
+                {
+                    return scrub_texts.clone();
+                }
+                let at = [
+                    g.xs[cs.start] / width,
+                    g.ys[rs.start] / height,
+                    g.xs[cs.end] / width,
+                    g.ys[rs.end] / height,
+                ];
+                furniture_reaching(&scrub_texts, &furniture_places, at)
+            };
             // A title band over the table is the table's title, not its
             // header: it is read out as text above the table, and the table
             // is read from the row under it.
@@ -5751,6 +8080,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 &scrub_texts,
                 layout.spanning_rows[gi].contains(&0),
             );
+            // Unless the band is set as the table's later bands are, over a
+            // row that does not head it: then it is the first of them, and
+            // stays in the table to label the rows under it.
+            let first_band = titled
+                .as_ref()
+                .is_some_and(|(_, trimmed)| opens_first_section(g, trimmed, &raw.pages[pi]));
+            let titled = if first_band { None } else { titled };
             let below_title;
             let (g, shift) = match &titled {
                 Some((text, trimmed)) => {
@@ -5774,13 +8110,20 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             // own number where page numbers stand (`furniture::is_folio_cell`),
             // in the grid's row nearest that edge. A table's own figure in a
             // row above its last can match the page's number, as a tax
-            // table's line 111 does on page 111.
+            // table's line 111 does on page 111. Nor where the page's number
+            // is printed outside the grid, its line's top above the grid's or
+            // under its foot: the page has its number, and a row's `4` over a
+            // foot reading `Page 4 of 6` is the row's.
             let page_h = raw.pages[pi].height.max(1.0);
+            let printed_apart = furniture::folio_outside(folio_places[pi], page_h, &g.bbox);
             let unfolio = |t: String, r0: usize, r1: usize| {
                 let last = g.ys.len().saturating_sub(1);
                 let mid = (g.ys[r0.min(last)] + g.ys[r1.min(last)]) / 2.0 / page_h;
                 let edge_row = if mid > 0.5 { r1 >= last } else { r0 == 0 };
-                if edge_row && furniture::is_folio_cell(&t, folios[pi].as_deref(), mid) {
+                if edge_row
+                    && !printed_apart
+                    && furniture::is_folio_cell(&t, folios[pi].as_deref(), mid)
+                {
                     String::new()
                 } else {
                     t
@@ -5817,13 +8160,16 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             };
             let flat: Vec<String> = match g.layout.as_deref() {
                 Some(lay) => lay.texts(&raw.pages[pi].glyphs, g.cols()),
-                None => g.cell_texts(cell_glyphs),
+                None => g.cell_texts_parted(cell_glyphs, &raw.pages[pi].rules),
             }
             .into_iter()
             .enumerate()
             .map(|(i, c)| {
                 unfolio(
-                    furniture::scrub_cell(&c, &scrub_texts),
+                    furniture::scrub_cell(
+                        &c,
+                        &cell_scrub(g, i / cols..i / cols + 1, i % cols..i % cols + 1),
+                    ),
                     i / cols,
                     i / cols + 1,
                 )
@@ -5848,6 +8194,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             // An axis's scale ruled by its ticks: a row or a column of
             // numbers stepping evenly, `160 140 … 0`, set against a plot.
             let scale = (g.rows() == 1 || g.cols() == 1) && axis_scale(&flat);
+            // A displayed equation lined up into a grid by its fraction bars
+            // and terms.
+            let equation = equation_grid(g.rows(), &flat);
             let drawn_as_table = ruled && !line_art && {
                 let (occ, vertical, horizontal) =
                     table_confidence_signals(g, &raw.pages[pi].glyphs, &raw.pages[pi].rules);
@@ -5860,6 +8209,23 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 ALIGNED_IN_DRAWING
             } else {
                 FIGURE_CONTAINMENT
+            };
+            // Or on charts set side by side, each holding part of it: a grid
+            // read across two plots' ticks lies on their drawings together as
+            // one inside one drawing does. The figure holding most of it takes
+            // its text.
+            let across_drawings = || {
+                let mut on: Vec<(usize, f64)> = figures
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, f)| (fi, figure::share_inside(&g.bbox, &f.drawing)))
+                    .filter(|(_, share)| *share > 0.0)
+                    .collect();
+                if on.len() < 2 || figure::share_under(&g.bbox, figures) < containment {
+                    return None;
+                }
+                on.sort_by(|a, b| b.1.total_cmp(&a.1));
+                Some(on[0].0)
             };
             let drawn_in = figures
                 .iter()
@@ -5906,8 +8272,11 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             } else {
                 None
             };
-            let drawn_in = drawn_in.or(scaled).or(paneled);
-            if drawn_in.is_some() || line_art || scale {
+            let drawn_in = drawn_in
+                .or(scaled)
+                .or(paneled)
+                .or_else(|| across_drawings().filter(|_| !drawn_as_table));
+            if drawn_in.is_some() || line_art || scale || (equation && !drawn_as_table) {
                 // Judged no table: same reading order, prose form.
                 let text = (0..g.rows())
                     .map(|r| {
@@ -5948,6 +8317,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 })
                 .collect();
             let explicit = g.layout.as_deref();
+            let mut stacked = Vec::new();
             let mut merges = match explicit {
                 Some(lay) => lay.merges(g.rows(), g.cols()),
                 None => {
@@ -5955,9 +8325,30 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     let mut m = g.merges(&page.rules, &page.fills);
                     g.text_merges(&page.glyphs, &page.rules, &mut m);
                     g.group_label_merges(&page.glyphs, &page.rules, &mut m);
+                    stacked = g.stacked_merges(
+                        &page.glyphs,
+                        &page.rules,
+                        &layout.stacked_bands[gi],
+                        &mut m,
+                    );
                     m
                 }
             };
+            // A block beside values stacked one a line, parted with their
+            // rows, is one cell: its lines read in order into its first.
+            let mut rows = rows;
+            for (band, c) in &stacked {
+                let text = band
+                    .clone()
+                    .map(|r| rows[r][*c].trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                for r in band.clone() {
+                    rows[r][*c].clear();
+                }
+                rows[band.start][*c] = text;
+            }
             // A row whose text crosses an alignment-derived boundary is one
             // cell across the row — a boxed notice over a key/value list.
             // Its text is read whole into the first cell, since the cut
@@ -5969,7 +8360,10 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 .filter_map(|&r| r.checked_sub(shift))
             {
                 rows[r][0] = unfolio(
-                    furniture::scrub_cell(&g.row_text(&raw.pages[pi].glyphs, r), &scrub_texts),
+                    furniture::scrub_cell(
+                        &g.row_text(&raw.pages[pi].glyphs, r),
+                        &cell_scrub(g, r..r + 1, 0..cols),
+                    ),
                     r,
                     r + 1,
                 );
@@ -6051,6 +8445,15 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             if header_rows == 0 {
                 header_rows = parameter_rows(&rows);
             }
+            // A table opening on its first section's band has no header row.
+            if first_band {
+                header_rows = 0;
+            }
+            // A table's head stranded at the page's foot is all head, its
+            // body on the next page.
+            if rows.len() == 1 && layout.stranded_heads.contains(&g.bbox) {
+                header_rows = 1;
+            }
             // A merged cell is read whole, into its top-left cell. Its words
             // were dealt out by the grid's cuts through it, which split a
             // centred header across the row boundary under it (`time` above,
@@ -6095,7 +8498,23 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                         .collect();
                     let text =
                         match g.region_text(&raw.pages[pi].glyphs, &merges, r..r_end, c..c_end) {
-                            Some(t) => unfolio(furniture::scrub_cell(&t, &scrub_texts), r, r_end),
+                            Some(t) => {
+                                // A rule drawn down through the block parts
+                                // its text into the boxes either side.
+                                let t = g
+                                    .region_parted(
+                                        &raw.pages[pi].glyphs,
+                                        &raw.pages[pi].rules,
+                                        r..r_end,
+                                        c..c_end,
+                                    )
+                                    .unwrap_or(t);
+                                unfolio(
+                                    furniture::scrub_cell(&t, &cell_scrub(g, r..r_end, c..c_end)),
+                                    r,
+                                    r_end,
+                                )
+                            }
                             None if held.len() == 1 => rows[held[0].0][held[0].1].clone(),
                             None => {
                                 // A block across rows and columns that reads
@@ -6162,7 +8581,10 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                         };
                                         row[c..ce].iter_mut().for_each(String::clear);
                                         row[c] = unfolio(
-                                            furniture::scrub_cell(&t, &scrub_texts),
+                                            furniture::scrub_cell(
+                                                &t,
+                                                &cell_scrub(g, i..i + 1, c..ce),
+                                            ),
                                             i,
                                             i + 1,
                                         );
@@ -6208,8 +8630,65 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                         })
                                     })
                                 };
+                                // A badge set beside a value, smaller on its
+                                // line (`6` and a small `New` in a lozenge):
+                                // the value's annotation, not a value of its
+                                // own in the next column.
+                                let badge_of = |i: usize, p: usize, k: usize| {
+                                    let at = |cell: usize| {
+                                        glyphs.iter().zip(&homes).filter(move |(gl, h)| {
+                                            **h == Some(cell)
+                                                && gl.bbox.is_some()
+                                                && !gl.text.trim().is_empty()
+                                        })
+                                    };
+                                    let mid = |b: &crate::geom::BBox| (b.y0 + b.y1) / 2.0;
+                                    let value_size = at(i * cols + p)
+                                        .map(|(a, _)| a.font_size as f64)
+                                        .fold(0.0, f64::max);
+                                    let value = at(i * cols + p)
+                                        .map(|(a, _)| a.bbox.unwrap())
+                                        .reduce(|x, y| x.union(&y));
+                                    let mark = at(i * cols + k)
+                                        .map(|(b, _)| (b.bbox.unwrap(), b.font_size as f64))
+                                        .reduce(|(x, fx), (y, fy)| (x.union(&y), fx.max(fy)));
+                                    match (value, mark) {
+                                        (Some(v), Some((m, mfs))) => {
+                                            mfs <= value_size * 0.8
+                                                && (mid(&v) - mid(&m)).abs() < 0.5 * value_size
+                                                && v.x1 <= m.x0 + 0.5
+                                                && m.x0 - v.x1 <= 1.5 * value_size
+                                        }
+                                        _ => false,
+                                    }
+                                };
                                 let mut apart: Vec<usize> = Vec::new();
                                 for i in r..r_end {
+                                    // One value in the span, a badge beside it
+                                    // folded in: the span holds it whole, set
+                                    // where it stands (centred across it).
+                                    let texted: Vec<usize> = (c..c_end)
+                                        .filter(|&k| !rows[i][k].trim().is_empty())
+                                        .collect();
+                                    // A badge is a mark, a word or two on one
+                                    // line: a label's description set smaller
+                                    // beside it is a value of its own.
+                                    let short = |t: &str| {
+                                        t.chars().count() <= 12 && t.split_whitespace().count() <= 2
+                                    };
+                                    if texted.len() == 2
+                                        && short(rows[i][texted[1]].trim())
+                                        && badge_of(i, texted[0], texted[1])
+                                    {
+                                        let t = format!(
+                                            "{} {}",
+                                            rows[i][texted[0]].trim(),
+                                            rows[i][texted[1]].trim()
+                                        );
+                                        rows[i][c..c_end].iter_mut().for_each(String::clear);
+                                        rows[i][c] = t;
+                                        continue;
+                                    }
                                     let mut start: Option<usize> = None;
                                     for k in c..c_end {
                                         if rows[i][k].trim().is_empty() {
@@ -6230,7 +8709,10 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                         match joined {
                                             Some((p, t)) => {
                                                 rows[i][p] = unfolio(
-                                                    furniture::scrub_cell(&t, &scrub_texts),
+                                                    furniture::scrub_cell(
+                                                        &t,
+                                                        &cell_scrub(g, i..i + 1, p..k + 1),
+                                                    ),
                                                     i,
                                                     i + 1,
                                                 );
@@ -6261,7 +8743,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 merges.continues_above[k] = false;
             }
             // Banner bands below the header block are sub-headers: they label
-            // the rows beneath them rather than the columns.
+            // the rows beneath them rather than the columns. So are a list's
+            // bold labels with nothing beside them, over fields set plain.
+            let by_weight = match explicit {
+                Some(_) => Vec::new(),
+                None => g.bold_section_rows(&rows, &raw.pages[pi].glyphs, header_rows),
+            };
             let sub_headers: Vec<usize> = match explicit {
                 Some(lay) => lay.sub_headers.clone(),
                 // Not a row the ruling leaves open but whose values stand
@@ -6271,26 +8758,45 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     .full_width_row
                     .iter()
                     .enumerate()
-                    .filter(|(r, full)| {
-                        let spans = (1..cols).all(|c| merges.continues_left[*r * cols + c]);
-                        (**full && spans && rows[*r].iter().any(|c| !c.trim().is_empty())
-                            || group_label(&rows, *r))
-                            && *r >= header_rows
+                    .filter(|(r, _)| {
+                        (first_band && *r == 0)
+                            || (section_band(&rows, &merges, *r) || by_weight.contains(r))
+                                && *r >= header_rows
                     })
                     .map(|(r, _)| r)
                     .collect(),
             };
             let restated_headers = match explicit {
                 Some(lay) => lay.restated_headers.clone(),
-                None => g.restated_header_rows(
-                    &rows,
-                    header_rows,
-                    &sub_headers,
-                    &raw.pages[pi].glyphs,
-                    &raw.pages[pi].fills,
-                ),
+                None => {
+                    let mut restated = g.restated_header_rows(
+                        &rows,
+                        header_rows,
+                        &sub_headers,
+                        &raw.pages[pi].glyphs,
+                        &raw.pages[pi].fills,
+                    );
+                    restated.extend(
+                        nested_header_rows(&rows, &merges.continues_above, header_rows)
+                            .into_iter()
+                            .filter(|r| !sub_headers.contains(r)),
+                    );
+                    restated.sort_unstable();
+                    restated.dedup();
+                    restated
+                }
             };
-            let spread = spread_runs(g, &raw.pages[pi].glyphs, &rows, &merges.continues_left);
+            let mut spread = spread_runs(g, &raw.pages[pi].glyphs, &rows, &merges.continues_left);
+            // Values the text reader saw set across the gutter between two
+            // columns, figures among them.
+            if let Some(lay) = explicit {
+                let cols = g.cols();
+                for &(r, c) in &lay.spread {
+                    if let Some(x) = spread.get_mut(r * cols + c) {
+                        *x = true;
+                    }
+                }
+            }
             tables += 1;
             let text = rows
                 .iter()
@@ -6303,6 +8809,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 spread_left: spread.iter().any(|x| *x).then_some(spread),
                 cells: Some(rows),
                 header_rows: Some(header_rows),
+                // A list's sections by weight end at its blank rows, which
+                // `drop_blank_rows` records here.
+                section_breaks: sub_headers
+                    .iter()
+                    .any(|r| by_weight.contains(r))
+                    .then(Vec::new),
                 sub_headers: (!sub_headers.is_empty()).then_some(sub_headers),
                 restated_headers: (!restated_headers.is_empty()).then_some(restated_headers),
                 merged_down: merges
@@ -6317,6 +8829,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     .then_some(merges.continues_left),
                 ..Element::new("doco:Table", text, "rust", "rules")
             });
+            let this_table = table_elements.len() - 1;
             in_doubt[gi] = table_elements.last().is_some_and(|t| {
                 table_in_doubt(
                     t,
@@ -6343,6 +8856,11 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     .filter(|t| !t.is_empty());
                 table_elements.push(nested_table(n, &raw.pages[pi], pi, label, &scrub_texts));
                 tables += 1;
+            }
+            drop_blank_rows(&mut table_elements[this_table]);
+            let t = &mut table_elements[this_table];
+            if t.section_breaks.as_ref().is_some_and(Vec::is_empty) {
+                t.section_breaks = None;
             }
         }
         // Table-confidence anchors: a table whose reading is in doubt
@@ -6425,6 +8943,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         }
     }
     link_continued_tables(&mut elements, &frames);
+    label_tables_beside(&mut elements);
     fold_header_boxes(&mut elements);
     drop_merged_columns(&mut elements);
     demote_empty_bold_heads(&mut elements);
@@ -6499,6 +9018,30 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         .filter_map(|p| figure::doubt(&elements, p))
         .collect();
 
+    // A paragraph the page break cut is linked across it, in each page's
+    // reading frame, where a column's left edge is the same on both pages.
+    let part_lines = |e: &Element| -> Vec<PartLine> {
+        let (Some(b), Some((lines, _))) = (e.bbox, flat_lines.get(e.page)) else {
+            return Vec::new();
+        };
+        let mut v: Vec<PartLine> = lines
+            .iter()
+            .filter(|l| {
+                let (x, y) = ((l.bbox.x0 + l.bbox.x1) / 2.0, (l.bbox.y0 + l.bbox.y1) / 2.0);
+                x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
+            })
+            .map(|l| PartLine {
+                bbox: l.bbox,
+                size: l.font_size,
+                chars: l.text.trim().chars().count(),
+            })
+            .collect();
+        v.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+        v
+    };
+    link_continued_paragraphs(&mut elements, &part_lines, &compounds);
+    link_continued_notes(&mut elements, &part_lines);
+
     // Everything above worked in each page's reading frame. The output's
     // boxes are in the display frame — the one a page render has — so a
     // page that was turned to be read has its boxes turned back here, once,
@@ -6510,11 +9053,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             }
         }
     }
-    for r in running.iter_mut() {
+    for r in running.iter_mut().chain(keyed.iter_mut()) {
         if let Some(p) = raw.pages.get(r.page).filter(|p| p.rotation != 0) {
             r.bbox = p.to_display(r.bbox);
         }
     }
+    keyed_lines(&mut elements, &keyed);
 
     // A symbol the font mapped to a control character is no character a
     // reader can show: a list's mark set as 0x17 has been read as one by
@@ -6527,11 +9071,17 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             e.text = e.text.split_whitespace().collect::<Vec<_>>().join(" ");
         }
     }
-    settle_title(&mut elements, raw.title.as_deref(), outline, |e| {
-        heading_block
-            .get(&e.id)
-            .map(|&(p, b)| blocks_per_page[p][b].font_size / body_font.max(1.0))
-    });
+    settle_title(
+        &mut elements,
+        raw.title.as_deref(),
+        outline,
+        |e| {
+            heading_block
+                .get(&e.id)
+                .map(|&(p, b)| &blocks_per_page[p][b])
+        },
+        body_font,
+    );
     Analysis {
         elements,
         suspect_headings,
@@ -6547,6 +9097,423 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         tables,
         timings,
     }
+}
+
+/// Put back on its page each furniture line that keys symbols the page
+/// uses ([`furniture::keys_page_symbol`]): a paragraph read as the page's
+/// foot or head, its mark kept, after the page's last element set over it.
+///
+/// The key repeats on every page with such tables, so the reading of
+/// furniture takes it for the running foot, and the whole document lost
+/// what every `•` and `o` in them means; a page read alone kept it (see
+/// `furniture::keep_running`). Read as a list, its first line's mark would
+/// be a bullet and gone with the meaning it gives.
+fn keyed_lines(elements: &mut Vec<Element>, keyed: &[furniture::Running]) {
+    if keyed.is_empty() {
+        return;
+    }
+    for k in keyed {
+        let at = elements
+            .iter()
+            .rposition(|e| e.page == k.page && e.bbox.is_some_and(|b| b.y0 <= k.bbox.y0))
+            .map(|i| i + 1)
+            .or_else(|| elements.iter().position(|e| e.page >= k.page))
+            .unwrap_or(elements.len());
+        let e = Element {
+            page: k.page,
+            bbox: Some(k.bbox),
+            ..Element::new(
+                "doco:Paragraph",
+                k.text.trim(),
+                "rust",
+                if k.top { "header" } else { "footer" },
+            )
+        };
+        elements.insert(at, e);
+    }
+    renumber(elements);
+}
+
+/// Share of a type size by which the reported sizes of two lines set in one
+/// face may differ: rounding, and a size scaled by a page's own transform.
+/// A page's foot notes are set a point or more smaller than its text, 10 on
+/// 11 at the closest.
+const SAME_SIZE_SHARE: f32 = 0.05;
+
+/// How far, in ems, a paragraph's part may stand from its column's left
+/// edge, and two columns' measures differ, and still be one column: a first
+/// line's indent, where a part is that one line, and a ragged right edge.
+const CONTINUED_INDENT_EMS: f64 = 2.0;
+
+/// A line of a paragraph's part, as [`link_continued_paragraphs`] reads it:
+/// its box, its type size and how many characters it holds.
+struct PartLine {
+    bbox: crate::geom::BBox,
+    size: f32,
+    chars: usize,
+}
+
+/// Links each foot note a page break cut: the block at the foot of the
+/// next page that carries it on (`continues`), as a paragraph's part does
+/// ([`link_continued_paragraphs`]).
+///
+/// A catalogue's notes run at the foot of each page in a small size, and
+/// one too long for its page goes on at the foot of the next, above that
+/// page's own notes (`… drilling in concrete C30/37 using` over the page
+/// break, then `ProCORE18V 8.0Ah. Tested by DEKRA …`). A note counts as cut
+/// where all of these hold:
+/// - it is its page's last element, a paragraph of two lines or more
+///   opening on a note's mark, set smaller than most of its page's text;
+/// - it ends mid-sentence: in a word, a comma, or a hyphen after a letter,
+///   on a full line, the later part's first word having no room on it;
+/// - the later part is the first block of the next page's notes: in the
+///   note's size, smaller than the text above it on its page, nothing but
+///   note-sized text under it, and opening on no mark of its own.
+fn link_continued_notes(elements: &mut [Element], lines: impl Fn(&Element) -> Vec<PartLine>) {
+    let size = |e: &Element| -> Option<f32> {
+        let mut sizes: Vec<f32> = lines(e).iter().map(|l| l.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied()
+    };
+    let Some(last_page) = elements.iter().map(|e| e.page).max() else {
+        return;
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); last_page + 1];
+    for (i, e) in elements.iter().enumerate() {
+        on[e.page].push(i);
+    }
+    let paragraph = |e: &Element| e.kind == "doco:Paragraph" && !e.text.trim().is_empty();
+    let note_mark = |t: &str| {
+        t.trim_start().chars().next().is_some_and(|c| {
+            c.is_ascii_digit()
+                || fluree_doc_model::marks::raised_figure(c).is_some()
+                || matches!(c, '*' | '†' | '‡' | '§' | '¶')
+        })
+    };
+    // It ends in a word, not a web address, a code or a figure: a note
+    // cut short stops in its sentence (`… concrete C30/37 using`), and a
+    // reference's address (`…/ORNL_TM-2020_1566.pdf`) or a column of tyre
+    // sizes ends its own line.
+    let mid_sentence = |t: &str| {
+        let last = t.split_whitespace().next_back().unwrap_or("");
+        let word = last.trim_end_matches([',', '-']);
+        !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '-')
+    };
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for n in 0..last_page {
+        let Some(&p) = on[n].last() else {
+            continue;
+        };
+        let a = &elements[p];
+        let Some(sa) = size(a) else {
+            continue;
+        };
+        // Two lines or more: a running line at the page's foot, a folio and
+        // a title (`420 | Appendix A`, `5 Product handling`), is one, and a
+        // note the page break cut has run on to a line of its own already.
+        if !paragraph(a) || !note_mark(&a.text) || !mid_sentence(&a.text) || lines(a).len() < 2 {
+            continue;
+        }
+        // Set smaller than its page's text, as a note is: a label at the
+        // page's edge in the text's own size (`3 18V SYSTEM`) is none.
+        let mut text_sizes: Vec<f32> = on[n]
+            .iter()
+            .filter(|&&i| i != p)
+            .map(|&i| &elements[i])
+            .filter(|e| matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem"))
+            .filter_map(size)
+            .collect();
+        text_sizes.sort_by(f32::total_cmp);
+        let Some(&page_size) = text_sizes.get(text_sizes.len() / 2) else {
+            continue;
+        };
+        if sa > page_size * (1.0 - SAME_SIZE_SHARE) {
+            continue;
+        }
+        let same = |s: f32| (s - sa).abs() <= SAME_SIZE_SHARE * s.max(sa);
+        let next = &on[n + 1];
+        // The next page's notes: its blocks in the note's size with nothing
+        // larger under them, the topmost first.
+        let foot: Vec<usize> = next
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let e = &elements[i];
+                let (Some(b), Some(s)) = (e.bbox, size(e)) else {
+                    return false;
+                };
+                same(s)
+                    && !next.iter().any(|&j| {
+                        let o = &elements[j];
+                        o.bbox.is_some_and(|ob| ob.y0 > b.y0)
+                            && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+                    })
+            })
+            .collect();
+        let Some(&q) = foot.iter().min_by(|&&x, &&y| {
+            let (bx, by) = (elements[x].bbox.unwrap(), elements[y].bbox.unwrap());
+            bx.y0.total_cmp(&by.y0)
+        }) else {
+            continue;
+        };
+        let b = &elements[q];
+        let qb = b.bbox.unwrap();
+        // The page break cut a line: the note's last line had no room for
+        // the next part's first word, as a paragraph's part ([`link_continued_paragraphs`]).
+        let la = lines(a);
+        let full = la.last().is_some_and(|last| {
+            let right = la.iter().map(|l| l.bbox.x1).fold(f64::MIN, f64::max);
+            let per_char = (last.bbox.x1 - last.bbox.x0) / last.chars.max(1) as f64;
+            let word = b
+                .text
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
+            last.bbox.x1 + (word + 1) as f64 * per_char
+                > right - CONTINUED_INDENT_EMS * f64::from(sa)
+        });
+        if !full {
+            continue;
+        }
+        // Smaller than the page's text above it: a note, not the page's
+        // own text set small.
+        let under_text = next.iter().any(|&j| {
+            let o = &elements[j];
+            o.bbox.is_some_and(|ob| ob.y1 <= qb.y0 + 0.5)
+                && size(o).is_some_and(|so| so > sa * (1.0 + SAME_SIZE_SHARE))
+        });
+        if paragraph(b) && b.continues.is_none() && !note_mark(&b.text) && under_text {
+            links.push((p, q));
+        }
+    }
+    for (p, q) in links {
+        elements[q].continues = Some(elements[p].id.clone());
+        elements[q].continues_apart = true;
+    }
+}
+
+/// Links each paragraph a page break cut: the part at the head of the next
+/// page carries on the part at the foot of this one (`continues`), and the
+/// writers read the two as one paragraph.
+///
+/// A page break counts as cutting a paragraph where all of these hold:
+/// - the earlier part is the page's last element but its foot notes, and a
+///   paragraph;
+/// - it ends mid-sentence: in a word, a comma, or a hyphen after a letter,
+///   not in sentence-final punctuation, a figure or a leader;
+/// - it is set in a column of text (two lines or more, or other text on its
+///   page set from its left edge), and its last line is full: the next
+///   part's first word would not have fitted on it. A folio or a label is
+///   neither;
+/// - the later part is the next page's first element, and a paragraph
+///   opening in lower case;
+/// - both are set in one type size, and the text flows on from one to the
+///   other: the earlier part stands in its page's last column, the later in
+///   the next page's first, and the two columns have one measure. On pages
+///   of one column that is the same column.
+///
+/// The page's foot notes, set under the earlier part in a smaller size and
+/// each opening on its mark, move to after the paragraph: a note belongs to
+/// its page, and the sentence its mark sits in reads whole before it. A
+/// table of contents' last line, ending on its page number, and a
+/// two-column paper's foot line, set under its first column while the text
+/// goes on in the second, are no paragraph cut.
+///
+/// A hyphen ending the earlier part joins the two as a line's end does
+/// ([`HyphenJoin`]): a typesetter's inside a word, which the document does
+/// not set whole as a compound elsewhere ([`crate::line::Compounds`]),
+/// becomes [`PART_BREAK`] for the writers to drop; any other stays.
+///
+/// [`PART_BREAK`]: fluree_doc_model::join::PART_BREAK
+fn link_continued_paragraphs(
+    elements: &mut Vec<Element>,
+    lines: impl Fn(&Element) -> Vec<PartLine>,
+    compounds: &crate::line::Compounds,
+) {
+    // An element's type size: its lines' median.
+    let size = |e: &Element| -> Option<f32> {
+        let mut sizes: Vec<f32> = lines(e).iter().map(|l| l.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied()
+    };
+    let Some(last_page) = elements.iter().map(|e| e.page).max() else {
+        return;
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); last_page + 1];
+    for (i, e) in elements.iter().enumerate() {
+        on[e.page].push(i);
+    }
+    // A caption the page break cut goes on in its own size, and text after
+    // it is set in the text's: the size tells the two apart.
+    let plain = |e: &Element| {
+        e.kind == "doco:Paragraph"
+            && e.turn.is_none()
+            && e.message.is_none()
+            && e.notes_for.is_none()
+            && !e.text.trim().is_empty()
+    };
+    let note_mark = |t: &str| {
+        t.trim_start().chars().next().is_some_and(|c| {
+            c.is_ascii_digit()
+                || fluree_doc_model::marks::raised_figure(c).is_some()
+                || matches!(c, '*' | '†' | '‡' | '§' | '¶')
+        })
+    };
+    let mid_sentence = |t: &str| {
+        let mut tail = t.trim_end().chars().rev();
+        match (tail.next(), tail.next()) {
+            (Some('-'), Some(c)) => c.is_alphabetic(),
+            (Some(c), _) => c.is_alphabetic() || c == ',',
+            _ => false,
+        }
+    };
+    // (earlier part, later part, the earlier page's notes between them)
+    let mut links: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for n in 0..last_page {
+        let Some(&q) = on[n + 1].first() else {
+            continue;
+        };
+        let here = &on[n];
+        let Some(k) = here.iter().rposition(|&i| !note_mark(&elements[i].text)) else {
+            continue;
+        };
+        let (p, notes) = (here[k], here[k + 1..].to_vec());
+        let (a, b) = (&elements[p], &elements[q]);
+        let (Some(sa), Some(sb), Some(ba), Some(bb)) = (size(a), size(b), a.bbox, b.bbox) else {
+            continue;
+        };
+        let em = f64::from(sa.max(sb));
+        let slack = CONTINUED_INDENT_EMS * em;
+        // The text a page's columns hold: its paragraphs and items, its foot
+        // notes aside.
+        let text_boxes = |page: &[usize]| -> Vec<crate::geom::BBox> {
+            page.iter()
+                .filter(|i| !notes.contains(i))
+                .map(|&i| &elements[i])
+                .filter(|e| matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem"))
+                .filter_map(|e| e.bbox)
+                .collect()
+        };
+        let (boxes_a, boxes_b) = (text_boxes(here), text_boxes(&on[n + 1]));
+        // The widest text set from a left edge: the column's measure.
+        let measure = |boxes: &[crate::geom::BBox], x0: f64| {
+            boxes
+                .iter()
+                .filter(|b| (b.x0 - x0).abs() <= slack)
+                .map(|b| b.x1 - b.x0)
+                .fold(0.0, f64::max)
+        };
+        // The text flows on from the page's last column into the next page's
+        // first: no text stands in a column right of the earlier part, none
+        // in a column left of the later, and the two columns have one
+        // measure. On pages of one column, the same column, a quote set in
+        // from it included.
+        let flows_on = !boxes_a.iter().any(|b| b.x0 > ba.x1)
+            && !boxes_b.iter().any(|b| b.x1 < bb.x0)
+            && (measure(&boxes_a, ba.x0) - measure(&boxes_b, bb.x0)).abs() <= slack;
+        // The page break cut a line of running text: the earlier part is set
+        // in a column, and its last line had no room for the next word.
+        let la = lines(a);
+        let column = la.len() >= 2
+            || boxes_a
+                .iter()
+                .filter(|x| (x.x0 - ba.x0).abs() <= slack)
+                .count()
+                >= 2;
+        let full = la.last().is_some_and(|last| {
+            // The column's right edge: the part's own, where it has lines
+            // enough to show it, else the text's set from its left edge.
+            let right = if la.len() >= 2 {
+                ba.x1
+            } else {
+                boxes_a
+                    .iter()
+                    .filter(|x| (x.x0 - ba.x0).abs() <= slack)
+                    .map(|x| x.x1)
+                    .fold(ba.x1, f64::max)
+            };
+            let per_char = (last.bbox.x1 - last.bbox.x0) / last.chars.max(1) as f64;
+            let word = b
+                .text
+                .split_whitespace()
+                .next()
+                .map_or(0, |w| w.chars().count());
+            // The word's width is read at the line's average character's,
+            // give or take the slack.
+            last.bbox.x1 + (word + 1) as f64 * per_char > right - slack
+        });
+        let cut = plain(a)
+            && plain(b)
+            && b.continues.is_none()
+            && mid_sentence(&a.text)
+            && column
+            && full
+            && b.text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(char::is_lowercase)
+            && (sa - sb).abs() <= SAME_SIZE_SHARE * sa.max(sb)
+            && flows_on;
+        // What follows the earlier part on its page is its foot notes, each
+        // set under it and smaller.
+        let foot_notes = notes.iter().all(|&i| {
+            let e = &elements[i];
+            matches!(e.kind.as_str(), "doco:Paragraph" | "doc:ListItem")
+                && e.bbox.is_some_and(|b| b.y0 >= ba.y1 - 0.5 * em)
+                && size(e).is_some_and(|s| s < sa * (1.0 - SAME_SIZE_SHARE))
+        });
+        if cut && foot_notes {
+            links.push((p, q, notes));
+        }
+    }
+    if links.is_empty() {
+        return;
+    }
+    for (p, q, _) in &links {
+        let id = elements[*p].id.clone();
+        let next = elements[*q].text.trim_start().to_string();
+        let a = &mut elements[*p];
+        let t = a.text.trim_end().to_string();
+        if let Some(stem) = t.strip_suffix('-') {
+            if HyphenJoin::of(stem, &next) == HyphenJoin::Word && !compounds.keeps(stem, &next) {
+                a.text = format!("{stem}{}", fluree_doc_model::join::PART_BREAK);
+            }
+        }
+        elements[*q].continues = Some(id);
+    }
+    // Each page's notes go after the paragraph its last part carries on, at
+    // the end of a chain of parts over several pages.
+    use std::collections::{HashMap, HashSet};
+    let next_of: HashMap<usize, usize> = links.iter().map(|(p, q, _)| (*p, *q)).collect();
+    let mut after: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut moved: HashSet<usize> = HashSet::new();
+    for (_, q, notes) in &links {
+        if notes.is_empty() {
+            continue;
+        }
+        let mut end = *q;
+        while let Some(&r) = next_of.get(&end) {
+            end = r;
+        }
+        after.entry(end).or_default().extend(notes);
+        moved.extend(notes);
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let mut order = Vec::with_capacity(elements.len());
+    for i in 0..elements.len() {
+        if moved.contains(&i) {
+            continue;
+        }
+        order.push(i);
+        if let Some(ns) = after.get(&i) {
+            order.extend(ns);
+        }
+    }
+    let mut taken: Vec<Option<Element>> = std::mem::take(elements).into_iter().map(Some).collect();
+    *elements = order.into_iter().filter_map(|i| taken[i].take()).collect();
 }
 
 /// Settles each hyphen a table cell set down at a line's end as
@@ -6689,10 +9656,303 @@ fn furniture_key(text: &str, digits_vary: bool) -> String {
     }
 }
 
+/// The key a note opens with: a number closed by a parenthesis, or in a
+/// pair of them (`1)`, `(2)`), or a run of reference marks (`*`, `††`),
+/// then the note's words, two or more.
+fn note_key(text: &str) -> Option<&str> {
+    let t = text.trim_start();
+    let first = t.split_whitespace().next()?;
+    let digits = |s: &str| (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit());
+    let key = if let Some(n) = first.strip_suffix(')') {
+        (digits(n.strip_prefix('(').unwrap_or(n))).then_some(first)?
+    } else {
+        let marks = first.chars().take_while(|c| "*†‡§".contains(*c)).count();
+        (marks > 0 && marks <= 4 && marks == first.chars().count()).then_some(first)?
+    };
+    (t[first.len()..].split_whitespace().count() >= 2).then_some(key)
+}
+
+/// Whether a line carries a note's key after a word, as a claim does that
+/// a note limits: `Real-time clock 1)`, `capacity 3)`, `output*`.
+fn carries_key(text: &str, key: &str) -> bool {
+    text.match_indices(key).any(|(at, _)| {
+        let before = text[..at].trim_end_matches(' ');
+        let gap = text[..at].len() - before.len();
+        let last = before.chars().next_back();
+        // Set close against a digit, a numbered key is that number's own
+        // last figures (`11)`).
+        let in_number = gap == 0
+            && key.starts_with(|c: char| c.is_ascii_digit())
+            && last.is_some_and(|c| c.is_ascii_digit());
+        gap <= 1
+            && !in_number
+            && last.is_some_and(|c| c.is_alphanumeric() || c == ')')
+            && text[at + key.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_note_opens_with_its_key_and_a_claim_carries_it() {
+        use super::{carries_key, note_key};
+        assert_eq!(note_key("1) Only supports the standard type"), Some("1)"));
+        assert_eq!(note_key("(2) Values specified for a device"), Some("(2)"));
+        assert_eq!(note_key("† approximate size in inches"), Some("†"));
+        assert_eq!(note_key("** Energy use per cycle"), Some("**"));
+        // A key alone, or with one word, is no note: a list's `1) Yes`.
+        assert_eq!(note_key("1) Yes"), None);
+        assert_eq!(note_key("2024) report of the year"), None);
+        assert!(carries_key("Real-time clock 1)", "1)"));
+        assert!(carries_key("High speed pulse output 2) and more", "2)"));
+        assert!(carries_key("Provisional figures*", "*"));
+        // The key opening a line is not carried, nor one inside a number.
+        assert!(!carries_key("1) Only supports", "1)"));
+        assert!(!carries_key("11) Other", "1)"));
+    }
+
+    #[test]
+    fn a_running_string_leaves_only_cells_at_its_place() {
+        let key = furniture_key("ORDER 0019", false);
+        let scrub = vec![
+            ("ORDER 0019".to_string(), false),
+            ("Draft".to_string(), false),
+        ];
+        // The head runs at the page's top right on its later pages.
+        let places: std::collections::HashMap<String, Vec<[f64; 4]>> =
+            [(key, vec![[0.72, 0.076, 0.88, 0.095]])]
+                .into_iter()
+                .collect();
+        let texts = |v: Vec<(String, bool)>| v.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        // A box on the head's row, left of it, keeps the number; a string
+        // with no place known is scrubbed wherever it is.
+        let box_on_row = [0.40, 0.060, 0.66, 0.094];
+        assert_eq!(
+            texts(furniture_reaching(&scrub, &places, box_on_row)),
+            ["Draft"]
+        );
+        // A cell where the head stands takes it in.
+        let under_head = [0.70, 0.060, 0.95, 0.094];
+        assert_eq!(
+            texts(furniture_reaching(&scrub, &places, under_head)),
+            ["ORDER 0019", "Draft"]
+        );
+    }
+
     use super::*;
     use crate::geom::BBox;
+
+    /// A word OCR read in a picture: one glyph at `(x0, y0)`, 5pt a
+    /// character, 10pt tall.
+    fn read_word(x0: f64, y0: f64, text: &str) -> Glyph {
+        let w = 5.0 * text.chars().count() as f64;
+        Glyph {
+            text: text.into(),
+            bbox: Some(BBox {
+                x0,
+                y0,
+                x1: x0 + w,
+                y1: y0 + 10.0,
+            }),
+            page: 0,
+            origin: (x0, y0 + 8.0),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight: None,
+            italic: false,
+            advance: Some(w),
+            draw_index: 0,
+            ocr: Some(crate::glyph::OcrSource::Region),
+        }
+    }
+
+    fn across(y: f64, x0: f64, x1: f64) -> crate::rule::Rule {
+        crate::rule::Rule {
+            bbox: BBox {
+                x0,
+                y0: y,
+                x1,
+                y1: y + 0.5,
+            },
+            orientation: crate::rule::Orientation::Horizontal,
+            page: 0,
+        }
+    }
+
+    fn down(x: f64, y0: f64, y1: f64) -> crate::rule::Rule {
+        crate::rule::Rule {
+            bbox: BBox {
+                x0: x,
+                y0,
+                x1: x + 0.5,
+                y1,
+            },
+            orientation: crate::rule::Orientation::Vertical,
+            page: 0,
+        }
+    }
+
+    #[test]
+    fn a_picture_ruled_as_a_table_is_read_as_one() {
+        // Three columns, a header and three rows, every cell ruled; one row
+        // leaves a cell empty.
+        let mut glyphs = Vec::new();
+        for (r, row) in [
+            ["Tube", "Buffer", "DNA"],
+            ["S1", "3 uL", "10 uL"],
+            ["S2", "3 uL", ""],
+            ["EB", "3 uL", "10 uL"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, text) in row.iter().enumerate() {
+                if !text.is_empty() {
+                    glyphs.push(read_word(
+                        10.0 + 100.0 * c as f64,
+                        5.0 + 20.0 * r as f64,
+                        text,
+                    ));
+                }
+            }
+        }
+        let mut rules: Vec<_> = (0..5)
+            .map(|r| across(20.0 * r as f64, 0.0, 300.0))
+            .collect();
+        rules.extend((0..4).map(|c| down(100.0 * c as f64, 0.0, 80.0)));
+        assert!(picture_table(&glyphs, &rules, 0));
+        // Without its rules, or with a frame round it alone, it is no table
+        // here: alignment is not read from a picture.
+        assert!(!picture_table(&glyphs, &[], 0));
+        let frame = [
+            across(0.0, 0.0, 300.0),
+            across(80.0, 0.0, 300.0),
+            down(0.0, 0.0, 80.0),
+            down(300.0, 0.0, 80.0),
+        ];
+        assert!(!picture_table(&glyphs, &frame, 0));
+    }
+
+    #[test]
+    fn underlines_and_strike_through_in_a_framed_picture_make_no_table() {
+        // A framed panel of prose: a heading underlined, a word struck
+        // through, a link underlined, and the frame.
+        let glyphs = vec![
+            read_word(10.0, 5.0, "Before you scan"),
+            read_word(10.0, 25.0, "Load the document face down"),
+            read_word(10.0, 45.0, "Close the cover"),
+            read_word(10.0, 65.0, "See the online guide"),
+        ];
+        let rules = vec![
+            across(0.0, 0.0, 200.0),
+            across(100.0, 0.0, 200.0),
+            down(0.0, 0.0, 100.0),
+            down(200.0, 0.0, 100.0),
+            // The heading's underline, the struck word, the link's underline.
+            across(16.0, 10.0, 85.0),
+            across(50.0, 10.0, 85.0),
+            across(76.0, 10.0, 110.0),
+        ];
+        assert!(!picture_table(&glyphs, &rules, 0));
+    }
+
+    #[test]
+    fn a_diagram_s_boxes_are_no_table() {
+        // Three boxes in a row, each round a label, joined by arrows whose
+        // labels, and a legend and a title, stand outside them.
+        let mut glyphs = vec![
+            read_word(10.0, 0.0, "Collateral management system architecture"),
+            read_word(10.0, 40.0, "Interfaces"),
+            read_word(160.0, 40.0, "Reference data"),
+            read_word(330.0, 40.0, "Pool"),
+            read_word(100.0, 25.0, "updates"),
+            read_word(260.0, 25.0, "positions"),
+            read_word(100.0, 75.0, "settlement"),
+            read_word(260.0, 75.0, "instructions"),
+            read_word(10.0, 95.0, "Source: ECMS documentation and annual review"),
+        ];
+        glyphs.push(read_word(
+            10.0,
+            110.0,
+            "Legend: arrows show the flow of messages",
+        ));
+        let mut rules = Vec::new();
+        for x0 in [0.0, 150.0, 320.0] {
+            rules.push(across(35.0, x0, x0 + 90.0));
+            rules.push(across(55.0, x0, x0 + 90.0));
+            rules.push(down(x0, 35.0, 55.0));
+            rules.push(down(x0 + 90.0, 35.0, 55.0));
+        }
+        assert!(!picture_table(&glyphs, &rules, 0));
+    }
+
+    #[test]
+    fn a_screen_s_panel_or_list_of_buttons_is_no_table() {
+        // A language list framed with its scroll bar, over its OK button:
+        // every edge drawn, but one block of text a row.
+        let glyphs = vec![
+            read_word(10.0, 5.0, "English"),
+            read_word(10.0, 20.0, "Deutsch"),
+            read_word(10.0, 35.0, "Suomi"),
+            read_word(10.0, 50.0, "Svenska"),
+            read_word(170.0, 75.0, "OK"),
+        ];
+        let rules = vec![
+            across(0.0, 0.0, 200.0),
+            across(70.0, 0.0, 200.0),
+            across(90.0, 0.0, 200.0),
+            down(0.0, 0.0, 90.0),
+            down(180.0, 0.0, 70.0),
+            down(200.0, 0.0, 90.0),
+            down(160.0, 70.0, 90.0),
+        ];
+        assert!(!picture_table(&glyphs, &rules, 0));
+        // A menu of buttons, an icon's frame beside each label: the boxes
+        // line up, the space between them undrawn.
+        let mut glyphs = Vec::new();
+        let mut rules = Vec::new();
+        for (r, label) in [
+            "Home Page",
+            "Solutions Center",
+            "Supplies",
+            "Creative Center",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 30.0 * r as f64;
+            glyphs.push(read_word(40.0, y + 6.0, "@"));
+            glyphs.push(read_word(70.0, y + 6.0, label));
+            rules.push(across(y, 30.0, 200.0));
+            rules.push(across(y + 22.0, 30.0, 200.0));
+            rules.push(down(30.0, y, y + 22.0));
+            rules.push(down(60.0, y, y + 22.0));
+            rules.push(down(200.0, y, y + 22.0));
+        }
+        assert!(!picture_table(&glyphs, &rules, 0));
+    }
+
+    #[test]
+    fn a_box_round_part_of_a_picture_is_no_table() {
+        // A panel ruled as a table inside a larger picture whose text runs
+        // beyond it: the ruling does not run across the picture's text.
+        let mut glyphs = Vec::new();
+        for r in 0..3 {
+            glyphs.push(read_word(10.0, 5.0 + 20.0 * r as f64, "Size"));
+            glyphs.push(read_word(110.0, 5.0 + 20.0 * r as f64, "Large"));
+        }
+        for r in 0..8 {
+            glyphs.push(read_word(250.0, 5.0 + 20.0 * r as f64, "Settings"));
+        }
+        let mut rules: Vec<_> = (0..4)
+            .map(|r| across(20.0 * r as f64, 0.0, 200.0))
+            .collect();
+        rules.extend((0..3).map(|c| down(100.0 * c as f64, 0.0, 60.0)));
+        assert!(!picture_table(&glyphs, &rules, 0));
+    }
 
     fn line_at(
         kind: &str,
@@ -7359,6 +10619,8 @@ mod tests {
                 height: 800.0,
                 rotation: 0,
                 ocr: None,
+                routing: None,
+                warnings: Vec::new(),
             };
             (grid, page)
         };
@@ -7371,6 +10633,311 @@ mod tests {
         // of the table.
         let (g, page) = table(60.0);
         assert!(table_title(&g, &page, &[], false).is_none());
+    }
+
+    #[test]
+    fn labels_under_a_row_of_icons_are_no_table() {
+        let glyph = |x0: f64, y: f64, t: &str| Glyph {
+            text: t.into(),
+            bbox: Some(BBox {
+                x0,
+                y0: y - 6.0,
+                x1: x0 + 4.5 * t.chars().count() as f64,
+                y1: y,
+            }),
+            page: 0,
+            origin: (x0, y),
+            rotation_deg: 0.0,
+            font_size: 7.0,
+            weight: None,
+            italic: false,
+            advance: Some(4.5 * t.chars().count() as f64),
+            draw_index: 0,
+            ocr: None,
+        };
+        let fill = |x0: f64, y0: f64| {
+            crate::rule::Fill::new(
+                BBox {
+                    x0,
+                    y0,
+                    x1: x0 + 70.0,
+                    y1: y0 + 70.0,
+                },
+                0,
+            )
+        };
+        // Five round icons in a row, a label of a line or two under each.
+        let xs = [220.0, 298.0, 376.0, 454.0, 532.0];
+        let fills: Vec<crate::rule::Fill> = xs.iter().map(|&x| fill(x, 376.0)).collect();
+        let labels = [
+            ["FISHERY AND", "PROTECTED"],
+            ["ECOSYSTEM", "MODELING"],
+            ["INTEGRATED", "ECOSYSTEM"],
+            ["SCIENTIFIC", "RESEARCH"],
+            ["CLIMATE", "SCIENCE"],
+        ];
+        let mut glyphs = Vec::new();
+        for (x, label) in xs.iter().zip(labels) {
+            for (k, t) in label.iter().enumerate() {
+                glyphs.push(glyph(x + 8.0, 460.0 + 9.0 * k as f64, t));
+            }
+        }
+        let rows = icon_rows(&fills, &glyphs, &glyphs, 612.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].boxes.len(), 5);
+        assert_eq!(rows[0].cuts().len(), 4);
+        // A grid alignment reads over the labels is theirs; one running on
+        // past them, rows of values under icons heading its columns, is a
+        // table.
+        let grid = |y1: f64, rows: usize| Grid {
+            layout: None,
+            page: 0,
+            bbox: BBox {
+                x0: 226.0,
+                y0: 454.0,
+                x1: 590.0,
+                y1,
+            },
+            xs: vec![226.0, 400.0, 590.0],
+            ys: (0..=rows)
+                .map(|r| 454.0 + (y1 - 454.0) * r as f64 / rows as f64)
+                .collect(),
+        };
+        assert!(rows[0].labels_grid(&grid(469.0, 2)));
+        assert!(!rows[0].labels_grid(&grid(560.0, 8)));
+        // Icons stacked down a column, a table's status marks: no row.
+        let stacked: Vec<crate::rule::Fill> = (0..5)
+            .map(|k| fill(60.0, 100.0 + 80.0 * k as f64))
+            .collect();
+        assert!(icon_rows(&stacked, &glyphs, &glyphs, 612.0).is_empty());
+        // An outlined title's round letters, the line's other words set
+        // level between them: letters, no icons.
+        let mut titled = glyphs.clone();
+        for x in [292.0, 370.0, 448.0, 526.0] {
+            let mut g = glyph(x, 420.0, "A");
+            g.font_size = 40.0;
+            titled.push(g);
+        }
+        assert!(icon_rows(&fills, &titled, &titled, 612.0).is_empty());
+        // So are a chart's plots, its axis numbers between them read into a
+        // grid and out of the prose.
+        assert!(icon_rows(&fills, &glyphs, &titled, 612.0).is_empty());
+        // A paragraph run on under the row, its words closing up across the
+        // slots' edges: text with columns of its own, no labels.
+        let running: Vec<Glyph> = (0..17)
+            .map(|k| glyph(216.0 + 22.0 * k as f64, 460.0, "abcd"))
+            .collect();
+        assert!(icon_rows(&fills, &running, &running, 612.0).is_empty());
+        // A `$` set on an icon is its lettering: the row stands.
+        let mut marked = glyphs.clone();
+        marked.push(glyph(250.0, 420.0, "$"));
+        assert_eq!(icon_rows(&fills, &marked, &marked, 612.0).len(), 1);
+        // A list run on under each icon, its next item a little over a
+        // leading under the first: no labels, a column of text per icon.
+        let mut listed = glyphs.clone();
+        for x in xs {
+            listed.push(glyph(x + 8.0, 484.0, "item"));
+        }
+        assert!(icon_rows(&fills, &listed, &listed, 612.0).is_empty());
+        // The page's paragraph under the row, running across the slots'
+        // edges: the row stands.
+        let mut over_text = glyphs.clone();
+        over_text.extend((0..17).map(|k| glyph(216.0 + 22.0 * k as f64, 484.0, "abcd")));
+        assert_eq!(icon_rows(&fills, &over_text, &over_text, 612.0).len(), 1);
+    }
+
+    #[test]
+    fn a_title_set_out_past_the_grids_edge_reads_whole() {
+        // A head line read across the grid's first row, its first word set
+        // out 5 pt past the grid's left edge: `D` centred outside it, the
+        // word's centre of mass inside.
+        let glyph = |x0: f64, w: f64, y: f64, t: &str| Glyph {
+            text: t.into(),
+            bbox: Some(BBox {
+                x0,
+                y0: y - 7.0,
+                x1: x0 + w,
+                y1: y,
+            }),
+            page: 0,
+            origin: (x0, y),
+            rotation_deg: 0.0,
+            font_size: 8.0,
+            weight: None,
+            italic: false,
+            advance: Some(w),
+            draw_index: 0,
+            ocr: None,
+        };
+        let mut glyphs = Vec::new();
+        let mut x = 95.0;
+        for w in ["DECIMAL", "MILLIMETERS", "FRACTION"] {
+            for c in w.chars() {
+                glyphs.push(glyph(x, 5.0, 10.0, &c.to_string()));
+                x += 5.0;
+            }
+            x += 4.0;
+        }
+        for (r, row) in [
+            ["1/64", ".01563", ".3969"],
+            ["1/32", ".03125", ".7938"],
+            ["3/64", ".04688", "1.1906"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 25.0 + r as f64 * 15.0;
+            for (c, t) in row.iter().enumerate() {
+                glyphs.push(glyph(110.0 + c as f64 * 100.0, 20.0, y, t));
+            }
+        }
+        for (i, g) in glyphs.iter_mut().enumerate() {
+            g.draw_index = i;
+        }
+        let grid = Grid {
+            layout: None,
+            page: 0,
+            bbox: BBox {
+                x0: 100.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 60.0,
+            },
+            xs: vec![100.0, 200.0, 300.0, 400.0],
+            ys: vec![0.0, 15.0, 30.0, 45.0, 60.0],
+        };
+        let page = crate::extract::Page {
+            index: 0,
+            glyphs,
+            images: Vec::new(),
+            rules: Vec::new(),
+            fills: Vec::new(),
+            dots: Vec::new(),
+            traces: Vec::new(),
+            ticks: Vec::new(),
+            width: 600.0,
+            height: 800.0,
+            rotation: 0,
+            ocr: None,
+            routing: None,
+            warnings: Vec::new(),
+        };
+        // The grid takes the `D` from the page with its word: the title
+        // reads it, or no element does.
+        assert!(grid.takes(&page.glyphs)[0]);
+        let titled = table_title(&grid, &page, &[], true);
+        assert_eq!(
+            titled.map(|(t, _)| t).as_deref(),
+            Some("DECIMAL MILLIMETERS FRACTION")
+        );
+    }
+
+    #[test]
+    fn spaces_drawn_between_a_rows_labels_do_not_run_it_across() {
+        use crate::rule::{Orientation, Rule};
+        // A header row ruled open across (its verticals start under it),
+        // each label in its own column, the text drawing a space after
+        // each: the spaces have no ink, and the labels are the columns'.
+        let glyph = |x0: f64, y: f64, t: &str| {
+            let w = if t == " " {
+                2.5
+            } else {
+                5.0 * t.chars().count() as f64
+            };
+            Glyph {
+                text: t.into(),
+                bbox: (t != " ").then_some(BBox {
+                    x0,
+                    y0: y - 7.0,
+                    x1: x0 + w,
+                    y1: y,
+                }),
+                page: 0,
+                origin: (x0, y),
+                rotation_deg: 0.0,
+                font_size: 10.0,
+                weight: None,
+                italic: false,
+                advance: Some(w),
+                draw_index: 0,
+                ocr: None,
+            }
+        };
+        let mut glyphs = Vec::new();
+        for (x, t) in [
+            (105.0, "Quota"),
+            (135.0, "Measures"),
+            (210.0, "0-50%"),
+            (310.0, "51%-75%"),
+        ] {
+            glyphs.push(glyph(x, 10.0, t));
+            glyphs.push(glyph(x + 5.0 * t.chars().count() as f64, 10.0, " "));
+        }
+        for (r, row) in [["Target", "$300", "$150"], ["Licence", "8%", "10%"]]
+            .iter()
+            .enumerate()
+        {
+            for (c, t) in row.iter().enumerate() {
+                glyphs.push(glyph(105.0 + c as f64 * 100.0, 25.0 + r as f64 * 15.0, t));
+            }
+        }
+        for (i, g) in glyphs.iter_mut().enumerate() {
+            g.draw_index = i;
+        }
+        let ys = [0.0, 15.0, 30.0, 45.0];
+        let xs = [100.0, 200.0, 300.0, 400.0];
+        let mut rules: Vec<Rule> = ys
+            .iter()
+            .map(|&y| Rule {
+                bbox: BBox {
+                    x0: 100.0,
+                    y0: y,
+                    x1: 400.0,
+                    y1: y + 0.5,
+                },
+                orientation: Orientation::Horizontal,
+                page: 0,
+            })
+            .collect();
+        rules.extend(xs.iter().map(|&x| Rule {
+            bbox: BBox {
+                x0: x,
+                y0: if x == 100.0 || x == 400.0 { 0.0 } else { 15.0 },
+                x1: x + 0.5,
+                y1: 45.0,
+            },
+            orientation: Orientation::Vertical,
+            page: 0,
+        }));
+        let grid = Grid {
+            layout: None,
+            page: 0,
+            bbox: BBox {
+                x0: 100.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 45.0,
+            },
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+        };
+        let page = crate::extract::Page {
+            index: 0,
+            glyphs,
+            images: Vec::new(),
+            rules,
+            fills: Vec::new(),
+            dots: Vec::new(),
+            traces: Vec::new(),
+            ticks: Vec::new(),
+            width: 600.0,
+            height: 800.0,
+            rotation: 0,
+            ocr: None,
+            routing: None,
+            warnings: Vec::new(),
+        };
+        assert!(table_title(&grid, &page, &[], false).is_none());
     }
 
     #[test]
@@ -7695,10 +11262,267 @@ mod tests {
 
     const XS: [f64; 4] = [72.0, 180.0, 368.0, 595.0];
 
+    /// One letter, 6 units wide, on the baseline `y` (the frame's y grows
+    /// down the page), the `i`th the page draws.
+    fn letter(c: char, x: f64, y: f64, i: usize) -> Glyph {
+        Glyph {
+            text: c.to_string(),
+            bbox: Some(BBox {
+                x0: x,
+                y0: y - 8.0,
+                x1: x + 6.0,
+                y1: y + 2.0,
+            }),
+            page: 0,
+            origin: (x, y),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight: None,
+            italic: false,
+            advance: Some(6.0),
+            draw_index: i,
+            ocr: None,
+        }
+    }
+
+    #[test]
+    fn a_caption_drawn_twice_over_a_capture_is_one_caption_to_every_reader() {
+        // Prose, then capture A with a caption drawn twice over it (26
+        // glyphs as drawn, enough to say the text layer covers it), then
+        // capture B with nothing over it. Once the caption counts once, A
+        // holds 13 glyphs, a glyph void: A is r0, B r1, for the analysis and
+        // its anchors, the crops, and an OCR reading alike.
+        let a = BBox {
+            x0: 56.0,
+            y0: 262.0,
+            x1: 556.0,
+            y1: 412.0,
+        };
+        let b = BBox {
+            x0: 56.0,
+            y0: 582.0,
+            x1: 556.0,
+            y1: 732.0,
+        };
+        let mut glyphs = Vec::new();
+        for line in 0..4 {
+            for (k, c) in "The account review and the record".chars().enumerate() {
+                let i = glyphs.len();
+                glyphs.push(letter(
+                    c,
+                    56.0 + 6.0 * k as f64,
+                    40.0 + 14.0 * line as f64,
+                    i,
+                ));
+            }
+        }
+        for _ in 0..2 {
+            for (k, c) in "Figure 1 data".chars().enumerate() {
+                let i = glyphs.len();
+                glyphs.push(letter(c, 100.0 + 6.0 * k as f64, 342.0, i));
+            }
+        }
+        let capture = |bbox| crate::extract::ImagePlacement {
+            bbox,
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        };
+        let mut page = crate::image::page_of(612, 792, false).pages.remove(0);
+        page.glyphs = glyphs;
+        page.images = vec![capture(a), capture(b)];
+        assert_eq!(
+            crate::route::decide(&page).0,
+            crate::route::Route::VlmRegions(vec![b]),
+            "as drawn, the caption covers A"
+        );
+        let mut raw = RawDoc {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page],
+            title: None,
+        };
+        let both = crate::route::Route::VlmRegions(vec![a, b]);
+        // What an OCR reading numbers its regions by, before the analysis.
+        assert_eq!(region_routes(&raw), vec![both.clone()]);
+        let opts = AnalyzeOptions {
+            emit_anchors: true,
+            ..Default::default()
+        };
+        let analysis = analyze_with(&mut raw, &[], &opts);
+        assert_eq!(raw.pages[0].routing().route, both);
+        let anchors: Vec<(&str, Option<BBox>)> = analysis
+            .elements
+            .iter()
+            .filter(|e| e.text.starts_with("[[VLM"))
+            .map(|e| (e.text.as_str(), e.bbox))
+            .collect();
+        assert_eq!(
+            anchors,
+            vec![("[[VLM:p0:r0]]", Some(a)), ("[[VLM:p0:r1]]", Some(b))]
+        );
+        // The crops asked for from the page analysed, under the same names.
+        #[cfg(feature = "render")]
+        assert_eq!(
+            crate::escalate::crops_for(&raw, &analysis, false),
+            vec![(0, Some(vec![("r0".to_string(), a), ("r1".to_string(), b)]))]
+        );
+        // Analysed again, the page keeps its routing.
+        analyze_with(&mut raw, &[], &opts);
+        assert_eq!(raw.pages[0].routing().route, both);
+    }
+
+    #[test]
+    fn a_caption_of_accents_set_over_their_letters_is_one_caption_to_every_reader() {
+        // Prose, then a capture with a caption over it whose ten letters
+        // each carry an acute drawn as a glyph of its own: 20 glyphs as
+        // drawn, enough to say the text layer covers it; 10 once each
+        // accent is composed with its letter, a glyph void. Routed for an
+        // OCR reading as the analysis routes it, the capture is r0 for both.
+        let a = BBox {
+            x0: 56.0,
+            y0: 262.0,
+            x1: 556.0,
+            y1: 412.0,
+        };
+        let mut glyphs = Vec::new();
+        for line in 0..4 {
+            for (k, c) in "The account review and the record".chars().enumerate() {
+                let i = glyphs.len();
+                glyphs.push(letter(
+                    c,
+                    56.0 + 6.0 * k as f64,
+                    40.0 + 14.0 * line as f64,
+                    i,
+                ));
+            }
+        }
+        for k in 0..10 {
+            let x = 100.0 + 8.0 * k as f64;
+            let i = glyphs.len();
+            glyphs.push(letter('e', x, 342.0, i));
+            // The acute over the `e`, its ink just above the letter's top.
+            let mut acute = letter('\u{00B4}', x + 1.5, 342.0, i + 1);
+            acute.bbox = Some(BBox {
+                x0: x + 1.5,
+                y0: 331.0,
+                x1: x + 4.5,
+                y1: 333.0,
+            });
+            glyphs.push(acute);
+        }
+        let mut page = crate::image::page_of(612, 792, false).pages.remove(0);
+        page.glyphs = glyphs;
+        page.images = vec![crate::extract::ImagePlacement {
+            bbox: a,
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        }];
+        assert_eq!(
+            crate::route::decide(&page).0,
+            crate::route::Route::Deterministic,
+            "as drawn, the caption covers the capture"
+        );
+        let mut raw = RawDoc {
+            pages: vec![page],
+            title: None,
+            pages_past_limit: 0,
+            cut_short: None,
+        };
+        let routed = crate::route::Route::VlmRegions(vec![a]);
+        assert_eq!(region_routes(&raw), vec![routed.clone()]);
+        analyze_with(&mut raw, &[], &AnalyzeOptions::default());
+        assert_eq!(raw.pages[0].routing().route, routed);
+    }
+
+    #[test]
+    fn a_page_analysed_is_judged_unread_as_its_crops_are_chosen() {
+        // A small logo and a line drawn twice, as a producer drawing bold
+        // may: 24 glyphs as drawn, a page of text; 12 once the bold counts
+        // once, near-blank. Unread is judged as the crops are chosen, on the
+        // page as the analysis routes it.
+        let mut glyphs = Vec::new();
+        for _ in 0..2 {
+            for (k, c) in "CONFIDENTIAL".chars().enumerate() {
+                let i = glyphs.len();
+                glyphs.push(letter(c, 100.0 + 6.0 * k as f64, 400.0, i));
+            }
+        }
+        let mut page = crate::image::page_of(612, 792, false).pages.remove(0);
+        page.glyphs = glyphs;
+        page.images = vec![crate::extract::ImagePlacement {
+            bbox: BBox {
+                x0: 56.0,
+                y0: 40.0,
+                x1: 120.0,
+                y1: 80.0,
+            },
+            texty: Some(false),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        }];
+        assert_eq!(
+            crate::route::decide(&page).0,
+            crate::route::Route::Deterministic
+        );
+        let mut raw = RawDoc {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page],
+            title: None,
+        };
+        let near_blank = crate::route::Route::Vlm(crate::route::Reason::NearBlank);
+        // As the crops are chosen, before the analysis.
+        assert_eq!(region_routes(&raw), vec![near_blank.clone()]);
+        let analysis = analyze(&mut raw, &[]);
+        assert_eq!(raw.pages[0].routing().route, near_blank);
+        let unread = crate::unread_pages(&raw, &analysis.elements);
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        assert_eq!(unread[0].reason, "NearBlank");
+    }
+
     fn grid(rows: &[&[&str]]) -> Vec<Vec<String>> {
         rows.iter()
             .map(|r| r.iter().map(|c| c.to_string()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_table_nested_in_a_label_s_rows_opens_on_its_header() {
+        let rows = grid(&[
+            &["Flow Rate", "0.5 mL/min", "", ""],
+            &["Gradient", "Time (min)", "A%", "B%"],
+            &["", "0", "95", "5"],
+            &["", "0.7", "50", "50"],
+            &["", "8.0", "10", "90"],
+            &["Injection Volume", "5 µL", "", ""],
+        ]);
+        let mut down = vec![false; 24];
+        for r in 2..5 {
+            down[r * 4] = true;
+        }
+        assert_eq!(nested_header_rows(&rows, &down, 0), vec![1]);
+        // A subgroup's counts are values, not names.
+        let mut counts = rows.clone();
+        counts[1] = ["Responders", "N=175", "N=92", "N=40"]
+            .map(String::from)
+            .to_vec();
+        assert!(nested_header_rows(&counts, &down, 0).is_empty());
+        // A group's first row of data holds figures among its values.
+        let mut group = rows.clone();
+        group[1] = ["North", "Sales", "95", "5"].map(String::from).to_vec();
+        assert!(nested_header_rows(&group, &down, 0).is_empty());
+        // A label over one row is no span of rows to head.
+        let mut short = vec![false; 24];
+        short[2 * 4] = true;
+        assert!(nested_header_rows(&rows, &short, 0).is_empty());
     }
 
     #[test]
@@ -7769,6 +11593,42 @@ mod tests {
             &["", "55°", "17,172", "17,146", "16,972"],
         ]);
         assert!(names_spanned_columns(&angles, &wide, &[]));
+        // Columns parted by their text alone, no rule between them on any
+        // row: open on every row, and no span in the second.
+        let mut unruled = vec![false; 20];
+        for r in 0..4 {
+            unruled[r * 5 + 2] = true;
+            unruled[r * 5 + 4] = true;
+        }
+        let claims = grid(&[
+            &["Sample", "Oxybenzone", "", "Octocrylene", ""],
+            &[
+                "",
+                "Label Claim",
+                "% of Label Claim",
+                "Label Claim",
+                "% of Label Claim",
+            ],
+            &["Spray 1", "6 %", "98.0", "10 %", "97.5"],
+            &["Spray 2", "6 %", "98.2", "4 %", "97.2"],
+        ]);
+        assert!(names_spanned_columns(&claims, &unruled, &[]));
+        // Ruled apart under the second row, a run across it is one label.
+        let mut ruled_below = unruled.clone();
+        for r in 2..4 {
+            ruled_below[r * 5 + 2] = false;
+            ruled_below[r * 5 + 4] = false;
+        }
+        assert!(!names_spanned_columns(&claims, &ruled_below, &[]));
+        // Labels that differ group to group under open boundaries are a
+        // row of data, as two sites' names under `Centre | Location` are.
+        let sites = grid(&[
+            &["Sample", "Oxybenzone", "", "Octocrylene", ""],
+            &["", "Lisieux", "Vittel", "Aubigny", "Orbe"],
+            &["Spray 1", "6 %", "98.0", "10 %", "97.5"],
+            &["Spray 2", "6 %", "98.2", "4 %", "97.2"],
+        ]);
+        assert!(!names_spanned_columns(&sites, &unruled, &[]));
         // A value run across the banner's columns names nothing.
         let mut run = left.clone();
         run[5 + 2] = true;
@@ -7867,6 +11727,203 @@ mod tests {
             &["See below", "", ""],
         ]);
         assert!(!group_label(&dangling, 1));
+    }
+
+    #[test]
+    fn a_blank_row_inside_a_table_is_not_emitted() {
+        let mut t = Element {
+            cells: Some(grid(&[
+                &["Mode", "Constant flow"],
+                &["", ""],
+                &["Headspace", ""],
+                &["Volume", "1000 µL"],
+                &["Spanned", "x"],
+                &["", ""],
+                &["Last", "y"],
+            ])),
+            header_rows: Some(0),
+            sub_headers: Some(vec![2]),
+            section_breaks: Some(Vec::new()),
+            // The second blank row is the merged cell's, set over two rows.
+            merged_down: Some(vec![
+                false, false, false, false, false, false, false, false, false, false, true, false,
+                false, false,
+            ]),
+            ..Element::new("doco:Table", "", "rust", "rules")
+        };
+        drop_blank_rows(&mut t);
+        assert_eq!(
+            t.cells.as_deref(),
+            Some(
+                &grid(&[
+                    &["Mode", "Constant flow"],
+                    &["Headspace", ""],
+                    &["Volume", "1000 µL"],
+                    &["Spanned", "x"],
+                    &["", ""],
+                    &["Last", "y"],
+                ])[..]
+            )
+        );
+        assert_eq!(t.sub_headers, Some(vec![1]));
+        // The section over the first blank row's group ends there; the
+        // merged cell's row is no break.
+        assert_eq!(t.section_breaks, Some(vec![1]));
+        assert_eq!(t.merged_down.as_ref().map(Vec::len), Some(12));
+        assert_eq!(t.merged_down.as_ref().map(|m| m[8]), Some(true));
+        assert!(t.text.starts_with("Mode | Constant flow\nHeadspace | "));
+    }
+
+    #[test]
+    fn a_forms_blank_rows_to_its_foot_are_kept() {
+        // A header over four blank rows, to be filled in: no text comes
+        // after them, and they are the table's.
+        let blank = ["", "", ""];
+        let rows = grid(&[
+            &["Task", "Date due", "Cost"],
+            &blank,
+            &blank,
+            &blank,
+            &blank,
+        ]);
+        let mut t = Element {
+            cells: Some(rows.clone()),
+            header_rows: Some(1),
+            ..Element::new("doco:Table", "", "rust", "rules")
+        };
+        drop_blank_rows(&mut t);
+        assert_eq!(t.cells, Some(rows));
+    }
+
+    /// A list of fields: two read as a table over a gradient table set as
+    /// the next field's value, its label `label` (text, box) beside it, and
+    /// a last field's label and value as paragraphs under it.
+    fn field_list(label: (&str, crate::geom::BBox)) -> Vec<Element> {
+        let at = |x0: f64, y0: f64, x1: f64, y1: f64| crate::geom::BBox { x0, y0, x1, y1 };
+        let table = |rows: &[&[&str]], bbox, header_rows| Element {
+            page: 0,
+            bbox: Some(bbox),
+            cells: Some(grid(rows)),
+            header_rows: Some(header_rows),
+            ..Element::new("doco:Table", "", "rust", "rules")
+        };
+        let para = |text: &str, bbox| Element {
+            page: 0,
+            bbox: Some(bbox),
+            ..Element::new("doco:Paragraph", text, "rust", "body")
+        };
+        vec![
+            table(
+                &[&["Column Temp.", "40 °C"], &["Flow Rate", "1.0 mL/min"]],
+                at(77.0, 160.0, 216.0, 190.0),
+                0,
+            ),
+            table(
+                &[
+                    &["Time (min)", "A (%)"],
+                    &["0", "100"],
+                    &["20.0", "0"],
+                    &["30.0", "100"],
+                ],
+                at(178.0, 228.0, 320.0, 346.0),
+                1,
+            ),
+            para(label.0, label.1),
+            para("Run Time", at(78.0, 363.0, 118.0, 371.0)),
+            para("~ 30 min", at(166.0, 363.0, 203.0, 371.0)),
+        ]
+    }
+
+    #[test]
+    fn a_field_s_label_beside_its_table_names_the_table_s_rows() {
+        let at = |x0: f64, y0: f64, x1: f64, y1: f64| crate::geom::BBox { x0, y0, x1, y1 };
+        let mut els = field_list(("Gradient", at(78.0, 285.0, 117.0, 293.0)));
+        label_tables_beside(&mut els);
+        assert_eq!(els.len(), 4);
+        let t = &els[1];
+        assert_eq!(
+            t.cells.as_deref(),
+            Some(
+                &grid(&[
+                    &["Time (min)", "A (%)"],
+                    &["Gradient", ""],
+                    &["0", "100"],
+                    &["20.0", "0"],
+                    &["30.0", "100"],
+                ])[..]
+            )
+        );
+        assert_eq!(t.sub_headers, Some(vec![1]));
+        assert_eq!(t.header_rows, Some(1));
+        assert_eq!(t.merged_left.as_ref().map(|m| m[3]), Some(true));
+        assert!(!els.iter().any(|e| e.text == "Gradient"));
+        // Set level with the table's head, as a side head starts what it
+        // heads, it names nothing.
+        let mut els = field_list(("Gradient", at(78.0, 228.0, 117.0, 236.0)));
+        label_tables_beside(&mut els);
+        assert_eq!(els.len(), 5);
+        // Nor with fields on one side alone: the list ends over the table.
+        let mut els = field_list(("Gradient", at(78.0, 285.0, 117.0, 293.0)));
+        els.truncate(3);
+        label_tables_beside(&mut els);
+        assert_eq!(els.len(), 3);
+        // Nor beside a table with no field of a list at its edge: prose
+        // over it, nothing under it.
+        let mut els = field_list(("Gradient", at(78.0, 285.0, 117.0, 293.0)));
+        els[0] = Element {
+            page: 0,
+            bbox: Some(at(72.0, 160.0, 540.0, 190.0)),
+            ..Element::new(
+                "doco:Paragraph",
+                "The gradient is run as the table beside shows it.",
+                "rust",
+                "body",
+            )
+        };
+        els.truncate(3);
+        label_tables_beside(&mut els);
+        assert_eq!(els.len(), 3);
+        assert_eq!(els[1].sub_headers, None);
+    }
+
+    #[test]
+    fn an_equation_set_over_its_bars_is_no_table() {
+        let cells = |rows: &[&[&str]]| -> Vec<String> {
+            rows.iter()
+                .flat_map(|r| r.iter().map(|c| c.to_string()))
+                .collect()
+        };
+        // The terms run on across the cuts, an operator at a cell's edge.
+        assert!(equation_grid(
+            2,
+            &cells(&[
+                &["Aspl", "1 mg", "", "1", "6"],
+                &["N-nitroso-bumetanide (ppm) = × Cs ×", "6", "×", "", "× 10"],
+            ])
+        ));
+        assert!(equation_grid(
+            3,
+            &cells(&[
+                &["", "PBD", "", ""],
+                &["Fi (%) =", "", "", "× 100"],
+                &["", "[(δ13C + 1000) × R", "+ 1000]", ""],
+            ])
+        ));
+        // A table's cells hold an equality or a product whole.
+        assert!(!equation_grid(
+            2,
+            &cells(&[&["Curve", "R² = 0.9976"], &["Dilution", "2 × 10⁶"]])
+        ));
+        // A header wrapped across two cells, cut after its sign.
+        assert!(!equation_grid(
+            2,
+            &cells(&[&["Index (2021 =", "100)"], &["Imports", "102,922"]])
+        ));
+        // Four rows or more is no displayed equation.
+        assert!(!equation_grid(
+            4,
+            &cells(&[&["a =", "× b"], &["+ c", "d"], &["e", "f"], &["g", "h"]])
+        ));
     }
 
     #[test]
@@ -8004,6 +12061,136 @@ mod tests {
     }
 
     #[test]
+    fn lists_side_by_side_alignment_refused_are_read_as_boxes() {
+        // Two bulleted lists under their heads, their items level: the
+        // left's bullets hang outside the run's edge, and its last item wraps
+        // past the run's last row.
+        let word = |x0: f64, y: f64, t: &str| Glyph {
+            text: t.into(),
+            bbox: Some(BBox {
+                x0,
+                y0: y - 8.0,
+                x1: x0 + 5.0 * t.chars().count() as f64,
+                y1: y,
+            }),
+            page: 0,
+            origin: (x0, y),
+            rotation_deg: 0.0,
+            font_size: 10.0,
+            weight: None,
+            italic: false,
+            advance: Some(5.0 * t.chars().count() as f64),
+            draw_index: 0,
+            ocr: None,
+        };
+        let page = |right_bulleted: bool| {
+            let b = |x: f64, y: f64| word(x, y, "•");
+            let mut gl = vec![
+                word(40.0, 10.0, "Survey"),
+                b(40.0, 22.0),
+                word(50.0, 22.0, "Ongoing survey"),
+                word(50.0, 34.0, "of the nation"),
+                b(40.0, 46.0),
+                word(50.0, 46.0, "Geographies include"),
+                word(50.0, 58.0, "tracts and more."),
+                word(340.0, 10.0, "Webpage"),
+                word(350.0, 22.0, "Available online"),
+                word(350.0, 34.0, "Includes resources"),
+                word(350.0, 46.0, "for data users"),
+            ];
+            if right_bulleted {
+                gl.push(b(340.0, 22.0));
+                gl.push(b(340.0, 34.0));
+            }
+            for (i, g) in gl.iter_mut().enumerate() {
+                g.draw_index = i;
+            }
+            gl
+        };
+        let run = Grid {
+            layout: None,
+            page: 0,
+            bbox: BBox {
+                x0: 45.0,
+                y0: 0.0,
+                x1: 450.0,
+                y1: 50.0,
+            },
+            xs: vec![45.0, 330.0, 450.0],
+            ys: vec![0.0, 14.0, 26.0, 38.0, 50.0],
+        };
+        let boxes = list_boxes(std::slice::from_ref(&run), &page(true));
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        // The left list holds its hanging bullets and its wrapped last line.
+        assert!(boxes[0].x0 <= 40.0 && boxes[0].y1 >= 58.0, "{:?}", boxes[0]);
+        assert!(boxes[1].x0 >= 330.0, "{:?}", boxes[1]);
+        // A column that is no list, and no boxes.
+        assert!(list_boxes(std::slice::from_ref(&run), &page(false)).is_empty());
+    }
+
+    #[test]
+    fn bulleted_lists_side_by_side_are_no_table() {
+        // A list to a column, an item carried on to a second line.
+        let (g, glyphs) = aligned_grid(&[
+            &["• Insulate", "• Clean"],
+            &["• Seal", "and tune"],
+            &["• Glaze", "• Repair"],
+        ]);
+        assert!(lists_side_by_side(&g, &glyphs, &[]));
+        // Between rules across it, drawn a cell at a time, it is a ruled
+        // table's row whose cells hold points.
+        let rule = |x0: f64, x1: f64, y: f64| crate::rule::Rule {
+            bbox: BBox {
+                x0,
+                y0: y - 0.25,
+                x1,
+                y1: y + 0.25,
+            },
+            orientation: crate::rule::Orientation::Horizontal,
+            page: 0,
+        };
+        let ruled = [
+            rule(-50.0, 100.0, -2.0),
+            rule(100.0, 200.0, -2.0),
+            rule(-50.0, 100.0, 66.0),
+            rule(100.0, 200.0, 66.0),
+        ];
+        assert!(!lists_side_by_side(&g, &glyphs, &ruled));
+        // A rule above alone is a heading's.
+        assert!(lists_side_by_side(&g, &glyphs, &ruled[..2]));
+        // The first list's bullets hang left of the grid's edge: no cell
+        // reads them, and they are found beside it.
+        let (g, mut glyphs) = aligned_grid(&[&["Insulate", "• Clean"], &["Seal", "• Repair"]]);
+        assert!(!lists_side_by_side(&g, &glyphs, &[]));
+        for r in 0..2 {
+            let y = r as f64 * 20.0 + 12.0;
+            let mut bullet = glyphs[0].clone();
+            bullet.text = "•".into();
+            bullet.bbox = Some(BBox {
+                x0: -4.0,
+                y0: y - 3.0,
+                x1: -1.0,
+                y1: y,
+            });
+            glyphs.push(bullet);
+        }
+        assert!(lists_side_by_side(&g, &glyphs, &[]));
+        // A head over each column's points keeps the table.
+        let (g, glyphs) = aligned_grid(&[
+            &["Pros", "Cons"],
+            &["• Cheap", "• Slow"],
+            &["• Light", "• Loud"],
+        ]);
+        assert!(!lists_side_by_side(&g, &glyphs, &[]));
+        // A line that opens in capitals without a bullet is no item's.
+        let (g, glyphs) = aligned_grid(&[&["• Insulate", "• Clean"], &["Seal", "• Repair"]]);
+        assert!(!lists_side_by_side(&g, &glyphs, &[]));
+        // Labels down one column, points beside them: a table.
+        let (g, glyphs) = aligned_grid(&[&["Width", "• 40"], &["Depth", "• 25"]]);
+        assert!(!lists_side_by_side(&g, &glyphs, &[]));
+    }
+
+    #[test]
     fn a_bulleted_list_lined_up_as_a_table_is_a_list() {
         // Its bullets, and its items beside them.
         let (g, glyphs) = aligned_grid(&[&["•", "Pipettes"], &["•", "Rack"], &["•", "Tray"]]);
@@ -8076,6 +12263,58 @@ mod tests {
         link_continued_tables(&mut els, &[fa, fb]);
         assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
         assert_eq!(els[1].header_rows, Some(0));
+    }
+
+    #[test]
+    fn a_later_page_repeating_the_tables_header_is_headed_by_it() {
+        // A labour table over three pages: its header on the first; the
+        // second carries the rows on, then a new period's band and the
+        // header set again; the third opens on the header.
+        let (a, fa) = part(
+            "elem-00001",
+            0,
+            &[
+                &["Labor Category", "Hours", "Rate"],
+                &["Expert 8", "0", "$407.51"],
+            ],
+            1,
+            &XS,
+            false,
+            false,
+        );
+        let (mut b, fb) = part(
+            "elem-00002",
+            1,
+            &[
+                &["Expert 7", "14", "$378.34"],
+                &["Base Period: Months 13-24", "", ""],
+                &["Labor Category", "Hours", "Rate"],
+                &["Expert 8", "0", "$416.07"],
+            ],
+            0,
+            &XS,
+            false,
+            false,
+        );
+        b.sub_headers = Some(vec![1]);
+        let (c, fc) = part(
+            "elem-00003",
+            2,
+            &[
+                &["Labor Category", "Hours", "Rate"],
+                &["Expert 6", "3", "$297.83"],
+            ],
+            0,
+            &XS,
+            false,
+            false,
+        );
+        let mut els = vec![a, b, c];
+        link_continued_tables(&mut els, &[fa, fb, fc]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(els[1].restated_headers, Some(vec![2]));
+        assert_eq!(els[2].continues.as_deref(), Some("elem-00002"));
+        assert_eq!(els[2].header_rows, Some(1));
     }
 
     #[test]
@@ -8191,6 +12430,55 @@ mod tests {
     }
 
     #[test]
+    fn a_header_repeated_into_the_first_label_under_it_is_parted_from_it() {
+        // The stub's head repeated over the next page, its cell drawn open
+        // into the first group's label and read whole with it.
+        let opened = |first: &str| {
+            let (a, fa) = part(
+                "elem-00001",
+                0,
+                &[&["Level", "Series", "Result"], &["50%", "Run 1", "110"]],
+                1,
+                &XS,
+                false,
+                false,
+            );
+            let (mut b, fb) = part(
+                "elem-00002",
+                1,
+                &[
+                    &[first, "Series", "Result"],
+                    &["", "Run 1", "102"],
+                    &["", "Run 2", "99"],
+                ],
+                1,
+                &XS,
+                false,
+                false,
+            );
+            b.merged_down = Some(vec![
+                false, false, false, true, false, false, true, false, false,
+            ]);
+            let mut els = vec![a, b];
+            link_continued_tables(&mut els, &[fa, fb]);
+            els.remove(1)
+        };
+        let b = opened("Level 100%");
+        assert_eq!(b.continues.as_deref(), Some("elem-00001"));
+        assert_eq!(b.header_rows, Some(1));
+        let cells = b.cells.as_ref().unwrap();
+        assert_eq!(
+            (cells[0][0].as_str(), cells[1][0].as_str()),
+            ("Level", "100%")
+        );
+        assert!(!b.merged_down.as_ref().unwrap()[3]);
+        // What carries the head on is the head's own: nothing repeated.
+        let b = opened("Level (cont.)");
+        assert_eq!(b.header_rows, Some(0));
+        assert_eq!(b.cells.as_ref().unwrap()[0][0], "Level (cont.)");
+    }
+
+    #[test]
     fn a_new_table_with_its_own_header_is_not_a_continuation() {
         let (a, fa) = part(
             "elem-00001",
@@ -8275,6 +12563,376 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_forms_foot_box_and_its_head_read_in_pieces_are_not_between_the_parts() {
+        // An invoice's items at one page's foot and on at the next page's
+        // head, under the header repeated whole. The form's box under the
+        // items on the first page is set again, at the same place, inside
+        // the totals box on the second; the form's head line is read whole
+        // on the first page and in two pieces on the second.
+        let on = |e: Element, page: usize| Element { page, ..e };
+        let rows: &[&[&str]] = &[&["Date", "Item", "Amount"], &["12/5", "K1", "2,438.15"]];
+        let again: &[&[&str]] = &[&["Date", "Item", "Amount"], &["12/28", "K1", "5,255.25"]];
+        let linked = |foot: &str, piece_dx: f64| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, again, 1, &XS, true, true);
+            let els = vec![
+                on(
+                    element(
+                        "Location: Lawton State #001",
+                        295.0,
+                        40.0,
+                        421.0,
+                        50.0,
+                        false,
+                    ),
+                    0,
+                ),
+                a,
+                on(element(foot, 310.0, 730.0, 360.0, 740.0, false), 0),
+                on(element("Location:", 295.0, 40.0, 337.0, 50.0, false), 1),
+                on(
+                    element(
+                        "Lawton State #001",
+                        349.0 + piece_dx,
+                        40.0,
+                        421.0 + piece_dx,
+                        50.0,
+                        false,
+                    ),
+                    1,
+                ),
+                b,
+                on(
+                    element(
+                        "Tax Location Subtotal $48,842.76",
+                        293.0,
+                        725.0,
+                        571.0,
+                        760.0,
+                        true,
+                    ),
+                    1,
+                ),
+            ];
+            let mut els = els;
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[5].continues.clone()
+        };
+        assert_eq!(linked("Tax Location", 0.0).as_deref(), Some("elem-00001"));
+        // A line under the first part that the other page does not set is
+        // the page's own text between them.
+        assert_eq!(linked("Payment terms", 0.0), None);
+        // A head piece set somewhere else is the page's own.
+        assert_eq!(linked("Tax Location", 30.0), None);
+    }
+
+    #[test]
+    fn a_parts_page_head_set_as_on_another_page_is_not_between_the_parts() {
+        // A schedule's header and rows at one page's foot, its rows going on
+        // at the next page's head, under the page's running head: the
+        // document's two lines set as on the first page, which the reading
+        // of furniture missed.
+        let on = |e: Element, page: usize| Element { page, ..e };
+        let head = |page: usize, dx: f64, text: &str| {
+            [
+                on(
+                    element(
+                        "Task Order 0001 Attachment J-8",
+                        381.0 + dx,
+                        20.0,
+                        540.0 + dx,
+                        40.0,
+                        false,
+                    ),
+                    page,
+                ),
+                on(
+                    element(text, 205.0 + dx, 45.0, 407.0 + dx, 55.0, false),
+                    page,
+                ),
+            ]
+        };
+        let rows: &[&[&str]] = &[
+            &["Category", "Hours", "Rate"],
+            &["Analyst I", "940", "$48.03"],
+        ];
+        let parts = || {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, &rows[1..], 0, &XS, false, false);
+            (a, b, [fa, fb])
+        };
+        let linked = |second_head: [Element; 2]| {
+            let (a, b, frames) = parts();
+            let mut els: Vec<Element> = head(0, 0.0, "PRICING SCHEDULE").into();
+            els.push(a);
+            els.extend(second_head);
+            els.push(b);
+            link_continued_tables(&mut els, &frames);
+            els[5].continues.clone()
+        };
+        assert_eq!(
+            linked(head(1, 0.0, "PRICING SCHEDULE")).as_deref(),
+            Some("elem-00001")
+        );
+        // Set somewhere else, the same words are the page's own text.
+        assert_eq!(linked(head(1, 20.0, "PRICING SCHEDULE")), None);
+        // Words of the page's own over the second table are between them.
+        assert_eq!(linked(head(1, 0.0, "RATES FOR OPTION YEAR 1")), None);
+
+        // Under the head, a part that repeats the header whole carries on.
+        let with_second = |second: &[&[&str]], header: usize| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, second, header, &XS, false, false);
+            let mut els: Vec<Element> = head(0, 0.0, "PRICING SCHEDULE").into();
+            els.push(a);
+            els.extend(head(1, 0.0, "PRICING SCHEDULE"));
+            els.push(b);
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[5].continues.clone()
+        };
+        let again: &[&[&str]] = &[
+            &["Category", "Hours", "Rate"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(again, 1).as_deref(), Some("elem-00001"));
+        // One with a header of its own is a table set on its page.
+        let own: &[&[&str]] = &[
+            &["Labor", "Hours", "Rate"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(own, 1), None);
+        // So is one opening on the label the first part opens with: the
+        // page's copy of a block printed page after page.
+        let copy: &[&[&str]] = &[
+            &["Category", "Days", "Price"],
+            &["Analyst II", "2,820", "$51.99"],
+        ];
+        assert_eq!(with_second(copy, 0), None);
+    }
+
+    #[test]
+    fn a_caption_saying_the_table_goes_on_is_not_between_its_parts() {
+        let rows: &[&[&str]] = &[&["Element", "Mean", "RSD"], &["Arsenic", "13.4", "4"]];
+        let linked = |caption: &str, second: &[&[&str]]| {
+            let (a, fa) = part("elem-00001", 0, rows, 1, &XS, true, true);
+            let (b, fb) = part("elem-00002", 1, second, 1, &XS, true, true);
+            let over = Element {
+                page: 1,
+                ..element(caption, 200.0, 40.0, 500.0, 52.0, false)
+            };
+            let mut els = vec![a, over, b];
+            link_continued_tables(&mut els, &[fa, fb]);
+            els[2].continues.clone()
+        };
+        let again: &[&[&str]] = &[&["Element", "Mean", "RSD"], &["Barium", "3.9", "3"]];
+        assert_eq!(
+            linked("Table 2. Reference results (continued)", again).as_deref(),
+            Some("elem-00001")
+        );
+        assert_eq!(
+            linked("Table 2. Reference results (2 of 3)", again).as_deref(),
+            Some("elem-00001")
+        );
+        // A caption of its own is a new table's.
+        assert_eq!(linked("Table 3. Recoveries", again), None);
+        // A panel under a header of its own, its caption numbering it, is a
+        // table of its own.
+        let panel: &[&[&str]] = &[
+            &["Element", "Mean (Orchard)", "RSD"],
+            &["Barium", "44.4", "1"],
+        ];
+        assert_eq!(linked("Table 2. Reference results (2 of 3)", panel), None);
+        assert!(!says_continued("Table 2. Reference results (1 of 3)"));
+    }
+
+    #[test]
+    fn a_part_whose_edge_is_a_little_off_carries_on_only_as_rows() {
+        // The next page's rows draw the date column's edge 12 pt right of
+        // the first page's.
+        let first = [72.0, 257.0, 340.0, 434.0];
+        let off = [72.0, 256.0, 352.0, 434.0];
+        let rows: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (a, fa) = part("elem-00001", 0, rows, 1, &first, true, true);
+        let link = |second: &[&[&str]], header: usize| {
+            let (b, fb) = part("elem-00002", 1, second, header, &off, false, false);
+            let mut els = vec![a.clone(), b];
+            link_continued_tables(&mut els, &[fa.clone(), fb]);
+            els[1].continues.clone()
+        };
+        // Rows alone, or under the header repeated whole: the rest.
+        let more: &[&[&str]] = &[&["Piping replaced", "11/14/2028", "$1,563,730"]];
+        assert_eq!(link(more, 0).as_deref(), Some("elem-00001"));
+        let again: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Piping replaced", "11/14/2028", "$1,563,730"],
+        ];
+        assert_eq!(link(again, 1).as_deref(), Some("elem-00001"));
+        // Under a head of its own, a table set on its page alike.
+        let own: &[&[&str]] = &[&["Program", "2025", "2026"], &["Housing", "320", "280"]];
+        assert_eq!(link(own, 1), None);
+        // Under the header again, a body starting over on the first part's
+        // first label is the table's next copy (the next year's).
+        let over: &[&[&str]] = &[
+            &["Milestone", "Date", "Fee"],
+            &["Report complete", "3/26/2026", "$298,000"],
+        ];
+        assert_eq!(link(over, 1), None);
+    }
+
+    #[test]
+    fn a_columns_name_the_break_cut_is_finished_by_the_next_parts_first_line() {
+        // The head alone at the foot, a name cut by the break; the next
+        // page opens on the rest of it, bold as the head is.
+        let head: &[&[&str]] = &[&["Milestone", "Completion Date (for", "Fee"]];
+        let next: &[&[&str]] = &[
+            &["", "information only)", ""],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (a, fa) = part("elem-00001", 0, head, 1, &XS, true, true);
+        let (b, fb) = part("elem-00002", 1, next, 1, &XS, true, true);
+        let mut els = vec![a.clone(), b.clone()];
+        link_continued_tables(&mut els, &[fa.clone(), fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0][1],
+            "Completion Date (for information only)"
+        );
+        assert_eq!(els[1].header_rows, Some(0));
+        assert_eq!(
+            els[1].cells.as_ref().unwrap().len(),
+            1,
+            "the rest is the head's"
+        );
+        assert!(els[1].text.starts_with("Report complete"));
+        // A first line set plain is the body's.
+        let (c, fc) = part("elem-00002", 1, next, 0, &XS, false, false);
+        let mut els = vec![a.clone(), c];
+        link_continued_tables(&mut els, &[fa.clone(), fc]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0][1], "Completion Date (for");
+        // A row of the head's names again, in full, is no rest of one.
+        let whole: &[&[&str]] = &[
+            &["Milestone", "Completion Date", "Fee"],
+            &["Report complete", "3/26/2025", "$312,746"],
+        ];
+        let (d, fd) = part("elem-00002", 1, whole, 1, &XS, true, true);
+        let mut els = vec![a, d];
+        link_continued_tables(&mut els, &[fa, fd]);
+        assert_eq!(els[0].cells.as_ref().unwrap()[0][1], "Completion Date (for");
+        // A line the break printed on both pages is said once.
+        let cut: &[&[&str]] = &[&["Endpoint", "Placebo with or without bevacizumab", "Fee"]];
+        let twice: &[&[&str]] = &[&["", "bevacizumab n=275", ""], &["OS", "16.3", "$312,746"]];
+        let (h, fh) = part("elem-00001", 0, cut, 1, &XS, true, true);
+        let (t, ft) = part("elem-00002", 1, twice, 1, &XS, true, true);
+        let mut els = vec![h, t];
+        link_continued_tables(&mut els, &[fh, ft]);
+        assert_eq!(
+            els[0].cells.as_ref().unwrap()[0][1],
+            "Placebo with or without bevacizumab n=275"
+        );
+    }
+
+    #[test]
+    fn a_band_under_a_head_stranded_by_the_break_opens_its_first_section() {
+        // The head alone at one page's foot; the next page opens on the
+        // first section's band, bold across the columns.
+        let (a, fa) = part(
+            "elem-00001",
+            0,
+            &[&["Indication", "Dosage", "Duration"]],
+            1,
+            &XS,
+            false,
+            true,
+        );
+        let (mut b, fb) = part(
+            "elem-00002",
+            1,
+            &[
+                &["Monotherapy", "", ""],
+                &["Melanoma", "200 mg", "Until progression"],
+            ],
+            1,
+            &XS,
+            true,
+            true,
+        );
+        b.sub_headers = Some(vec![0]);
+        let mut els = vec![a, b];
+        link_continued_tables(&mut els, &[fa, fb]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(
+            els[1].header_rows,
+            Some(0),
+            "the band names no column: the head is the first part's"
+        );
+    }
+
+    #[test]
+    fn a_part_opening_on_a_band_carries_on_a_table_set_in_bands() {
+        // A funding table: its header, its first period's band and that
+        // period's rows at one page's foot. The next page opens on the next
+        // period's band, shaded as the first is, and names no column.
+        let foot: &[&[&str]] = &[
+            &["CLIN", "Funding Amount", "Estimated Date"],
+            &["Period 1: May 1 to April 30", "", ""],
+            &["0001 – Storage", "$1,000.00", "05/01/2024"],
+            &["0002 – Support", "TBD", "TBD"],
+        ];
+        let next: &[&[&str]] = &[
+            &["Period 2: May 1 to April 30", "", ""],
+            &["0003 – Storage", "TBD", "TBD"],
+        ];
+        let (a, fa) = part("elem-00001", 0, foot, 2, &XS, true, true);
+        let (mut b, fb) = part("elem-00002", 1, next, 0, &XS, true, true);
+        b.sub_headers = Some(vec![0]);
+        let mut els = vec![a.clone(), b.clone()];
+        link_continued_tables(&mut els, &[fa.clone(), fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(els[1].header_rows, Some(0));
+        assert_eq!(
+            (els[0].header_rows, els[0].sub_headers.clone()),
+            (Some(1), Some(vec![1])),
+            "the first period's band is a band, as the next is, not the header's second row"
+        );
+
+        // The first part's body holds the bands, its header one row deep.
+        let (mut a2, fa2) = part("elem-00001", 0, foot, 1, &XS, true, true);
+        a2.sub_headers = Some(vec![1]);
+        let mut els = vec![a2, b.clone()];
+        link_continued_tables(&mut els, &[fa2, fb.clone()]);
+        assert_eq!(els[1].continues.as_deref(), Some("elem-00001"));
+        assert_eq!(els[0].sub_headers, Some(vec![1]));
+
+        // A table set in no bands is not carried on by a part opening on
+        // one, styled as a new table's head is: that part is a table of its
+        // own, under a band of its own.
+        let plain: &[&[&str]] = &[
+            &["CLIN", "Funding Amount", "Estimated Date"],
+            &["0001 – Storage", "$1,000.00", "05/01/2024"],
+            &["0002 – Support", "TBD", "TBD"],
+        ];
+        let (c, fc) = part("elem-00001", 0, plain, 1, &XS, true, true);
+        let mut els = vec![c, b.clone()];
+        link_continued_tables(&mut els, &[fc, fb.clone()]);
+        assert_eq!(els[1].continues, None);
+
+        // Nor is a part with a header of its own under its band.
+        let mut headed = b.clone();
+        headed.header_rows = Some(1);
+        let mut els = vec![a.clone(), headed];
+        link_continued_tables(&mut els, &[fa.clone(), fb]);
+        assert_eq!(els[1].continues, None);
+        assert_eq!(
+            els[0].header_rows,
+            Some(2),
+            "unlinked, the first part's header is as read"
+        );
+    }
+
     fn line(x: f64, y: f64) -> Line {
         Line {
             text: "line".into(),
@@ -8295,6 +12953,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -8316,6 +12975,177 @@ mod tests {
     }
 
     #[test]
+    fn pages_read_whole_share_a_scale_and_a_lone_line_keeps_its_size() {
+        // A block of `lines` lines at `fs`, read by OCR whole or the file's.
+        let block = |fs: f32, lines: usize, ocr: bool| -> Block {
+            let bbox = BBox {
+                x0: 50.0,
+                y0: 100.0,
+                x1: 400.0,
+                y1: 100.0 + fs as f64 * 1.2 * lines as f64,
+            };
+            let line = Line {
+                text: String::new(),
+                bbox,
+                page: 0,
+                rotation_bucket: 0,
+                glyphs: vec![],
+                font_size: fs,
+                bold: false,
+                opens_with_script: false,
+                italic: false,
+                ocr: ocr.then_some(crate::glyph::OcrSource::Page),
+                x_height: None,
+                compounds: Vec::new(),
+                opens_bold: false,
+                text_x0: None,
+            };
+            Block {
+                lines: vec![line; lines],
+                bbox,
+                page: 0,
+                font_size: fs,
+                bold: false,
+                gap_above: None,
+                marker: None,
+                marker_x: None,
+                stacked: false,
+                field: false,
+            }
+        };
+        let own = || vec![block(11.0, 10, false)];
+        let sizes = |pages: &[Vec<Block>]| -> Vec<Vec<f32>> {
+            let drawn: Vec<Vec<bool>> = pages.iter().map(|b| vec![false; b.len()]).collect();
+            let (_, sized) = pages_read_at_text_body(pages, &drawn).unwrap();
+            sized
+                .iter()
+                .map(|p| p.iter().map(|b| b.font_size).collect())
+                .collect()
+        };
+        // Three scanned pages whose bodies read at 10, 8 and 10: one scale,
+        // so a 14 pt heading on each comes out at one size.
+        let scan = |body: f32| vec![block(body, 20, true), block(14.0, 1, true)];
+        let pages = [own(), scan(10.0), scan(8.0), scan(10.0)];
+        let got = sizes(&pages);
+        assert_eq!(got[1][1], got[2][1]);
+        assert_eq!(got[1][1], got[3][1]);
+        // A screenshot drawn at half size keeps its own scale.
+        let pages = [own(), scan(10.0), scan(10.0), scan(5.0)];
+        let got = sizes(&pages);
+        assert_eq!(got[3][0], 11.0);
+        // The only page read whole says `APPENDIX B`: kept as large as read.
+        let pages = [own(), vec![block(40.0, 1, true)]];
+        assert_eq!(sizes(&pages)[1][0], 40.0);
+    }
+
+    #[test]
+    fn a_sure_titles_subtitle_follows_it_and_its_kickers_stand_over_it() {
+        // A block of `lines` lines at `fs` points, its top at `y`.
+        let block = |fs: f32, y: f64, lines: usize, bold: bool| -> Block {
+            let bbox = BBox {
+                x0: 50.0,
+                y0: y,
+                x1: 400.0,
+                y1: y + fs as f64 * 1.2 * lines as f64,
+            };
+            let line = Line {
+                text: String::new(),
+                bbox,
+                page: 0,
+                rotation_bucket: 0,
+                glyphs: vec![],
+                font_size: fs,
+                bold,
+                opens_with_script: false,
+                italic: false,
+                ocr: None,
+                x_height: None,
+                compounds: Vec::new(),
+                opens_bold: false,
+                text_x0: None,
+            };
+            Block {
+                lines: vec![line; lines],
+                bbox,
+                page: 0,
+                font_size: fs,
+                bold,
+                gap_above: None,
+                marker: None,
+                marker_x: None,
+                stacked: false,
+                field: false,
+            }
+        };
+        let el = |kind: &str, text: &str, evidence: &'static str| Element {
+            page: 0,
+            level: (kind == "doco:SectionTitle").then_some(1),
+            ..Element::new(kind, text, "rust", evidence)
+        };
+        // Kicker, title, the line under it, a section's heading and its text,
+        // each line's block by its text.
+        let settle = |under: (&str, f32, f64, usize, bool), title: &str, meta: Option<&str>| {
+            let blocks: std::collections::HashMap<String, Block> = [
+                (title.to_string(), block(24.0, 100.0, 1, true)),
+                (
+                    under.0.to_string(),
+                    block(under.1, under.2, under.3, under.4),
+                ),
+                ("Overview".to_string(), block(14.0, 300.0, 1, true)),
+                ("Outlook".to_string(), block(14.0, 500.0, 1, true)),
+            ]
+            .into_iter()
+            .collect();
+            let mut els = vec![
+                el("doco:Paragraph", "Policy series", "kicker"),
+                el("doco:SectionTitle", title, "title"),
+                el("doco:SectionTitle", under.0, "font-size"),
+                el("doco:SectionTitle", "Overview", "font-size"),
+                el("doco:Paragraph", "The report's text.", "layout"),
+                el("doco:SectionTitle", "Outlook", "font-size"),
+            ];
+            settle_title(&mut els, meta, &[], |e| blocks.get(&e.text), 10.0);
+            els.into_iter()
+                .map(|e| (e.kind, e.evidence))
+                .collect::<Vec<_>>()
+        };
+        let report = "Monetary Policy Report";
+        let kinds = settle(("July 2026", 16.0, 130.0, 1, false), report, Some(report));
+        assert_eq!(
+            kinds[..3],
+            [
+                ("doco:Paragraph".to_string(), "kicker"),
+                ("doco:Title".to_string(), "metadata"),
+                ("doco:Subtitle".to_string(), "subtitle"),
+            ]
+        );
+        // The sections stay headings.
+        assert_eq!(kinds[3], ("doco:SectionTitle".to_string(), "font-size"));
+        // Not a subtitle: far under the title, as large as it, over three
+        // lines, numbered, or the authors' names.
+        for under in [
+            ("Grace E. Rice", 14.0, 130.0, 1, false),
+            ("July 2026", 16.0, 200.0, 1, false),
+            ("July 2026", 24.0, 130.0, 1, false),
+            ("A line run on over three lines", 16.0, 130.0, 3, false),
+            ("1. Purpose", 16.0, 130.0, 1, false),
+        ] {
+            let kinds = settle(under, report, Some(report));
+            assert_eq!(kinds[2].0, "doco:SectionTitle", "{under:?}");
+        }
+        // Under a line in doubt there is no title: no subtitle, and the
+        // kicker is text.
+        let kinds = settle(
+            ("Opening remarks", 16.0, 130.0, 1, false),
+            "September 20, 2023",
+            None,
+        );
+        assert_eq!(kinds[0], ("doco:Paragraph".to_string(), "layout"));
+        assert_eq!(kinds[1].0, "doco:SectionTitle");
+        assert_eq!(kinds[2].0, "doco:SectionTitle");
+    }
+
+    #[test]
     fn the_title_is_the_documents_only_where_it_is_sure() {
         let at = |kind: &str, text: &str, evidence: &'static str| Element {
             page: 0,
@@ -8323,7 +13153,7 @@ mod tests {
             ..Element::new(kind, text, "rust", evidence)
         };
         let settle = |mut els: Vec<Element>, meta: Option<&str>| {
-            settle_title(&mut els, meta, &[], |_| None);
+            settle_title(&mut els, meta, &[], |_| None, 10.0);
             els.into_iter()
                 .map(|e| (e.kind, e.text, e.evidence))
                 .collect::<Vec<_>>()
@@ -9156,5 +13986,430 @@ mod tests {
         assert!(!inline_image(&banner, &[own(127.8, 130.3, 309.9, 5.3)]));
         // Nor is a word with no text of the page's on its row near it.
         assert!(!inline_image(&mark, &[own(40.0, 43.0, 309.9, 5.3)]));
+    }
+
+    /// A paragraph `id` on `page`, from `x0` to `x1`, its top at `y`, of
+    /// `lines` lines.
+    fn cut_part(
+        id: &str,
+        page: usize,
+        text: &str,
+        x0: f64,
+        x1: f64,
+        y: f64,
+        lines: usize,
+    ) -> Element {
+        Element {
+            id: id.into(),
+            page,
+            ..element(text, x0, y, x1, y + 14.0 * lines as f64, false)
+        }
+    }
+
+    /// An element's lines: one every 14 points down its box, each across it,
+    /// in a type size by its id: a note (`n…`) 10 points, a caption (`c…`)
+    /// 9, a heading's size (`h…`) 14, the text 11.
+    fn cut_lines(e: &Element) -> Vec<PartLine> {
+        let size = match e.id.chars().next() {
+            Some('n') => 10.0,
+            Some('c') => 9.0,
+            Some('h') => 14.0,
+            _ => 11.0,
+        };
+        let b = e.bbox.unwrap();
+        let n = (((b.y1 - b.y0) / 14.0).round() as usize).max(1);
+        let chars = (e.text.chars().count() / n).max(1);
+        (0..n)
+            .map(|k| PartLine {
+                bbox: BBox {
+                    x0: b.x0,
+                    y0: b.y0 + 14.0 * k as f64,
+                    x1: b.x1,
+                    y1: b.y0 + 14.0 * (k + 1) as f64,
+                },
+                size,
+                chars,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_note_the_page_break_cut_goes_on_at_the_next_pages_foot() {
+        // Page 0: text, then its notes at the foot, the last cut off.
+        // Page 1: text, then the cut note's rest above the page's own notes.
+        let els = vec![
+            cut_part(
+                "t0",
+                0,
+                "Lightest tool in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n0",
+                0,
+                "1 Corded tool vs. cordless tool, tested at 25 mm drilling in concrete using",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+            cut_part(
+                "t1",
+                1,
+                "Best drilling distance in its class.",
+                60.0,
+                500.0,
+                100.0,
+                10,
+            ),
+            cut_part(
+                "n1",
+                1,
+                "ProCORE18V 8.0Ah. Tested by an independent laboratory. 7 Corded vs. cordless.",
+                60.0,
+                500.0,
+                700.0,
+                2,
+            ),
+        ];
+        let mut els = els;
+        link_continued_notes(&mut els, cut_lines);
+        assert_eq!(els[3].continues.as_deref(), Some("n0"));
+        // A note that ends its sentence is not cut.
+        let mut els2 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("n0", 0, "1 Tested in 2021.", 60.0, 500.0, 700.0, 1),
+            cut_part("t1", 1, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part(
+                "n1",
+                1,
+                "Tested by an independent laboratory.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els2, cut_lines);
+        assert!(els2[3].continues.is_none());
+        // A label at the page's edge, in the text's own size, opening on a
+        // number: no note, and the next page's last block carries nothing on.
+        let mut els3 = vec![
+            cut_part("t0", 0, "Text.", 60.0, 500.0, 100.0, 10),
+            cut_part("t9", 0, "3 18V SYSTEM", 60.0, 500.0, 700.0, 1),
+            cut_part("h1", 1, "Heading", 60.0, 500.0, 100.0, 1),
+            cut_part(
+                "t1",
+                1,
+                "Our high-performance tools go on.",
+                60.0,
+                500.0,
+                700.0,
+                1,
+            ),
+        ];
+        link_continued_notes(&mut els3, cut_lines);
+        assert!(els3[3].continues.is_none());
+    }
+
+    fn cut_linked(mut els: Vec<Element>) -> Vec<Element> {
+        link_continued_paragraphs(&mut els, cut_lines, &crate::line::Compounds::default());
+        els
+    }
+
+    fn cut_ids(els: &[Element]) -> Vec<&str> {
+        els.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    /// A page's last paragraph ending `before`, and the next page's first
+    /// opening `after`, one column on both.
+    fn page_break(before: &str, after: &str) -> Vec<Element> {
+        vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, before, 72.0, 540.0, 600.0, 4),
+            cut_part("e3", 1, after, 72.0, 540.0, 72.0, 2),
+            cut_part("e4", 1, "Another paragraph.", 72.0, 540.0, 120.0, 2),
+        ]
+    }
+
+    #[test]
+    fn a_paragraph_the_page_break_cut_is_linked_and_its_notes_follow_it() {
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els.insert(
+            2,
+            cut_part(
+                "n1",
+                0,
+                "1 Source: https://example.org/a",
+                72.0,
+                300.0,
+                700.0,
+                1,
+            ),
+        );
+        els.insert(
+            3,
+            cut_part(
+                "n2",
+                0,
+                "2 Source: https://example.org/b",
+                72.0,
+                300.0,
+                715.0,
+                1,
+            ),
+        );
+        let els = cut_linked(els);
+        assert_eq!(cut_ids(&els), ["e1", "e2", "e3", "n1", "n2", "e4"]);
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        assert_eq!(els[1].text, "as electric vehicle adoption");
+    }
+
+    #[test]
+    fn a_cut_with_nothing_between_is_linked() {
+        let els = cut_linked(page_break(
+            "matter for economic decisions and",
+            "can affect inflation.",
+        ));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        assert_eq!(els[3].continues, None);
+        // At a comma too.
+        let els = cut_linked(page_break("on balance, in turn,", "the rate held."));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+    }
+
+    #[test]
+    fn a_hyphen_at_the_page_break_joins_as_at_a_lines_end() {
+        use fluree_doc_model::join::PART_BREAK;
+        // A word the typesetter broke: its hyphen becomes the break mark.
+        let els = cut_linked(page_break("rates held at a re-", "strictive level."));
+        assert_eq!(els[1].text, format!("rates held at a re{PART_BREAK}"));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        // A compound the document sets whole elsewhere keeps its hyphen.
+        let mut els = page_break("over the long-", "term the view held.");
+        let compounds = crate::line::Compounds::of(["a long-term view"].into_iter());
+        link_continued_paragraphs(&mut els, cut_lines, &compounds);
+        assert_eq!(els[1].text, "over the long-");
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+        // Without that evidence, the same letters read as a word broken.
+        let els = cut_linked(page_break("over the long-", "term the view held."));
+        assert_eq!(els[1].text, format!("over the long{PART_BREAK}"));
+        // A hyphen after a figure is no paragraph cut mid-word: the part
+        // ends on a figure's hyphen, not a word's.
+        let els = cut_linked(page_break("call 1-800-", "222-1222 today."));
+        assert_eq!(els[2].continues, None);
+    }
+
+    #[test]
+    fn a_two_column_paper_flows_from_the_last_column_to_the_first() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "Left column text.", 50.0, 300.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "the right column ends on a word and",
+                320.0,
+                560.0,
+                100.0,
+                40,
+            ),
+            cut_part(
+                "e3",
+                1,
+                "goes on at the head of the left one.",
+                50.0,
+                300.0,
+                72.0,
+                30,
+            ),
+            cut_part("e4", 1, "Right column text.", 320.0, 560.0, 72.0, 40),
+        ]);
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
+    }
+
+    #[test]
+    fn what_no_paragraph_cut_is_not_linked() {
+        let none = |els: Vec<Element>| cut_linked(els).iter().all(|e| e.continues.is_none());
+        // A sentence ended, a page number, a capital after the break.
+        assert!(none(page_break(
+            "demands for storage grow.",
+            "and then more."
+        )));
+        assert!(none(page_break("Outlook ................ 48", "ii")));
+        assert!(none(page_break(
+            "as electric vehicle adoption",
+            "Demands grew."
+        )));
+        // Another size: a heading's line.
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els[2].id = "h3".into();
+        assert!(none(els));
+        // A two-column paper's foot line, under its first column, while the
+        // text goes on in the second.
+        assert!(none(vec![
+            cut_part("e1", 0, "Right column text.", 320.0, 560.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "Association for Computational",
+                50.0,
+                300.0,
+                740.0,
+                1
+            ),
+            cut_part("e3", 1, "the left column goes on.", 50.0, 300.0, 72.0, 30),
+        ]));
+        // A folio the furniture pass left, ending on a letter, over the next
+        // page's: no column of text.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, "v", 300.0, 305.0, 760.0, 1),
+            cut_part("e3", 1, "vi", 300.0, 307.0, 760.0, 1),
+        ]));
+        // A label set from the column's edge, its line far short of the
+        // measure: no line the page break cut.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part("e2", 0, "ANNEX TABLES", 72.0, 142.0, 760.0, 1),
+            cut_part(
+                "e3",
+                1,
+                "table A.3 sets out the figures.",
+                72.0,
+                540.0,
+                72.0,
+                2
+            ),
+        ]));
+        // A paragraph in a page's first column, text set in a column to its
+        // right: the page's text does not end in it.
+        assert!(none(vec![
+            cut_part("e1", 0, "A sidebar read first.", 320.0, 560.0, 100.0, 40),
+            cut_part(
+                "e2",
+                0,
+                "the left column ends on a word and",
+                50.0,
+                300.0,
+                100.0,
+                40
+            ),
+            cut_part(
+                "e3",
+                1,
+                "goes on at the head of the next page.",
+                50.0,
+                300.0,
+                72.0,
+                30
+            ),
+        ]));
+        // A narrow sidebar at the page's foot, and the next page's text set
+        // to the full measure: no one column.
+        assert!(none(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 30),
+            cut_part(
+                "e2",
+                0,
+                "a sidebar's quote ends on a word and",
+                420.0,
+                540.0,
+                600.0,
+                8
+            ),
+            cut_part(
+                "e3",
+                1,
+                "the next page's text goes on.",
+                72.0,
+                540.0,
+                72.0,
+                30
+            ),
+        ]));
+        // A caption at the page's foot, set smaller, and the text at the
+        // head of the next page: the caption is no part of it.
+        let mut els = page_break(
+            "Figure 2: Rates by region and",
+            "and demands for storage grow.",
+        );
+        els[1].id = "c2".into();
+        assert!(none(els));
+        // Text after the paragraph in its own size is no foot note, even
+        // opening on a figure.
+        let mut els = page_break(
+            "as electric vehicle adoption",
+            "and demands for storage grow.",
+        );
+        els.insert(
+            2,
+            cut_part("e9", 0, "2024 was a year of change.", 72.0, 540.0, 700.0, 1),
+        );
+        assert!(none(els));
+    }
+
+    #[test]
+    fn a_caption_the_page_break_cut_goes_on_in_its_own_size() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "Text above it.", 72.0, 540.0, 100.0, 3),
+            cut_part(
+                "c2",
+                0,
+                "Figure 2. (D) Amastigotes per 100 macrophages. Amastigotes",
+                72.0,
+                540.0,
+                700.0,
+                3,
+            ),
+            cut_part(
+                "c3",
+                1,
+                "enumerated by direct microscopy.",
+                72.0,
+                540.0,
+                72.0,
+                1,
+            ),
+            cut_part("e4", 1, "Body text goes on.", 72.0, 540.0, 100.0, 3),
+        ]);
+        assert_eq!(els[2].continues.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn a_paragraph_over_three_pages_keeps_its_parts_together_before_the_notes() {
+        let els = cut_linked(vec![
+            cut_part("e1", 0, "it began on one page and", 72.0, 540.0, 100.0, 40),
+            cut_part(
+                "n1",
+                0,
+                "1 A note on the first page.",
+                72.0,
+                300.0,
+                700.0,
+                1,
+            ),
+            cut_part(
+                "e2",
+                1,
+                "filled the whole of the next, and",
+                72.0,
+                540.0,
+                72.0,
+                45,
+            ),
+            cut_part("e3", 2, "ended on the third.", 72.0, 540.0, 72.0, 2),
+        ]);
+        assert_eq!(cut_ids(&els), ["e1", "e2", "e3", "n1"]);
+        assert_eq!(els[1].continues.as_deref(), Some("e1"));
+        assert_eq!(els[2].continues.as_deref(), Some("e2"));
     }
 }

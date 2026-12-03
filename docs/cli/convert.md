@@ -28,12 +28,14 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `-o`, `--output <FILE>` | write to a file; single input only. Conflicts with `--out-dir` |
 | `--out-dir <DIR>` | write one output file per input into this directory |
 | `--pages <RANGES>` | restrict to 1-based pages: `3`, `1-5`, `1,4,9-12` |
-| `-j`, `--jobs <N>` | parallel workers for batch (`0` = one per core) |
+| `-j`, `--jobs <N>` | parallel workers for batch (`0` = one per core), lowered, with a note on stderr, to as many documents as the memory free (on Linux available, left by the process's cgroup, or its address space, whichever is least; on macOS, what applications, the system and the compressor do not hold, and no more than the kernel counts free) holds, at least one. Each document waits for room for what it is counted to take from its file: 128 MiB and 128 bytes a byte of it, more for a zip container's inflated parts or an image's pixels, at most 3.75 GiB (a document's 2.5 GiB budget, its input, and 1.25 GiB that does not shrink with `--max-memory`). Where the memory free is not known (outside Linux and macOS), `-j N` runs N; see [Limits](../reference/limits.md#batches) |
 | `--mode <MODE>` | `deterministic` (the default), `ocr` or `vlm`: what the run may use beyond the document. See [Modes](../getting-started/modes.md). Env: `FDOC_MODE`; config: `mode` |
 | `--base-iri <IRI>` | what every node IRI minted by `-f doco` starts with (`<IRI>-element-3`). Default: `--doc-iri`, else `urn:fluree-doc-parse:<stem>-<first 12 hex digits of the SHA-256>`. One input only |
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
-| `--attachments <DIR>` | save each email's attachments under `DIR/<email name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) |
+| `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`. See [Email](../inputs/email.md#reading-the-attachments-too) |
 | `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
 | `--structure-results <DIR>` | table-structure readings, for the [three-way veto](../concepts/escalation.md#the-three-way-veto) on a table reading from `--tier-results` or from a model called in the run; no table crop it vetoes is sent to the model. Env: `FDOC_STRUCTURE_RESULTS` |
 | `--ocr-words <DIR>` | OCR word readings, read as text on the pages and regions the router sends a reader, in place of the engine; asks for `ocr`. See [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words). Env: `FDOC_OCR_WORDS`, which an explicit `--ocr` overrides |
@@ -41,8 +43,19 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `--models <DIR>` | the OCR assets directory: the models and ONNX Runtime. Env: `FDOC_OCR_MODELS` |
 | `--ocr-max-megapixels <MPX>` | most megapixels the OCR engine reads in one pass (default 12.5); a larger image is read in overlapping strips ([how an image is sized](ocr.md#how-an-image-is-sized)). Env: `FDOC_OCR_MAX_MEGAPIXELS`; config: `ocr.max_megapixels` |
 | `--emit-anchors` | emit `[[VLM:…]]` tokens where escalated crops belong; asks for `vlm`. With a reader (`--tier-results`, or a model called in the run), keep the ones it did not answer (a crop with no sidecar file, one `--pages` or `escalation.max_crops` left out), in every format, Markdown and text included; without it they are dropped. See [Anchors](../integration/anchors.md#interaction-with---tier-results). Env: `FDOC_VLM_ANCHORS` |
+| `--probe-images` | decode the images to tell those holding text from pictures, without reading them: a region is then `Region`, `Small` or `NotTexty` where a plain run counts it `Unprobed`. Escalation, OCR and the anchors probe already |
+| `--unread-regions` | write the raster regions no reader transcribed into the output: [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) in DoCO, every region with its reason, and a comment in Markdown and XHTML for the `Region` ones. Without it, a `Region` is said on stderr only: it may hold content or be a photograph the probe took for text |
 | `--escalate` | superseded by `--mode vlm`, which it asks for |
 | `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`. Contradicts `--mode vlm` |
+| `--strict` | fail a PDF that yields nothing: no text, and no page or region reported unread. A document read short of a limit is not one: its pages read are output. See [Exit codes](#exit-codes) |
+| `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
+| `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
+| `--max-pages <N>` | the pages a PDF or XPS document is read to (default 10,000); those past it are listed unread, `PastPageLimit`, and warned about, under `-q` too where the output carries no notes (`-f json`, `-f text`). Past 250,000, it also raises the pages a document may list before it is refused. Env: `FDOC_MAX_PAGES` |
+| `--max-render-pixels <N>` | the pixels a page is rendered with for a crop (default 64 million); a larger page is drawn at the scale that fits. Env: `FDOC_MAX_RENDER_PIXELS` |
+
+The `--max-*` flags are taken by every command, over the `FDOC_MAX_*`
+variables, over the config's [`[limits]`](config.md#limits); see
+[Limits](../reference/limits.md#setting-the-limits).
 
 Readings from files (`--tier-results`, `--structure-results`, `--ocr-words`)
 stand in for the readers that produce them; see [Model
@@ -97,6 +110,83 @@ are converted without OCR, an image file is not converted, and the run ends
 with status 2. Set `mode = "ocr"` and `ocr.models` in the
 [config](config.md#ocr) and the flags are no longer needed.
 
+PP-OCRv6 small has no page orientation model, and the pipeline turns every
+line at least 1.5 times as tall as wide a quarter counter-clockwise before
+reading it. A sheet scanned upside down, or turned so its text runs up the
+page, with no `/Rotate` to say so, reads as noise its recognizer is not
+confident of. When the median confidence of a reading's level lines, or of
+its tall ones, is under 0.8 (three lines at least, and only the lines
+holding a letter when three of them do), the engine reads the image again
+turned a half, where both read right. The reading more
+confident by over 0.15 on average is kept. A line of words (three letters
+or more, one of them a capital, one of `b d f h k l t` or a letter of
+another script), read as one in both readings, is taken from the other
+reading when that one reads it more confidently by that much, over the
+same place; a tall one, read turned a quarter in both, when it reads it
+more confidently at all. Numbers and shorter words read as something else
+turned a half, often confidently (`1068` as `8901` at 0.99, `1717` as
+`LILI`): they follow the lines of words running their way, taken from the
+other reading only where three of those or more were read and most of
+them were taken. One unclear word says nothing of a page's numbers, and a
+page kept upright keeps its level numbers as read upright; a tall one
+with fewer lines of words running its way (a table of numbers alone, set
+sideways) is taken as a tall line of words is. A line only the other
+reading has, or reads whole where the kept one reads it in pieces, is
+added in place of the lines it covers when it would have been taken over
+each of them, they all run its way, and it reads over 0.8: a tall stamp
+read across a page's level text replaces none of it. An upright page
+holding a table whose text runs up keeps its text and takes the table's.
+When two thirds of the
+text, counted in characters, runs one way sideways and less than a quarter
+of it is level, or two thirds of it runs upside down, or more of it upside
+down than level with the two together a quarter of it and 20 characters or
+more upside down (a sheet fed upside down under the upright header a fax
+machine stamps, or carrying a table set sideways, not a stamp or a word
+read the wrong way up), the page is read in
+the frame where it runs upright, and every box is still placed on the page
+as displayed. Words of one or two characters do not count: a digit is boxed
+about as tall as wide and read at any angle. A page read upright, or with its text running down,
+pays nothing; one read again costs a second reading (on synthetic letters,
+forms and tables, 0.6 to 0.8 s more per page).
+
+Limits: a page with upright text of its own, a quarter of its text or more,
+keeps its frame, and the lines set sideways on it are laid along their
+angle where they are, after the text above them, a table's cells not set
+as a table. Their order is the order they lie in across the page, not the
+order they read in: the lines of a block running down come out last first,
+those of a block running up may come out shuffled, and a sideways table's
+cells mixed with its header. A sheet fed sideways under an upright fax
+header is such a page when the header is a quarter of its text (a sheet of
+three lines or so): its lines come out last first, or shuffled. A page
+whose text runs up and down in about equal parts, with no two thirds of it
+either way, is not turned.
+A page upside down with fewer than three level lines of two characters or
+more is not read again. A number read the wrong way up reads as another
+number, often confidently (`2024` at 0.92 where the words around it read
+under 0.7), which is why only the lines holding a letter decide when there
+are three of them: a page that is mostly a table of numbers is read again
+on its text. With fewer, the numbers decide: a table of numbers with less
+text than that, upside down or running up, is read again only if its
+numbers read poorly, and otherwise comes out as wrong numbers with no
+warning. Numbers written with the digits 0, 1, 6, 8 and 9 alone read as
+other numbers turned a half with a confidence of about 1 (806 as 908): a
+table of such numbers alone set sideways, with no line of words running its
+way, may come out as other numbers. A page is read again turned on the median
+confidence of its tall lines: text running up next to more tall lines of
+words read well (a block running down beside it) is not read again and
+comes out as noise, and neither is a single line running up (a label set
+up a form's margin). A word of a character or two set sideways may be
+misread. A page turned a quarter reads fewer of its headings: the detector
+boxes a long line of sideways text a few pixels thicker than the same
+line upright, and a short heading's box no thicker, so a heading comes out
+nearer the size of its text and is read as text, and a line of text can
+come out larger than it and read as a heading.
+Only the built-in engine reads a page again turned: [`fdoc dev render-routed`](dev.md) writes the
+crops as the page shows them, an outside engine or a model (`--escalate`)
+reads them unturned, and the manifest says nothing of the page's
+orientation. Words an outside engine wrote with their `angle` are laid as
+[sidecar formats](../integration/sidecar-formats.md) describes.
+
 **Any other engine**, through files: render the crops, read them with your
 engine (or with [`fdoc ocr`](ocr.md)), then convert with the words:
 
@@ -113,12 +203,19 @@ gets 2×.
 
 A bare PNG, JPEG or TIFF is read the same way, as one page decoded upright;
 see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
-follows their figure; see [Office files](../inputs/office-and-web.md).
+follows their figure (see [Office files](../inputs/office-and-web.md)), the
+pictures anchored to an XLSX sheet's cells, placed by their anchor, and
+the images an e-mail shows in its body, whose text is placed where they are
+shown (see [E-mail](../inputs/email.md#images-in-the-body)). A
+picture nothing read is counted on stderr and listed in the graph's
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read).
 
 What either reads is the same: the pages whose text is pixels (scanned,
 near-blank, broken text), whole, and on other pages the raster regions the
 text layer does not cover. A model is only asked for regions over a tenth of
-the page; an OCR engine reads the small ones too. Born-digital text is never
+the page whose pixels the probe takes for text; an OCR engine reads the
+small ones too, and nothing reads one the probe does not take for text (a
+photograph, a chart). Born-digital text is never
 replaced. With a model reader configured as well, it reads what OCR does not:
 pages in doubt about their structure, and tables. It also reads what OCR read
 but cannot give whole, in place of OCR's reading:
@@ -162,14 +259,23 @@ whatever the page's layout.
 
 ## Inputs
 
-Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email or
-a transcript**, which are told apart by their content; the other readers
-identify the format by extension.
+Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
+transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
+97-2003 file, an Excel binary workbook, an OpenDocument file, RTF, a DOCX,
+PPTX or XLSX package, an XPS document, a web page or delimited text (CSV,
+TSV)**, which are told apart by their content; the other readers (Markdown,
+plain text) identify the format by extension, so they are read from a
+file.
 
 Directories are scanned for every extension `convert` reads, including
 Word, PowerPoint and Excel's macro-enabled, template and show variants
 (`.docm`, `.dotx`, `.potx`, `.ppsx`, `.xltx`, …). Multiple inputs are
 allowed; with more than one you need `--out-dir` rather than `--output`.
+
+A format no reader reads yet (`.wpd`, Apple's `.pages`, a compound file no
+reader here reads, …) fails with `unsupported format (…)`, naming it, rather than
+as a corrupt PDF; directory scans list such files, so a batch counts them
+among its failures. See [Detection](../inputs/README.md#detection).
 
 ## Output naming
 
@@ -179,7 +285,17 @@ where inputs share a stem, the source extension joins it (`report.pdf.md`,
 `report.docx.md`), and where that still repeats — `a/report.md` and
 `b/report.md` — later ones are numbered (`report.md (2).md`). Names are
 compared without case, as a case-insensitive file system would.
-`--attachments` names each email's directory the same way.
+`--attachments` names each input's directory the same way.
+
+An output file (`-o` or `--out-dir`) is written whole or not at all where
+it is a regular file or nothing is there yet: it is written beside and
+renamed over the path, so a conversion or a write that fails leaves the
+previous output. Any other path is written into, as by a shell's `>`: a
+symbolic link (it stays a link, and the file it names gets the output), a
+file with other hard links, a device or a FIFO. There, a write that fails
+partway can leave part of an output, and the exit code says it failed.
+`-o /dev/stdout` writes to standard output, so `>` and `>>` redirect it as
+they would `fdoc convert` without `-o`.
 
 ## Batch and parallelism
 
@@ -189,7 +305,8 @@ fdoc convert ./corpus/ --out-dir ./out -j 0    # one worker per core
 ```
 
 A document that fails does not stop the batch: the rest are written and the
-exit code is non-zero. Use `-v` to see which failed and how long each took.
+exit code is non-zero (`1`; `3` where none failed and one was read short,
+see [Exit codes](#exit-codes)). Use `-v` to see which failed and how long each took.
 
 ## Page ranges
 
@@ -205,7 +322,45 @@ analyzed; the filter applies to the emitted elements, so cross-page structure
 
 ## Exit codes
 
-`0` on success, non-zero if any input failed.
+| code | meaning |
+|---|---|
+| 0 | every input converted whole |
+| 1 | at least one input failed (each is named on stderr); the others are written |
+| 2 | bad arguments, or an OCR engine that could not open; nothing is converted |
+| 3 | every input converted, at least one read short: pages past a limit not read (`read to page N (raise it with …)`), or the notes asked for (`--comments`) left out past its budget (`notes left out`). What was read is written |
+
+A failed input (`1`) is said before one read short (`3`), and a run
+refused (`2`) before either. A batch ends with `converted N/M files (K
+read short)`. A page left out by `--pages` was not asked for and does not
+make a document read short.
+
+**Changed:** a document read short exited `0` before `3` was added. A
+script or a CI step that fails on any non-zero status now fails on a
+short read too: where what was read is enough, accept `3` as success, as
+the repository's own checks do (`eval/tough/check.py`,
+`eval/tables/check.py`, `eval/scanned/check.py`).
+
+A PDF can open without error and still give nothing: a page tree that
+loops, one nested deeper than the parser follows, a page reference broken
+by one flipped bit. Each reads as a valid document with no pages, exactly
+like a blank one. Every page or region the router can tell carries content
+is [reported unread](../formats/doco.md#pages-nothing-read) when nothing
+reads it, so an output that holds no element *and* reports nothing unread
+is warned about:
+
+```
+warning: report: nothing was read: no page was found (the file may be damaged)
+```
+
+With `--strict` that input fails instead: `error:` on stderr, no output
+written, and a non-zero exit (in a batch, it counts among the failed
+inputs). A page left out by `--pages` was not asked for and does not count,
+but a `--pages` that keeps none of the document's pages reads nothing, and
+is warned about (or fails) the same way.
+A page with no text layer and no image warns too, whatever it is: blank,
+its text drawn as vector outlines (the router does not count drawing
+operations, so such a page is never reported unread), or damaged; nothing
+in the output tells them apart. Only PDFs are checked this way.
 
 ## Compatibility forms
 

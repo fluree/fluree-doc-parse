@@ -383,6 +383,32 @@ drawing's labels are the drawing's:
 Each glyph an OCR reading adds says which crop it was read in, and a line and
 a block take the crop most of their letters were read in.
 
+A page read whole in a document with text of its own (a screenshot printed
+into a memo) is set at the file's body by the median of the pages so read,
+or by its own where it stands more than a quarter off it (a screenshot
+drawn at half size); pages of fewer than eight lines in all keep the sizes
+they are read at, as a line or two say nothing of a body. Its headings nest
+under the document's own, with three exceptions:
+
+- a number carrying on the count of an open heading of the document's own
+  (`7. Notices` after `6. Term`, `6.1` under `6`) is that heading's sibling
+  or child, as on any page, and a section of the document's own from
+  there on: the file's `7.1`, or its next heading set smaller, nests under
+  it;
+- a bookmark is the author's, and keeps its section open whatever page
+  it lands on;
+- a page whose broken text layer the reading replaced is the file's own
+  text read again, not a picture's.
+
+Bold is counted apart on such pages: the file's own text, and what OCR read,
+each against the pages it is on, so a scanned form of bold labels leaves the
+file's bold headings be.
+
+Limit: a reading is sized by one scale, its faces' too. A label printed in a
+face whose capitals stand taller (Helvetica's 0.718 of the size against
+Courier's 0.562, on a typed form) reads 1.28 times its size, over what a
+heading needs; nothing in its box or its ink tells a face from a size.
+
 ## Headings beside drawings
 
 A heading inside a figure region yields to it when its evidence is
@@ -737,7 +763,27 @@ directly above the title with no text between them, is not a section of its
 own either. As a heading it ranked below the title, so it opened a deeper
 section that closed at the title with nothing in it. It is read as text,
 where the page sets it. Journal banners (`Open Access`, `RESEARCH
-ARTICLE`) are kickers too.
+ARTICLE`) are kickers too. Its paragraph's evidence is `kicker` where the
+line under it is the document's `doco:Title`. Over a line in doubt, which
+stays a heading, it is a paragraph like any other.
+
+Under a title that is sure, the line directly after it may be its subtitle, a
+`doco:Subtitle` with evidence `subtitle`: `July 2026` under `Monetary Policy
+Report`. It is a heading by its size alone until the title is settled, and is
+a subtitle when:
+
+- it is on the title's page, set close under the title (within the
+  title's size) and across it;
+- it is a step smaller than the title (95% of its size or less) and in one
+  or two lines;
+- it has no number and is no section's, division's or carried-on name, and
+  no lead-in;
+- no other heading of the document is set like it: the same weight and a
+  size within 5%. A line set as the sections are opens one (`Overview` set
+  as every section's heading under a report's title).
+
+A subtitle opens no section. Read as a heading, it opened one holding the
+front matter or nothing.
 
 Reading order is not the page's order of size, so the first blocks can miss
 the title:

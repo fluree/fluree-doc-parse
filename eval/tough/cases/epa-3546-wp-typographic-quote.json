@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "epa-sw846-3546.pdf",
+    "url": "https://www.epa.gov/sites/default/files/2015-12/documents/3546.pdf",
+    "sha256": "1a9ec38f840d400b67dccad1d64c0f5db1ac53aea7e05431fcef333ca94f47d1",
+    "about": "US EPA SW-846 Method 3546 (WordPerfect). Its reference list opens titles with a quote set in WPTypographicSymbols."
+  },
+  "notes": [
+    "2026-11-29: WordPerfect's WP MathB, MathExtendedA/B and TypographicSymbols set their operators and quotes at plain ASCII codes, read as the letters of their codes (`% dry weight ' g` for `= g`). Read by tables of the codes checked against each font's glyphs, and no more."
+  ],
+  "checks": [
+    {
+      "id": "open-quote",
+      "found": "2026-11-29",
+      "issue": "`?Microwave Extraction` for `“Microwave Extraction`.",
+      "text": "“Microwave Extraction"
+    }
+  ]
+}

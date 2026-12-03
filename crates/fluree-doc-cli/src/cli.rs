@@ -26,6 +26,39 @@ pub struct Cli {
     /// Disable colored output (also respects NO_COLOR env var)
     #[arg(long, global = true)]
     pub no_color: bool,
+
+    #[command(flatten)]
+    pub limits: LimitArgs,
+}
+
+/// What one document may take (`docs/reference/limits.md`). Each flag
+/// overrides its `FDOC_MAX_*` variable, which overrides `[limits]` in the
+/// config; unset, the built-in default holds.
+#[derive(Args, Debug, Clone, Default)]
+#[command(next_help_heading = "Limits")]
+pub struct LimitArgs {
+    /// Memory one document's elements, cells, text and parts may take, in
+    /// MiB (default 2560); a PDF past it is read to its last whole page,
+    /// the rest listed unread, `PastMemoryLimit` [env: FDOC_MAX_MEMORY]
+    #[arg(long, global = true, value_name = "MIB")]
+    pub max_memory: Option<u64>,
+
+    /// Steps of the layout passes and parsers' loops one document may take
+    /// (default 268435456); a PDF past it is read to its last whole page,
+    /// the rest listed unread, `PastWorkLimit` [env: FDOC_MAX_WORK]
+    #[arg(long, global = true, value_name = "STEPS")]
+    pub max_work: Option<u64>,
+
+    /// Pages a PDF or XPS document is read to; those past it are listed
+    /// unread, `PastPageLimit` (default 10000). Past 250000, it also raises
+    /// the pages a document may list [env: FDOC_MAX_PAGES]
+    #[arg(long, global = true, value_name = "N")]
+    pub max_pages: Option<usize>,
+
+    /// Pixels a page is rendered with; a larger page is drawn at the scale
+    /// that fits (default 64000000) [env: FDOC_MAX_RENDER_PIXELS]
+    #[arg(long, global = true, value_name = "N")]
+    pub max_render_pixels: Option<u64>,
 }
 
 /// An OCR engine this build can run.
@@ -40,9 +73,10 @@ pub enum OcrEngineName {
 pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///
-    /// Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, WebVTT and
-    /// SubRip transcripts, and email (.eml, .msg). PDF structure is inferred
-    /// from layout; the others declare theirs and carry no geometry.
+    /// Reads PDF and XPS, Markdown, plain text, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
+    /// ODT, ODS and ODP, RTF, CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg) and
+    /// images. PDF and XPS structure is inferred from layout; the others
+    /// declare theirs and carry no geometry.
     ///
     /// Examples:
     ///   fdoc convert report.pdf
@@ -169,6 +203,10 @@ pub enum Format {
     Doco,
     /// Plain-text projection; `doco` char offsets index into exactly this
     Text,
+    /// Projection conformance (dev): each format written, read back and
+    /// held to the element model; the violations as JSON
+    #[value(hide = true)]
+    Conform,
 }
 
 /// How `--format md` writes a link.
@@ -189,10 +227,12 @@ impl From<MdLinks> for fluree_doc_model::MdLinks {
     }
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
-    /// transcript or an email)
+    /// transcript, an email, a PNG, JPEG or TIFF image, a Word, Excel or
+    /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
+    /// file or RTF)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 
@@ -231,7 +271,8 @@ pub struct ConvertArgs {
     #[arg(long, value_enum, value_name = "MODE")]
     pub mode: Option<crate::mode::Mode>,
 
-    /// Directory of model-tier readings (`<stem>_<crop>.json`) to splice into
+    /// Directory of model-tier readings (`<stem>_<crop>.json`; `<stem>_m<n>.json`
+    /// for an image a DOCX, XLSX or e-mail places in its flow) to splice into
     /// the output [env: FDOC_TIER_RESULTS]
     #[arg(long, value_name = "DIR")]
     pub tier_results: Option<PathBuf>,
@@ -243,7 +284,8 @@ pub struct ConvertArgs {
 
     /// Directory of OCR word readings (`<stem>_p<N>_full.json`,
     /// `<stem>_p<N>_r<i>.json`; `<stem>.json` for a bare image,
-    /// `<stem>_m<n>[_<k>].json` for a DOCX's pictures) read as glyphs on the
+    /// `<stem>_m<n>[_<k>].json` for a DOCX's or an XLSX's pictures and an
+    /// e-mail's inline images) read as glyphs on the
     /// pages and regions the router sends a reader [env: FDOC_OCR_WORDS]
     #[arg(long, value_name = "DIR", conflicts_with = "ocr")]
     pub ocr_words: Option<PathBuf>,
@@ -277,6 +319,27 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub emit_anchors: bool,
 
+    /// Decode the images to tell those holding text from pictures, without
+    /// reading them
+    ///
+    /// Escalation, OCR and the anchors probe the images already. A plain
+    /// run does not, and counts each image the text layer does not cover as
+    /// not examined (`Unprobed` under `--unread-regions`); with this flag it
+    /// counts them as the router sees them (`Region`, `Small`, `NotTexty`).
+    /// The decode is most of what an image costs.
+    #[arg(long)]
+    pub probe_images: bool,
+
+    /// Write the raster regions no reader transcribed into the output:
+    /// `doc:unreadRegions` in DoCO, with every region listed and why, and a
+    /// comment in Markdown and XHTML for those the router sent a reader to
+    ///
+    /// Without it, those are said on stderr only. A region may hold content
+    /// or not (a probe can take a photograph for text), and the output says
+    /// what the document holds, not where a run did not look.
+    #[arg(long)]
+    pub unread_regions: bool,
+
     /// What every node IRI minted by `--format doco` starts with, as
     /// `<IRI>-element-3` (default: the `--doc-iri`, else
     /// `urn:fluree-doc-parse:<stem>-<first 12 hex digits of the SHA-256>`).
@@ -303,13 +366,43 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub no_escalate: bool,
 
-    /// Save each email's attachments under DIR/<email stem>/, to convert
-    /// on their own
+    /// Fail a PDF that yields nothing: no text, and no page or region
+    /// reported unread
+    ///
+    /// Such a PDF is warned about either way: a damaged file (a broken
+    /// page tree, a flipped byte) reads exactly like a blank one, or one
+    /// whose text is drawn as vector outlines. With this
+    /// flag it counts as a failed input, and the exit status is non-zero.
+    #[arg(long)]
+    pub strict: bool,
+
+    /// Also read the notes reviewers left: a PDF's annotations (sticky
+    /// notes, free text, the comments on highlights) and the comments of a
+    /// Word, OpenDocument or RTF document
+    ///
+    /// Each is marked as what it is (`evidence` `annotation` or `comment`):
+    /// a PDF's after its page's text, a document's comments after the rest.
+    /// Off by default: they are not the document's own text, and a
+    /// highlight's note often repeats the text it marks.
+    #[arg(long)]
+    pub comments: bool,
+
+    /// Save each email's attachments, and the files each PDF embeds, under
+    /// DIR/<input stem>/, to convert on their own
     ///
     /// An attachment is a document of its own. Without this flag the
     /// output describes the attachments and does not include them.
     #[arg(long, value_name = "DIR")]
     pub attachments: Option<PathBuf>,
+
+    /// Also convert each email's attachments, and those of the messages
+    /// attached to it, into DIR/<email stem>/<sha256>.<format>
+    ///
+    /// Each file once, by the SHA-256 of its bytes, in the format asked
+    /// for; three levels of attached messages deep, at most 200 files of
+    /// 64 MiB each and 256 MiB in all. Needs --attachments.
+    #[arg(long, requires = "attachments")]
+    pub parse_attachments: bool,
 }
 
 #[derive(Args, Debug)]
@@ -455,6 +548,16 @@ pub enum DevCommands {
         corpus: PathBuf,
         #[arg(default_value = "crops")]
         out: PathBuf,
+    },
+    /// Each format's projection read back and held to the element model:
+    /// violations by format and class (docs/design/conformance.md)
+    Conform {
+        /// Files or directories to check
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// One JSON line per file, every violation listed
+        #[arg(long)]
+        json: bool,
     },
     /// Per-stage wall clock over a file or corpus, measured in one process
     Timings {

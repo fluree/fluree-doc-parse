@@ -13,6 +13,7 @@ read without tooling, and the one an LLM consumes best.
 | element | Markdown |
 |---|---|
 | `doco:Title` | `#` |
+| `doco:Subtitle` | a plain line under the title |
 | `doco:SectionTitle` | `#` … `######`, from `level` |
 | `doco:Paragraph` | a paragraph, blank-line separated |
 | a [transcript](../inputs/transcripts.md) turn | `**Ada Park** (04:32): words`, the speaker in bold and the turn's start time |
@@ -20,6 +21,7 @@ read without tooling, and the one an LLM consumes best.
 | `doco:List` / `ListItem` | `- ` items; a nested list is indented to where its parent item's text starts |
 | `doco:Table` | a pipe table with a header separator row |
 | `doco:Figure` | a paragraph (an [anchor](../integration/anchors.md) token, where enabled) |
+| a deck's `doc:SpeakerNotes` | after the slides under `# Speaker notes`, each slide's under `## Slide 4: <its title>` |
 
 ```markdown
 # 1 Features
@@ -103,13 +105,33 @@ A page carrying content the output does not hold gets a comment:
 
 ```html
 <!-- fluree-doc-parse: page 1 carries content no reader transcribed
-     (NearBlank). This output is missing it. -->
+     (Scanned). This output is missing it. -->
 ```
 
-A comment rather than text, so extracting text from this file does not read a
-sentence this library wrote as though the document had said it. The
-machine-readable form is [`doc:unreadPages`](doco.md). Escalating the page
-clears it.
+A raster region of a page otherwise read — a screenshot pasted into prose —
+that nothing read is said on stderr, with its page and its box, in PDF
+units, top-left origin. It may hold content or not: a pixel probe can take a
+photograph for text, and nothing tells the two apart until a reader has read
+it. So it is said beside the output, not in it. `--unread-regions` writes it
+into the comment as well:
+
+```html
+<!-- fluree-doc-parse: 1 raster region may hold content no reader
+     transcribed: page 3 at 56,582,556,732. -->
+```
+
+A plain run decodes no image, so it cannot tell a screenshot from a
+photograph: the images it did not examine are listed in
+[`doc:unreadRegions`](doco.md#regions-nothing-read) as `Unprobed` under
+`--unread-regions`, and get no comment here nor a warning.
+
+One comment says both when there are both. A comment rather than text, so
+extracting text from this file does not read a sentence this library wrote
+as though the document had said it. The machine-readable forms are
+[`doc:unreadPages`](doco.md#pages-nothing-read) and
+[`doc:unreadRegions`](doco.md#regions-nothing-read) (with
+`--unread-regions`). Escalating the page or the region, or reading it by
+OCR, clears it.
 
 ## What it loses
 
@@ -135,6 +157,21 @@ If you want rows that stand on their own, use [`doco`](doco.md), whose
 `doc:TableCell` nodes carry the merged value resolved together with their row
 and column headers. If you want the spans themselves, use
 [`xhtml`](xhtml.md), which emits real `rowspan` and `colspan`.
+
+A table with no header has an empty header row. A pipe table must open with a
+header row, so a table measured to have none is written under an empty one,
+and every row of it is a body row:
+
+```markdown
+| | |
+|---|---|
+|Speed|60|
+|Load|40|
+```
+
+Read back, a header row with nothing in it means the table has no header. A
+table whose header is unknown (`header_rows` absent in [`json`](json.md)) is
+written with its first row as the header, as before.
 
 A table that runs onto the next page is printed as one table: the rows of
 each part after the first follow on with no blank line and no second

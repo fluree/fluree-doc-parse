@@ -8,7 +8,7 @@
   },
   "notes": [
     "The stored reading is the built-in engine's (PP-OCRv6 small) of the logo's crop: `fdoc dev render-routed --ocr-regions --stored-resolution`, then `fdoc ocr --models`.",
-    "Open: the engine reads `Agency` turned 1.3° and set taller, and it stays a paragraph of its own."
+    "The logo's `EPA` is boxed from above its lettering's first line to below its last, touching each by the detector's padding: it is moved up clear of their baselines, not down among them (`a_logo_beside_its_lettering_moves_up_clear_of_it`)."
   ],
   "checks": [
     {
@@ -25,7 +25,6 @@
       "id": "logo-name-whole",
       "found": "2026-11-26",
       "issue": "The agency's name in one paragraph.",
-      "status": "open",
       "element": {
         "type": "doco:Paragraph",
         "text": "United States Environmental Protection Agency"

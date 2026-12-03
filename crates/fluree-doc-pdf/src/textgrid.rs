@@ -42,6 +42,24 @@ const SIGN_SPACE: f64 = 0.6;
 /// Baseline agreement, in font sizes, for two glyphs to be on one line.
 const BASELINE_TOLERANCE: f64 = 0.5;
 
+/// Baseline agreement, in font sizes, for two glyphs to sit on the same
+/// baseline: set by one line of type, or by a scan's text layer, whose word
+/// boxes stand a few hundredths of the size apart.
+const SAME_BASELINE: f64 = 0.05;
+
+/// Most glyphs in a mark raised over a line: a note's number or letter, run
+/// into the figure it marks where a scan's text layer reads it so (`'100`).
+const MARK_GLYPHS: usize = 4;
+
+/// Least rise, in font sizes, of a mark raised over its line: a
+/// superscript's, set three tenths of the size up or more.
+const MARK_RISE: f64 = 0.3;
+
+/// Widest space, in font sizes, between two groups of one number's digits:
+/// a word space is a quarter to a third of the size, a thin space a sixth.
+/// Two figures set further apart than half the size are two values.
+const GROUP_SPACE: f64 = 0.5;
+
 /// Baseline distance, in font sizes, up to which a line continues the one
 /// above it: a wrapped label, set at its paragraph's leading. A table's own
 /// rows are set further apart, or the row beside it carries values.
@@ -92,6 +110,25 @@ fn row_gap(rules: &[Rule], x0: f64, x1: f64, y0: f64, y1: f64, fs: f64, band: bo
 
 /// Deepest header read.
 const MAX_HEADER_LINES: usize = 5;
+
+/// How far a stub's head set down the header may stand from the header's
+/// size, as a share of it: the header's lines are set alike, a point or so
+/// apart at most; a caption over a photograph beside the table is set at
+/// twice their size.
+const HEAD_SIZE: f64 = 0.15;
+
+/// Text that ends a sentence, or opens what follows as prose does: a colon
+/// at its end, or a full stop after a word in lower case (`and disposal.`).
+/// A label's abbreviation (`No.`, `Vol.`) is no sentence's end.
+fn ends_a_sentence(text: &str) -> bool {
+    let t = text.trim_end();
+    if t.ends_with(':') {
+        return true;
+    }
+    t.strip_suffix('.')
+        .and_then(|w| w.split_whitespace().last())
+        .is_some_and(|w| w.chars().count() >= 3 && w.chars().all(|c| c.is_lowercase()))
+}
 
 /// A run of glyphs on one line, parted from its neighbours by a cell gap.
 #[derive(Debug, Clone)]
@@ -371,12 +408,108 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
             _ => rows.push(vec![g]),
         }
     }
+    // A line the sort parted from a mark raised over it is that mark's
+    // line. Each glyph is judged against the first of its line, by its own
+    // size, and the first is the highest: where that is a mark raised over
+    // the line (`¹10` set a few points above `200` in a scan's text layer,
+    // each word at a size of its own), glyphs on the baseline the line's
+    // other glyphs share can fall outside the mark's reach, and start a line
+    // of their own. Such a line joins the one before it where:
+    // - all its glyphs sit on one baseline ([`SAME_BASELINE`]), one a glyph
+    //   of the line before sits on;
+    // - the line before is the mark and glyphs on that baseline alone, the
+    //   mark [`MARK_GLYPHS`] glyphs at most, raised [`MARK_RISE`] over the
+    //   baseline or more, outnumbered by the glyphs on it, and set among
+    //   them, glyphs of the two lines on either side of it: a mark is raised
+    //   over a line of its own words or figures, against the one it marks
+    //   (a chart's label raised beside a table's row is no mark of it);
+    // - no glyph of the one stands over or under a glyph of the other;
+    // - it holds two runs a cell gap apart or more: a table's row, whose
+    //   cells the parting set on a line of their own, out of their row. A
+    //   lone run (a word, a chart's tick label beside a misread mark) reads
+    //   the same on a line of its own.
+    let rows: Vec<Vec<&Glyph>> = {
+        let mut out: Vec<Vec<&Glyph>> = Vec::new();
+        for row in rows {
+            if let Some(prev) = out.last_mut() {
+                let (mark, first) = (prev[0], row[0]);
+                let on = |g: &Glyph, base: &Glyph| {
+                    (g.origin.1 - base.origin.1).abs()
+                        <= base.font_size.max(1.0) as f64 * SAME_BASELINE
+                };
+                // The mark's glyphs, and whether they are few and
+                // outnumbered by the line's.
+                let marked = || {
+                    let raised = prev.iter().filter(|g| on(g, mark)).count();
+                    raised <= MARK_GLYPHS && prev.len() - raised > raised
+                };
+                // Whether the two lines' other glyphs stand on both sides of
+                // the mark.
+                let among = || {
+                    let (m0, m1) = prev
+                        .iter()
+                        .filter(|g| on(g, mark))
+                        .map(|g| g.bbox.unwrap())
+                        .fold((f64::MAX, f64::MIN), |(a, b), r| (a.min(r.x0), b.max(r.x1)));
+                    let others = || {
+                        prev.iter()
+                            .filter(|g| !on(g, mark))
+                            .chain(row.iter())
+                            .map(|g| g.bbox.unwrap())
+                    };
+                    others().any(|r| r.x1 <= m0) && others().any(|r| r.x0 >= m1)
+                };
+                let apart = || {
+                    row.iter().all(|g| {
+                        let a = g.bbox.unwrap();
+                        prev.iter().all(|p| {
+                            let b = p.bbox.unwrap();
+                            a.x1 <= b.x0 || a.x0 >= b.x1
+                        })
+                    })
+                };
+                let cells = || {
+                    let mut xs: Vec<&Glyph> = row.clone();
+                    xs.sort_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
+                    let fs = first.font_size.max(1.0) as f64;
+                    1 + xs
+                        .windows(2)
+                        .filter(|w| gap(w[0], w[1]) > fs * CELL_GAP)
+                        .count()
+                };
+                if first.origin.1 - mark.origin.1 >= first.font_size.max(1.0) as f64 * MARK_RISE
+                    && prev[1..].iter().any(|g| on(g, first))
+                    && row.iter().all(|g| on(g, first))
+                    && prev.iter().all(|g| on(g, mark) || on(g, first))
+                    && marked()
+                    && among()
+                    && apart()
+                    && cells() >= 2
+                {
+                    prev.extend(row);
+                    continue;
+                }
+            }
+            out.push(row);
+        }
+        out
+    };
     let spaces: Vec<usize> = (0..glyphs.len())
         .filter(|&i| {
             let g = &glyphs[i];
             !g.text.is_empty() && g.text.trim().is_empty() && g.is_horizontal()
         })
         .collect();
+    // Whether the page draws a space glyph between two glyphs, on their line.
+    let spaced = |a: &Glyph, b: &Glyph| {
+        let fs = b.font_size.max(1.0) as f64;
+        spaces.iter().any(|&i| {
+            let s = &glyphs[i];
+            s.origin.0 > a.origin.0
+                && s.origin.0 < b.origin.0
+                && (s.origin.1 - b.origin.1).abs() < fs * 0.3
+        })
+    };
     let mut out = Vec::new();
     for mut row in rows {
         row.sort_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
@@ -391,10 +524,10 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
             }
         }
         // Two figures a word space apart are two values: no figure holds a
-        // space, save a currency sign's.
+        // space, save a currency sign's, or one between groups of its digits.
         let groups: Vec<Vec<&Glyph>> = groups
             .into_iter()
-            .flat_map(|g| split_figures(g, fs))
+            .flat_map(|g| split_figures(g, fs, &spaced))
             .collect();
         let mut chunks: Vec<Chunk> = Vec::new();
         for mut group in groups {
@@ -567,7 +700,20 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
 
 /// A run of glyphs cut at each word gap that parts two figures, or a figure
 /// from the currency sign of the next.
-fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
+///
+/// A number set in groups of three digits parted by spaces (`29 140`,
+/// `1 913.3`), as the SI Brochure (§5.4.4), ISO 80000-1 (§7.3.1) and NIST
+/// SP 811 (§10.5.3) set one, stays one figure where all of these hold:
+/// - the run holds the number alone: a code read in groups among words
+///   (`AMY 100 LED DL 800 830`, its lumens and its colour) is no number;
+/// - the page draws a space glyph in each gap: values in two columns stand
+///   apart by where they are set, with no space between;
+/// - each gap is no wider than [`GROUP_SPACE`].
+fn split_figures<'a>(
+    group: Vec<&'a Glyph>,
+    fs: f64,
+    spaced: &dyn Fn(&Glyph, &Glyph) -> bool,
+) -> Vec<Vec<&'a Glyph>> {
     let mut words: Vec<Vec<&Glyph>> = Vec::new();
     for g in group {
         match words.last_mut() {
@@ -576,10 +722,18 @@ fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
         }
     }
     let text = |w: &Vec<&Glyph>| w.iter().map(|g| g.text.trim()).collect::<String>();
+    let texts: Vec<String> = words.iter().map(text).collect();
+    let grouped = space_grouped(&texts)
+        && words.windows(2).all(|w| {
+            let (a, b) = (w[0][w[0].len() - 1], w[1][0]);
+            gap(a, b) <= fs * GROUP_SPACE && spaced(a, b)
+        });
+    if grouped {
+        return vec![words.concat()];
+    }
     let mut out: Vec<Vec<&Glyph>> = Vec::new();
     let mut prev: Option<String> = None;
-    for w in words {
-        let t = text(&w);
+    for (w, t) in words.into_iter().zip(texts) {
         let cut = prev.as_deref().is_some_and(|p| {
             is_figure(p)
                 && !is_currency(p)
@@ -598,6 +752,31 @@ fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
         prev = Some(t);
     }
     out
+}
+
+/// Whether `words` read as one number set in groups of three digits parted
+/// by spaces: a first group of one to three digits, signed or not and not
+/// opening on a zero, then groups of three exactly, the last of which may
+/// carry a decimal part (`29 140`, `1 913.3`, `−12 500`).
+fn space_grouped(words: &[String]) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let [first, rest @ ..] = words else {
+        return false;
+    };
+    let Some((last, mid)) = rest.split_last() else {
+        return false;
+    };
+    let first = first
+        .strip_prefix(['-', '−', '+'])
+        .unwrap_or(first.as_str());
+    let (int, frac) = last.split_once('.').unwrap_or((last.as_str(), "0"));
+    digits(first)
+        && first.len() <= 3
+        && !first.starts_with('0')
+        && mid.iter().all(|w| w.len() == 3 && digits(w))
+        && int.len() == 3
+        && digits(int)
+        && digits(frac)
 }
 
 fn row_base(chunks: &[Chunk]) -> f64 {
@@ -644,6 +823,13 @@ pub fn has_vertical(rules: &[Rule], b: &BBox) -> bool {
 /// left to right. A stripe a few rows cross (a spanning label) is still a
 /// gutter; a column of currency signs belongs to the figures beside it.
 fn columns(lines: &[&Line], x0: f64, x1: f64) -> Vec<(f64, f64)> {
+    stripes(lines, x0, x1, false)
+}
+
+/// As [`columns`], or with `every`, every stripe any row inks, however few
+/// rows cross it: the ink [`columns`] leaves to the gutters, read where a
+/// header names it ([`with_named_stripes`]).
+fn stripes(lines: &[&Line], x0: f64, x1: f64, every: bool) -> Vec<(f64, f64)> {
     let used: Vec<&&Line> = lines.iter().filter(|l| l.chunks.len() >= 2).collect();
     let used: Vec<&&Line> = if used.is_empty() {
         lines.iter().collect()
@@ -669,7 +855,7 @@ fn columns(lines: &[&Line], x0: f64, x1: f64) -> Vec<(f64, f64)> {
             count[k] += usize::from(*m);
         }
     }
-    let threshold = used.len() / 8;
+    let threshold = if every { 0 } else { used.len() / 8 };
     let fs = used.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
     let min_gutter = ((fs * 0.3) / step).ceil() as usize;
     let mut cols: Vec<(f64, f64, usize)> = Vec::new();
@@ -703,7 +889,7 @@ fn columns(lines: &[&Line], x0: f64, x1: f64) -> Vec<(f64, f64)> {
         k = end + 1;
     }
     // A stripe only one row inks is no column.
-    cols.retain(|c| c.2 >= 2 || used.len() < 3);
+    cols.retain(|c| every || c.2 >= 2 || used.len() < 3);
     // Currency signs set at the column's left edge, apart from figures of
     // every width, are the next column's.
     let only_currency = |a: f64, b: f64| {
@@ -754,8 +940,18 @@ fn covered(cols: &[(f64, f64)], c: &Chunk) -> Vec<usize> {
         .collect()
 }
 
+/// A line of two cells or more with a figure past its first: a row of
+/// values, not a label's or a title's words.
+fn values_past_stub(l: &Line) -> bool {
+    l.chunks.len() >= 2
+        && l.chunks[1..]
+            .iter()
+            .any(|c| is_figure(&c.text) && !is_year(&c.text))
+}
+
 /// The item rows over a block of totals, where the region's figure rows
-/// end in one: lines directly under the fullest rows, each setting at most
+/// end in one: lines under the fullest rows (with `past_stub`, or under a
+/// row of their sums that sets most of their cells), each setting at most
 /// half their cells, labels of a few words and an amount under one of the
 /// items' columns, one of its labels running across a gutter of the
 /// fullest rows (`Totaal
@@ -768,10 +964,24 @@ fn items_over_totals<'a>(
     lines: &[&'a Line],
     x0: f64,
     x1: f64,
+    past_stub: bool,
 ) -> Option<(Vec<&'a Line>, Vec<f64>)> {
     let most = lines.iter().map(|l| l.chunks.len()).max()?;
     let last = lines.iter().rposition(|l| l.chunks.len() == most)?;
-    let block: Vec<&&Line> = lines[last + 1..]
+    // With `past_stub`, a row of the items' sums under them, setting most
+    // of their cells (`Total | 1 | 278.61 | 40.39 | 319.00`), votes with
+    // the items, and the block of totals may start under it (`Grand Total |
+    // 319.00`).
+    let sums = if past_stub {
+        lines[last + 1..]
+            .iter()
+            .take_while(|l| l.chunks.len() * 2 > most)
+            .count()
+    } else {
+        0
+    };
+    let start = last + 1 + sums;
+    let block: Vec<&&Line> = lines[start..]
         .iter()
         .take_while(|l| {
             l.chunks.len() * 2 <= most
@@ -792,9 +1002,14 @@ fn items_over_totals<'a>(
     // Each a label or two of a few words and its amount, under an amount
     // of the items: lines of prose ending in a year or a page (a list of
     // references, a crystal's data) are no totals.
+    // With `past_stub`, set over the items' figures too, past the items'
+    // own labels: a row labelled in the stub (`Elliott Strunk | $5,000`
+    // under a name spread across the line over it) is one of the items.
+    let stub_end = item_cols.first().map_or(x0, |c| c.1);
     let totals = block.iter().all(|l| {
         let (amount, labels) = l.chunks.split_last().expect("a chunk at least");
         covered(&item_cols, amount).len() == 1
+            && (!past_stub || labels.first().is_none_or(|c| c.x0 > stub_end))
             && labels
                 .iter()
                 .all(|c| c.text.split_whitespace().count() <= SECTION_WORDS)
@@ -805,10 +1020,11 @@ fn items_over_totals<'a>(
     if !totals || !across {
         return None;
     }
-    // The items, and whatever follows the block (another table's rows).
-    let after = last + 1 + block.len();
+    // The items and their sums, and whatever follows the block (another
+    // table's rows).
+    let after = start + block.len();
     Some((
-        lines[..=last]
+        lines[..start]
             .iter()
             .chain(&lines[after..])
             .copied()
@@ -1012,6 +1228,74 @@ fn with_empty_columns(mut cols: Vec<(f64, f64)>, head: &[&Line]) -> Vec<(f64, f6
                 && !extra.iter().any(|&(a, b)| c.x1 > a && c.x0 < b)
             {
                 extra.push((c.x0, c.x1));
+            }
+        }
+    }
+    cols.extend(extra);
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cols
+}
+
+/// The columns a row or two fill under a label of their own. Ink so few
+/// rows set is left to the gutters ([`columns`]): a word set apart, a mark.
+/// But on a line of column labels, two others or more each over one
+/// column, a label clear of the rows' columns and over that ink alone
+/// heads it: a value the table gives one of its rows (`250` under `Mass of
+/// Sample (mg)`, the other samples' cells blank), or a verdict given once
+/// (`Criteria | Result` over `≥ 0.995 | Pass` on the last row).
+fn with_named_stripes(
+    mut cols: Vec<(f64, f64)>,
+    head: &[&Line],
+    body: &[&Line],
+    x0: f64,
+    x1: f64,
+) -> Vec<(f64, f64)> {
+    let lone: Vec<(f64, f64)> = stripes(body, x0, x1, true)
+        .into_iter()
+        .filter(|&(a, b)| !cols.iter().any(|&(p, q)| a < q && b > p))
+        .collect();
+    if lone.is_empty() {
+        return cols;
+    }
+    let mut extra: Vec<(f64, f64)> = Vec::new();
+    for l in head {
+        let singles = l
+            .chunks
+            .iter()
+            .filter(|c| covered(&cols, c).len() == 1)
+            .count();
+        if singles < 2 || !labels_only(l) {
+            continue;
+        }
+        for c in &l.chunks {
+            // Clear of the rows' columns: a label run on into one is that
+            // column's, or a label's wrapped line read as a row stands under
+            // it (`Timber edging 150x25` over `(4.8m)` and its column's
+            // figures).
+            let clear = cols.iter().all(|&(a, b)| c.x1 <= a || c.x0 >= b);
+            if !clear || !c.text.chars().any(char::is_alphabetic) {
+                continue;
+            }
+            if let [k] = covered(&lone, c)[..] {
+                // Not a phrase wrapped onto the line under it, a line's
+                // leading down (`Beauty store/` over `Fashion, Home &` in a
+                // column of text beside the table): the label of nothing.
+                let (a, b) = lone[k];
+                let top = body
+                    .iter()
+                    .filter_map(|n| {
+                        n.chunks
+                            .iter()
+                            .find(|d| d.x0 < b && d.x1 > a)
+                            .map(|d| (*n, d))
+                    })
+                    .min_by(|x, y| x.0.base.total_cmp(&y.0.base));
+                let wrapped = top.is_some_and(|(n, d)| {
+                    n.base - l.base <= n.fs.max(l.fs) * WRAP_LEADING && runs_on(c, d)
+                });
+                if !wrapped && !extra.contains(&lone[k]) {
+                    extra.push(lone[k]);
+                }
             }
         }
     }
@@ -1406,16 +1690,14 @@ fn read_beside(
     let valued: Vec<&Line> = band
         .iter()
         .map(|&i| &clipped[i])
-        .filter(|l| {
-            l.chunks.len() >= 2
-                && l.chunks[1..]
-                    .iter()
-                    .any(|c| is_figure(&c.text) && !is_year(&c.text))
-        })
+        .filter(|l| values_past_stub(l))
         .collect();
     // A block of totals under the items casts no vote on the columns; its
     // lines are still the table's rows.
-    let items = items_over_totals(&valued, x0, x1);
+    // Where none ends the lines so, a block under a row of the items' sums,
+    // its labels set past the items' own.
+    let items = items_over_totals(&valued, x0, x1, false)
+        .or_else(|| items_over_totals(&valued, x0, x1, true));
     let totals: Vec<f64> = items.as_ref().map_or(Vec::new(), |(_, t)| t.clone());
     let cols0 = if let Some((items, _)) = items {
         columns(&items, x0, x1)
@@ -1770,6 +2052,25 @@ fn read_beside(
                         .any(|a| column_of(&cols0, a) == column_of(&cols0, c))
                 })
         };
+        // A line of the columns' heads set within a line over `l`: words,
+        // or years and units, in the columns past the stub and none in it (a
+        // title across the table starts in the stub).
+        let heads_over = |l: &Line| {
+            clipped[floor..]
+                .iter()
+                .rev()
+                .find(|o| o.base < l.base - 1.0)
+                .is_some_and(|o| {
+                    l.base - o.base <= l.fs.max(o.fs) * WRAP_LEADING
+                        && !o.chunks.is_empty()
+                        && o.chunks
+                            .iter()
+                            .all(|c| column_of(&cols0, c).is_some_and(|k| k > 0))
+                        && o.chunks.iter().all(|c| {
+                            !is_figure(&c.text) || is_year(&c.text) || is_unit_head(&c.text)
+                        })
+                })
+        };
         while first > floor
             && if framed_at(first - 1) {
                 levels < MAX_HEADER_LINES
@@ -1914,6 +2215,46 @@ fn read_beside(
             };
             let banner = above.chunks.iter().all(&banner_chunk);
             let fills_gaps = above.chunks.iter().all(|c| banner_chunk(c) || fills_gap(c));
+            // A stub's head set down the header's lines beside the columns'
+            // heads, centred on them or wrapped over two (`Solution Name`
+            // beside `Mass of` over `Sample (mg)`, `Time` over `(min)`):
+            // a label's few words in the stub the lines under it leave
+            // empty, or hold the rest of, within a line of the line under it.
+            // A line ending a sentence (`… were:`, `… and disposal.`) is the
+            // prose over the table. Down the header means between its lines,
+            // over the stub's own labels: the columns' heads go on over it
+            // too, as a chart's labels, a caption beside the table or a title
+            // beside a one-line header do not. Or across the header's one
+            // line: a stub's head of two lines centred on it, the first over
+            // it and the second under it, each within a line of it
+            // (`Sequence` over `Oxy. | Octo. | …` over `Date`). That line
+            // names the columns in words: beside a line of units (`(%)`)
+            // or of periods (`FY25 | FY24`) under the names, a label is the
+            // first section's, or prose run beside a chart's labels.
+            let straddles = |l: &Line| {
+                !cur.chunks.is_empty()
+                    && cur.chunks.iter().all(in_words)
+                    && !cur.chunks.iter().any(|c| column_of(&cols0, c) == Some(0))
+                    && (first + 1..start).any(|i| {
+                        let n = &clipped[i];
+                        n.base > cur.base
+                            && n.base - cur.base <= n.fs * WRAP_LEADING
+                            && n.base - l.base <= n.fs * WRAP_LEADING * 1.2
+                            && n.chunks.iter().any(|c| column_of(&cols0, c) == Some(0))
+                    })
+            };
+            let stub = stub
+                || label_row(above)
+                    && header_seen > 0
+                    && cur.base - above.base <= cur.fs * WRAP_LEADING
+                    && above.chunks[0].text.split_whitespace().count() <= SECTION_WORDS
+                    && !ends_a_sentence(&above.chunks[0].text)
+                    && (above.fs - cur.fs).abs() <= cur.fs * HEAD_SIZE
+                    && cols0
+                        .first()
+                        .is_some_and(|s| above.chunks[0].x1 > s.0 && above.chunks[0].x0 < s.1)
+                    && fills_gap(&above.chunks[0])
+                    && (heads_over(above) || straddles(above));
             if header_named && !(banner || wrapped || fills_gaps) {
                 break;
             }
@@ -2513,6 +2854,40 @@ fn is_unit_head(t: &str) -> bool {
         .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// A unit set in parentheses (`(µg/L)`, `(m s−1)`): no figure's value but
+/// the symbol of what a column's figures count. In its parentheses alone,
+/// two letters or more (a value's letter or a note's, `(F1)`, `(2b)`, is no
+/// unit's symbol), no more digits than letters (an exponent's, or a letter
+/// a scan's text layer misread), no decimal number (`(3.2 m)` is a value)
+/// and no `%` (`(95% CI)` states a figure): letters, digits and the signs
+/// units are written with.
+fn is_unit_in_parens(t: &str) -> bool {
+    let Some(inner) = t.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')) else {
+        return false;
+    };
+    let letters = inner.chars().filter(|c| c.is_alphabetic()).count();
+    let digits = inner.chars().filter(|c| c.is_ascii_digit()).count();
+    let cs: Vec<char> = inner.chars().collect();
+    let decimal = cs
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && matches!(w[1], '.' | ',') && w[2].is_ascii_digit());
+    letters >= 2
+        && digits <= letters
+        && !decimal
+        && inner.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '/' | '·' | '-' | '−' | '^' | '°' | ' ' | '²' | '³')
+        })
+}
+
+/// Whether a column's head is set in words: a word of three letters or
+/// more in it (`Oxy.`, `Criteria`), not a unit (`(%)`), a period (`FY25`)
+/// or a figure alone.
+fn in_words(c: &Chunk) -> bool {
+    c.text
+        .split(|ch: char| !ch.is_alphabetic())
+        .any(|w| w.chars().count() >= 3)
+}
+
 /// Rows, header and bands from the table's lines.
 fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Option<Grid> {
     let fs = lines.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
@@ -2549,8 +2924,28 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
                         .iter()
                         .all(|c| is_sample_size(&c.text) || !is_figure(&c.text) || is_year(&c.text))
         };
+        // So is a line of the columns' labels and their units in
+        // parentheses, set under the header's lines: the header's last line
+        // (`wavelength¹ | (µg/L) | (µg/L)`). It holds no figure but such
+        // units ([`is_unit_in_parens`]), one of them at least read as a
+        // figure for its signs alone (`(m s−1)` with its exponent, `(µg/L)`
+        // read `(M9/L)` by a scan's text layer), and nothing in the stub
+        // that reads as one. As the table's first line, under no line of
+        // the header, nothing marks it as the header's, and it stays a row.
+        let labelled_units = |l: &Line| {
+            l.chunks
+                .iter()
+                .filter(|c| column_of(&cols, c) == Some(0))
+                .all(|c| !is_figure(&c.text))
+                && l.chunks
+                    .iter()
+                    .all(|c| !is_figure(&c.text) || is_unit_in_parens(&c.text))
+                && l.chunks
+                    .iter()
+                    .any(|c| is_figure(&c.text) && is_unit_in_parens(&c.text))
+        };
         let mut k = first;
-        while k < lines.len() && sizes(lines[k]) {
+        while k < lines.len() && (sizes(lines[k]) || (first > 0 && labelled_units(lines[k]))) {
             k += 1;
         }
         if !lines[k..].iter().any(|l| has_figures(&cols, l)) {
@@ -2619,12 +3014,38 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     }
     let is_title = |l: &Line| titles.iter().any(|t| std::ptr::eq(*t, l));
     let is_restated = |l: &Line| restated.iter().any(|t| std::ptr::eq(*t, l));
+    // The baselines of a block of totals under the items.
+    let mut totals_bases: Vec<f64> = Vec::new();
     let cols = {
         let rows: Vec<&Line> = body.iter().filter(|l| !is_title(l)).copied().collect();
-        // A block of totals under the items casts no vote here either.
-        match items_over_totals(&rows, x0, x1) {
-            Some((items, _)) => columns(&items, x0, x1),
-            None => columns(&rows, x0, x1),
+        // A block of totals under the items casts no vote here either. An
+        // item's lines of words alone (its title wrapped) part its figures
+        // from the totals: the block is found among the lines with figures,
+        // as the read found it, its labels set past the items' own.
+        match items_over_totals(&rows, x0, x1, false) {
+            Some((items, block)) => {
+                totals_bases = block;
+                columns(&items, x0, x1)
+            }
+            None => {
+                let valued: Vec<&Line> = rows
+                    .iter()
+                    .copied()
+                    .filter(|l| values_past_stub(l))
+                    .collect();
+                match items_over_totals(&valued, x0, x1, true) {
+                    Some((_, block)) => {
+                        let voters: Vec<&Line> = rows
+                            .iter()
+                            .copied()
+                            .filter(|l| !block.contains(&l.base))
+                            .collect();
+                        totals_bases = block;
+                        columns(&voters, x0, x1)
+                    }
+                    None => columns(&rows, x0, x1),
+                }
+            }
         }
     };
     if cols.len() < 2 {
@@ -2662,18 +3083,37 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
         // Wrapped from the line above, unless that rule parts them
         // (`United States` under `Sales Volumes per Day by Products | 2017
         // | 2016`).
+        let in_stub = |q: &Line| q.chunks.iter().any(|c| column_of(&cols, c) == Some(0));
         let wrapped = head.len() > 1 && {
             let p = head[head.len() - 2];
-            l.base - p.base <= l.fs * WRAP_LEADING
-                && p.chunks.iter().any(|c| column_of(&cols, c) == Some(0))
-                && !ruled_apart
+            l.base - p.base <= l.fs * WRAP_LEADING && in_stub(p) && !ruled_apart
         };
+        // Or a stub's head wrapped across the header's one line, its first
+        // line over the columns' heads and this one within a line under
+        // them (`Sequence` over `Oxy. | Octo. | …` over `Date`).
+        let straddled = head.len() > 2 && !ruled_apart && {
+            let p = head[head.len() - 2];
+            l.base - p.base <= l.fs * WRAP_LEADING
+                && !p.chunks.is_empty()
+                && p.chunks.iter().all(in_words)
+                && !in_stub(p)
+                && head[..head.len() - 2]
+                    .iter()
+                    .rev()
+                    .find(|q| in_stub(q))
+                    .is_some_and(|q| l.base - q.base <= l.fs * WRAP_LEADING * 1.2)
+        };
+        let wrapped = wrapped || straddled;
         if label_only && head.len() > 1 && !wrapped {
             body.insert(0, head.pop().unwrap());
         } else {
             break;
         }
     }
+    let cols = {
+        let rows: Vec<&Line> = body.iter().filter(|l| !is_title(l)).copied().collect();
+        with_named_stripes(cols, &head, &rows, x0, x1)
+    };
     let mut cols = with_empty_columns(cols, &head);
     let parted: Vec<Line> = head
         .iter()
@@ -3097,6 +3537,45 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             continue;
         }
         if label_only(l) {
+            // A row's label wrapped round its values, the values set level
+            // between its two lines: `Eq. Conc. Range` over `in Sample (%)`,
+            // the range's figures between them. Two lines of the label
+            // column a line's leading apart, and between them a line of
+            // values with no label of its own.
+            if let (Some(&n), Some(&m)) = (body.get(i + 1), body.get(i + 2)) {
+                let in_labels = |x: &Line| x.chunks.iter().all(|c| column_of(&cols, c) == Some(0));
+                // A label's two lines, not two of a paragraph's: no line of
+                // the label column runs on into them from above, a line's
+                // leading up, nor on from them below (prose set beside a
+                // chart's figures).
+                let leading = |a: &Line, b: &Line| b.base - a.base <= a.fs.max(b.fs) * WRAP_LEADING;
+                let above = i
+                    .checked_sub(1)
+                    .and_then(|j| body.get(j))
+                    .is_some_and(|p| label_only(p) && leading(p, l));
+                let below = body
+                    .get(i + 3)
+                    .is_some_and(|q| label_only(q) && leading(m, q));
+                let values = n
+                    .chunks
+                    .iter()
+                    .all(|c| column_of(&cols, c).is_some_and(|k| k > 0));
+                if !above
+                    && !below
+                    && in_labels(l)
+                    && in_labels(m)
+                    && label_only(m)
+                    && values
+                    && !n.chunks.is_empty()
+                    && l.base < n.base
+                    && n.base < m.base
+                    && m.base - l.base <= l.fs.max(m.fs) * WRAP_LEADING
+                {
+                    body_rows.push((vec![l, n, m], false));
+                    i += 3;
+                    continue;
+                }
+            }
             // Wrapped onto the next line, which carries the row's values.
             let next = body.get(i + 1).copied();
             let forward = next.is_some_and(|n| tight(l, n) && continues(l, n));
@@ -3244,7 +3723,8 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             let xs: Vec<f64> = ls
                 .iter()
                 .flat_map(|l| l.chunks.iter())
-                .filter_map(|c| c.text.trim().replace(',', "").parse::<f64>().ok())
+                // A figure's grouping, by commas or by spaces, read away.
+                .filter_map(|c| c.text.trim().replace([',', ' '], "").parse::<f64>().ok())
                 .collect();
             xs.len() >= 3
                 && !xs
@@ -3311,6 +3791,13 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             return None;
         }
     }
+    // Cells set across rows, centred on them: a line of its own, no label
+    // in it, between two rows a pitch apart, its cells in columns those
+    // rows leave empty (`≥ 10 | Pass` between `Inj. #2` and `Inj. #3`, the
+    // criterion and verdict of every injection). It is no row. Its cells
+    // span the rows it stands centred on, as far up and down alike as its
+    // columns stay empty, and are read into the first of them.
+    let carried = carry_centred_lines(&mut body_rows, &mut restated_rows, &cols, pitch);
     // Boundaries.
     let all_rows: Vec<Vec<&Line>> = head_rows
         .iter()
@@ -3728,11 +4215,71 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             }
         }
     }
+    // A total's label set over the items' figures, its amount further on
+    // (`Totaal exclusief BTW | € 156,20` under `Prijs/st`): it names the
+    // row's amount, as a statement's total names its line from the stub.
+    // Read into the first column and spanning the columns to its own, it is
+    // the row's label, not a value of the column it stands over.
+    for (r, ls) in all_rows.iter().enumerate().skip(header_rows) {
+        let in_block = |l: &&Line| totals_bases.iter().any(|&b| (b - l.base).abs() < 0.01);
+        if sub_headers.contains(&r) || ls.is_empty() || !ls.iter().all(in_block) {
+            continue;
+        }
+        let chunks: Vec<&Chunk> = ls.iter().flat_map(|l| l.chunks.iter()).collect();
+        let [label, amount] = chunks[..] else {
+            continue;
+        };
+        let k = column_of(&cols, label).unwrap_or(0);
+        let after = column_of(&cols, amount).is_some_and(|a| a > k);
+        if k == 0
+            || !after
+            || (0..k).any(|c| !cells[r * ncols + c].is_empty())
+            || spans
+                .iter()
+                .any(|&(sr, c0, c1)| sr == r && c0 <= k && k < c1)
+        {
+            continue;
+        }
+        let moved = std::mem::take(&mut cells[r * ncols + k]);
+        cells[r * ncols].extend(moved);
+        spans.push((r, 0, k + 1));
+    }
+    // The lines carried into the first row of the rows they span.
+    let mut carried_downs: Vec<(usize, usize, usize)> = Vec::new();
+    for &(a, l, b) in &carried {
+        let (r, end) = (header_rows + a, header_rows + b);
+        let mut prev: Option<(usize, &Chunk)> = None;
+        for c in &l.chunks {
+            let k = column_of(&cols, c).unwrap_or(0);
+            if let Some((pk, p)) = prev {
+                if pk == k {
+                    cells[r * ncols + k].extend(&p.trailing);
+                }
+            }
+            cells[r * ncols + k].extend(&c.glyphs);
+            prev = Some((k, c));
+            if !carried_downs.contains(&(r, k, end)) {
+                carried_downs.push((r, k, end));
+            }
+        }
+    }
     let downs = [
         downs,
-        body_downs(&all_rows, &cells, rules, &xs, header_rows, &sub_headers),
+        body_downs(
+            &all_rows,
+            &mut cells,
+            &carried_downs,
+            rules,
+            &xs,
+            header_rows,
+            &sub_headers,
+        ),
+        carried_downs,
     ]
     .concat();
+    let spread = spread_in_gutters(&all_rows, &mut cells, &cols, header_rows, &sub_headers);
+    spans.extend(spread.iter().copied());
+    let spread: Vec<(usize, usize)> = spread.iter().map(|&(r, c, _)| (r, c)).collect();
     Some(Grid {
         page,
         bbox: BBox {
@@ -3746,6 +4293,7 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
         layout: Some(std::sync::Arc::new(TableLayout {
             header_rows,
             spans,
+            spread,
             downs,
             sub_headers,
             restated_headers,
@@ -3753,6 +4301,185 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             claimed: Vec::new(),
         })),
     })
+}
+
+/// Body cells set across two columns: `(row, first column, end column)`.
+///
+/// A value standing in the gutter between two columns, clear of both
+/// columns' ink and centred on the two (within a tenth of their width),
+/// past the row's label, where its row has nothing else in either but
+/// fills two of its other columns or more and half of them, and the other
+/// rows fill both, is set across both: a limit of quantitation `1.5` given once for a
+/// compound's two isomers, under `Homo.A | Homo.B`. It is read into the
+/// first of the two.
+fn spread_in_gutters(
+    rows: &[Vec<&Line>],
+    cells: &mut [Vec<usize>],
+    cols: &[(f64, f64)],
+    header_rows: usize,
+    sections: &[usize],
+) -> Vec<(usize, usize, usize)> {
+    let ncols = cols.len();
+    let mut out = Vec::new();
+    for (r, ls) in rows.iter().enumerate().skip(header_rows) {
+        if sections.contains(&r) {
+            continue;
+        }
+        let chunks: Vec<&Chunk> = ls.iter().flat_map(|l| l.chunks.iter()).collect();
+        for c in &chunks {
+            let Some(k) =
+                (0..ncols.saturating_sub(1)).find(|&k| c.x0 >= cols[k].1 && c.x1 <= cols[k + 1].0)
+            else {
+                continue;
+            };
+            let (a, b) = (cols[k].0, cols[k + 1].1);
+            let centred = ((c.x0 + c.x1) / 2.0 - (a + b) / 2.0).abs() <= (b - a) / 10.0;
+            // Nothing else of the row in either column.
+            let alone = chunks.iter().all(|d| {
+                std::ptr::eq(*d, *c) || !column_of(cols, d).is_some_and(|j| j == k || j == k + 1)
+            });
+            // Two columns of values, both filled on two thirds of the other
+            // rows or more: a note's mark or a stray figure in the gutter of
+            // columns that hold little is no value of theirs.
+            let others: Vec<usize> = (header_rows..rows.len())
+                .filter(|&o| o != r && !sections.contains(&o))
+                .collect();
+            let both = others
+                .iter()
+                .filter(|&&o| {
+                    !cells[o * ncols + k].is_empty() && !cells[o * ncols + k + 1].is_empty()
+                })
+                .count();
+            // In a row of values: past its label, two of its other columns
+            // or more filled, and half of them (a label's row carrying its
+            // notes' marks out among the figures is none).
+            let rest: Vec<usize> = (1..ncols).filter(|&j| j != k && j != k + 1).collect();
+            let filled = rest
+                .iter()
+                .filter(|&&j| !cells[r * ncols + j].is_empty())
+                .count();
+            let valued = k >= 1 && filled >= 2 && filled * 2 >= rest.len();
+            if !centred || !alone || !valued || both < 2 || both * 3 < others.len() * 2 {
+                continue;
+            }
+            let held = std::mem::take(&mut cells[r * ncols + k + 1]);
+            cells[r * ncols + k].extend(held);
+            out.push((r, k, k + 2));
+        }
+    }
+    out
+}
+
+/// The lines set across rows, centred on them, taken out of the body's
+/// rows ([`build`]): `(first row, line, end row)` for each, in the rows as
+/// they stand once those lines are out, `restated` renumbered alike.
+///
+/// Such a line was read as a row of its own:
+/// - no label in it, nothing in the label column, and no section;
+/// - between two rows at most a pitch and a half apart, where a row
+///   between them would need two pitches;
+/// - its cells in columns both of those rows leave empty.
+///
+/// Its cells span the rows it stands centred on (within half a pitch), as
+/// far up and down alike as their columns stay empty, two rows each side
+/// or more: `95 – 105% | Pass`
+/// between `Prep 2` and `Prep 3` holds for `Prep 1` to `Average`, the
+/// group's `%RSD` row giving a criterion of its own. Lines whose spans
+/// meet are left as rows: two tables side by side, read as one, their
+/// lines staggered.
+fn carry_centred_lines<'a>(
+    body_rows: &mut Vec<(Vec<&'a Line>, bool)>,
+    restated: &mut [usize],
+    cols: &[(f64, f64)],
+    pitch: f64,
+) -> Vec<(usize, &'a Line, usize)> {
+    let n = body_rows.len();
+    let ks_of = |ls: &[&Line]| -> Vec<usize> {
+        ls.iter()
+            .flat_map(|l| l.chunks.iter())
+            .filter_map(|c| column_of(cols, c))
+            .collect()
+    };
+    let mid = |ls: &[&Line]| {
+        let lo = ls.iter().map(|l| l.base).fold(f64::MAX, f64::min);
+        let hi = ls.iter().map(|l| l.base).fold(f64::MIN, f64::max);
+        (lo + hi) / 2.0
+    };
+    // (row, reach): the line's row, and how many rows up and down it spans.
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for r in 1..n.saturating_sub(1) {
+        let (ls, section) = &body_rows[r];
+        if *section || ls.len() != 1 || restated.contains(&r) {
+            continue;
+        }
+        let l = ls[0];
+        let ks = ks_of(ls);
+        if ks.is_empty() || ks.contains(&0) {
+            continue;
+        }
+        let clear = |i: usize| {
+            let (rls, sec) = &body_rows[i];
+            !sec && !restated.contains(&i) && ks_of(rls).iter().all(|k| !ks.contains(k))
+        };
+        let (above, below) = (mid(&body_rows[r - 1].0), mid(&body_rows[r + 1].0));
+        if !(l.base > above && l.base < below && below - above <= pitch * 1.5) {
+            continue;
+        }
+        let mut reach = 0;
+        let mut e = 1;
+        while e <= r && r + e < n && clear(r - e) && clear(r + e) {
+            let centre = (mid(&body_rows[r - e].0) + mid(&body_rows[r + e].0)) / 2.0;
+            if (l.base - centre).abs() <= pitch * 0.5 {
+                reach = e;
+            }
+            e += 1;
+        }
+        // Two rows or more each side: a line between two rows only is as
+        // much a staggered line of a table beside this one, or a chart's
+        // label among its ticks, as a cell set across the two.
+        if reach >= 2 {
+            found.push((r, reach));
+        }
+    }
+    // Spans that meet or overlap are no cells across rows but rows of two
+    // tables set side by side, their lines staggered: each line of one
+    // falls between two of the other's.
+    let reach_of = |&(r, reach): &(usize, usize)| (r - reach, r + reach);
+    let found: Vec<(usize, usize)> = found
+        .iter()
+        .filter(|f| {
+            let (a, b) = reach_of(f);
+            !found.iter().any(|o| {
+                let (c, d) = reach_of(o);
+                o.0 != f.0 && c <= b && a <= d
+            })
+        })
+        .copied()
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let gone: Vec<usize> = found.iter().map(|&(r, _)| r).collect();
+    let renumber = |i: usize| i - gone.iter().filter(|&&g| g < i).count();
+    let carried: Vec<(usize, &'a Line, usize)> = found
+        .iter()
+        .map(|&(r, reach)| {
+            (
+                renumber(r - reach),
+                body_rows[r].0[0],
+                renumber(r + reach) + 1,
+            )
+        })
+        .collect();
+    for i in restated.iter_mut() {
+        *i = renumber(*i);
+    }
+    let mut i = 0;
+    body_rows.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
+    });
+    carried
 }
 
 /// Body cells that span rows, read from the groups the ruling draws:
@@ -3772,7 +4499,8 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
 /// values missing from some rows, not a span.
 fn body_downs(
     rows: &[Vec<&Line>],
-    cells: &[Vec<usize>],
+    cells: &mut [Vec<usize>],
+    carried: &[(usize, usize, usize)],
     rules: &[Rule],
     xs: &[f64],
     header_rows: usize,
@@ -3814,7 +4542,23 @@ fn body_downs(
         .filter(|&r| sections.contains(&r) || across(r))
         .collect();
     let empty = |r: usize, k: usize| cells[r * ncols + k].is_empty();
+    // Filled, or under a cell carried across rows ([`carry_centred_lines`]).
+    let filled = |r: usize, k: usize| {
+        !empty(r, k)
+            || carried
+                .iter()
+                .any(|&(r0, c, r1)| c == k && r > r0 && r < r1)
+    };
+    // The group's middle row, or either of its two middle rows: a value set
+    // centred down a group of three rows or more stands on it.
+    let centred = |a: usize, b: usize, m: usize| {
+        let len = b - a;
+        len >= 3 && (m == a + len / 2 || (len % 2 == 0 && m + 1 == a + len / 2))
+    };
     let mut downs = Vec::new();
+    // Values set centred, (row, first row, column): read into the group's
+    // first row, as a value spanning rows is.
+    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
     let mut groups = 0;
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -3822,16 +4566,56 @@ fn body_downs(
             continue;
         }
         let full = (0..ncols).any(|k| (a..b).all(|r| !empty(r, k)));
-        let once: Vec<usize> = (0..ncols)
-            .filter(|&k| !empty(a, k) && (a + 1..b).all(|r| empty(r, k)))
+        // A label set centred names the group (a person over their
+        // grants). A figure set centred speaks for it only where each other
+        // column of the group is full or holds one value: a table of
+        // figures that leaves cells empty sets a row's figure on its row,
+        // middle or not.
+        let dense = (0..ncols).all(|k| {
+            let n = (a..b).filter(|&r| filled(r, k)).count();
+            n <= 1 || n == b - a
+        });
+        let text_at = |r: usize, k: usize| {
+            rows[r]
+                .iter()
+                .flat_map(|l| l.chunks.iter())
+                .filter(|c| {
+                    let m = (c.x0 + c.x1) / 2.0;
+                    m >= xs[k] && m < xs[k + 1]
+                })
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let once: Vec<(usize, usize)> = (0..ncols)
+            .filter_map(|k| {
+                let held: Vec<usize> = (a..b).filter(|&r| !empty(r, k)).collect();
+                match held[..] {
+                    [m] if m == a
+                        || (centred(a, b, m) && (dense || !is_figure(&text_at(m, k)))) =>
+                    {
+                        Some((k, m))
+                    }
+                    _ => None,
+                }
+            })
             .collect();
         if full && !once.is_empty() {
             groups += 1;
-            downs.extend(once.into_iter().map(|k| (a, k, b)));
+            for (k, m) in once {
+                downs.push((a, k, b));
+                if m != a {
+                    moves.push((m, a, k));
+                }
+            }
         }
     }
     if groups < 2 {
         return Vec::new();
+    }
+    for (m, a, k) in moves {
+        let held = std::mem::take(&mut cells[m * ncols + k]);
+        cells[a * ncols + k] = held;
     }
     downs
 }
@@ -3940,7 +4724,7 @@ pub fn unruled_grids(
         .filter(|&i| {
             !has_vertical(rules, &grids[i].bbox)
                 && !(ruled_row_by_row(&grids[i], rules, fills)
-                    && !lumped(&grids[i], lines)
+                    && !lumped(&grids[i], lines, fills)
                     && !labels_outside(&grids[i], lines))
         })
         .collect()
@@ -4005,7 +4789,7 @@ pub fn ruled_beside_prose(
 ) -> bool {
     !has_vertical(rules, &g.bbox)
         && ruled_row_by_row(g, rules, fills)
-        && !lumped(g, lines)
+        && !lumped(g, lines, fills)
         && labels_outside(g, lines)
 }
 
@@ -4032,9 +4816,52 @@ fn labels_outside(g: &Grid, lines: &[Line]) -> bool {
 /// under a description, tax lines indented under an item) sit in one place,
 /// and values wrapped in every column under a labelled line (`1.47 lb (.67
 /// kg)` over `±10%`), the first column left empty, carry that row on.
-fn lumped(g: &Grid, lines: &[Line]) -> bool {
+///
+/// Nor is a header shaded apart lumped ([`shaded_head`]) where its lines
+/// hold words alone and the ruling gives each name a column: its columns'
+/// names, wrapped over two lines or three (`CLIN/` over `SubCLIN`,
+/// `Estimated` over `Cost`). Where the rules draw fewer columns than a line
+/// of the header sets names side by side, the text reads the table better.
+fn lumped(g: &Grid, lines: &[Line], fills: &[crate::rule::Fill]) -> bool {
     let first = (g.xs[0], g.xs.get(1).copied().unwrap_or(g.bbox.x1));
-    g.ys.windows(2).any(|w| {
+    let mid = |c: &Chunk| (c.x0 + c.x1) / 2.0;
+    let head_lines: Vec<Vec<&Chunk>> = lines
+        .iter()
+        .filter(|l| g.ys.len() >= 3 && l.base > g.ys[0] && l.base <= g.ys[1])
+        .map(|l| {
+            l.chunks
+                .iter()
+                .filter(|c| mid(c) >= g.bbox.x0 && mid(c) <= g.bbox.x1)
+                .collect()
+        })
+        .collect();
+    let named = || {
+        head_lines
+            .iter()
+            .flatten()
+            .all(|c| !is_figure(&c.text) && c.text.chars().any(char::is_alphabetic))
+    };
+    // A column of the ruling for each name a line of the header sets.
+    let columned = || {
+        let column = |c: &Chunk| {
+            g.xs.windows(2)
+                .position(|w| mid(c) >= w[0] && mid(c) < w[1])
+        };
+        let mut held: Vec<usize> = head_lines
+            .iter()
+            .flatten()
+            .filter_map(|c| column(c))
+            .collect();
+        held.sort_unstable();
+        held.dedup();
+        let most = head_lines.iter().map(|l| l.len()).max().unwrap_or(0);
+        held.len() >= 2 && held.len() >= most
+    };
+    let head = g.ys.len() >= 3 && named() && columned() && shaded_head(g, fills);
+    g.ys.windows(2).enumerate().any(|(k, w)| {
+        if k == 0 && head {
+            return false;
+        }
         let mut labelled_above = false;
         let mut count = 0;
         for l in lines.iter().filter(|l| l.base > w[0] && l.base <= w[1]) {
@@ -4055,6 +4882,56 @@ fn lumped(g: &Grid, lines: &[Line]) -> bool {
         }
         count >= 2
     })
+}
+
+/// The grid's first band is its header, shaded apart: shading inside it
+/// covers its width in a paint that shades none of the bands under it
+/// across theirs. A table striped row by row, or a section's band, shades
+/// its body as well.
+fn shaded_head(g: &Grid, fills: &[crate::rule::Fill]) -> bool {
+    const T: f64 = 2.0;
+    let (x0, x1) = (g.bbox.x0, g.bbox.x1);
+    // The paints shading a band across its width, each on its own.
+    let across = |y0: f64, y1: f64| -> Vec<crate::rule::Paint> {
+        let inside: Vec<&crate::rule::Fill> = fills
+            .iter()
+            .filter(|f| {
+                !f.stroked
+                    && f.bbox.y0 >= y0 - T
+                    && f.bbox.y1 <= y1 + T
+                    && f.bbox.x1 > x0
+                    && f.bbox.x0 < x1
+            })
+            .collect();
+        let mut paints: Vec<crate::rule::Paint> = Vec::new();
+        for p in inside.iter().filter_map(|f| f.paint) {
+            if !paints.contains(&p) {
+                paints.push(p);
+            }
+        }
+        paints.retain(|p| {
+            let mut spans: Vec<(f64, f64)> = inside
+                .iter()
+                .filter(|f| f.paint == Some(*p))
+                .map(|f| (f.bbox.x0.max(x0), f.bbox.x1.min(x1)))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut covered, mut reach) = (0.0, x0);
+            for (a, b) in spans {
+                if b > reach {
+                    covered += b - a.max(reach);
+                    reach = b;
+                }
+            }
+            covered >= 0.9 * (x1 - x0)
+        });
+        paints
+    };
+    let head = across(g.ys[0], g.ys[1]);
+    !head.is_empty()
+        && g.ys[1..]
+            .windows(2)
+            .all(|w| !across(w[0], w[1]).iter().any(|p| head.contains(p)))
 }
 
 /// A grid with a rule across it at every boundary between its bands: each
@@ -4201,7 +5078,41 @@ pub fn figure_runs(lines: &[Line], rules: &[Rule], taken: &[BBox]) -> Vec<BBox> 
                 .filter(|l| figured(l))
                 .flat_map(|l| l.chunks.iter().filter(|c| is_figure(&c.text)))
                 .collect();
-            let x0 = figs.iter().map(|c| c.x0).fold(f64::MAX, f64::min);
+            // A word for none (`na`, `n/a`, `nd`) in a column of labels
+            // sets no edge of the run: `na` for a method not used, among the
+            // methods' names, is the column's label, and an edge set there
+            // leaves out the labels left of that column, which [`read`]
+            // takes in for a run of figures alone. The column is the
+            // labels' where the run's lines set more labels in it than such
+            // words. In a column of its own kind (`N/A` down a column of
+            // retention times), the word still sets the edge, as a dash or
+            // a sign alone does: as often as it stands for none, that is an
+            // equation's operator (`−`) or part of a figure's column.
+            let word = |c: &Chunk| {
+                !c.text.chars().any(|ch| ch.is_ascii_digit())
+                    && c.text.chars().any(char::is_alphabetic)
+            };
+            let all = figs.iter().map(|c| c.x0).fold(f64::MAX, f64::min);
+            let edge = figs
+                .iter()
+                .filter(|c| !word(c))
+                .map(|c| c.x0)
+                .fold(f64::MAX, f64::min);
+            let words: Vec<&&Chunk> = figs.iter().filter(|c| word(c) && c.x0 < edge).collect();
+            let (s0, s1) = words
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.x0), b.max(c.x1)));
+            let labels = lines[i..=j]
+                .iter()
+                .flat_map(|l| l.chunks.iter())
+                .filter(|c| c.x0 < s1 && c.x1 > s0)
+                .filter(|c| !is_figure(&c.text) && c.text.chars().any(char::is_alphabetic))
+                .count();
+            let x0 = if edge < f64::MAX && !words.is_empty() && labels > words.len() {
+                edge
+            } else {
+                all
+            };
             let x1 = figs.iter().map(|c| c.x1).fold(f64::MIN, f64::max);
             out.push(BBox {
                 x0,
@@ -4432,6 +5343,297 @@ mod tests {
             },
             orientation: Orientation::Horizontal,
             page: 0,
+        }
+    }
+
+    /// Two groups of a recovery table, each ruled off: the level set down
+    /// the group's middle row, the criterion and verdict for the first four
+    /// rows set centred on them, between `Prep 2` and `Prep 3`, and the
+    /// `%RSD` row's own. `floating` sets those a row's place apart instead.
+    fn recovery(floating: bool) -> (Vec<Glyph>, Vec<Rule>, BBox) {
+        let xs = [20.0, 70.0, 140.0, 200.0, 260.0, 330.0];
+        let mut gl = Vec::new();
+        for (t, x) in [("Oxy.", 2), ("Octo.", 3), ("Criteria", 4), ("Result", 5)] {
+            gl.extend(set(t, xs[x], 40.0));
+        }
+        let mut rules = vec![across(10.0, 400.0, 48.0)];
+        let mut y = 60.0;
+        for level in ["80%", "100%"] {
+            let top = y;
+            for (i, (label, a, b)) in [
+                ("Prep 1", "100.4", "100.8"),
+                ("Prep 2", "99.7", "99.2"),
+                ("Prep 3", "100.1", "100.1"),
+                ("Average", "100.1", "100.1"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                if i == 2 {
+                    gl.extend(set(level, xs[0], y));
+                }
+                gl.extend(set(label, xs[1], y));
+                gl.extend(set(a, xs[2], y));
+                gl.extend(set(b, xs[3], y));
+                y += 14.0;
+                if i == 1 && !floating {
+                    gl.extend(set("95 - 105%", xs[4], y));
+                    gl.extend(set("Pass", xs[5], y));
+                    y += 14.0;
+                }
+            }
+            if floating {
+                gl.extend(set("95 - 105%", xs[4], top + 21.0));
+                gl.extend(set("Pass", xs[5], top + 21.0));
+            }
+            for (t, x) in [
+                ("%RSD", 1),
+                ("0.33", 2),
+                ("0.78", 3),
+                ("<= 3.0%", 4),
+                ("Pass", 5),
+            ] {
+                gl.extend(set(t, xs[x], y));
+            }
+            rules.push(across(10.0, 400.0, y + 5.0));
+            y += 14.0;
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 400.0,
+            y1: y,
+        };
+        (gl, rules, region)
+    }
+
+    #[test]
+    fn cells_centred_across_rows_span_them() {
+        let (gl, rules, region) = recovery(true);
+        let grids = read(&lines(&gl), &rules, region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let g = &grids[0];
+        let lay = g.layout.as_deref().expect("read from its text");
+        let cols = g.cols();
+        let texts = lay.texts(&gl, cols);
+        assert_eq!(cols, 6, "{texts:?}");
+        let rows: Vec<&[String]> = texts.chunks(cols).collect();
+        // Five rows a group, the criterion's line no row of its own.
+        assert_eq!(rows.len(), lay.header_rows + 10, "{rows:?}");
+        let prep1 = rows.iter().position(|r| r[1] == "Prep 1").expect("Prep 1");
+        // Each read into the first row of the rows it spans.
+        assert_eq!(rows[prep1][0], "80%", "{rows:?}");
+        assert_eq!(rows[prep1][4], "95 - 105%", "{rows:?}");
+        assert_eq!(rows[prep1][5], "Pass", "{rows:?}");
+        assert!(rows[prep1 + 2][0].is_empty(), "{rows:?}");
+        // The level spans its group, the criterion `Prep 1` to `Average`.
+        assert!(
+            lay.downs.contains(&(prep1, 0, prep1 + 5)),
+            "{:?}",
+            lay.downs
+        );
+        assert!(
+            lay.downs.contains(&(prep1, 4, prep1 + 4)),
+            "{:?}",
+            lay.downs
+        );
+        assert!(
+            lay.downs.contains(&(prep1, 5, prep1 + 4)),
+            "{:?}",
+            lay.downs
+        );
+        // The %RSD row keeps its own.
+        assert_eq!(rows[prep1 + 4][4], "<= 3.0%", "{rows:?}");
+    }
+
+    #[test]
+    fn a_row_a_pitch_apart_spans_nothing() {
+        // The same values set on a row's place of their own: a row.
+        let (gl, rules, region) = recovery(false);
+        let grids = read(&lines(&gl), &rules, region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let g = &grids[0];
+        let lay = g.layout.as_deref().expect("read from its text");
+        let texts = lay.texts(&gl, g.cols());
+        let rows: Vec<&[String]> = texts.chunks(g.cols()).collect();
+        let own = rows
+            .iter()
+            .position(|r| r[4] == "95 - 105%")
+            .expect("its row");
+        assert!(rows[own][1].is_empty(), "{rows:?}");
+        assert!(
+            !lay.downs.iter().any(|&(_, k, _)| k == 4),
+            "{:?}",
+            lay.downs
+        );
+    }
+
+    #[test]
+    fn a_value_centred_across_a_gutter_spans_both_columns() {
+        // A limit given once for two isomers' columns, set in the gutter
+        // between them and centred on the two; off centre, it is no span.
+        let table = |x: f64| {
+            let mut gl = Vec::new();
+            for (t, x) in [
+                ("Oxy.", 90.0),
+                ("Octo.", 140.0),
+                ("Homo.A", 200.0),
+                ("Homo.B", 280.0),
+            ] {
+                gl.extend(set(t, x, 40.0));
+            }
+            for (t, x) in [("LOQ (%)", 20.0), ("0.3", 95.0), ("0.8", 145.0), ("1.5", x)] {
+                gl.extend(set(t, x, 58.0));
+            }
+            for (i, (label, a, o, b, c)) in [
+                ("Inj. #1", "192.6", "1637.5", "304.3", "2035.4"),
+                ("Inj. #2", "186.6", "1430.2", "291.8", "1951.4"),
+                ("Inj. #3", "188.3", "1517.3", "238.0", "1594.9"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 74.0 + 16.0 * i as f64;
+                for (t, x) in [
+                    (*label, 20.0),
+                    (*a, 90.0),
+                    (*o, 140.0),
+                    (*b, 200.0),
+                    (*c, 280.0),
+                ] {
+                    gl.extend(set(t, x, y));
+                }
+            }
+            let region = BBox {
+                x0: 10.0,
+                y0: 30.0,
+                x1: 340.0,
+                y1: 120.0,
+            };
+            let grids = read(&lines(&gl), &[], region, 0);
+            assert_eq!(grids.len(), 1, "{grids:?}");
+            let g = &grids[0];
+            let lay = g.layout.as_deref().expect("read from its text").clone();
+            let texts = lay.texts(&gl, g.cols());
+            (lay, texts, g.cols())
+        };
+        // Homo.A's figures run 200-227, Homo.B's 280-313: the gutter's
+        // middle, and the pair's, near 256.
+        let (lay, texts, cols) = table(248.0);
+        let row = texts.iter().position(|t| t == "LOQ (%)").expect("its row") / cols;
+        assert!(
+            lay.spans.contains(&(row, 3, 5)),
+            "{:?} {texts:?}",
+            lay.spans
+        );
+        assert!(lay.spread.contains(&(row, 3)), "{:?}", lay.spread);
+        assert_eq!(texts[row * cols + 3], "1.5", "{texts:?}");
+        // Set beside Homo.A's figures, it is Homo.A's.
+        let (lay, _, _) = table(232.0);
+        assert!(lay.spread.is_empty(), "{:?}", lay.spread);
+    }
+
+    #[test]
+    fn a_label_wrapped_round_its_values_is_one_row() {
+        // The first row's label on two lines, its figures set level between
+        // them: one row, not a section over a row.
+        let mut gl = Vec::new();
+        for (t, x) in [("Oxy.", 160.0), ("Octo.", 220.0), ("Avo.", 280.0)] {
+            gl.extend(set(t, x, 40.0));
+        }
+        gl.extend(set("Conc. Range", 20.0, 56.0));
+        for (t, x) in [
+            ("0.3 - 7.5", 160.0),
+            ("0.8 - 20", 220.0),
+            ("0.3 - 7.5", 280.0),
+        ] {
+            gl.extend(set(t, x, 61.0));
+        }
+        gl.extend(set("in Sample (%)", 20.0, 67.0));
+        for (i, (label, a, b, c)) in [
+            ("Slope", "55.4", "45.6", "31.0"),
+            ("y-intercept", "33.8", "36.8", "-15.1"),
+            ("R2", "0.999", "0.999", "0.999"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 84.0 + 18.0 * i as f64;
+            for (t, x) in [(*label, 20.0), (*a, 160.0), (*b, 220.0), (*c, 280.0)] {
+                gl.extend(set(t, x, y));
+            }
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 340.0,
+            y1: 130.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let g = &grids[0];
+        let lay = g.layout.as_deref().expect("read from its text");
+        let texts = lay.texts(&gl, g.cols());
+        let rows: Vec<&[String]> = texts.chunks(g.cols()).collect();
+        assert!(lay.sub_headers.is_empty(), "{rows:?}");
+        let first = rows
+            .iter()
+            .find(|r| r[1] == "0.3 - 7.5")
+            .expect("the range's row");
+        assert_eq!(first[0], "Conc. Range in Sample (%)", "{rows:?}");
+    }
+
+    #[test]
+    fn a_paragraph_beside_figures_is_no_label_wrapped_round_them() {
+        // Prose set beside a chart's figures, its lines a leading apart, a
+        // line of figures level between two of them: no row's label.
+        let mut gl = Vec::new();
+        for (t, x) in [("Rate", 200.0), ("Share", 260.0)] {
+            gl.extend(set(t, x, 40.0));
+        }
+        for (t, x) in [("2019", 20.0), ("0.9", 200.0), ("92.0", 260.0)] {
+            gl.extend(set(t, x, 52.0));
+        }
+        let prose = [
+            "The largest fall was in the",
+            "adjusted rate of attendance",
+            "of children aged six to ten",
+            "years, which went down from",
+            "95.6 percent to 90.8 percent",
+        ];
+        for (i, t) in prose.iter().enumerate() {
+            gl.extend(set(t, 20.0, 66.0 + 12.0 * i as f64));
+        }
+        // Level between the second and third lines.
+        for (t, x) in [("0.7", 200.0), ("91.9", 260.0)] {
+            gl.extend(set(t, x, 84.0));
+        }
+        for (i, (a, b)) in [("0.5", "90.8"), ("1.0", "87.4"), ("0.6", "89.5")]
+            .iter()
+            .enumerate()
+        {
+            let y = 132.0 + 14.0 * i as f64;
+            gl.extend(set("2023", 20.0, y));
+            gl.extend(set(a, 200.0, y));
+            gl.extend(set(b, 260.0, y));
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 320.0,
+            y1: 180.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert!(!grids.is_empty());
+        for g in grids {
+            let lay = g.layout.as_deref().expect("read from its text");
+            let texts = lay.texts(&gl, g.cols());
+            assert!(
+                !texts
+                    .iter()
+                    .any(|t| t.contains("attendance") && t.contains("aged")),
+                "{texts:?}"
+            );
         }
     }
 
@@ -4954,6 +6156,109 @@ mod tests {
         assert!(head.contains("Survey of all"), "{texts:?}");
     }
 
+    /// A table ruled over and under its header, the header's `lines` set
+    /// at their baselines (`(text, x, y)`), three rows of figures under it:
+    /// the header row's text, read.
+    fn header_read(lines_at: &[(&str, f64, f64)]) -> String {
+        let rules = vec![
+            rule_across(10.0, 330.0, 24.0),
+            rule_across(10.0, 330.0, 62.0),
+        ];
+        let xs = [20.0, 120.0, 220.0];
+        let mut gl = Vec::new();
+        for &(t, x, y) in lines_at {
+            gl.extend(set(t, x, y));
+        }
+        for (i, row) in [
+            ["Spike 1", "2", "25"],
+            ["Spike 2", "1", "10"],
+            ["Spike 3", "3", "25"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (k, t) in row.iter().enumerate() {
+                gl.extend(set(t, xs[k], 76.0 + 14.0 * i as f64));
+            }
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 64.0,
+            x1: 330.0,
+            y1: 110.0,
+        };
+        let grids = read(&lines(&gl), &rules, region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let lay = grids[0].layout.as_deref().expect("read from its text");
+        grids[0].cell_texts(&gl)[..lay.header_rows * grids[0].cols()].join(" | ")
+    }
+
+    #[test]
+    fn a_sentence_s_end_is_no_label() {
+        assert!(ends_a_sentence("the Executive Committee) were:"));
+        assert!(ends_a_sentence("goodwill impairment and disposal."));
+        assert!(!ends_a_sentence("Solution Name"));
+        assert!(!ends_a_sentence("Sample No."));
+        assert!(!ends_a_sentence("(min)"));
+    }
+
+    #[test]
+    fn a_stub_head_centred_down_the_header_is_the_header_s() {
+        // `Name` centred down a header of two lines, the columns' heads on
+        // both: the walk up from the rows takes the header whole.
+        let head = header_read(&[
+            ("Mass of", 120.0, 34.0),
+            ("Final", 220.0, 34.0),
+            ("Name", 20.0, 41.0),
+            ("Sample (mg)", 120.0, 48.0),
+            ("Vol. (mL)", 220.0, 48.0),
+        ]);
+        assert!(head.contains("Name"), "{head}");
+        assert!(head.contains("Mass of"), "{head}");
+        assert!(head.contains("Final"), "{head}");
+    }
+
+    #[test]
+    fn a_stub_head_wrapped_beside_deeper_heads_is_the_header_s() {
+        // `Time` over `(min)`, centred down column heads of three lines.
+        let head = header_read(&[
+            ("Mobile", 120.0, 30.0),
+            ("Mobile", 220.0, 30.0),
+            ("Time", 20.0, 37.0),
+            ("Phase", 120.0, 43.0),
+            ("Phase B", 220.0, 43.0),
+            ("(min)", 20.0, 50.0),
+            ("A(%)", 120.0, 56.0),
+            ("(%)", 220.0, 56.0),
+        ]);
+        assert!(head.contains("Time"), "{head}");
+        assert!(head.contains("(min)"), "{head}");
+        assert!(head.contains("Mobile"), "{head}");
+    }
+
+    #[test]
+    fn a_stub_head_wrapped_across_a_one_line_header_is_the_header_s() {
+        // `Sequence` over the columns' heads, `Date` under them, each
+        // within a line of them: the stub's head of two lines, centred on
+        // the header's one.
+        let head = header_read(&[
+            ("Sequence", 20.0, 38.0),
+            ("Mass", 120.0, 43.0),
+            ("Vol.", 220.0, 43.0),
+            ("Date", 20.0, 48.0),
+        ]);
+        assert_eq!(head, "Sequence Date | Mass | Vol.");
+        // A label set a line and more under the header, the stub's head a
+        // line over it, is the body's first section, not the head's tail.
+        let head = header_read(&[
+            ("Sample", 20.0, 30.0),
+            ("Mass", 120.0, 42.0),
+            ("Vol.", 220.0, 42.0),
+            ("Group", 20.0, 56.0),
+        ]);
+        assert!(!head.contains("Group"), "{head}");
+    }
+
     /// A rule across the table at `y`, from `x0` to `x1`.
     fn rule_across(x0: f64, x1: f64, y: f64) -> Rule {
         Rule {
@@ -5086,6 +6391,94 @@ mod tests {
     }
 
     #[test]
+    fn a_total_s_label_is_its_row_s_label() {
+        // Totals labelled over the items' figures: each label is read into
+        // the first column, spanning the columns to its own, and names the
+        // row's amount; it is no value of the column it stands over.
+        let (gl, region) = invoice(
+            &["Code", "Item", "Qty", "Price", "", "Amount"],
+            &[
+                ("Total amount excluding VAT", 250.0, "127.45"),
+                ("Amount due", 300.0, "154.21"),
+            ],
+        );
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert!(!grids.is_empty(), "{grids:?}");
+        let g = &grids[0];
+        let lay = g.layout.as_deref().expect("read from its text");
+        let cols = g.cols();
+        let texts = lay.texts(&gl, cols);
+        let row = |label: &str| {
+            (0..g.rows())
+                .find(|&r| texts[r * cols..(r + 1) * cols].iter().any(|t| t == label))
+                .unwrap_or_else(|| panic!("no row of {label}: {texts:?}"))
+        };
+        for label in ["Total amount excluding VAT", "Amount due"] {
+            let r = row(label);
+            assert_eq!(texts[r * cols], label, "{texts:?}");
+            assert!(
+                lay.spans
+                    .iter()
+                    .any(|&(sr, c0, c1)| sr == r && c0 == 0 && c1 >= 2),
+                "{:?}",
+                lay.spans
+            );
+        }
+    }
+
+    #[test]
+    fn totals_under_a_row_of_the_items_sums_merge_no_columns() {
+        // Three items, the last one's title wrapped onto a line of words
+        // alone; a row of their sums setting most of their cells; then a
+        // grand total whose label runs across the `Qty | Price` gutter. The
+        // grand total casts no vote: `Qty` and `Price` stay two columns.
+        let xs = [20.0, 90.0, 300.0, 360.0, 480.0];
+        let mut gl = Vec::new();
+        for (k, t) in ["Code", "Item", "Qty", "Price", "Amount"]
+            .iter()
+            .enumerate()
+        {
+            gl.extend(set(t, xs[k], 40.0));
+        }
+        for (i, row) in [
+            ["A1031", "Service kit", "2", "49.99", "99.98"],
+            ["A2210", "Filter set", "1", "12.50", "12.50"],
+            ["B0417", "Cleaning", "3", "4.99", "14.97"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (k, t) in row.iter().enumerate() {
+                gl.extend(set(t, xs[k], 56.0 + 14.0 * i as f64));
+            }
+        }
+        gl.extend(set("tabs, 50 pack", xs[1], 96.0));
+        for (t, x) in [
+            ("Total", 240.0),
+            ("6", xs[2]),
+            ("67.48", xs[3]),
+            ("127.45", xs[4]),
+        ] {
+            gl.extend(set(t, x, 112.0));
+        }
+        gl.extend(set("Grand Total incl. VAT", 280.0, 128.0));
+        gl.extend(set("154.21", xs[4], 128.0));
+        let region = BBox {
+            x0: 10.0,
+            y0: 48.0,
+            x1: 540.0,
+            y1: 132.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert!(!grids.is_empty(), "{grids:?}");
+        let g = &grids[0];
+        let texts = g.cell_texts(&gl);
+        assert_eq!(g.cols(), 5, "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Qty"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Price"), "{texts:?}");
+    }
+
+    #[test]
     fn a_header_label_over_no_rows_column_heads_an_empty_column() {
         // `Discount` over a column no item fills: its own column, not a
         // second name for the next one.
@@ -5098,6 +6491,99 @@ mod tests {
         assert_eq!(g.cols(), 6, "{texts:?}");
         let head = &texts[..lay.header_rows.max(1) * g.cols()];
         assert!(head.iter().any(|t| t == "Discount"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_label_over_one_rows_value_heads_its_column() {
+        // The sample's mass, given on its row alone, the spiked samples'
+        // cells blank, and a verdict given once, on the last row: each under
+        // its own label, its own column, not run into the next. The stub's
+        // head is set on a line of its own (none here), so the mass's label
+        // stands beside no label of the stub's, and the verdict's at the
+        // table's edge.
+        let table = |labels: [&str; 4]| {
+            let mut gl = Vec::new();
+            for (t, x) in labels.iter().zip([130.0, 220.0, 310.0, 400.0]) {
+                gl.extend(set(t, x, 40.0));
+            }
+            for (i, row) in [
+                ["Sample", "250", "0", "100", ""],
+                ["80% Spike", "", "2", "50", ""],
+                ["100% Spike", "", "1", "20", ""],
+                ["120% Spike", "", "3", "50", "Pass"],
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 56.0 + 14.0 * i as f64;
+                for (t, x) in row.iter().zip([20.0, 145.0, 240.0, 325.0, 405.0]) {
+                    gl.extend(set(t, x, y));
+                }
+            }
+            let region = BBox {
+                x0: 10.0,
+                y0: 30.0,
+                x1: 460.0,
+                y1: 110.0,
+            };
+            let grids = read(&lines(&gl), &[], region, 0);
+            assert_eq!(grids.len(), 1, "{grids:?}");
+            let g = &grids[0];
+            (g.cols(), g.cell_texts(&gl))
+        };
+        let (cols, texts) = table(["Mass (mg)", "Stock (mL)", "Volume (mL)", "Result"]);
+        assert_eq!(cols, 5, "{texts:?}");
+        let sample = texts
+            .iter()
+            .position(|t| t == "Sample")
+            .expect("its own cell");
+        assert_eq!(texts[sample + 1], "250", "{texts:?}");
+        assert_eq!(texts.last().map(String::as_str), Some("Pass"), "{texts:?}");
+        // Under no label, ink one row sets is no column.
+        let (cols, texts) = table(["", "Stock (mL)", "Volume (mL)", ""]);
+        assert_eq!(cols, 3, "{texts:?}");
+    }
+
+    #[test]
+    fn a_phrase_wrapped_over_one_rows_ink_heads_no_column() {
+        // A column of text beside the table, its phrase wrapped a line's
+        // leading down from the header's line onto the first row's:
+        // `Beauty store/` over `Fashion, Home &` labels nothing.
+        let mut gl = Vec::new();
+        for (t, x) in [("Beauty store/", 20.0), ("2025", 300.0), ("2024", 360.0)] {
+            gl.extend(set(t, x, 40.0));
+        }
+        for (t, x) in [
+            ("Fashion, Home &", 20.0),
+            ("Store sales", 160.0),
+            ("2,806.1", 300.0),
+            ("2,777.3", 360.0),
+        ] {
+            gl.extend(set(t, x, 51.0));
+        }
+        for (i, (label, a, b)) in [
+            ("Consignment", "(16.9)", "(18.6)"),
+            ("Store revenue", "2,789.2", "2,758.7"),
+            ("Online sales", "1,429.2", "1,314.1"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 65.0 + 14.0 * i as f64;
+            gl.extend(set(label, 160.0, y));
+            gl.extend(set(a, 300.0, y));
+            gl.extend(set(b, 360.0, y));
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 420.0,
+            y1: 110.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let texts = grids[0].cell_texts(&gl);
+        assert_eq!(grids[0].cols(), 3, "{texts:?}");
     }
 
     #[test]
@@ -5491,6 +6977,109 @@ mod tests {
             unruled_grids(&grids, &rules, std::slice::from_ref(&band), &lines),
             vec![0]
         );
+    }
+
+    #[test]
+    fn a_shaded_header_of_wrapped_names_is_no_lumped_rows() {
+        // Four columns, five rows ruled one by one; the header's names wrap
+        // over two lines, the first column's too.
+        let g = crate::table::Grid {
+            layout: None,
+            page: 0,
+            xs: vec![0.0, 100.0, 200.0, 300.0, 400.0],
+            ys: vec![0.0, 30.0, 50.0, 70.0, 90.0, 110.0],
+            bbox: BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 110.0,
+            },
+        };
+        let rule = |y: f64| crate::rule::Rule {
+            bbox: BBox {
+                x0: 0.0,
+                y0: y,
+                x1: 400.0,
+                y1: y + 0.5,
+            },
+            orientation: Orientation::Horizontal,
+            page: 0,
+        };
+        let rules = vec![rule(30.0), rule(50.0), rule(70.0), rule(90.0)];
+        let shade = |y0: f64, y1: f64, rgb: [u8; 3]| crate::rule::Fill {
+            bbox: BBox {
+                x0: 0.0,
+                y0,
+                x1: 400.0,
+                y1,
+            },
+            page: 0,
+            paint: Some(crate::rule::Paint::Solid([rgb[0], rgb[1], rgb[2], 255])),
+            stroked: false,
+        };
+        let dark = [20, 96, 130];
+        let pale = [193, 228, 245];
+        let mut glyphs = Vec::new();
+        for (x, top, under) in [
+            (5.0, "Item/", "Sub"),
+            (105.0, "Estimated", "Cost"),
+            (205.0, "Target", "Cost"),
+            (305.0, "Fixed", "Fee"),
+        ] {
+            glyphs.extend(set(top, x, 12.0));
+            glyphs.extend(set(under, x, 24.0));
+        }
+        for (r, y) in [(1, 44.0), (2, 64.0), (3, 84.0), (4, 104.0)] {
+            glyphs.extend(set(&format!("Row {r}"), 5.0, y));
+            for x in [105.0, 205.0, 305.0] {
+                glyphs.extend(set("$0", x, y));
+            }
+        }
+        let lines = lines(&glyphs);
+        let grids = vec![g.clone()];
+        // Dark over a body striped pale: a header, read from the rules.
+        let fills = [
+            shade(0.0, 30.0, dark),
+            shade(30.0, 50.0, pale),
+            shade(70.0, 90.0, pale),
+        ];
+        assert!(unruled_grids(&grids, &rules, &fills, &lines).is_empty());
+        // Unshaded, its two lines of names are two rows lumped in one band.
+        assert_eq!(unruled_grids(&grids, &rules, &[], &lines), vec![0]);
+        // Shaded as the body is: no header set apart.
+        let fills = [shade(0.0, 30.0, pale), shade(50.0, 70.0, pale)];
+        assert_eq!(unruled_grids(&grids, &rules, &fills, &lines), vec![0]);
+        // Ruled as one column, the rules draw none of the names' columns:
+        // the text reads them.
+        let one = crate::table::Grid {
+            xs: vec![0.0, 400.0],
+            ..g.clone()
+        };
+        let fills = [
+            shade(0.0, 30.0, dark),
+            shade(30.0, 50.0, pale),
+            shade(70.0, 90.0, pale),
+        ];
+        assert_eq!(unruled_grids(&[one], &rules, &fills, &lines), vec![0]);
+        // A row's values under the names in the band: a row lumped in with
+        // the header, however it is shaded.
+        let mut lumped: Vec<Glyph> = glyphs
+            .iter()
+            .filter(|g| g.origin.1 > 30.0)
+            .cloned()
+            .collect();
+        for (x, top, under) in [
+            (5.0, "Item", "Row 0"),
+            (105.0, "Estimated", "$612"),
+            (205.0, "Target", "$0"),
+            (305.0, "Fixed", "$0"),
+        ] {
+            lumped.extend(set(top, x, 12.0));
+            lumped.extend(set(under, x, 24.0));
+        }
+        let lines = super::lines(&lumped);
+        let fills = [shade(0.0, 30.0, dark)];
+        assert_eq!(unruled_grids(&grids, &rules, &fills, &lines), vec![0]);
     }
 
     #[test]
@@ -6146,6 +7735,337 @@ mod tests {
         gl.extend(set("19,40", 240.0, 50.0));
         gl.extend(set("€", 270.5, 50.0));
         assert_eq!(chunks(&gl), ["4,85 €", "4", "19,40 €"]);
+    }
+
+    /// `text` from `x` on baseline `y` at 10pt: figures 5pt a character, a
+    /// word space a quarter of the size, spaces drawn as outline-less glyphs.
+    fn set_figures(text: &str, x: f64, y: f64) -> Vec<Glyph> {
+        let mut cx = x;
+        text.chars()
+            .map(|ch| {
+                let w = if ch == ' ' { 2.5 } else { 5.0 };
+                let g = Glyph {
+                    text: ch.to_string(),
+                    bbox: (ch != ' ').then_some(BBox {
+                        x0: cx + 0.3,
+                        y0: y - 7.0,
+                        x1: cx + 4.7,
+                        y1: y,
+                    }),
+                    page: 0,
+                    origin: (cx, y),
+                    rotation_deg: 0.0,
+                    font_size: 10.0,
+                    weight: None,
+                    italic: false,
+                    advance: Some(w),
+                    draw_index: 0,
+                    ocr: None,
+                };
+                cx += w;
+                g
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_number_grouped_in_threes_by_spaces_is_one_figure() {
+        // Digits in groups of three parted by a space (SI Brochure §5.4.4,
+        // ISO 80000-1 §7.3.1), beside a figure set a column apart.
+        let mut gl = set_figures("29 140", 100.0, 50.0);
+        gl.extend(set_figures("320", 160.0, 50.0));
+        assert_eq!(chunks(&gl), ["29 140", "320"]);
+        let mut gl = set_figures("1 913.3", 100.0, 50.0);
+        gl.extend(set_figures("9.0", 160.0, 50.0));
+        assert_eq!(chunks(&gl), ["1 913.3", "9.0"]);
+        assert_eq!(
+            chunks(&set_figures("−12 500 000", 100.0, 50.0)),
+            ["−12 500 000"]
+        );
+    }
+
+    #[test]
+    fn figures_a_space_apart_stay_apart_unless_grouped() {
+        // Set apart by position alone, no space drawn between: two values.
+        let mut gl = set_figures("29", 100.0, 50.0);
+        gl.extend(set_figures("140", 112.5, 50.0));
+        assert_eq!(chunks(&gl), ["29", "140"]);
+        // Groups read among words: a code, no number.
+        assert_eq!(
+            chunks(&set_figures("DL 800 830", 100.0, 50.0)),
+            ["DL 800", "830"]
+        );
+        // Groups not of three, a first group with a decimal part or opening
+        // on a zero: no grouping.
+        assert_eq!(chunks(&set_figures("29 1400", 100.0, 50.0)), ["29", "1400"]);
+        assert_eq!(
+            chunks(&set_figures("12.5 345", 100.0, 50.0)),
+            ["12.5", "345"]
+        );
+        assert_eq!(chunks(&set_figures("0 345", 100.0, 50.0)), ["0", "345"]);
+        // A space wider than half the size: two values.
+        let mut gl = set_figures("29 ", 100.0, 50.0);
+        gl.extend(set_figures("140", 118.0, 50.0));
+        assert_eq!(chunks(&gl), ["29", "140"]);
+    }
+
+    #[test]
+    fn a_grouped_number_keeps_its_row_from_reading_as_an_axis() {
+        // `5 647` is one figure: the row's other figures, in even steps
+        // (`-7 27 61`), make no chart's scale.
+        let mut gl = Vec::new();
+        for (i, (label, values)) in [
+            ("Exports", ["43", "-6", "34", "-24"]),
+            ("Imports", ["5 647", "-7", "27", "61"]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let base = 50.0 + 13.0 * i as f64;
+            gl.extend(set(label, 20.0, base));
+            for (k, v) in values.iter().enumerate() {
+                let w: f64 = v.chars().map(|c| if c == ' ' { 2.5 } else { 5.0 }).sum();
+                gl.extend(set_figures(v, 150.0 + 50.0 * k as f64 - w, base));
+            }
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 36.0,
+            x1: 320.0,
+            y1: 70.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].cols(), 5, "{grids:?}");
+    }
+
+    /// `text` from `x` on baseline `y` at `size`, each character 0.55 of the
+    /// size, as a scan's text layer sets each word at a size of its own.
+    fn set_sized(text: &str, x: f64, y: f64, size: f64) -> Vec<Glyph> {
+        text.chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                let cx = x + 0.55 * size * i as f64;
+                Glyph {
+                    text: ch.to_string(),
+                    bbox: (ch != ' ').then_some(BBox {
+                        x0: cx,
+                        y0: y - 0.7 * size,
+                        x1: cx + 0.5 * size,
+                        y1: y,
+                    }),
+                    page: 0,
+                    origin: (cx, y),
+                    rotation_deg: 0.0,
+                    font_size: size as f32,
+                    weight: None,
+                    italic: false,
+                    advance: Some(0.55 * size),
+                    draw_index: 0,
+                    ocr: None,
+                }
+            })
+            .collect()
+    }
+
+    /// A row of a scan's text layer: a note's mark run into its figure
+    /// (`'10`), raised 4.6pt and set at 12pt, then the row's words on one
+    /// baseline at sizes of their own; `mark` and `last` replace the mark
+    /// and the row's last two figures.
+    fn marked_row(mark: &str, last: (&str, f64, f64)) -> Vec<Glyph> {
+        let mut gl = set_sized("Beryllium", 20.0, 50.5, 10.0);
+        gl.extend(set_sized(mark, 100.0, 46.0, 12.0));
+        gl.extend(set_sized("200", 150.0, 50.6, 10.0));
+        gl.extend(set_sized("2", last.1, last.2, 8.6));
+        gl.extend(set_sized(last.0, last.1 + 40.0, last.2, 9.7));
+        gl
+    }
+
+    #[test]
+    fn a_line_parted_from_a_raised_mark_rejoins_it() {
+        // `2` at 8.6pt falls outside the mark's reach by its own size (4.6pt
+        // under it, past 4.3) and opened a line of its own, `10,000` with it.
+        let gl = marked_row("'10", ("10,000", 200.0, 50.6));
+        let ls = lines(&gl);
+        assert_eq!(ls.len(), 1, "{ls:?}");
+        let texts: Vec<&str> = ls[0].chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["Beryllium", "'10", "200", "2", "10,000"]);
+    }
+
+    #[test]
+    fn a_line_beside_a_raised_line_stays_apart() {
+        // Raised words, not a mark: five glyphs and more.
+        assert_eq!(
+            lines(&marked_row("'1000", ("10,000", 200.0, 50.6))).len(),
+            2
+        );
+        // The next line on a baseline of its own, a point under the row's.
+        assert_eq!(lines(&marked_row("'10", ("10,000", 200.0, 51.6))).len(), 2);
+        // Set over the row's own glyphs, under them or above.
+        assert_eq!(lines(&marked_row("'10", ("10,000", 152.0, 50.6))).len(), 2);
+        // Raised beside the row, not among its glyphs: a chart's label at
+        // the row's left, no mark of it.
+        let mut gl = set_sized("Beryllium", 20.0, 50.5, 10.0);
+        gl.extend(set_sized("'10", 0.0, 46.0, 12.0));
+        gl.extend(set_sized("200", 150.0, 50.6, 10.0));
+        gl.extend(set_sized("2", 200.0, 50.6, 8.6));
+        gl.extend(set_sized("10,000", 240.0, 50.6, 9.7));
+        assert_eq!(lines(&gl).len(), 2);
+        // A lone run parted off: no row's cells to rejoin.
+        let mut gl = set_sized("Beryllium", 20.0, 50.5, 10.0);
+        gl.extend(set_sized("'10", 100.0, 46.0, 12.0));
+        gl.extend(set_sized("200", 150.0, 50.6, 10.0));
+        gl.extend(set_sized("2", 200.0, 50.6, 8.6));
+        assert_eq!(lines(&gl).len(), 2);
+    }
+
+    #[test]
+    fn a_stand_in_among_labels_sets_no_edge_of_a_run() {
+        // `na` for a method not used, among the methods' names: the run of
+        // figures starts at its first figure with a digit, and the labels
+        // left of the methods are read in.
+        let rows = [
+            ("Aluminum", "DCP-AES", "10", "1,000"),
+            ("Antimony", "GF-AAS", "0.8", "25"),
+            ("Barium", "F-AAS", "100", "5,000"),
+            ("Silicon", "na", "na", "na"),
+            ("Silver", "GF-AAS", "0.1", "10"),
+        ];
+        let mut gl = Vec::new();
+        for (i, (element, method, mdl, limit)) in rows.iter().enumerate() {
+            let base = 50.0 + 13.0 * i as f64;
+            gl.extend(set(element, 20.0, base));
+            gl.extend(set(method, 80.0, base));
+            gl.extend(set(mdl, 150.0, base));
+            gl.extend(set(limit, 200.0, base));
+        }
+        let ls = lines(&gl);
+        let runs = figure_runs(&ls, &[], &[]);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(runs[0].x0 >= 149.0, "{runs:?}");
+        let grids = read(&ls, &[], runs[0], 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].cols(), 4, "{grids:?}");
+        let texts = grids[0].cell_texts(&gl);
+        assert!(
+            texts.chunks(4).any(|r| r == ["Silicon", "na", "na", "na"]),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .chunks(4)
+                .any(|r| r == ["Aluminum", "DCP-AES", "10", "1,000"]),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_column_of_stand_ins_still_sets_the_run_edge() {
+        // `N/A` down a column of its own, labels left of it: the run starts
+        // at the stand-ins, as before, and the labels are read in.
+        let rows = [
+            ("Peak one", "N/A", "5.48", "0.4%"),
+            ("Peak two", "N/A", "5.47", "0.0%"),
+            ("Peak three", "N/A", "5.47", "1.2%"),
+        ];
+        let mut gl = Vec::new();
+        for (i, (name, rt, expected, ratio)) in rows.iter().enumerate() {
+            let base = 50.0 + 13.0 * i as f64;
+            gl.extend(set(name, 20.0, base));
+            gl.extend(set(rt, 100.0, base));
+            gl.extend(set(expected, 150.0, base));
+            gl.extend(set(ratio, 200.0, base));
+        }
+        let ls = lines(&gl);
+        let runs = figure_runs(&ls, &[], &[]);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(runs[0].x0 <= 100.5, "{runs:?}");
+        let grids = read(&ls, &[], runs[0], 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let texts = grids[0].cell_texts(&gl);
+        assert!(
+            texts
+                .chunks(4)
+                .any(|r| r == ["Peak two", "N/A", "5.47", "0.0%"]),
+            "{texts:?}"
+        );
+    }
+
+    /// A table of river stations: a header line of names (left out where
+    /// `names` is false), a line of units under it, three rows.
+    fn stations(names: bool, units: [&str; 2]) -> (Vec<Glyph>, Vec<Grid>) {
+        let mut gl = Vec::new();
+        if names {
+            gl.extend(set("Station", 20.0, 40.0));
+            gl.extend(set("Discharge", 120.0, 40.0));
+            gl.extend(set("Stage", 200.0, 40.0));
+        }
+        gl.extend(set(units[0], 120.0, 52.0));
+        gl.extend(set(units[1], 200.0, 52.0));
+        for (i, (name, q, h)) in [
+            ("Upper", "12.5", "1.20"),
+            ("Lower", "30.1", "2.05"),
+            ("Mouth", "41.7", "2.80"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let base = 66.0 + 13.0 * i as f64;
+            gl.extend(set(name, 20.0, base));
+            gl.extend(set(q, 120.0, base));
+            gl.extend(set(h, 200.0, base));
+        }
+        let ls = lines(&gl);
+        let runs = figure_runs(&ls, &[], &[]);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        let grids = read(&ls, &[], runs[0], 0);
+        (gl, grids)
+    }
+
+    /// The body rows of a grid read from [`stations`], by their cells' text.
+    fn station_rows(gl: &[Glyph], grids: &[Grid]) -> Vec<Vec<String>> {
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let n = grids[0].cols();
+        let head = grids[0].layout.as_deref().map_or(0, |l| l.header_rows);
+        grids[0]
+            .cell_texts(gl)
+            .chunks(n)
+            .skip(head)
+            .map(|r| r.to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn a_line_of_units_under_the_header_is_the_header() {
+        // `(m3/s)` reads as a figure for its signs, four of its six
+        // characters; under the header's names it is the header's last line,
+        // not a first row with no values.
+        let (gl, grids) = stations(true, ["(m3/s)", "(m)"]);
+        let rows = station_rows(&gl, &grids);
+        assert_eq!(rows[0], ["Upper", "12.5", "1.20"], "{rows:?}");
+        assert!(
+            !rows.iter().flatten().any(|c| c.contains("(m3/s)")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_of_units_alone_or_of_figures_stays_a_row() {
+        // The table's first line, under no names: nothing marks it as a
+        // header's.
+        let (gl, grids) = stations(false, ["(m3/s)", "(m)"]);
+        let rows = station_rows(&gl, &grids);
+        assert!(
+            rows.iter().flatten().any(|c| c.contains("(m3/s)")),
+            "{rows:?}"
+        );
+        // A figure's share in parentheses is no unit: `(95% CI)` stays as read.
+        let (gl, grids) = stations(true, ["(95% CI)", "(m)"]);
+        let rows = station_rows(&gl, &grids);
+        assert!(
+            rows.iter().flatten().any(|c| c.contains("(95% CI)")),
+            "{rows:?}"
+        );
     }
 
     #[test]

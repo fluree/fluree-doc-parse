@@ -338,9 +338,9 @@ pub(crate) fn pair(pdf: &Path, needle: &str) {
 /// pipeline never made.
 pub(crate) fn furn(pdf: &Path) {
     let data = std::fs::read(pdf).expect("read");
-    let raw = hayro_syntax::Pdf::new(std::sync::Arc::new(data.clone())).expect("parse");
+    let raw = fluree_doc_pdf::open(data).expect("parse");
     let ol = outline::extract(&raw);
-    let mut doc = fluree_doc_pdf::extract_bytes(data).expect("extract");
+    let mut doc = fluree_doc_pdf::extract_pdf(&raw).expect("extract");
     let a = fluree_doc_pdf::document::analyze_with(&mut doc, &ol, &opts_for());
     // Group by (kind, text) so every distinct piece of furniture is visible -
     // reporting one example per kind hid the watermark behind the footer.
@@ -484,13 +484,13 @@ pub(crate) fn leading(target: &Path) {
 /// element is a link the emitters cannot mark up.
 pub(crate) fn links(pdf: &Path) {
     let data = std::fs::read(pdf).expect("read");
-    let raw = hayro_syntax::Pdf::new(std::sync::Arc::new(data.clone())).expect("parse");
+    let raw = fluree_doc_pdf::open(data).expect("parse");
     let links = fluree_doc_pdf::link::extract(&raw);
     if links.is_empty() {
         println!("(no link annotations in this document)");
         return;
     }
-    let mut doc = fluree_doc_pdf::extract_bytes(data).expect("extract");
+    let mut doc = fluree_doc_pdf::extract_pdf(&raw).expect("extract");
     let ol = fluree_doc_pdf::outline::extract(&raw);
     let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &ol, &opts_for());
     fluree_doc_pdf::link::attach(&mut a.elements, &links, &doc.pages);
@@ -539,7 +539,7 @@ pub(crate) fn links(pdf: &Path) {
 /// Dump the PDF outline/bookmark tree.
 pub(crate) fn outline_cmd(pdf: &Path) {
     let data = std::fs::read(pdf).expect("read");
-    let doc = hayro_syntax::Pdf::new(std::sync::Arc::new(data)).expect("parse");
+    let doc = fluree_doc_pdf::open(data).expect("parse");
     let items = fluree_doc_pdf::outline::extract(&doc);
     if items.is_empty() {
         println!("(no outline in this document)");
@@ -674,7 +674,7 @@ pub(crate) fn blocks(pdf: &Path, page: Option<usize>) {
 /// Detected headings with their level and which signal produced them.
 pub(crate) fn headings(pdf: &Path) {
     let data = std::fs::read(pdf).expect("read");
-    let raw = hayro_syntax::Pdf::new(std::sync::Arc::new(data)).expect("parse");
+    let raw = fluree_doc_pdf::open(data).expect("parse");
     let ol = outline::extract(&raw);
     let d = pipeline(pdf);
     let hs = heading::detect(&d.pages, &ol);
@@ -777,7 +777,11 @@ pub(crate) fn figures(pdf: &Path, page: Option<usize>) {
                 im.bbox.y1,
                 im.bbox.width(),
                 im.bbox.height(),
-                if im.texty { " texty" } else { "" }
+                match im.texty {
+                    Some(true) => " texty",
+                    Some(false) => "",
+                    None => " unprobed",
+                }
             );
         }
         for f in &found {
@@ -1113,9 +1117,7 @@ pub(crate) fn render_routed(
     stored_resolution: bool,
     mode: Option<crate::mode::Mode>,
 ) {
-    use hayro_syntax::Pdf;
     use std::io::Write;
-    use std::sync::Arc;
 
     std::fs::create_dir_all(outdir).expect("create outdir");
     let files: Vec<PathBuf> = if path.is_dir() {
@@ -1161,9 +1163,11 @@ pub(crate) fn render_routed(
     let mut n_vetoed = 0usize;
     let mut n_columns = 0usize;
 
-    // The images too small to route are probed only for the OCR regions.
+    // The images too small to route are probed, and the images keyed to
+    // crop a copy once, only for the OCR regions.
     let mut eopts = fluree_doc_pdf::ExtractOptions::default();
     eopts.probe_small_images = ocr_regions;
+    eopts.key_images = ocr_regions;
     for f in &files {
         let stem = crate::commands::common::stem_of(f);
         if !stems.insert(stem.to_string()) {
@@ -1173,20 +1177,42 @@ pub(crate) fn render_routed(
             );
             continue;
         }
-        // A bare image is one page of pixels: its crop is the image itself,
-        // decoded upright, at its own resolution. Its first bytes say so;
-        // nothing else is read twice. A DOCX's crops are the images placed
-        // in its flow, one per figure.
-        if crate::commands::common::source_kind(f)
-            == Some(crate::commands::common::SourceKind::Docx)
-        {
-            let stem = crate::commands::common::stem_of(f);
-            match std::fs::read(f)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| media_crops(&bytes, stem, outdir))
-            {
+        // What the input is, by its content where that says, as `convert`
+        // tells it. A bare image is one page of pixels: its crop is the
+        // image itself, decoded upright, at its own resolution. A DOCX's
+        // crops are the images placed in its flow, one per figure; an
+        // XLSX's, the pictures anchored to its sheets' cells; an e-mail's,
+        // the images its body shows. A source with no pixels to crop
+        // (Markdown, HTML, a transcript, a deck) has none.
+        let bytes = match std::fs::read(f) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!("warning: {}: {e}", f.display());
+                continue;
+            }
+        };
+        use crate::commands::common::SourceKind;
+        let kind = crate::commands::common::input_kind(f, &bytes);
+        let crops: Option<MediaCrops> = match kind {
+            SourceKind::Docx => Some(docx_crops),
+            SourceKind::Xlsx => Some(xlsx_crops),
+            SourceKind::Email => Some(email_crops),
+            SourceKind::Xps => Some(xps_crops),
+            SourceKind::Ppt => Some(ppt_crops),
+            _ => None,
+        };
+        if let Some(crops) = crops {
+            match crops(&bytes, stem, outdir) {
                 Ok(recs) => {
-                    n_media += recs.len();
+                    // An XPS page's crops are pages and regions, as a
+                    // PDF's are; the rest are images placed in a flow.
+                    for rec in &recs {
+                        match rec["kind"].as_str() {
+                            Some("page") => n_pages += 1,
+                            Some("region") => n_crops += 1,
+                            _ => n_media += 1,
+                        }
+                    }
                     for rec in recs {
                         writeln!(manifest, "{rec}").unwrap();
                     }
@@ -1195,26 +1221,30 @@ pub(crate) fn render_routed(
             }
             continue;
         }
-        if is_image_file(f) {
-            let stem = crate::commands::common::stem_of(f);
-            match std::fs::read(f)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| image_crop(&bytes, stem, outdir))
-            {
-                Ok(rec) => {
-                    n_pages += 1;
-                    writeln!(manifest, "{rec}").unwrap();
+        match kind {
+            SourceKind::Image => {
+                match image_crop(&bytes, stem, outdir) {
+                    Ok(rec) => {
+                        n_pages += 1;
+                        writeln!(manifest, "{rec}").unwrap();
+                    }
+                    Err(e) => eprintln!("warning: {}: {e}", f.display()),
                 }
-                Err(e) => eprintln!("warning: {}: {e}", f.display()),
+                continue;
             }
-            continue;
+            SourceKind::Pdf => {}
+            _ => continue,
         }
-        let Ok(data) = std::fs::read(f) else { continue };
-        let doc = match fluree_doc_pdf::extract_bytes_with(data.clone(), &eopts) {
+        // Whatever no other kind claims is read as a PDF, as `convert` reads
+        // it: one that does not parse is warned of, as `convert` fails it.
+        let doc = match fluree_doc_pdf::extract_bytes_with(bytes.clone(), &eopts) {
             Ok(d) => d,
-            Err(_) => continue,
+            Err(e) => {
+                eprintln!("warning: {}: {e}", f.display());
+                continue;
+            }
         };
-        let pdf = Pdf::new(Arc::new(data)).expect("parse pdf");
+        let pdf = fluree_doc_pdf::open(bytes).expect("parse pdf");
         // Route first; render only when something needs the VLM. A job is a
         // page with either full/region routing or table-confidence anchors
         // (named crops so the adapter can find each by its anchor token).
@@ -1493,52 +1523,141 @@ pub(crate) fn add_ocr_jobs(
     small
 }
 
-/// Whether a file starts like a PNG, JPEG or TIFF, by its first bytes.
-fn is_image_file(path: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 8];
-    let n = std::fs::File::open(path)
-        .and_then(|mut f| f.read(&mut head))
-        .unwrap_or(0);
-    fluree_doc_pdf::image::Format::sniff(&head[..n]).is_some()
+/// A container's crops of the images placed in its flow, from its bytes,
+/// stem and the crops directory: their manifest records.
+type MediaCrops = fn(&[u8], &str, &Path) -> Result<Vec<serde_json::Value>, String>;
+
+/// A DOCX's crops ([`media_crops`]), read from its package, opened once.
+fn docx_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_docx::Package::open(bytes)
+        .map_err(|e| fluree_doc_docx::DocxError::Zip(e).to_string())?;
+    let (_, _, media) = fluree_doc_docx::parse_package(&mut pkg).map_err(|e| e.to_string())?;
+    media_crops(
+        media,
+        &mut |part| fluree_doc_docx::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
 }
 
-/// A DOCX's crops: each image placed in its flow, once however many
-/// figures draw it, decoded upright and written as `<stem>_m<n>.png`, named
-/// by the first figure drawing it (`figure-0-<n>`), with every figure it is
-/// drawn as and the package part it came from. An image that is not a
-/// raster (EMF, WMF) has no crop, and one past what a document may have
-/// read ([`fluree_doc_docx::Allowance::DOCUMENT`]) is not cropped either.
-fn media_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
-    use fluree_doc_docx::{Picture, PictureReader, Unread};
+/// A PowerPoint 97-2003 deck's crops ([`media_crops`]): each picture on a
+/// slide, `<stem>_m<n>.png` for the figure `figure-<slide>-<n>`, with its
+/// store entry as its part, read from the deck, opened once.
+fn ppt_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let (_, media) = fluree_doc_ppt::parse_with_media(bytes).map_err(|e| e.to_string())?;
+    let deck = fluree_doc_ppt::MediaReader::open(bytes).map_err(|e| e.to_string())?;
+    media_crops(media, &mut |part| deck.read(part), stem, outdir)
+}
+
+/// An XLSX's crops ([`media_crops`]): each picture anchored to a sheet's
+/// cells, `<stem>_m<n>.png` for the figure `figure-<sheet>-<n>`, with its
+/// package part, read from its package, opened once.
+fn xlsx_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_xlsx::Package::open(bytes)
+        .map_err(|e| fluree_doc_xlsx::XlsxError::Zip(e).to_string())?;
+    let (_, _, media) = fluree_doc_xlsx::parse_package(&mut pkg).map_err(|e| e.to_string())?;
+    media_crops(
+        media,
+        &mut |part| fluree_doc_xlsx::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// An e-mail's crops ([`media_crops`]): each image its body shows,
+/// `<stem>_m<n>.png` for the figure `figure-0-<n>`, its `part` the `cid:` URL
+/// the message names it by.
+fn email_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let email = fluree_doc_email::parse(bytes).map_err(|e| e.to_string())?;
+    media_crops(
+        email.media.clone(),
+        &mut |part| {
+            email
+                .media_bytes(part)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| format!("{part}: not in the message"))
+        },
+        stem,
+        outdir,
+    )
+}
+
+/// The crops of the images a document places in its flow: each image once
+/// however many figures draw it, decoded upright and written as
+/// `<stem>_<tag>.png`, named by the first figure drawing it (`m<n>` for the
+/// figure `figure-<page>-<n>`), its manifest record naming every figure it
+/// is drawn as and where the file keeps it (`part`). `bytes` reads one
+/// image by its part, one at a time. An image the file does not hold, that
+/// is not a raster (EMF, WMF), or that the pixel probe does not take for
+/// text (`NotTexty`, read by nothing), has no crop, and one past what a
+/// document may have read ([`fluree_doc_model::Allowance::DOCUMENT`]) is not
+/// cropped either.
+fn media_crops(
+    media: Vec<fluree_doc_model::Media>,
+    bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    stem: &str,
+    outdir: &Path,
+) -> Result<Vec<serde_json::Value>, String> {
+    use fluree_doc_model::{Picture, PictureReader, Unread};
     struct Cropper<'a> {
         stem: &'a str,
         outdir: &'a Path,
+        /// The picture being cropped, by tag.
+        current: String,
+        /// The pictures that are drawings (EMF, WMF), not rasters, by tag.
+        drawings: std::collections::HashSet<String>,
     }
     impl PictureReader for Cropper<'_> {
         type Reading = serde_json::Value;
+        fn ready(&mut self, picture: &Picture) -> bool {
+            self.current = picture.tag();
+            true
+        }
         fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
-            fluree_doc_image::header(image).map(|h| u64::from(h.width) * u64::from(h.height))
+            fluree_doc_image::header(image)
+                .map(|h| u64::from(h.width) * u64::from(h.height))
+                .inspect_err(|_| {
+                    if fluree_doc_pdf::image::Format::sniff(image).is_none() {
+                        self.drawings.insert(self.current.clone());
+                    }
+                })
         }
         fn read(&mut self, picture: &Picture, image: &[u8]) -> Result<serde_json::Value, String> {
             let mut decoded = fluree_doc_image::decode(image)?;
+            // One under the pixels a model is sent, or one the pixel probe
+            // does not take for text, is told apart: for OCR only. `convert
+            // --ocr` reads every placed image whatever the probe makes of
+            // it, so an engine reading the crops for `--ocr-words` is given
+            // the same ones, and the probe's mistake costs no text.
+            let (w, h) = (decoded.pixels.width, decoded.pixels.height);
+            let reason = if fluree_doc_model::under_model_floor(w, h) {
+                fluree_doc_pdf::escalate::CropReason::SmallImage
+            } else if !fluree_doc_image::texty(&decoded) {
+                fluree_doc_pdf::escalate::CropReason::UntextyImage
+            } else {
+                fluree_doc_pdf::escalate::CropReason::EmbeddedImage
+            };
             let name = format!("{}_{}.png", self.stem, picture.tag());
             write_png(&self.outdir.join(&name), &mut decoded.pixels)?;
             Ok(serde_json::json!({
                 "doc": self.stem, "kind": "media", "png": name,
                 "figure": picture.uses[0].figure, "figures": picture.figures(),
                 "part": picture.source.part(),
-                "reason": fluree_doc_pdf::escalate::CropReason::EmbeddedImage.as_str(), "scale": 1.0,
+                "reason": reason.as_str(), "scale": 1.0,
             }))
         }
     }
-    let (_, _, media) = fluree_doc_docx::parse_with_media(bytes).map_err(|e| e.to_string())?;
-    let mut pkg = fluree_doc_docx::Package::open(bytes)?;
-    let reads = fluree_doc_docx::read_pictures(
-        &mut pkg,
+    let mut cropper = Cropper {
+        stem,
+        outdir,
+        current: String::new(),
+        drawings: Default::default(),
+    };
+    let reads = fluree_doc_model::read_pictures(
         media,
-        &mut Cropper { stem, outdir },
-        fluree_doc_docx::Allowance::DOCUMENT,
+        bytes,
+        &mut cropper,
+        fluree_doc_model::Allowance::DOCUMENT,
     );
     let mut past = 0usize;
     for (picture, why) in &reads.unread {
@@ -1546,12 +1665,7 @@ fn media_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json
             // A drawing (EMF, WMF) is no raster, and has no crop; anything
             // else that fails is worth a word.
             Unread::Failed(e) => {
-                let drawing = picture
-                    .source
-                    .part()
-                    .and_then(|part| fluree_doc_docx::read_media(&mut pkg, part).ok())
-                    .is_some_and(|data| fluree_doc_pdf::image::Format::sniff(&data).is_none());
-                if !drawing {
+                if !cropper.drawings.contains(&picture.tag()) {
                     eprintln!("warning: {stem}: {}: {e}", picture.source);
                 }
             }
@@ -1594,6 +1708,41 @@ fn write_png(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+/// An XPS document's crops (`common::xps_crops`): each page that is only a
+/// picture (a screen printed to XPS), the picture decoded upright at its own
+/// resolution, as `<stem>_p<N>_full.png`; and on a page of text, the part
+/// of a picture under each raster region, as `<stem>_p<N>_r<i>.png`. The
+/// names its words and readings are looked up by. Each is written as it is
+/// cut, a page's pictures at a time, and its record carries the box on the
+/// page it shows, whole picture or part: a picture rarely fills its page.
+fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let xps = fluree_doc_xps::parse(bytes).map_err(|e| e.to_string())?;
+    let plans = crate::commands::common::xps_crop_plans(&xps, None);
+    let mut out = Vec::new();
+    let mut written = Ok(());
+    let failed = crate::commands::common::xps_crops(bytes, &plans, &mut |mut c| {
+        if written.is_err() {
+            return;
+        }
+        let name = format!("{stem}_p{}_{}.png", c.page, c.crop.tag());
+        written = write_png(&outdir.join(&name), &mut c.pixels);
+        let b = c.bbox;
+        let kind = match c.crop {
+            fluree_doc_pdf::ocr::Crop::Page => "page",
+            fluree_doc_pdf::ocr::Crop::Region(_) => "region",
+        };
+        out.push(serde_json::json!({
+            "doc": stem, "page": c.page, "kind": kind, "png": name,
+            "bbox": [b.x0, b.y0, b.x1, b.y1], "reason": c.reason, "scale": 1.0,
+        }));
+    });
+    for e in failed {
+        eprintln!("warning: {stem}: {e}");
+    }
+    written?;
+    Ok(out)
+}
+
 /// A bare image's one crop: the image decoded upright, over white where it
 /// is transparent, and written as PNG, with its manifest record. Its scale
 /// is 1: the page's units are its pixels.
@@ -1631,9 +1780,7 @@ fn image_crop(bytes: &[u8], stem: &str, outdir: &Path) -> Result<serde_json::Val
 pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
     use fluree_doc_pdf::escalate;
     use fluree_doc_pdf::geom::BBox;
-    use hayro_syntax::Pdf;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     let text = std::fs::read_to_string(manifest).expect("read manifest");
     let regions: Vec<serde_json::Value> = serde_json::from_str(&text).expect("parse manifest");
@@ -1677,7 +1824,7 @@ pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
         let pdf_path = corpus.join(format!("{doc}.pdf"));
         let data =
             std::fs::read(&pdf_path).unwrap_or_else(|e| panic!("read {}: {e}", pdf_path.display()));
-        let pdf = Pdf::new(Arc::new(data))
+        let pdf = fluree_doc_pdf::open(data)
             .unwrap_or_else(|e| panic!("parse {}: {e:?}", pdf_path.display()));
         let jobs: escalate::CropJobs = pages
             .iter()
@@ -1711,8 +1858,6 @@ pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
 pub(crate) fn render_pages(path: &Path, outdir: &Path) {
     use hayro::vello_cpu::color::{AlphaColor, Srgb};
     use hayro::{render, RenderCache, RenderSettings};
-    use hayro_syntax::Pdf;
-    use std::sync::Arc;
 
     std::fs::create_dir_all(outdir).expect("create outdir");
     let files: Vec<PathBuf> = if path.is_dir() {
@@ -1723,20 +1868,22 @@ pub(crate) fn render_pages(path: &Path, outdir: &Path) {
     let mut n = 0usize;
     for f in &files {
         let Ok(data) = std::fs::read(f) else { continue };
-        let Ok(pdf) = Pdf::new(Arc::new(data)) else {
+        let Ok(pdf) = fluree_doc_pdf::open(data) else {
             continue;
         };
         let pages = pdf.pages();
         let cache = RenderCache::new();
         let white: AlphaColor<Srgb> = AlphaColor::new([1.0, 1.0, 1.0, 1.0]);
-        let settings = RenderSettings {
-            x_scale: VLM_RENDER_SCALE,
-            y_scale: VLM_RENDER_SCALE,
-            bg_color: white,
-            ..Default::default()
-        };
         let stem = f.file_stem().and_then(|x| x.to_str()).unwrap_or("doc");
         for (pi, page) in pages.iter().enumerate() {
+            // Within the pixels and the side a render may take.
+            let scale = fluree_doc_pdf::render::page_scale(page, VLM_RENDER_SCALE);
+            let settings = RenderSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: white,
+                ..Default::default()
+            };
             let pix = render(
                 page,
                 &cache,
@@ -1795,7 +1942,7 @@ pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
             pages += doc.pages.len();
             let ol = std::fs::read(f)
                 .ok()
-                .and_then(|d| hayro_syntax::Pdf::new(std::sync::Arc::new(d)).ok())
+                .and_then(|d| fluree_doc_pdf::open(d).ok())
                 .map(|raw| outline::extract(&raw))
                 .unwrap_or_default();
             let opts = opts_for();
@@ -1963,5 +2110,84 @@ mod tests {
             note.contains("`convert --escalate` does not send them"),
             "{note}"
         );
+    }
+}
+
+/// `fdoc dev conform`: each file's projections read back and held to the
+/// element model. Prints each violation, then the counts by format and
+/// class; with `json`, one line per file. Exits 1 where any file has a
+/// violation, 2 where one could not be read.
+pub fn conform(inputs: &[PathBuf], json: bool) -> i32 {
+    let mut files = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            files.extend(sources_in(input));
+        } else {
+            files.push(input.clone());
+        }
+    }
+    let mut totals: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    let (mut failed, mut violating) = (false, false);
+    for f in &files {
+        let name = f.display().to_string();
+        let report = crate::commands::convert::conform_report(f).and_then(|r| {
+            serde_json::from_str::<Vec<serde_json::Value>>(&r).map_err(|e| e.to_string())
+        });
+        let vs = match report {
+            Ok(vs) => vs,
+            Err(e) => {
+                failed = true;
+                if json {
+                    println!("{}", serde_json::json!({ "file": name, "error": e }));
+                } else {
+                    eprintln!("{name}: error: {e}");
+                }
+                continue;
+            }
+        };
+        violating |= !vs.is_empty();
+        let field = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+        for v in &vs {
+            *totals
+                .entry((field(v, "format"), field(v, "class")))
+                .or_default() += 1;
+        }
+        if json {
+            println!("{}", serde_json::json!({ "file": name, "violations": vs }));
+            continue;
+        }
+        if vs.is_empty() {
+            continue;
+        }
+        println!("{name}");
+        for v in &vs {
+            let at = v["element"]
+                .as_u64()
+                .map_or_else(|| "-".to_string(), |n| format!("#{n}"));
+            println!(
+                "  {:5} {:24} {:>7}  {}",
+                field(v, "format"),
+                field(v, "class"),
+                at,
+                field(v, "detail")
+            );
+        }
+    }
+    if !json {
+        if totals.is_empty() {
+            println!("{} files conform", files.len());
+        } else {
+            println!("\nby format and class ({} files):", files.len());
+            for ((format, class), n) in &totals {
+                println!("  {format:5} {class:24} {n:>7}");
+            }
+        }
+    }
+    if failed {
+        2
+    } else if violating {
+        1
+    } else {
+        0
     }
 }

@@ -1,0 +1,78 @@
+{
+  "document": {
+    "file": "thermo-sl8.pdf",
+    "url": "https://assets.thermofisher.com/TFS-Assets/LED/brochures/BRCFGTSSL8-0513-Final.pdf",
+    "sha256": "70a58c0eee645657790ec215972f6d8d432561175f8237bf4022d94923920c41",
+    "about": "Thermo Scientific's brochure for the SL 8 centrifuge. Its rotor tables (pages 12 and 13) set each rotor's row above its lids, O-rings and adapters. Some rows merge cells across columns that the next rotor's row keeps apart."
+  },
+  "notes": [
+    "2026-11-30: text set in the next rotor's row was read as one cell spanning the row above it too, so an accessory took that rotor's speeds, capacity or tube size. A column is no longer read as spanning a group of rows where one of them, its first included, has a cell merged across it.",
+    "Not covered here: on page 13 the rotors after the adapters are still under the adapters' section. Page 12's column names still take in the first rotor's values."
+  ],
+  "checks": [
+    {
+      "id": "p13-o-ring-keeps-its-own-label",
+      "found": "2026-11-30",
+      "issue": "An O-ring's label ended with the next rotor's capacity and tube size, `30 x 1.5/2 11 x 45`.",
+      "row": {
+        "Description": "Replacement O-Ring for lid (each)",
+        "Cat. No.": "75003349"
+      }
+    },
+    {
+      "id": "p13-o-ring-has-no-rotor-speed",
+      "found": "2026-11-30",
+      "issue": "The same O-ring took the next rotor's speed and force, `14,000 21,694`.",
+      "no_row": {
+        "Cat. No.": "75003349",
+        "Ventilated / Max speed (rpm)": "14,000 21,694"
+      }
+    },
+    {
+      "id": "p13-rotor-keeps-its-speed",
+      "found": "2026-11-30",
+      "issue": "The rotor the values belong to keeps them.",
+      "row": {
+        "Description": "MicroClick 30 x 2 Rotor, 45°, Rmax 99 mm",
+        "Ventilated / Max speed (rpm)": "14,000",
+        "Ventilated / Max RCF (x g)": "21,694",
+        "Cat. No.": "75005719"
+      }
+    },
+    {
+      "id": "p13-lid-text",
+      "found": "2026-11-30",
+      "issue": "In the text, the lid's row repeated its rotor's capacity and tube size.",
+      "no_text": "Replacement ClickSeal biocontainment lid (each) 30 x 1.5/2 11 x 45"
+    },
+    {
+      "id": "p13-rotor-text-keeps-its-values",
+      "found": "2026-11-30",
+      "issue": "The rotor's row keeps its capacity and tube size.",
+      "text": "MicroClick 30 x 2 Rotor, 45°, Rmax 99 mm 30 x 1.5/2 11 x 45"
+    },
+    {
+      "id": "p12-microtube-has-no-rotor-speed-md",
+      "found": "2026-11-30",
+      "issue": "In the Markdown, the microtube row above a rotor took that rotor's speed and force, `5,600 5,014`, in one cell.",
+      "md_text": "5,600 5,014",
+      "count": 0
+    },
+    {
+      "id": "p12-rotor-keeps-its-values-md",
+      "found": "2026-11-30",
+      "issue": "The rotor's own row had lost them.",
+      "md_text": "<td>n/a</td><td>n/a</td><td>5,600</td><td>5,014</td><td>75003694</td>",
+      "count": 1
+    },
+    {
+      "id": "p12-rotor-cell-keeps-its-speed",
+      "found": "2026-11-30",
+      "issue": "In DoCO the rotor keeps its speed.",
+      "cell": {
+        "value": "5,600",
+        "row": "8 x 50 mL Individually Sealed Rotor 25°, Rmax 143 mm"
+      }
+    }
+  ]
+}

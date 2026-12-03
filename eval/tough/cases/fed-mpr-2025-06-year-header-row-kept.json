@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "fed-mpr-2025-06.pdf",
+    "url": "https://www.federalreserve.gov/monetarypolicy/files/20250620_mprfullreport.pdf",
+    "sha256": "6f8538cb4ce2902ac35cc9ec8311feda6c5c94953b76db50de94192741bb07f4",
+    "about": "Federal Reserve Board Monetary Policy Report, June 2025. Its balance-sheet table (p51) sets its header as a shaded band of five cells divided by verticals, over a body ruled by nothing, opened by the section label `Assets` and the group label `Total securities`."
+  },
+  "notes": [
+    "2026-12-01: a header row of years painted paler than the bands above it stays the header's: years are labels there, not quantities."
+  ],
+  "checks": [
+    {
+      "id": "p72-years-name-the-columns",
+      "found": "2026-12-01",
+      "issue": "Table 2 (page 72): the years under the title bands name the columns.",
+      "cell": {
+        "value": "± 1.7",
+        "row": "Change in real GDP1",
+        "column": "Table 2. Average Historical Projection Error Ranges / Percentage points / 2025"
+      }
+    }
+  ]
+}

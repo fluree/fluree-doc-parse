@@ -131,7 +131,7 @@ fn target_of(annot: &Dict<'_>, index_of: &HashMap<(i32, i32), usize>) -> Option<
 /// object; everything after it is the view to scroll to, which has no meaning
 /// for an element stream.
 fn dest_page(dest: &Array<'_>, index_of: &HashMap<(i32, i32), usize>) -> Option<usize> {
-    let r = dest.raw_iter().next()?.as_obj_ref()?;
+    let r = crate::array_entries(dest).next()?.as_obj_ref()?;
     index_of.get(&(r.obj_number, r.gen_number)).copied()
 }
 
@@ -158,7 +158,7 @@ fn decode_uri(bytes: &[u8]) -> String {
 ///
 /// `/Rect` is any two opposite corners, in either order, so both axes are
 /// normalized rather than assumed.
-fn rect_of(annot: &Dict<'_>, page_height: f64) -> Option<BBox> {
+pub(crate) fn rect_of(annot: &Dict<'_>, page_height: f64) -> Option<BBox> {
     let r = annot.get::<Array<'_>>(b"Rect")?;
     let v: Vec<f64> = r.iter::<Number>().map(|n| n.as_f64()).collect();
     if v.len() != 4 {
@@ -542,6 +542,7 @@ mod tests {
             glyphs,
             images: Vec::new(),
             rules: Vec::new(),
+            routing: None,
             fills: Vec::new(),
             dots: Vec::new(),
             traces: Vec::new(),
@@ -550,6 +551,7 @@ mod tests {
             height: 800.0,
             rotation: 0,
             ocr: None,
+            warnings: Vec::new(),
         }
     }
 

@@ -47,22 +47,101 @@ use crate::extract::{Document, Page};
 use crate::geom::BBox;
 use crate::glyph::Glyph;
 use crate::route::{self, Route, CROP_MARGIN};
+use fluree_doc_vision::ink::{Ink, TopLine};
 
-/// Height of a detector box, in ems of the text it holds.
+/// Height of a detector box, in ems of the text it holds, is
+/// `BOX_BASE_EM + BOX_INK_SHARE * (up + down)`, `up` and `down` being how far
+/// its letters reach, and taller for a box shorter than `SHORT_BOX_ASPECT`
+/// times its thickness ([`box_height_em`]).
 ///
-/// Detection boxes are the text line's extent plus a dilation (DB-style
-/// detectors unclip their shrunk masks by 1.4-1.6), so a box runs from above
-/// the ascenders to below the descenders and some, whatever its letters.
-const BOX_HEIGHT_EM: f64 = 1.3;
+/// Detection boxes are the text line's ink plus a dilation (DB-style
+/// detectors unclip their shrunk masks), so a box runs from just above its
+/// tallest letters to just below its lowest, and grows with the ink by about
+/// half as much. Measured on the built-in engine (PP-OCRv6) over synthetic
+/// pages of known size — DejaVu Sans and Serif, Liberation Sans, Serif and
+/// Mono from 8 to 18 pt, rendered at 100 to 300 dpi, 800 lines — a line with
+/// capitals and descenders boxes 1.09 em in the median, one with no
+/// descenders 0.96 to 1.0, one of x-height letters only 0.87. The body of
+/// the generated scanned letters boxes 1.05 em. Taken as 1.3 em whatever its
+/// letters, OCR text read a fifth small, and the lines of a paragraph or an
+/// address, spaced as such, read as separate blocks; taken as one height
+/// whatever its letters, a line with descenders read a tenth larger than the
+/// lines around it and a heading without them a tenth smaller than its type.
+///
+/// Those were lines of prose. A box over a word or two is taller for its
+/// type than one over a line: `Total`, `Reçu` or `Bill to:` alone on a line
+/// of a letter in 10 to 12 pt boxes up to 0.2 em taller than the
+/// paragraph's lines, and sized as they are read a fifth larger, as a
+/// heading set larger does. A box under `SHORT_BOX_ASPECT` times as long as
+/// it is thick is taken as `BOX_SHORT_EM` times the difference of their
+/// inverses taller, 0.15 em at an aspect of 2 (in a reading in page units;
+/// one in pixels takes `SHORT_BOX_PX`, below); a longer one, a heading
+/// of two words or a line, is sized as before. Measured on paragraphs set as
+/// a letter sets them (the five fonts, 10 to 12 pt, 150 to 300 dpi, lines
+/// 1.3 em apart, with short lines and headings set a fifth larger among
+/// them), of the short lines at body size 39 in 594 read more than 15% over
+/// their prose, against 318 sized as lines (443 with no mark counted
+/// either), and of the headings 215 in 313, against 243. A term over every
+/// box's aspect, longer ones included, set down the headings of two or three
+/// words with the short lines (181 of 313 for 79 short lines, at the share
+/// that fits the short lines best).
+///
+/// That margin is a paragraph's, its lines 1.3 em apart. With more room
+/// above and below, the engine boxes a word alone on its line taller still,
+/// 0.09 em over its letters at 1.3 em, 0.17 at 1.6, 0.24 at double spacing
+/// (11 pt, four fonts, 150 to 300 dpi), and at double spacing such a word
+/// at body size can read 15% over its prose, as a heading. The room around
+/// a box does not say how much it grew: in the same room a word set larger
+/// than the text around it grows far less (0.10 em for 14 pt among 11 at
+/// double spacing). Sized by its room as well, the short headings of
+/// double-spaced pages were set down with the words (285 of 336 headings
+/// read, from 299, taking half the growth the words fit; 227 taking all of
+/// it), and a word alone on a double-spaced line, set down, was read into
+/// the paragraph above it.
+///
+/// The extra height of a short box is a number of the detector's pixels,
+/// not a share of its type: `SHORT_BOX_PX` times the same difference of
+/// inverses ([`box_font`]). `BOX_SHORT_EM` was fitted on images shrunk to
+/// 2,000 px, where a letter's type ran 20 to 27 px whatever its resolution;
+/// read at their own resolution, the short lines at body size of the
+/// letters above stand 0.56 em taller at 150 dpi, 0.42 at 200 and 0.32 at
+/// 300, and 11.6, 11.6 and 14.4 px. Taken as 0.5 em, a word set a fifth
+/// larger alone on its line read 1.125 of its prose in the median at its
+/// own resolution, against 1.145 shrunk, and 41 of 142 such headings were
+/// read, against 61. Taken as 12 px, 55 are, with no short line at body
+/// size read as a heading (of 281), and the short lines' median goes from
+/// 0.990 of their prose to 1.002 (five fonts, 10 to 12 pt, 150 to 300 dpi).
+/// The term is held to `SHORT_BOX_MAX_EM`, which it reaches for text under
+/// about 13 px (12 px over 0.9).
+/// A reading in page units has no pixels and keeps `BOX_SHORT_EM`, the
+/// term at the sizes it was fitted at.
+const BOX_BASE_EM: f64 = 0.62;
+const BOX_INK_SHARE: f64 = 0.5;
+const BOX_SHORT_EM: f64 = 0.5;
+const SHORT_BOX_PX: f64 = 12.0;
+const SHORT_BOX_MAX_EM: f64 = 0.9;
+const SHORT_BOX_ASPECT: f64 = 5.0;
 
 /// Where a letter's ink reaches, in ems from the baseline: capitals, digits
 /// and ascenders up to about 0.72, the x-height 0.5, descenders down 0.22.
 /// An engine that boxes words by their ink (Tesseract, hOCR, ALTO) gives a
 /// box exactly that tall, so `our` is half the height of `Payments`, and only
 /// the letters inside say what size the text is.
+///
+/// A mark over a small letter (`é`, `ü`, `ñ`) reaches about a capital's
+/// height, as the dot over `i` does; one over a capital (`É`, `Ü`) about
+/// `ACCENTED_CAP_EM` (on a detector's box over a line, half as far above
+/// the capitals: [`box_height_em`]); a cedilla or an ogonek (`ç`, `ą`) as
+/// deep as a descender. Brackets and `|` reach from a capital's height to a
+/// descender's depth, a comma, a semicolon and the stroke of `$` hang
+/// `TAIL_EM` below the baseline, and quotes and `/` rise to a capital's
+/// height. Calibrated on Latin script: other scripts are sized as the
+/// letters' case and these marks say.
 const CAP_HEIGHT_EM: f64 = 0.72;
 const X_HEIGHT_EM: f64 = 0.5;
 const DESCENDER_EM: f64 = 0.22;
+const ACCENTED_CAP_EM: f64 = 0.9;
+const TAIL_EM: f64 = 0.13;
 /// A CJK character fills most of its em square.
 const CJK_HEIGHT_EM: f64 = 0.88;
 
@@ -134,6 +213,17 @@ pub enum Crop {
     Region(usize),
 }
 
+/// Read into a region's reading the rules its picture draws
+/// ([`fluree_doc_vision::rules::drawn`]), from the pixels it was read in:
+/// what a table set as an image is ruled by, which the table path reads
+/// ([`crate::document`]'s picture tables). A whole page's reading is left
+/// without: a scan's ruling is not read from its pixels here.
+pub fn read_rules(crop: Crop, pixels: &fluree_doc_vision::Pixels, reading: &mut WordReading) {
+    if matches!(crop, Crop::Region(_)) {
+        reading.rules = fluree_doc_vision::rules::drawn(pixels, reading);
+    }
+}
+
 impl Crop {
     /// The crop a tag names (`full`, `r0`, …); `None` for any other tag,
     /// such as a table crop, which an OCR reading has no use for.
@@ -164,8 +254,17 @@ pub struct Injected {
     /// region read, or with no usable box.
     pub taken: usize,
     pub dropped: usize,
-    /// Mean confidence of the words taken, where the engine gave one.
+    /// Mean and lowest confidence of the words taken, where the engine
+    /// gave one.
     pub mean_conf: Option<f64>,
+    pub min_conf: Option<f64>,
+    /// The engine the reading names, if it names one.
+    pub engine: Option<String>,
+    /// The words set aside as noise before any was taken ([`is_noise`]), and
+    /// the engine's confidence in them: a reading of a region, or of a
+    /// picture, that came back as a photograph's grain. `taken` is then 0,
+    /// and this is what the reading held.
+    pub noise: Option<Noise>,
     /// Skew of the reading's level lines, degrees counter-clockwise, as
     /// estimated and corrected for.
     pub skew_deg: f64,
@@ -174,6 +273,51 @@ pub struct Injected {
     pub chars: Vec<BBox>,
     /// Words taken in each routed region, by index: `(region, words)`.
     pub regions_taken: Vec<(usize, usize)>,
+    /// The regions the reading was to read, in the display frame: the one a
+    /// region's reading read, or every region an engine reads on a page a
+    /// whole reading gives only the regions of ([`route::ocr_regions`]: the
+    /// routed ones, then those no model is sent); none for a page read
+    /// whole. Each is the box a model's reading of the same region is
+    /// spliced in with, where a model reads it.
+    pub regions: Vec<BBox>,
+}
+
+/// The words of a reading set aside as noise ([`is_noise`]): how many, and
+/// the engine's confidence in them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Noise {
+    /// Words set aside (lines, for an engine that boxes lines).
+    pub words: usize,
+    /// Their mean and lowest confidence, as [`Injected`] gives those of the
+    /// words taken: none where the engine gave no score in 0-1.
+    pub mean_conf: Option<f64>,
+    pub min_conf: Option<f64>,
+}
+
+impl Noise {
+    fn of(words: &[&Placed]) -> Self {
+        let (mean_conf, min_conf) = mean_and_min(words.iter().filter_map(|w| w.conf));
+        Noise {
+            words: words.len(),
+            mean_conf,
+            min_conf,
+        }
+    }
+}
+
+/// The mean and the lowest of `confs`; neither when there is none.
+fn mean_and_min(confs: impl Iterator<Item = f64>) -> (Option<f64>, Option<f64>) {
+    let (mut n, mut sum, mut min) = (0usize, 0.0, f64::INFINITY);
+    for c in confs {
+        n += 1;
+        sum += c;
+        min = min.min(c);
+    }
+    if n == 0 {
+        (None, None)
+    } else {
+        (Some(sum / n as f64), Some(min))
+    }
 }
 
 impl Injected {
@@ -185,9 +329,13 @@ impl Injected {
             taken: 0,
             dropped: 0,
             mean_conf: None,
+            min_conf: None,
+            engine: None,
+            noise: None,
             skew_deg: 0.0,
             chars: Vec::new(),
             regions_taken: Vec::new(),
+            regions: Vec::new(),
         }
     }
 }
@@ -201,12 +349,31 @@ impl Injected {
 /// analysis decides it ([`crate::document::region_routes`]), so a region's
 /// reading and its anchor carry one name.
 pub fn inject(doc: &mut Document, readings: &[(usize, Crop, WordReading)]) -> Vec<Injected> {
-    // Numbered as the analysis's anchors and crops are.
+    // Each page's routing is kept before any word is added, on the page as
+    // the analysis routes it ([`crate::document::routing_pages`]): what reads
+    // the page after its analysis reads that routing, and a region's reading
+    // and its anchor carry one name. A reading's glyphs are counted in the
+    // page's signals, and a few words of a region on a short page whose font
+    // resolves badly would route it `BrokenText` and leave its other regions
+    // without an anchor or a report.
     let pages = crate::document::routing_pages(doc);
-    let routes: Vec<Route> = pages.iter().map(|p| route::decide(p).0).collect();
-    // The regions an engine may fill: the routed ones, then those too small
-    // for a model (see `route::ocr_regions`).
-    let regions: Vec<Vec<BBox>> = pages.iter().map(route::ocr_regions).collect();
+    for (p, c) in doc.pages.iter_mut().zip(&pages) {
+        if p.routing.is_none() {
+            p.routing = Some(route::routing(c));
+        }
+    }
+    let routes: Vec<Route> = doc
+        .pages
+        .iter()
+        .map(|p| p.routing().route.clone())
+        .collect();
+    // The regions an engine may fill: the routed ones, then those the router
+    // sends no model (see `route::ocr_regions`).
+    let regions: Vec<Vec<BBox>> = pages
+        .iter()
+        .zip(&routes)
+        .map(|(c, r)| route::ocr_regions_for(c, r))
+        .collect();
     // Each reading judged against the router first: where on its page it may
     // land, or why it may not.
     let judged: Vec<Result<Target, &'static str>> = readings
@@ -245,7 +412,45 @@ pub fn inject(doc: &mut Document, readings: &[(usize, Crop, WordReading)]) -> Ve
                 shown,
                 area,
                 replaces,
+                routed: match &routes[pi] {
+                    Route::VlmRegions(r) => r.len(),
+                    _ => 0,
+                },
             })
+        })
+        .collect();
+    // What an engine reads in a region's crop is held to the noise rule
+    // ([`noise`]), a net behind the pixel probe that sent it there: a
+    // capture the probe took for text may still be a photograph or a
+    // gradient, whose reading is strokes. Its words are set aside, and the
+    // region stays unread. A reading of the whole page is not judged: a
+    // scan's lines are words, and its regions are read with it.
+    // What was set aside is kept, with the engine's confidence in it: a
+    // reading that came back as noise is listed as one, not as a reading
+    // that read nothing.
+    let set_aside: Vec<(Vec<usize>, Option<Noise>)> = readings
+        .iter()
+        .zip(&judged)
+        .map(|((_, crop, reading), t)| match (crop, t) {
+            (Crop::Region(_), Ok(t)) => noise_in_regions(&doc.pages[t.pi], t, reading),
+            _ => (Vec::new(), None),
+        })
+        .collect();
+    let readings: Vec<(usize, Crop, std::borrow::Cow<WordReading>)> = readings
+        .iter()
+        .zip(&set_aside)
+        .map(|((page, crop, reading), (gone, _))| {
+            let kept = if gone.is_empty() {
+                std::borrow::Cow::Borrowed(reading)
+            } else {
+                let mut kept = reading.clone();
+                kept.words = (reading.words.iter().enumerate())
+                    .filter(|(i, _)| !gone.contains(i))
+                    .map(|(_, w)| w.clone())
+                    .collect();
+                std::borrow::Cow::Owned(kept)
+            };
+            (*page, *crop, kept)
         })
         .collect();
     // Whether the engine boxes ink or detected lines is one fact about the
@@ -260,26 +465,80 @@ pub fn inject(doc: &mut Document, readings: &[(usize, Crop, WordReading)]) -> Ve
         .filter(|((_, crop, _), t)| *crop == Crop::Page && t.is_ok())
         .map(|((page, _, _), _)| *page)
         .collect();
-    let ink = boxes_ink(
-        readings
-            .iter()
-            .zip(&judged)
-            .filter(|((page, crop, _), _)| *crop == Crop::Page || !read_whole_too.contains(page))
-            .filter_map(|((_, _, reading), target)| {
-                let t = target.as_ref().ok()?;
-                place(&doc.pages[t.pi], t.shown, reading).ok()
-            })
-            .map(|placed| {
-                let words: Vec<Placed> = placed.into_iter().flatten().collect();
-                let sheet = sheet_angle(&words);
-                let level: Vec<Placed> = words
-                    .into_iter()
-                    .filter(|w| normalise_deg(w.angle - sheet).abs() < LEVEL_BELOW_DEG)
-                    .collect();
-                let tan = skew(&level).to_radians().tan();
-                ink_pairs(&level, tan)
-            }),
-    );
+    // The size detector boxes say is snapped to a median of the boxes the
+    // same readings give: their page's, or the document's on a page of too
+    // few lines to have one of its own (see `PAGE_MEDIAN_MIN_LINES`).
+    let (pairs, sizes): (Vec<_>, Vec<_>) = readings
+        .iter()
+        .zip(&judged)
+        .filter(|((page, crop, _), _)| *crop == Crop::Page || !read_whole_too.contains(page))
+        .filter_map(|((_, _, reading), target)| {
+            let t = target.as_ref().ok()?;
+            place(&doc.pages[t.pi], t.shown, reading)
+                .ok()
+                .map(|mut placed| {
+                    sized_by_ink(&mut placed, &t.area);
+                    (t.pi, placed)
+                })
+        })
+        .map(|(pi, placed)| {
+            let words: Vec<Placed> = placed.into_iter().flatten().collect();
+            // A box is as thick whichever way its text runs: a page that is
+            // to be turned for its reading sizes its words all the same. Each
+            // box weighs as many letters as it holds: a box over one figure
+            // or one word is taller for its length than one over a line of
+            // prose, and the cells of a table outnumber the lines of a
+            // paragraph under it.
+            let sizes: Vec<(usize, f64, f64)> = words
+                .iter()
+                .filter(|w| ink_extent(&w.text).is_some())
+                .map(|w| {
+                    let letters = w.text.chars().filter(|c| c.is_alphanumeric()).count();
+                    let size = box_font(w, dist(w.quad[0], w.quad[3]), aspect(&w.quad));
+                    (pi, size, letters as f64)
+                })
+                .collect();
+            let sheet = sheet_angle(&words);
+            let level: Vec<Placed> = words
+                .into_iter()
+                .filter(|w| normalise_deg(w.angle - sheet).abs() < LEVEL_BELOW_DEG)
+                .collect();
+            let tan = skew(&level).to_radians().tan();
+            (ink_pairs(&level, tan), sizes)
+        })
+        .unzip();
+    let detected = !boxes_ink(pairs.into_iter());
+    let sizes: Vec<(usize, f64, f64)> = sizes.into_iter().flatten().collect();
+    let document_median = weighted_median(sizes.iter().map(|&(_, s, w)| (s, w)).collect());
+    // Each page's median once, from one pass over the sizes: asked for each
+    // reading, filtering every size for its page, a long scan with a reading
+    // or more on every page would cost pages times words.
+    let mut own: std::collections::HashMap<usize, Vec<(f64, f64)>> =
+        std::collections::HashMap::new();
+    if detected {
+        for &(p, s, w) in &sizes {
+            own.entry(p).or_default().push((s, w));
+        }
+    }
+    let page_median: std::collections::HashMap<usize, Option<f64>> = own
+        .into_iter()
+        .map(|(p, own)| {
+            let median = if own.len() >= PAGE_MEDIAN_MIN_LINES {
+                weighted_median(own)
+            } else {
+                document_median
+            };
+            (p, median)
+        })
+        .collect();
+    let page_boxes = |pi: usize| -> Boxes {
+        if !detected {
+            return Boxes::Ink;
+        }
+        Boxes::Detected {
+            median: page_median.get(&pi).copied().unwrap_or(document_median),
+        }
+    };
     let mut out: Vec<Option<Injected>> = (0..readings.len()).map(|_| None).collect();
     // A whole-page reading holds what the page's region crops show: where one
     // took words in a region, taking that region's reading too would read it
@@ -341,13 +600,210 @@ pub fn inject(doc: &mut Document, readings: &[(usize, Crop, WordReading)]) -> Ve
                 ));
                 continue;
             }
-            out[i] = Some(inject_one(&mut doc.pages[t.pi], *crop, t, ink, reading));
+            out[i] = Some(inject_one(
+                &mut doc.pages[t.pi],
+                *crop,
+                t,
+                page_boxes(t.pi),
+                reading,
+            ));
         }
     }
 
     out.into_iter()
-        .map(|r| r.expect("every reading judged"))
+        .zip(set_aside)
+        .map(|(r, (gone, noise))| {
+            let mut r = r.expect("every reading judged");
+            if r.refused.is_none() {
+                r.dropped += gone.len();
+                r.noise = noise;
+            }
+            r
+        })
         .collect()
+}
+
+/// Mean confidence of its words under which an OCR reading of a region or
+/// of a picture is noise whatever its words look like: a net behind the
+/// pixel probe, for a photograph or a gradient it took for text.
+///
+/// Measured with the built-in engine on synthetic pictures: a field of grass
+/// read one "word" at 0.11 to 0.29, a photograph's one at 0.19, and a field
+/// of strokes 60 at 0.499. Real text read 0.66 at the least (a date in a
+/// corner of a landscape) and otherwise 0.87 to 1.0, so a mean this low is
+/// noise however its words look.
+pub const MIN_PICTURE_CONFIDENCE: f64 = 0.5;
+
+/// Mean confidence under which a reading of such pixels made mostly of
+/// fragments ([`FRAGMENT_SHARE`]) is noise.
+///
+/// Confidence alone does not tell noise from text: dense foliage read 16
+/// to 188 "words" at a mean of 0.57 to 0.63, and a texture of blobs 29 at
+/// 0.52, over the date in a landscape read at 0.66. What tells them apart
+/// is what the words are: in each reading of noise measured, 93 % of them
+/// or more were fragments of one or two letters or figures (`1`, `I`, `J`,
+/// `米`, `-----`), where the date was one fragment in two and the captures,
+/// signs, charts and stamps read one in six at most. A chart's axis or a
+/// code (`A1`) is fragments too; the text measured read at 0.87 to 1.0 in
+/// the mean, so over this mean fragments are taken for text. So is CJK
+/// signage read as short lines (`出口`, two characters a line), and the
+/// short tokens of a reading boxed word by word (a sidecar from an engine
+/// that boxes words, where a line of prose holds `a`, `of`, `to`) count
+/// as fragments more often than the built-in engine's lines do: read with
+/// a mean under this, such text can be set aside. Judged in a small region
+/// only, not in one the router routes ([`noise`]).
+pub const MIN_FRAGMENTS_CONFIDENCE: f64 = 0.8;
+
+/// Share of a reading's words over which they are mostly fragments
+/// ([`MIN_FRAGMENTS_CONFIDENCE`]): words of two letters or figures at most.
+const FRAGMENT_SHARE: f64 = 2.0 / 3.0;
+
+/// Share of the picture read over which one word's box makes a reading of
+/// it noise, when that word is a fragment or is read under
+/// [`MIN_FRAGMENTS_CONFIDENCE`].
+///
+/// The built-in engine boxes the one "word" it reads in a photograph or a
+/// gradient over all of the picture, and some of those it scores over
+/// [`MIN_PICTURE_CONFIDENCE`] (a grey gradient: a `7` at 0.66). The text of
+/// a capture or a chart boxes 0.02 of its picture at most, a large word or
+/// a large number set in it 0.61 to 0.88. A crop of one line of text, a
+/// few pixels of margin around it, boxes its line over all of it too, and
+/// so does a sign or a stamp whose one word fills the picture (`OPEN`,
+/// `PAID`): read surely (0.99, 1.0), words and not fragments, they are
+/// text, and are kept.
+const NOISE_BOX_SHARE: f64 = 0.9;
+
+/// Whether `words`, read in a picture of `area` (square PDF units), are an
+/// engine's noise rather than text: their mean confidence is under
+/// [`MIN_PICTURE_CONFIDENCE`], or under [`MIN_FRAGMENTS_CONFIDENCE`] with
+/// more than [`FRAGMENT_SHARE`] of them fragments (when `fragments_judged`),
+/// or one of them is boxed over [`NOISE_BOX_SHARE`] of the picture and is a
+/// fragment or is read under [`MIN_FRAGMENTS_CONFIDENCE`]. A reading with no
+/// confidence (none given, or scored outside 0-1) is judged by its boxes
+/// alone, a word with no confidence as one read unsurely. No words are no
+/// noise.
+///
+/// The fragments are judged in a small region only, one the router sends
+/// no model: a region it routes is a tenth of the page or more, and a
+/// raster table of one- and two-digit cells there (a timetable, a grid of
+/// scores) is mostly fragments, which read under
+/// [`MIN_FRAGMENTS_CONFIDENCE`] would set the whole table aside. A routed
+/// region is held to the confidence floor and to the one word boxed over
+/// all of it, which set aside the grass, photographs and gradients
+/// measured. The price: dense foliage a tenth of the page or more that the
+/// probe takes for text (read at a mean of 0.57 to 0.63) is taken, as it
+/// was before the rule; losing a table of figures costs more than a line
+/// of strokes under a picture.
+fn noise(words: &[&Placed], area: f64, fragments_judged: bool) -> bool {
+    let confs: Vec<f64> = words.iter().filter_map(|w| w.conf).collect();
+    let fragments = words.iter().filter(|w| fragment(&w.text)).count();
+    let fragmented = fragments as f64 > FRAGMENT_SHARE * words.len() as f64;
+    let unsure = !confs.is_empty() && {
+        let mean = confs.iter().sum::<f64>() / (confs.len() as f64);
+        mean < MIN_PICTURE_CONFIDENCE
+            || (fragments_judged && fragmented && mean < MIN_FRAGMENTS_CONFIDENCE)
+    };
+    let over_all = words.iter().any(|w| {
+        let (bx, by) = quad_bounds(&w.quad);
+        let unsure = fragment(&w.text) || w.conf.is_none_or(|c| c < MIN_FRAGMENTS_CONFIDENCE);
+        unsure && (bx.1 - bx.0) * (by.1 - by.0) >= NOISE_BOX_SHARE * area
+    });
+    unsure || over_all
+}
+
+/// A word of two letters or figures at most, other marks not counted: the
+/// stroke an engine reads in a photograph's texture (`1`, `I7`, `-----`).
+fn fragment(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() <= 2
+}
+
+/// Whether a reading of the one page of `page`, a picture read on its own
+/// (one unit a pixel), is noise ([`MIN_PICTURE_CONFIDENCE`],
+/// [`MIN_FRAGMENTS_CONFIDENCE`], [`NOISE_BOX_SHARE`]): a photograph or a
+/// chart read for text it does not hold. The rule an OCR reading of a
+/// region of a PDF page is held to, for the pictures of a DOCX, an XLSX or
+/// an e-mail: a net behind the pixel probe, which has taken the picture for
+/// text before it is read. Not for an image read as a file, read as a scan
+/// is. A reading that cannot be placed is not noise: [`inject`] says why it
+/// is refused. Nor is one it refuses for where its words land, none of them
+/// on the picture or under half of them: that is decided first, so a
+/// reading of the wrong origin or scale is listed as failed, not set aside
+/// as one of a picture with no text.
+///
+/// Its fragments are judged only in a picture under the pixels a model is
+/// sent ([`fluree_doc_model::under_model_floor`]), as only in a PDF's small
+/// region: a larger one can be a raster table of one- and two-digit cells
+/// (a timetable), mostly fragments however surely it is read.
+pub fn is_noise(page: &Page, reading: &WordReading) -> bool {
+    noise_of(page, reading).is_some()
+}
+
+/// As [`is_noise`], with the words judged noise and the engine's confidence
+/// in them, for the reading to be listed as one set aside
+/// ([`Injected::noise`]); `None` where the reading is not noise.
+pub fn noise_of(page: &Page, reading: &WordReading) -> Option<Noise> {
+    let Ok(placed) = place(page, None, reading) else {
+        return None;
+    };
+    // As `inject_one` judges a whole-page reading of a page with no text of
+    // its own, where each word that lands on the page is taken.
+    let on = placed
+        .iter()
+        .flatten()
+        .filter(|w| lands_on(page, None, w))
+        .count();
+    if on == 0 || on * 2 < placed.len() {
+        return None;
+    }
+    let words: Vec<&Placed> = placed.iter().flatten().collect();
+    let small =
+        fluree_doc_model::under_model_floor(page.width.round() as u32, page.height.round() as u32);
+    noise(&words, page.width * page.height, small).then(|| Noise::of(&words))
+}
+
+/// The words of `reading`, by their index among its words, that land in a
+/// region it may fill and are noise there ([`noise`]): each region judged
+/// by the words that land in it, as [`add_words`] lands them. With them,
+/// how many they are and the engine's confidence in them, where there are
+/// any.
+fn noise_in_regions(p: &Page, t: &Target, reading: &WordReading) -> (Vec<usize>, Option<Noise>) {
+    let Area::Regions(within) = &t.area else {
+        return (Vec::new(), None);
+    };
+    let Ok(placed) = place(p, t.shown, reading) else {
+        return (Vec::new(), None);
+    };
+    // `place` skips the blank words: its slots are the others, in order.
+    let index = (reading.words.iter().enumerate())
+        .filter(|(_, w)| !w.text.trim().is_empty())
+        .map(|(i, _)| i);
+    let landed: Vec<(usize, usize, &Placed)> = placed
+        .iter()
+        .zip(index)
+        .filter_map(|(w, k)| {
+            let w = w.as_ref()?;
+            let (bx, by) = quad_bounds(&w.quad);
+            let (cx, cy) = ((bx.0 + bx.1) * 0.5, (by.0 + by.1) * 0.5);
+            let (region, _) = within.iter().find(|(_, r)| r.contains(cx, cy))?;
+            Some((*region, k, w))
+        })
+        .collect();
+    let mut gone = Vec::new();
+    let mut noisy: Vec<&Placed> = Vec::new();
+    for (i, region) in within {
+        let words: Vec<&Placed> = landed
+            .iter()
+            .filter(|(r, _, _)| r == i)
+            .map(|(_, _, w)| *w)
+            .collect();
+        let fragments_judged = *i >= t.routed;
+        if noise(&words, region.width() * region.height(), fragments_judged) {
+            gone.extend(landed.iter().filter(|(r, _, _)| r == i).map(|(_, k, _)| *k));
+            noisy.extend(words);
+        }
+    }
+    let set_aside = (!noisy.is_empty()).then(|| Noise::of(&noisy));
+    (gone, set_aside)
 }
 
 /// Where the router lets one reading land.
@@ -359,37 +815,62 @@ struct Target {
     area: Area,
     /// The page's own glyphs are the thing that is wrong (`BrokenText`).
     replaces: bool,
+    /// How many of the page's regions the router routes: those numbered
+    /// under it are the routed ones, the others the small ones an engine
+    /// alone reads ([`route::ocr_regions`]).
+    routed: usize,
+}
+
+/// What a document's readings box: each word's ink, or the line a
+/// detector found, with the median size of the boxes on the page.
+#[derive(Clone, Copy)]
+enum Boxes {
+    Ink,
+    Detected { median: Option<f64> },
 }
 
 /// Lay one reading the router let in on its page.
-fn inject_one(p: &mut Page, crop: Crop, t: &Target, ink: bool, reading: &WordReading) -> Injected {
+fn inject_one(
+    p: &mut Page,
+    crop: Crop,
+    t: &Target,
+    boxes: Boxes,
+    reading: &WordReading,
+) -> Injected {
     let page = p.index;
     let mut placed = match place(p, t.shown, reading) {
         Ok(placed) => placed,
         Err(why) => return refused(page, crop, why),
     };
-    // A sheet fed upside down, read by an engine that says so. Line assembly
-    // reads a line rightwards, up or down, never right to left, so the page
-    // is read in the frame where its words run upright, as a page drawn
-    // upside down is when it is extracted. Only a page whose text is all
-    // pixels can be turned for its reading.
-    let turned = upside_down(&placed);
-    if turned {
+    sized_by_ink(&mut placed, &t.area);
+    // A sheet fed upside down or sideways, read by an engine that says so.
+    // Line assembly reads a line rightwards, up or down, never right to
+    // left, and orders lines down the page, so the page is read in the
+    // frame where most of its words run upright, as a page drawn turned is
+    // when it is extracted. Only a page whose text is all pixels can be
+    // turned for its reading.
+    let mut turned = page_turn(&placed);
+    if let Some(turn) = turned {
         // A page with text of its own (a fax header, a stamped number) would
-        // have that text turned with it, and read backwards.
+        // have that text turned with it, and read backwards or sideways.
         let own_text = p.glyphs.iter().any(|g| !g.text.trim().is_empty());
         if !matches!(t.area, Area::Page) || (own_text && !t.replaces) {
-            return refused(
-                page,
-                crop,
-                "the reading runs upside down over a page of text",
-            );
-        }
-        crate::extract::turn_page(p, 180);
-        let (w, h) = (p.width, p.height);
-        for word in placed.iter_mut().flatten() {
-            word.quad = word.quad.map(|(x, y)| (w - x, h - y));
-            word.angle = normalise_deg(word.angle - 180.0);
+            if turn == 180 {
+                return refused(
+                    page,
+                    crop,
+                    "the reading runs upside down over a page of text",
+                );
+            }
+            // Sideways words are laid along their angle where they are.
+            turned = None;
+        } else {
+            let (w, h) = (p.width, p.height);
+            crate::extract::turn_page(p, turn);
+            for word in placed.iter_mut().flatten() {
+                word.quad = word.quad.map(|q| crate::extract::turn_point(w, h, turn, q));
+                word.angle = normalise_deg(word.angle + f64::from(turn));
+            }
         }
     }
     let first_glyph = match &p.ocr {
@@ -397,8 +878,16 @@ fn inject_one(p: &mut Page, crop: Crop, t: &Target, ink: bool, reading: &WordRea
         None => p.glyphs.iter().map(|g| g.draw_index + 1).max().unwrap_or(0),
     };
     let offered = placed.len();
+    let on_crop = (placed.iter().flatten())
+        .filter(|w| lands_on(p, t.shown, w))
+        .count();
     let added_from = p.glyphs.iter().map(|g| g.draw_index + 1).max().unwrap_or(0);
-    let (result, regions_read) = add_words(p, crop, &t.area, first_glyph, t.replaces, ink, placed);
+    let (mut result, regions_read) =
+        add_words(p, crop, &t.area, first_glyph, t.replaces, boxes, placed);
+    result.engine = reading.engine.clone();
+    if let Area::Regions(within) = &t.area {
+        result.regions = within.iter().map(|(_, r)| p.to_display(*r)).collect();
+    }
     // Each glyph the reading added says where it was read: a page read
     // whole is the page's text, a region routed out of a page with text of
     // its own is a picture's.
@@ -414,11 +903,31 @@ fn inject_one(p: &mut Page, crop: Crop, t: &Target, ink: bool, reading: &WordRea
     // take the place of a text layer.
     // A page turned for a reading it then does not take is turned back.
     let unturn = |p: &mut Page| {
-        if turned {
-            crate::extract::turn_page(p, 180);
+        if let Some(turn) = turned {
+            crate::extract::turn_page(p, 360 - turn);
         }
     };
     if matches!(t.area, Area::Page) && result.taken > 0 && result.taken * 2 < offered {
+        p.glyphs.retain(|g| g.draw_index < added_from);
+        unturn(p);
+        return refused(page, crop, "most of the reading could not be placed");
+    }
+    // Nor is one none of whose words land on what it read, as an origin or
+    // a scale not the crop's puts them: the page, or the region with its
+    // margin. Set aside, not taken as a reading that came back blank. Words
+    // on the page but over its text layer, or a whole-page reading's words
+    // outside the regions it may land in, are not this: the page is read,
+    // and holds nothing more.
+    if offered > 0 && on_crop == 0 {
+        unturn(p);
+        return refused(page, crop, "none of the reading could be placed");
+    }
+    // Nor, as a whole-page reading is, a region's most of whose words land
+    // off its crop: at twice the crop's scale, the words of its top left
+    // corner land on it and the rest off. Counted on the crop, its margin
+    // included, not on the region: a word read in the margin, of the text
+    // beside the image, is dropped but was placed where it was read.
+    if !matches!(t.area, Area::Page) && on_crop * 2 < offered {
         p.glyphs.retain(|g| g.draw_index < added_from);
         unturn(p);
         return refused(page, crop, "most of the reading could not be placed");
@@ -434,11 +943,19 @@ fn inject_one(p: &mut Page, crop: Crop, t: &Target, ink: bool, reading: &WordRea
     if t.replaces {
         p.glyphs.retain(|g| g.draw_index >= first_glyph);
     }
+    // A region's picture's rules, kept with the reading for the table path
+    // and laid nowhere else.
+    let rules = match (crop, t.shown) {
+        (Crop::Region(_), Some(region)) => place_rules(p, region, reading),
+        _ => Vec::new(),
+    };
     let mark = p.ocr.get_or_insert_with(|| crate::extract::OcrRead {
         first_glyph,
         ..Default::default()
     });
+    mark.rules.extend(rules);
     mark.whole |= matches!(t.area, Area::Page);
+    mark.replaced |= t.replaces;
     for i in regions_read {
         if !mark.regions.contains(&i) {
             mark.regions.push(i);
@@ -498,6 +1015,17 @@ struct Placed {
     /// Baseline direction on the page, degrees in (-180, 180].
     angle: f64,
     conf: Option<f64>,
+    /// Pixels of the image read per unit of the page, for a reading in
+    /// pixels.
+    px_per_unit: Option<f64>,
+    /// The word's ink, as the engine measured it in the image read.
+    ink: Option<Ink>,
+    /// The word's type size from its ink, in page units, once its reading
+    /// is calibrated ([`size_by_ink`]): [`box_font`] takes it over the box.
+    ink_font: Option<f64>,
+    /// The word's weight from its ink ([`weigh_by_ink`]): bold, or not
+    /// known.
+    weight: Option<u32>,
 }
 
 /// Map a reading's words onto the page, or say why the reading cannot be:
@@ -523,7 +1051,14 @@ fn place(
         (Coords::Px, _, _) => return Err("pixel coordinates without a size"),
         (Coords::Page, _, _) => (1.0, 1.0, 0.0, 0.0),
     };
-    let placed = reading
+    // A score outside 0-1 says the reading is scored on another scale
+    // (Tesseract's 0-100, not divided), where its other scores mean
+    // something else too: a 1 out of 100 is not near certain. The reading
+    // then has no confidence, rather than one made of its words that
+    // happen to fall in 0-1.
+    let scored = reading.scores_out_of_range() == 0;
+    let px_per_unit = (reading.coords == Coords::Px).then(|| 1.0 / (sx * sy).sqrt());
+    let placed: Vec<Option<Placed>> = reading
         .words
         .iter()
         .filter(|w| !w.text.trim().is_empty())
@@ -582,11 +1117,35 @@ fn place(
                 // The page turned to read upright turns the word's baseline
                 // too.
                 angle: normalise_deg(angle + f64::from(p.rotation)),
-                conf: w.conf.filter(|c| (0.0..=1.0).contains(c)),
+                conf: w.conf.filter(|_| scored),
+                px_per_unit,
+                ink: w.ink,
+                ink_font: None,
+                weight: None,
             })
         })
         .collect();
+    // The marks an engine took for letters are no words: left out before
+    // the words' type is measured against one another.
     Ok(without_marks(placed))
+}
+
+/// Size and weigh the words of a reading by their ink ([`size_by_ink`],
+/// [`weigh_by_ink`]) where they are the page's text: a page read whole.
+///
+/// The ink is measured to tell a heading from the body and a bold line
+/// from a plain one, and a picture's text is neither: read in a region of
+/// a page with text of its own, it is the picture's lettering, read apart
+/// and never a heading. Sized by their ink, a chart's tick labels and its
+/// legend came apart from each other differently than by their boxes, and
+/// read in another order: on ten of the twelve bench documents whose OCR
+/// reading the ink changed, all charts and diagrams pasted into a page of
+/// text, the order read further from the page's than by the boxes.
+fn sized_by_ink(placed: &mut [Option<Placed>], area: &Area) {
+    if matches!(area, Area::Page) {
+        size_by_ink(placed);
+        weigh_by_ink(placed);
+    }
 }
 
 /// `placed` without the marks an engine took for letters: a letter alone,
@@ -688,6 +1247,270 @@ fn line_mates(w: &Placed, v: &Placed) -> bool {
     across.abs() <= 0.5 * tall && ahead.abs() - (wl + vl) * 0.5 <= tall
 }
 
+/// The rules a region's reading found drawn in its pixels
+/// ([`read_rules`]), on the page: mapped as its words are ([`place`]), in
+/// the page's frame, each cut to the region read. A rule runs the way its
+/// placed box is longer, so a page turned to be read turns its rules too.
+fn place_rules(p: &Page, region: BBox, reading: &WordReading) -> Vec<crate::rule::Rule> {
+    let rect = crop_rect(p, Some(region));
+    let (Coords::Px, Some(w), Some(h)) = (reading.coords, reading.width, reading.height) else {
+        return Vec::new();
+    };
+    if !(w > 0.0 && h > 0.0) {
+        return Vec::new();
+    }
+    let (sx, sy) = (rect.width() / w, rect.height() / h);
+    let mut out = Vec::new();
+    for r in &reading.rules {
+        let [x0, y0, x1, y1] = r.bbox;
+        if !r.bbox.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let a = p.from_display_point((rect.x0 + x0 * sx, rect.y0 + y0 * sy));
+        let b = p.from_display_point((rect.x0 + x1 * sx, rect.y0 + y1 * sy));
+        let placed = BBox {
+            x0: a.0.min(b.0),
+            y0: a.1.min(b.1),
+            x1: a.0.max(b.0),
+            y1: a.1.max(b.1),
+        };
+        let orientation = if placed.width() >= placed.height() {
+            crate::rule::Orientation::Horizontal
+        } else {
+            crate::rule::Orientation::Vertical
+        };
+        let cut = BBox {
+            x0: placed.x0.max(region.x0),
+            y0: placed.y0.max(region.y0),
+            x1: placed.x1.min(region.x1),
+            y1: placed.y1.min(region.y1),
+        };
+        if cut.x1 > cut.x0 && cut.y1 > cut.y0 {
+            out.push(crate::rule::Rule {
+                bbox: cut,
+                orientation,
+                page: p.index,
+            });
+        }
+    }
+    out
+}
+
+/// Fewest words of a reading with their ink measured for it to be sized by
+/// ink: its calibration is a median over them.
+const INK_MIN_WORDS: usize = 5;
+
+/// Fewest words that give a ratio between two of a face's lines.
+const INK_MIN_RATIO_WORDS: usize = 3;
+
+/// Size the words of one reading by their ink ([`fluree_doc_vision::ink`]).
+///
+/// The ink gives a word's lines in pixels, not its type: a capital opening
+/// the word, its highest line (the capitals' or the ascenders'), its
+/// x-height. The three stand in a face's own proportions, so the reading
+/// puts every word in capitals' heights by its own ratios: an ascender's
+/// line over a capital's, from the words that show both, and a capital's
+/// over the x-height. A capital opening a word is taken first, as its
+/// measure is the most exact: titles and lines of prose open on one. The
+/// scale from those heights to type sizes is the median over the reading
+/// of what their boxes say ([`box_font`]): the reading keeps the size its
+/// boxes give it, and its words stand to each other as their ink does.
+///
+/// Limit: the scale is one for the reading, its faces' too. A word set in
+/// a face whose capitals stand taller (a label printed in Helvetica, 0.718
+/// of the size, on a form typed in Courier, 0.562) reads as much larger,
+/// 1.28 times: over the ratio a heading needs. Its box cannot tell it, as
+/// a box cannot tell a heading set a fifth larger and boxed alike, which
+/// is what the ink is for.
+///
+/// A detector box varies with the letters under it, the pixels its text
+/// spans and the room around it, by about 5% either way; a heading set a
+/// fifth larger than its body has 4% to spare over the ratio a heading
+/// needs. Measured on born-digital pages rasterised and read by the built-in
+/// engine at 150 to 300 dpi (Helvetica, Times and Courier; headings a fifth
+/// larger, none bold), converted end to end, 322 of 582 headings read as
+/// headings by their boxes and 581 by their ink, and one line of body size
+/// of 519; in colour, light on dark, over a photo or a gradient, noisy,
+/// blurred, as a JPEG or a fax, turned, underlined, struck through or in
+/// italic, 91% or more, against 12% to 85% by their boxes (the twins set,
+/// `eval/twins`).
+fn size_by_ink(placed: &mut [Option<Placed>]) {
+    let words: Vec<&Placed> = placed
+        .iter()
+        .flatten()
+        .filter(|w| w.ink.is_some())
+        .collect();
+    if words.len() < INK_MIN_WORDS {
+        return;
+    }
+    let median_of = |v: Vec<f64>| (v.len() >= INK_MIN_RATIO_WORDS).then(|| median(v));
+    // The top line over the opening capital, for each line the top can be.
+    let top_over_cap = |line: TopLine| {
+        median_of(
+            words
+                .iter()
+                .filter_map(|w| {
+                    let ink = w.ink?;
+                    (ink.top_line == Some(line)).then_some(ink.top? / ink.first_cap?)
+                })
+                .collect(),
+        )
+    };
+    let (ascender_over_cap, cap_over_cap) =
+        (top_over_cap(TopLine::Ascender), top_over_cap(TopLine::Cap));
+    let cap_over_x = median_of(
+        words
+            .iter()
+            .filter_map(|w| {
+                let ink = w.ink?;
+                let cap = ink
+                    .first_cap
+                    .or(ink.top.filter(|_| ink.top_line == Some(TopLine::Cap)))?;
+                Some(cap / ink.x_height?)
+            })
+            .collect(),
+    );
+    // A word's capitals' height, in pixels: its opening capital, unless it
+    // stands well over what its top line says at the reading's ratio of the
+    // two, where it took in more than its letter (a Courier `A` whose foot's
+    // serif touches the `g` beside it measures down to the `g`'s descender,
+    // 27% tall); then its top line over that ratio.
+    let cap_height = |ink: &Ink| -> Option<f64> {
+        let by_top = match (ink.top, ink.top_line) {
+            (Some(t), Some(TopLine::Cap)) => Some(cap_over_cap.map_or(t, |r| t / r)),
+            (Some(t), Some(TopLine::Ascender)) => ascender_over_cap.map(|r| t / r),
+            _ => None,
+        };
+        match (ink.first_cap, by_top) {
+            (Some(c), Some(t)) if c / t > 1.0 + FIRST_CAP_OVER => Some(t),
+            (Some(c), _) => Some(c),
+            (None, Some(t)) => Some(t),
+            (None, None) => cap_over_x.and_then(|r| ink.x_height.map(|x| x * r)),
+        }
+        .filter(|h| h.is_finite() && *h > 0.0)
+    };
+    let scale = median_of(
+        words
+            .iter()
+            .filter_map(|w| {
+                let cap = cap_height(w.ink.as_ref()?)?;
+                let font = box_font(w, dist(w.quad[0], w.quad[3]), aspect(&w.quad));
+                (font.is_finite() && font > 0.0).then_some(font / cap)
+            })
+            .collect(),
+    );
+    let Some(scale) = scale.filter(|s| s.is_finite() && *s > 0.0) else {
+        return;
+    };
+    for w in placed.iter_mut().flatten() {
+        let Some(font) = w.ink.as_ref().and_then(cap_height).map(|c| c * scale) else {
+            continue;
+        };
+        // Far from its box, the measure missed: a box is within 5% or so of
+        // its type, and a word's ink does not stand 40% off it.
+        let boxed = box_font(w, dist(w.quad[0], w.quad[3]), aspect(&w.quad));
+        if (1.0 / INK_BOX_SPREAD..=INK_BOX_SPREAD).contains(&(font / boxed)) {
+            w.ink_font = Some(font);
+        }
+    }
+}
+
+/// How far a word's size from its ink may stand from its box's before the
+/// box is taken: past it, the measure missed.
+const INK_BOX_SPREAD: f64 = 1.4;
+
+/// How far over what its top line says, at its reading's ratio of the two,
+/// a word's opening capital may stand before the top line is taken. A
+/// capital that took in more than its letter (a descender beside it, the
+/// letter after it) only ever reads tall; and a word's top line is the
+/// noisier measure, so a capital is set aside only well over it. At 8%
+/// either way, one-word headings on noisy or coloured pages lost a tenth.
+const FIRST_CAP_OVER: f64 = 0.15;
+
+/// How much wider than its page's stems a bold word's are, and how much
+/// more ink its band holds, both over its size.
+const BOLD_STEM: f64 = 1.25;
+const BOLD_DENSITY: f64 = 1.3;
+
+/// Fewest pixels the band a word's weight is measured in must span: under
+/// it, a stem is a pixel or two, and half a pixel a third of it. At 11 px,
+/// Courier's one-pixel stems read short lines at 150 dpi as bold.
+const WEIGHT_MIN_BAND_PX: f64 = 12.0;
+
+/// The weight OCR gives a word it reads as bold (an OpenType weight class).
+const BOLD_WEIGHT: u32 = 700;
+
+/// The weight a word its ink weighs and finds no heavier than its
+/// reading's lines in its band is given.
+const REGULAR_WEIGHT: u32 = 400;
+
+/// Weigh the words of one reading by their ink: a word is bold when its
+/// stems, over its type size in pixels, and the ink of its band both stand
+/// well over the median of the reading's lines of three words or more
+/// measured in the same band (the x-height's, or the capitals' for a word
+/// of capitals and figures: a band of capitals holds more ink than one of
+/// small letters at any weight). OCR sees no font, so without this a
+/// heading set in bold at body size, the most common cue after size, is
+/// plain text on a scan.
+///
+/// A word whose size its ink does not give ([`size_by_ink`]), too small to
+/// tell (a band under [`WEIGHT_MIN_BAND_PX`]), or of fewer than three letters
+/// and figures has no weight; nor has any word with fewer than three lines
+/// in its band to compare with. On the twins set's `bold` pages (headings at
+/// body size in Helvetica, Times and Courier Bold, `eval/twins`), the
+/// headings read as headings at 200 and 300 dpi, and no line of body size
+/// does; at 150 dpi most words are too small to weigh.
+fn weigh_by_ink(placed: &mut [Option<Placed>]) {
+    // A word's band (whether its x-height's), its stems over its type size
+    // in pixels, its band's density, and the band's pixels.
+    let feature = |w: &Placed| -> Option<(bool, f64, f64, f64)> {
+        let ink = w.ink?;
+        let em_px = w.ink_font? * w.px_per_unit?;
+        let x_band = ink.x_height.is_some_and(|x| x >= 3.0);
+        let band = ink.x_height.or(ink.first_cap).or(ink.top)?;
+        Some((x_band, ink.stem? / em_px, ink.density?, band))
+    };
+    // Each band's median of its lines of three words or more.
+    let reference = |x_band: bool| -> Option<(f64, f64)> {
+        let lines: Vec<(f64, f64)> = placed
+            .iter()
+            .flatten()
+            .filter(|w| w.text.split_whitespace().count() >= 3)
+            .filter_map(&feature)
+            .filter(|f| f.0 == x_band)
+            .map(|f| (f.1, f.2))
+            .collect();
+        (lines.len() >= INK_MIN_RATIO_WORDS).then(|| {
+            (
+                median(lines.iter().map(|r| r.0).collect()),
+                median(lines.iter().map(|r| r.1).collect()),
+            )
+        })
+    };
+    let references = [reference(false), reference(true)];
+    for w in placed.iter_mut().flatten() {
+        let Some((x_band, s, d, band)) = feature(w) else {
+            continue;
+        };
+        let Some((stems, density)) = references[usize::from(x_band)] else {
+            continue;
+        };
+        let letters = w.text.chars().filter(|c| c.is_alphanumeric()).count();
+        if stems <= 0.0 || density <= 0.0 || band < WEIGHT_MIN_BAND_PX || letters < 3 {
+            continue;
+        }
+        // A word weighed and not bold is regular, said so: a table's header
+        // is told by the share of its weighed cells that are bold, and a word
+        // left unweighed there counts for nothing, so one bold word would
+        // make a row of unweighed ones bold.
+        w.weight = Some(if s / stems > BOLD_STEM && d / density > BOLD_DENSITY {
+            BOLD_WEIGHT
+        } else {
+            REGULAR_WEIGHT
+        });
+    }
+}
+
 /// Whether an image of aspect `read` (width over height) is the crop of
 /// aspect `crop` turned a quarter rather than the crop itself: an engine
 /// that read a photo without applying its EXIF orientation. Stretched onto
@@ -697,15 +1520,88 @@ fn quarter_turned(read: f64, crop: f64) -> bool {
     r.is_finite() && c.is_finite() && (r - c).abs() > 1.25f64.ln() && (r + c).abs() < 1.05f64.ln()
 }
 
-/// Whether most of a reading's words run upside down on the page.
-fn upside_down(placed: &[Option<Placed>]) -> bool {
-    let words: Vec<&Placed> = placed.iter().flatten().collect();
-    let turned = words
-        .iter()
-        .filter(|w| normalise_deg(w.angle - 180.0).abs() < 2.0 * LEVEL_BELOW_DEG)
-        .count();
-    turned * 2 > words.len()
+/// The turn, in degrees counter-clockwise, that sets a reading's text
+/// upright: 180 when it runs upside down, 90 when it runs down the page, 270
+/// when it runs up it.
+///
+/// Text is weighed by its characters, so the cells of a table count for what
+/// they hold, not as many lines, and words of one or two characters not at
+/// all: a digit's box is about as tall as wide, and an engine states any
+/// angle for it. The page turns a quarter for [`TURN_SHARE`] of its text at
+/// one angle, and only while less than [`KEEP_LEVEL_SHARE`] of it is level: a
+/// page with upright text of its own keeps its frame, and a table set
+/// sideways on it is laid along its angle where it is. It turns a half for
+/// [`TURN_SHARE`] of its text upside down, or for more upside down than level
+/// when the two make [`KEEP_LEVEL_SHARE`] of it and the text upside down is
+/// at least [`UPSIDE_DOWN_LEAST`]: a sheet fed upside down under an upright
+/// fax header, or with a table set sideways on it. None otherwise.
+fn page_turn(placed: &[Option<Placed>]) -> Option<i32> {
+    let weight = |w: &Placed| {
+        let n = w.text.chars().filter(|c| !c.is_whitespace()).count();
+        if n >= 3 {
+            n as f64
+        } else {
+            0.0
+        }
+    };
+    let words = || placed.iter().flatten();
+    let at = |deg: f64| -> f64 {
+        words()
+            .filter(|w| normalise_deg(w.angle - deg).abs() < 2.0 * LEVEL_BELOW_DEG)
+            .map(weight)
+            .sum()
+    };
+    let total: f64 = words().map(weight).sum();
+    if total == 0.0 {
+        return None;
+    }
+    // Words upside down cannot be laid along their angle where they are:
+    // read in the page's frame, their lines come out last first. The page
+    // turns for them once they outweigh its level text, and its level text
+    // is laid upside down in turn. They are weighed with the level text
+    // against what runs sideways, as level text alone keeps the frame: a
+    // sheet fed upside down with a table set sideways on it is a page with
+    // text of its own, turned a half.
+    let (level, upside_down) = (at(0.0), at(180.0));
+    if upside_down >= TURN_SHARE * total
+        || (upside_down > level
+            && upside_down >= UPSIDE_DOWN_LEAST
+            && upside_down + level >= KEEP_LEVEL_SHARE * total)
+    {
+        return Some(180);
+    }
+    if level >= KEEP_LEVEL_SHARE * total {
+        return None;
+    }
+    [(-90.0, 90), (90.0, 270)]
+        .into_iter()
+        .find(|&(deg, _)| at(deg) >= TURN_SHARE * total)
+        .map(|(_, turn)| turn)
 }
+
+/// Share of a reading's text, by characters, that must run at one angle for
+/// its page to be read turned.
+const TURN_SHARE: f64 = 2.0 / 3.0;
+
+/// Share of a reading's text, by characters, set level that keeps its page
+/// in its own frame, however much of the rest runs sideways; text upside
+/// down that outweighs the level text makes up that share with it, and the
+/// page is turned a half. A page scanned sideways reads a few hundredths
+/// level at most; a caption line over a table set sideways is about a fifth
+/// of the page's text, and the page reads better turned, the table kept a
+/// table; four lines of text and up keep the frame.
+const KEEP_LEVEL_SHARE: f64 = 0.25;
+
+/// Fewest characters of text upside down that turn a page a half when most
+/// of its text is neither upside down nor level: a line of a sheet's own
+/// text, as a sheet fed upside down holds, not a stamp, a page number, a
+/// table's cell or a word or two read the wrong way up. A line of body text
+/// holds 50 to 90 characters, and the shortest page this turns for, two
+/// lines under a fax header, about 60; a stamp (`PAID`, `COPY`, `RECEIVED
+/// 12 NOV`) or a cell (`SKU-60138`) holds under 20. Over a page turned
+/// sideways, a few such words upside down would otherwise turn it a half
+/// against two thirds of its text.
+const UPSIDE_DOWN_LEAST: f64 = 20.0;
 
 /// An angle in degrees, brought into (-180, 180].
 fn normalise_deg(a: f64) -> f64 {
@@ -717,6 +1613,15 @@ fn normalise_deg(a: f64) -> f64 {
     }
 }
 
+/// Whether a placed word lands on the image read: its box's center falls
+/// on the crop `shown` is ([`crop_rect`]), the whole page as [`add_words`]
+/// judges a word of a whole-page reading, or a region with its margin.
+fn lands_on(p: &Page, shown: Option<BBox>, w: &Placed) -> bool {
+    let (bx, by) = quad_bounds(&w.quad);
+    let (cx, cy) = ((bx.0 + bx.1) * 0.5, (by.0 + by.1) * 0.5);
+    p.from_display(crop_rect(p, shown)).contains(cx, cy)
+}
+
 /// Add a reading's placed words to the page; returns what was taken and
 /// the routed regions that took at least one word.
 fn add_words(
@@ -725,9 +1630,10 @@ fn add_words(
     area: &Area,
     first_glyph: usize,
     replaces: bool,
-    ink: bool,
+    boxes: Boxes,
     placed: Vec<Option<Placed>>,
 ) -> (Injected, Vec<usize>) {
+    let ink = matches!(boxes, Boxes::Ink);
     let mut result = Injected::new(p.index, crop);
     let mut regions_read = Vec::new();
     let page = BBox {
@@ -782,8 +1688,7 @@ fn add_words(
         }
         kept.push(word);
     }
-    let confs: Vec<f64> = kept.iter().filter_map(|w| w.conf).collect();
-    result.mean_conf = (!confs.is_empty()).then(|| confs.iter().sum::<f64>() / confs.len() as f64);
+    (result.mean_conf, result.min_conf) = mean_and_min(kept.iter().filter_map(|w| w.conf));
     result.taken = kept.len();
 
     let mut next = p.glyphs.iter().map(|g| g.draw_index + 1).max().unwrap_or(0);
@@ -792,7 +1697,7 @@ fn add_words(
         .into_iter()
         .partition(|w| normalise_deg(w.angle - sheet).abs() < LEVEL_BELOW_DEG);
     for w in &turned {
-        let font = (dist(w.quad[0], w.quad[3]) / BOX_HEIGHT_EM) as f32;
+        let font = box_font(w, dist(w.quad[0], w.quad[3]), aspect(&w.quad)) as f32;
         // Line assembly reads runs along right angles only. A stamp at any
         // other angle is set level about its center, or it comes out in
         // fragments and backwards.
@@ -802,7 +1707,7 @@ fn add_words(
         } else {
             (level_quad(&w.quad), 0.0)
         };
-        let chars = lay_along(p, &w.text, &quad, rotation, font, &mut next);
+        let chars = lay_along(p, &w.text, &quad, rotation, font, w.weight, &mut next);
         result.chars.extend(chars);
     }
     result.skew_deg = skew(&level);
@@ -812,6 +1717,9 @@ fn add_words(
         .into_iter()
         .map(|r| Run::of(&words, r, ink))
         .collect();
+    if let Boxes::Detected { median: Some(body) } = boxes {
+        snap_sizes(&mut runs, body);
+    }
     // The whole reading goes back on the sheet by one offset, taken at its
     // middle. Set back line by line, at each line's own center, two stacked
     // lines of different extents would drift towards each other, and on a
@@ -1154,27 +2062,150 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
+/// The value below which half the weight of `(value, weight)` lies; `None`
+/// with no weight at all.
+fn weighted_median(mut v: Vec<(f64, f64)>) -> Option<f64> {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = v.iter().map(|p| p.1).sum::<f64>() / 2.0;
+    let mut acc = 0.0;
+    v.into_iter()
+        .find(|&(_, w)| {
+            acc += w;
+            w > 0.0 && acc >= half
+        })
+        .map(|(x, _)| x)
+}
+
 /// How far a word's ink reaches above and below its baseline, in ems, from
-/// the letters it holds; `None` for a word of punctuation alone.
+/// the letters it holds and the marks around them; `None` for a word of
+/// punctuation alone.
 fn ink_extent(text: &str) -> Option<(f64, f64)> {
+    use unicode_normalization::char::canonical_combining_class;
+    use unicode_normalization::UnicodeNormalization;
     let mut up: Option<f64> = None;
     let mut down: f64 = 0.0;
-    for c in text.chars() {
+    // Punctuation reaches as far as its letters' ink, but makes no word.
+    let (mut marks_up, mut marks_down) = (0.0_f64, 0.0_f64);
+    // How high the letter a combining mark sits on reaches.
+    let mut base: Option<f64> = None;
+    for c in text.nfd() {
+        match canonical_combining_class(c) {
+            0 => {}
+            // Below: attached (cedilla, ogonek), or apart (dot, comma).
+            202 | 218 | 220 | 222 | 233 => {
+                if base.is_some() {
+                    down = DESCENDER_EM;
+                }
+                continue;
+            }
+            // Above, attached or apart.
+            214 | 216 | 228 | 230 | 232 | 234 => {
+                if let Some(b) = base {
+                    let over = if b < CAP_HEIGHT_EM {
+                        CAP_HEIGHT_EM
+                    } else {
+                        ACCENTED_CAP_EM.max(b)
+                    };
+                    up = Some(up.map_or(over, |u: f64| u.max(over)));
+                }
+                continue;
+            }
+            _ => continue,
+        }
         let reach = if is_cjk(c) {
             CJK_HEIGHT_EM
-        } else if c.is_uppercase() || c.is_ascii_digit() || "bdfhklt&$%#@".contains(c) {
+        } else if c.is_uppercase() || c.is_ascii_digit() || "bdfhklt&$%#@ßđħł".contains(c) {
             CAP_HEIGHT_EM
         } else if c.is_alphabetic() {
             X_HEIGHT_EM
         } else {
+            let (u, d) = match c {
+                '(' | ')' | '[' | ']' | '{' | '}' | '|' => (CAP_HEIGHT_EM, DESCENDER_EM),
+                ',' | ';' => (0.0, TAIL_EM),
+                '/' | '\\' | '!' | '?' | '"' | '\'' | '‘' | '’' | '“' | '”' => {
+                    (CAP_HEIGHT_EM, 0.0)
+                }
+                _ => (0.0, 0.0),
+            };
+            marks_up = marks_up.max(u);
+            marks_down = marks_down.max(d);
+            base = None;
             continue;
         };
+        base = Some(reach);
         up = Some(up.map_or(reach, |u: f64| u.max(reach)));
         if "gjpqy".contains(c) {
             down = DESCENDER_EM;
+        } else if c == '$' {
+            down = down.max(TAIL_EM);
         }
     }
-    up.map(|u| (u, down))
+    up.map(|u| (u.max(marks_up), down.max(marks_down)))
+}
+
+/// How tall a detector box over `text` is, in ems of its type
+/// ([`BOX_BASE_EM`]): from the letters it holds, the dots over `i` and `j`
+/// reaching about as high as a capital, as the box does over them, and from
+/// its `aspect`, its length over its thickness. A box of punctuation alone
+/// is taken as one over a line of prose.
+///
+/// A mark over a capital stands over one letter. Over a word it is a share
+/// of the ink the detector boxes, and the box rises with it; over a line it
+/// is a speck, and a line opening on `À` or `É` boxes only about half as
+/// much taller than the same line without the mark (0.03 to 0.07 em over
+/// four fonts at 150 to 300 dpi, against the 0.09 a word's gives). A box of
+/// [`SHORT_BOX_ASPECT`] and over reaches half as far above its capitals.
+fn box_height_em(text: &str, aspect: f64) -> f64 {
+    box_letters_em(text, aspect) + BOX_SHORT_EM * short_share(aspect)
+}
+
+/// The height of a detector box over `text` from its letters alone, in ems
+/// ([`box_height_em`] less what a short box adds).
+fn box_letters_em(text: &str, aspect: f64) -> f64 {
+    let (up, down) = ink_extent(text).map_or((CAP_HEIGHT_EM, DESCENDER_EM), |(up, down)| {
+        if text.contains(['i', 'j']) {
+            (up.max(CAP_HEIGHT_EM), down)
+        } else {
+            (up, down)
+        }
+    });
+    // No letter reaches past a capital or a CJK character: only a mark does.
+    let up = if aspect >= SHORT_BOX_ASPECT && up > CAP_HEIGHT_EM.max(CJK_HEIGHT_EM) {
+        (up + CAP_HEIGHT_EM) / 2.0
+    } else {
+        up
+    };
+    BOX_BASE_EM + BOX_INK_SHARE * (up + down)
+}
+
+/// How much shorter than [`SHORT_BOX_ASPECT`] a box of `aspect` is, as the
+/// difference of their inverses: 0 for a box that long or longer.
+fn short_share(aspect: f64) -> f64 {
+    (1.0 / aspect.max(1.0) - 1.0 / SHORT_BOX_ASPECT).max(0.0)
+}
+
+/// The type size of a detector box `thick` units thick over `w`'s text,
+/// `aspect` times as long: what its letters reach, and for a short box
+/// [`SHORT_BOX_PX`] of the image read, held to [`SHORT_BOX_MAX_EM`]. A
+/// reading in page units takes [`BOX_SHORT_EM`] ([`box_height_em`]).
+fn box_font(w: &Placed, thick: f64, aspect: f64) -> f64 {
+    if let Some(font) = w.ink_font {
+        return font;
+    }
+    let Some(px) = w.px_per_unit.filter(|s| s.is_finite() && *s > 0.0) else {
+        return thick / box_height_em(&w.text, aspect);
+    };
+    let (letters, short) = (box_letters_em(&w.text, aspect), short_share(aspect));
+    let h = thick * px;
+    // The larger of the two is the one whose term stays within the cap.
+    let font = ((h - SHORT_BOX_PX * short) / letters).max(h / (letters + SHORT_BOX_MAX_EM * short));
+    font / px
+}
+
+/// A box's length over its thickness, from its corners (top left, top
+/// right, bottom right, bottom left).
+fn aspect(quad: &[(f64, f64); 4]) -> f64 {
+    dist(quad[0], quad[1]) / dist(quad[0], quad[3])
 }
 
 fn is_cjk(c: char) -> bool {
@@ -1250,7 +2281,8 @@ fn runs(words: &[Level]) -> Vec<Vec<usize>> {
 }
 
 /// A run's size and baseline, deskewed: the median of what each of its
-/// words says. A detector box is [`BOX_HEIGHT_EM`] tall with its baseline
+/// words says. A detector box is as tall as its letters make it
+/// ([`box_height_em`]) with its baseline
 /// [`BASELINE_FROM_TOP`] down; an ink box reaches as far as its letters do,
 /// so a word with no ascenders still sits at the size of its line.
 struct Run {
@@ -1259,6 +2291,11 @@ struct Run {
     baseline: f64,
     x0: f64,
     x1: f64,
+    /// Where its boxes start and end down the page, deskewed: what a stamp
+    /// moved clear of the runs it passes over is kept on its side of
+    /// ([`fit_stacked`]).
+    top: f64,
+    bottom: f64,
 }
 
 impl Run {
@@ -1280,12 +2317,14 @@ impl Run {
             let h = w.height();
             match (ink, ink_extent(&w.word.text)) {
                 (true, Some((up, down))) => {
+                    // An ink box is the ink already: a word's measured ink
+                    // ([`size_by_ink`]) sizes detector boxes only.
                     let font = h / (up + down);
                     fonts.push(font);
                     baselines.push(w.bottom - down * font);
                 }
                 _ => {
-                    fonts.push(h / BOX_HEIGHT_EM);
+                    fonts.push(box_font(w.word, h, (w.x1 - w.x0) / h));
                     baselines.push(w.top + h * BASELINE_FROM_TOP);
                 }
             }
@@ -1293,9 +2332,57 @@ impl Run {
         Run {
             x0: run.iter().map(|&i| words[i].x0).fold(f64::MAX, f64::min),
             x1: run.iter().map(|&i| words[i].x1).fold(f64::MIN, f64::max),
+            top: run.iter().map(|&i| words[i].top).fold(f64::MAX, f64::min),
+            bottom: run
+                .iter()
+                .map(|&i| words[i].bottom)
+                .fold(f64::MIN, f64::max),
             words: run,
             font: median(fonts),
             baseline: median(baselines),
+        }
+    }
+}
+
+/// Widest difference from its page's median size, as a share of it, that a
+/// run boxed by a detector is put down to its box rather than to its type.
+///
+/// A box is sized by its letters ([`box_height_em`]), so what sets a line
+/// of the body apart from another is the engine's noise: a pixel or two of
+/// the box, a font that boxes its descenders deeper or shallower than the
+/// fit. On the synthetic lines `BOX_BASE_EM` was measured on (an em of 16 px
+/// and up), 94% of the lines size within 10% of their page's median, 3%
+/// over it; sized by one height whatever their letters, 75% did, and 15%
+/// over it. A heading set larger is 15% over its body and up (12 pt over 10
+/// is 20%), and its box shows it whatever its letters: a 14 pt `Exclusions`
+/// over 11.5 pt prose sizes 21% over its page's median at 200 dpi. Snapped
+/// within 12%, a 15 pt `Renewal terms` on a page of 12 pt prose was set to
+/// it; within 8%, the lines of a sparse cover page read as headings.
+const SNAP_SIZE_SHARE: f64 = 0.10;
+
+/// Lines (detector boxes) a page needs to be sized by its own median; a page
+/// of fewer is sized by the document's.
+///
+/// The pages of one document are read one by one and need not share a body:
+/// a page set in 11.5 pt scanned with two in 10 is 15% over the document's
+/// median, and snapped to it, the lines its reading boxed within the band
+/// were set down to it and the others not, so its paragraphs came apart
+/// line by line. Each page is also read at its own scale: four copies of one
+/// form read in four orientations box their text from 10 to 11.6 pt, and a
+/// page snapped to its own median keeps its reading's. But a median is the
+/// body's only where the body holds most of the page's letters. Eight lines
+/// hold a short paragraph under a heading or two; a page of fewer (a cover,
+/// a signature, a slip) may have no body at all, and is sized with the
+/// document.
+const PAGE_MEDIAN_MIN_LINES: usize = 8;
+
+/// Set the runs within [`SNAP_SIZE_SHARE`] of their page's median size
+/// `body` to that size: what sets them apart is their letters and their
+/// reading, not their type.
+fn snap_sizes(runs: &mut [Run], body: f64) {
+    for r in runs {
+        if (r.font - body).abs() <= SNAP_SIZE_SHARE * body {
+            r.font = body;
         }
     }
 }
@@ -1486,27 +2573,63 @@ fn fit_stacked(runs: &mut [Run], lines: &[Vec<usize>]) {
     stamps.sort_by(|&a, &b| runs[a].font.total_cmp(&runs[b].font));
     for a in stamps {
         let (x0, x1, fa) = (runs[a].x0, runs[a].x1, runs[a].font);
-        let blockers: Vec<(f64, f64)> = (0..runs.len())
+        let under: Vec<usize> = (0..runs.len())
             .filter(|&b| b != a && line_of[b] != line_of[a])
             .filter(|&b| runs[b].x1.min(x1) > runs[b].x0.max(x0))
             .filter(|&b| runs[b].font < fa || (runs[b].font == fa && b < a))
-            .map(|b| {
+            .collect();
+        let blockers: Vec<(f64, f64)> = under
+            .iter()
+            .map(|&b| {
                 let rb = &runs[b];
                 (glyph_baseline(rb.baseline, rb.font), MERGED_WITHIN_EM * fa)
             })
             .collect();
+        // A stamp boxed above every run it clears, a logo beside the top of
+        // its lettering, reads before them, and moved down among them it
+        // would read after the first: it moves up. One boxed below them
+        // moves down. One among them moves to the nearest clear baseline.
+        let way = if under.iter().all(|&b| runs[a].top <= runs[b].top) {
+            Way::Up
+        } else if under.iter().all(|&b| runs[a].bottom >= runs[b].bottom) {
+            Way::Down
+        } else {
+            Way::Either
+        };
         let at = runs[a].baseline;
         let glyphs = glyph_baseline(at, fa);
-        runs[a].baseline = at + clear_baseline(glyphs, &blockers) - glyphs;
+        runs[a].baseline = at + clear_baseline(glyphs, &blockers, way) - glyphs;
     }
 }
 
-/// The baseline nearest `at` that sits at least `d` from each `(b, d)`.
-/// Some candidate always qualifies: the farthest blocker's far side.
-fn clear_baseline(at: f64, blockers: &[(f64, f64)]) -> f64 {
-    let clear = |y: f64| blockers.iter().all(|&(b, d)| (y - b).abs() >= d);
+/// Which way a stamp may move to clear the runs it passes over, down the
+/// page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Way {
+    Up,
+    Down,
+    Either,
+}
+
+/// The baseline nearest `at`, on the side `way` allows, that sits at least
+/// `d` from each `(b, d)`. Some candidate always qualifies: the farthest
+/// blocker's far side on that side (the first's above, the last's below). A
+/// candidate `b ± d` is `d` from `b` only to rounding (`110.4 - 10.5315` is
+/// 10.531499999999994 below it), so `d` is compared with that much slack: a
+/// strict test refused every candidate and left the stamp where it was.
+fn clear_baseline(at: f64, blockers: &[(f64, f64)], way: Way) -> f64 {
+    let clear = |y: f64| {
+        blockers
+            .iter()
+            .all(|&(b, d)| (y - b).abs() >= d - 1e-9 * d.max(b.abs()))
+    };
     std::iter::once(at)
         .chain(blockers.iter().flat_map(|&(b, d)| [b - d, b + d]))
+        .filter(|&y| match way {
+            Way::Up => y <= at,
+            Way::Down => y >= at,
+            Way::Either => true,
+        })
         .filter(|&y| clear(y))
         .min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()))
         .unwrap_or(at)
@@ -1533,7 +2656,15 @@ fn lay_run(p: &mut Page, words: &[Level], run: &Run, start: f64, next: &mut usiz
         let w = &words[i];
         let (x0, x1) = (at(w.x0), at(w.x1));
         let quad = [(x0, top), (x1, top), (x1, bottom), (x0, bottom)];
-        boxes.extend(lay_along(p, &w.word.text, &quad, 0.0, font as f32, next));
+        boxes.extend(lay_along(
+            p,
+            &w.word.text,
+            &quad,
+            0.0,
+            font as f32,
+            w.word.weight,
+            next,
+        ));
         let Some(&j) = run.words.get(k + 1) else {
             continue;
         };
@@ -1555,8 +2686,16 @@ fn lay_run(p: &mut Page, words: &[Level], run: &Run, start: f64, next: &mut usiz
             bbox: None,
             page: p.index,
             // At the next word when the two overlap, or the space sorts
-            // after that word's first character (`555-01811 1/06`).
-            origin: (x1.min(at(words[j].x0)), baseline),
+            // after that word's first character (`555-01811 1/06`). On its
+            // words' line: their letters' origins sit where `lay_along`
+            // puts them, [`BASELINE_FROM_TOP`] down the run's box, and a
+            // space set on the run's own baseline instead, a fraction of a
+            // point above, sorted outside the line its words are on (a
+            // table cell's words read run together: `To:J.Smith`).
+            origin: (
+                x1.min(at(words[j].x0)),
+                top + (bottom - top) * BASELINE_FROM_TOP,
+            ),
             rotation_deg: 0.0,
             font_size: font as f32,
             advance: Some((at(words[j].x0) - x1).max(0.0)),
@@ -1580,6 +2719,7 @@ fn lay_along(
     quad: &[(f64, f64); 4],
     rotation_deg: f32,
     font_size: f32,
+    weight: Option<u32>,
     next: &mut usize,
 ) -> Vec<BBox> {
     let chars: Vec<char> = text.chars().collect();
@@ -1618,7 +2758,7 @@ fn lay_along(
             rotation_deg,
             font_size,
             advance: Some(advance),
-            weight: None,
+            weight,
             italic: false,
             draw_index,
             ocr: None,
@@ -1664,9 +2804,9 @@ pub type OcrJobs = Vec<(usize, Option<Vec<(String, BBox)>>)>;
 
 /// The crops an OCR engine reads: each page whose text is pixels, whole,
 /// and on every other page its unread raster regions
-/// ([`route::ocr_regions`]), small ones included, numbered as the analysis
-/// numbers them ([`crate::document::routing_pages`]). Limited to `only`'s
-/// pages when given.
+/// ([`route::ocr_regions`]), those no model is sent included, numbered as
+/// the analysis numbers them ([`crate::document::routing_pages`]). Limited
+/// to `only`'s pages when given.
 ///
 /// At most `max_crops` crops (`0` for no limit), the page order kept, and
 /// how many were left out. Past the limit the crops that lose the most if
@@ -1697,16 +2837,22 @@ pub fn ocr_jobs_within(
     max_crops: usize,
     small_per_page: usize,
 ) -> (OcrJobs, usize, usize) {
+    // Numbered as the analysis's anchors and crops are.
+    let pages = crate::document::routing_pages(doc);
+    // A region showing what an earlier one shows is not read again
+    // ([`copies`]): it takes the earlier one's reading, and counts against
+    // the limit only through it.
+    let copied: std::collections::HashMap<(usize, usize), (usize, usize)> =
+        copies_on(&pages, only).into_iter().collect();
     // Every crop, in page order, with its kind: 0 a page read whole, 1 a
     // routed region, 2 a small one.
-    type Ranked = (u8, usize, Option<(String, BBox)>);
+    type Ranked = (u8, usize, Option<(usize, BBox)>);
     let mut crops: Vec<Ranked> = Vec::new();
-    // Numbered as the analysis's anchors and crops are.
-    for p in &crate::document::routing_pages(doc) {
+    for p in &pages {
         if only.is_some_and(|keep| !keep.contains(&p.index)) {
             continue;
         }
-        let routed = match route::decide(p).0 {
+        let routed = match &p.routing().route {
             Route::Vlm(_) => {
                 crops.push((0, p.index, None));
                 continue;
@@ -1715,8 +2861,11 @@ pub fn ocr_jobs_within(
             Route::Deterministic => 0,
         };
         for (i, b) in route::ocr_regions(p).into_iter().enumerate() {
+            if copied.contains_key(&(p.index, i)) {
+                continue;
+            }
             let kind = if i < routed { 1 } else { 2 };
-            crops.push((kind, p.index, Some((Crop::Region(i).tag(), b))));
+            crops.push((kind, p.index, Some((i, b))));
         }
     }
     // A crowded page's small regions: the largest few, by their area.
@@ -1756,9 +2905,15 @@ pub fn ocr_jobs_within(
         dropped = crops.len() - max_crops;
         let mut k = keep.into_iter();
         crops.retain(|_| k.next() == Some(true));
+        // The copies of a region left unread are left unread with it.
+        let read: std::collections::HashSet<(usize, usize)> = (crops.iter())
+            .filter_map(|(_, page, c)| c.as_ref().map(|(i, _)| (*page, *i)))
+            .collect();
+        dropped += copied.values().filter(|of| !read.contains(of)).count();
     }
     let mut jobs: OcrJobs = Vec::new();
     for (_, page, crop) in crops {
+        let crop = crop.map(|(i, b)| (Crop::Region(i).tag(), b));
         match (crop, jobs.last_mut()) {
             (None, _) => jobs.push((page, None)),
             (Some(c), Some((last, Some(list)))) if *last == page => list.push(c),
@@ -1766,6 +2921,118 @@ pub fn ocr_jobs_within(
         }
     }
     (jobs, dropped, crowded)
+}
+
+/// A region an OCR engine reads that shows what an earlier one shows, by
+/// `(page, region)`: the copy, then the region it is a copy of.
+pub type RegionCopy = ((usize, usize), (usize, usize));
+
+/// The regions an OCR engine reads ([`route::ocr_regions`]) that show what
+/// an earlier one shows, each with the first region showing it, in page
+/// then region order. Limited to `only`'s pages when given.
+///
+/// One image drawn at the same size and the same way up, with nothing
+/// else in its box and no clip cutting it
+/// ([`ImagePlacement::key`](crate::extract::ImagePlacement::key)), on pages
+/// turned alike, with a crop of the same size (not cut short by the page's
+/// edge), shows the same pixels: a form's checkbox drawn two hundred times
+/// is one region read once, not two hundred calls of the engine
+/// ([`ocr_jobs`]). A box that shows more (a value typed in a field's frame,
+/// a tick drawn over a box) or less (one part of a sprite sheet, through a
+/// clip) is read on its own, and lends its reading to none. The copies are
+/// numbered as before and take the reading of the region they copy
+/// ([`with_copies`]), its words laid where each is drawn and judged there,
+/// as a reading of its own would be: over the page's own text, outside the
+/// region, or noise. What the margin of each crop shows apart from the
+/// image is not read again: a word an engine would read across the edge of
+/// a copy's region is lost.
+///
+/// The regions are numbered on the pages as the analysis routes them
+/// ([`crate::document::routing_pages`]), as [`ocr_jobs`], [`inject`] and
+/// the anchors number them: numbered on the page as drawn, a capture under
+/// a caption in faux bold would be no region, every region after it would
+/// take its number, and a logo drawn again on the next page would lend
+/// that copy the capture's reading.
+pub fn copies(doc: &Document, only: Option<&[usize]>) -> Vec<RegionCopy> {
+    copies_on(&crate::document::routing_pages(doc), only)
+}
+
+/// [`copies`] on the pages as the analysis routes them, which the caller
+/// already has from [`crate::document::routing_pages`].
+fn copies_on(pages: &[Page], only: Option<&[usize]>) -> Vec<RegionCopy> {
+    let mut first: std::collections::HashMap<(u64, i32, [i64; 2]), (usize, usize)> =
+        std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for p in pages {
+        if only.is_some_and(|keep| !keep.contains(&p.index)) {
+            continue;
+        }
+        let regions = route::ocr_regions(p);
+        let keys = route::region_keys(p, &regions);
+        for (i, (b, key)) in regions.iter().zip(keys).enumerate() {
+            let Some(key) = key else { continue };
+            let r = crop_rect(p, Some(*b));
+            // To a thousandth of a unit, as the key's own size is.
+            let size = [r.width(), r.height()].map(|v| (v * 1000.0).round() as i64);
+            match first.entry((key, p.rotation, size)) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    out.push(((p.index, i), *e.get()));
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert((p.index, i));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `readings` with, for each copy of a region among `only`'s pages
+/// ([`copies`]) that has no reading of its own, the reading of the region
+/// it copies when that reading is in the crop's pixels (an engine's
+/// always is), in page then crop order: what [`inject`] takes, through
+/// [`read_pages`] or from word files, which [`ocr_jobs`] has no copy read
+/// for.
+pub fn with_copies(
+    doc: &Document,
+    only: Option<&[usize]>,
+    mut readings: Vec<(usize, Crop, WordReading)>,
+) -> Vec<(usize, Crop, WordReading)> {
+    let copies = copies(doc, only);
+    if copies.is_empty() {
+        return readings;
+    }
+    let own: std::collections::HashSet<(usize, usize)> = (readings.iter())
+        .filter_map(|(page, crop, _)| match crop {
+            Crop::Region(i) => Some((*page, *i)),
+            Crop::Page => None,
+        })
+        .collect();
+    let mut added = Vec::new();
+    for ((page, i), (of_page, of)) in copies {
+        if own.contains(&(page, i)) {
+            continue;
+        }
+        let read = readings
+            .iter()
+            .find(|(p, c, _)| *p == of_page && *c == Crop::Region(of));
+        // A reading in page units says where on the page its words are,
+        // not where in the crop: it is of its own region only.
+        if let Some((_, _, reading)) = read.filter(|(_, _, r)| r.coords == Coords::Px) {
+            added.push((page, Crop::Region(i), reading.clone()));
+        }
+    }
+    readings.extend(added);
+    readings.sort_by_key(|(page, crop, _)| {
+        (
+            *page,
+            match crop {
+                Crop::Page => None,
+                Crop::Region(i) => Some(*i),
+            },
+        )
+    });
+    readings
 }
 
 /// What one OCR pass over a document did.
@@ -1848,14 +3115,31 @@ pub fn read_pages_leaving(
             return;
         };
         match engine.read(&crop.pixels) {
-            Ok(reading) => readings.push((at, (crop.page, which, reading))),
+            Ok(mut reading) => {
+                read_rules(which, &crop.pixels, &mut reading);
+                readings.push((at, (crop.page, which, reading)))
+            }
             Err(e) => failed.push((at, (crop.name, e))),
         }
     });
     readings.sort_by_key(|(at, _)| *at);
     failed.sort_by_key(|(at, _)| *at);
-    let mut readings: Vec<_> = readings.into_iter().map(|(_, r)| r).collect();
-    let failed = failed.into_iter().map(|(_, f)| f).collect();
+    let readings: Vec<_> = readings.into_iter().map(|(_, r)| r).collect();
+    let mut failed: Vec<(String, String)> = failed.into_iter().map(|(_, f)| f).collect();
+    // A copy of a region the engine could not read is not read either.
+    for ((page, i), (of_page, of)) in copies(doc, only) {
+        let of = format!("p{of_page}_{}", Crop::Region(of).tag());
+        if let Some(e) = failed
+            .iter()
+            .find(|(name, _)| *name == of)
+            .map(|f| f.1.clone())
+        {
+            failed.push((format!("p{page}_{}", Crop::Region(i).tag()), e));
+        }
+    }
+    // Copies first, then the readings left to a model or set aside: a copy
+    // is judged as the reading it copies is.
+    let mut readings = with_copies(doc, only, readings);
     let left = if leave_to_model {
         leave(doc, &mut readings)
     } else {
@@ -1870,6 +3154,106 @@ pub fn read_pages_leaving(
         left,
         set_aside,
     }
+}
+
+/// The readings [`inject`] took into the page that are still in `elements`,
+/// the final output, as it reports them (`doc:ocrReadings`): one per
+/// reading, in page then crop order, with the engine's own confidence
+/// rounded to four decimals.
+///
+/// A reading is in the output when an element the deterministic engine
+/// assembled holds one of its characters: one [`mark_provenance`] marked as
+/// OCR's, or a line of the text layer its few words were joined to (a
+/// scanned amount after a native label). Not listed, then: a reading set
+/// aside, and one whose words a model's reading replaced (a whole page read
+/// by a model through `--tier-results` drops what OCR made of it). A reading that
+/// took no word is listed unless a model's reading replaced its page or read
+/// every region the reading was to read (its region, for a region's reading),
+/// so a reading that came back empty still shows.
+///
+/// No threshold is applied here. The built-in engine's confidence is packed
+/// near 1; it shows a reading that failed as a whole, not a misread word. A
+/// reading of a region the probe does not take for text that is noise
+/// ([`MIN_PICTURE_CONFIDENCE`]) is set aside before it is taken, and is
+/// listed as one set aside (`set_aside: "noise"`), with the words it held
+/// and the engine's confidence in them ([`Injected::noise`]): that is the
+/// reading whose confidence a caller most wants to see.
+pub fn readings(
+    injected: &[Injected],
+    elements: &[fluree_doc_model::Element],
+) -> Vec<fluree_doc_model::OcrReading> {
+    // A document read with no OCR has nothing to list: no map of its
+    // elements is built for it.
+    if injected.iter().all(|r| r.refused.is_some()) {
+        return Vec::new();
+    }
+    let round = |c: f64| (c * 1e4).round() / 1e4;
+    // Per page once, not the whole document once per reading: a long scan
+    // has a reading or more on every page.
+    let mut by_page: std::collections::HashMap<usize, Vec<&fluree_doc_model::Element>> =
+        std::collections::HashMap::new();
+    for e in elements {
+        by_page.entry(e.page).or_default().push(e);
+    }
+    let in_output = |r: &Injected| {
+        let on_page = by_page.get(&r.page).map_or(&[][..], Vec::as_slice);
+        if r.chars.is_empty() {
+            // A reading that took nothing leaves its regions to a model:
+            // one that read them all replaced the empty reading, as one of
+            // the whole page does.
+            let spliced = |shown: &BBox| {
+                on_page.iter().any(|e| {
+                    matches!(e.evidence, "region-splice" | "region-chart")
+                        && e.bbox.is_some_and(|b| crate::same_box(&b, shown))
+                })
+            };
+            let replaced = on_page.iter().any(|e| e.evidence == "page-tier")
+                || (!r.regions.is_empty() && r.regions.iter().all(spliced));
+            return !replaced;
+        }
+        on_page
+            .iter()
+            .filter(|e| matches!(e.provenance, "ocr" | "rust"))
+            .filter_map(|e| e.bbox)
+            .any(|b| {
+                r.chars
+                    .iter()
+                    .any(|c| b.contains((c.x0 + c.x1) * 0.5, (c.y0 + c.y1) * 0.5))
+            })
+    };
+    let mut kept: Vec<&Injected> = injected
+        .iter()
+        .filter(|r| r.refused.is_none() && in_output(r))
+        .collect();
+    kept.sort_by_key(|r| {
+        (
+            r.page,
+            match r.crop {
+                Crop::Page => None,
+                Crop::Region(i) => Some(i),
+            },
+        )
+    });
+    kept.into_iter()
+        .map(|r| {
+            // Set aside as noise: what it held, and why none of it is in
+            // the output.
+            let (words, mean, min, set_aside) = match r.noise {
+                Some(n) => (n.words, n.mean_conf, n.min_conf, Some("noise".into())),
+                None => (r.taken, r.mean_conf, r.min_conf, None),
+            };
+            fluree_doc_model::OcrReading {
+                page: Some(r.page),
+                image: None,
+                crop: r.crop.tag(),
+                engine: r.engine.clone(),
+                words,
+                mean_confidence: mean.map(round),
+                min_confidence: min.map(round),
+                set_aside,
+            }
+        })
+        .collect()
 }
 
 /// Take out of `readings` a picture's reading the engine is unsure of
@@ -2111,6 +3495,7 @@ mod tests {
             glyphs,
             images,
             rules: Vec::new(),
+            routing: None,
             fills: Vec::new(),
             dots: Vec::new(),
             traces: Vec::new(),
@@ -2119,6 +3504,7 @@ mod tests {
             height: 792.0,
             rotation: 0,
             ocr: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -2130,10 +3516,11 @@ mod tests {
                 x1: 612.0,
                 y1: 792.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (1000, 1000),
+            key: None,
         }
     }
 
@@ -2167,6 +3554,7 @@ mod tests {
             bbox: b,
             angle: None,
             conf: Some(0.9),
+            ink: None,
         }
     }
 
@@ -2178,6 +3566,7 @@ mod tests {
             height: Some(1584.0),
             engine: None,
             words,
+            rules: Vec::new(),
         }
     }
 
@@ -2268,7 +3657,9 @@ mod tests {
                     bbox: [w * 0.25, h * 0.4, w * 0.75, h * 0.6],
                     angle: None,
                     conf: Some(0.9),
+                    ink: None,
                 }],
+                rules: Vec::new(),
             })
         }
     }
@@ -2319,6 +3710,57 @@ mod tests {
         );
         assert!(pass.injected.is_empty());
         assert_eq!(engine.0.lock().unwrap().len(), 1);
+    }
+
+    /// An engine that cannot read, and counts how often it was asked.
+    #[cfg(feature = "render")]
+    struct Broken(std::sync::atomic::AtomicUsize);
+
+    #[cfg(feature = "render")]
+    impl fluree_doc_vision::OcrEngine for Broken {
+        fn name(&self) -> &str {
+            "broken"
+        }
+        fn read(&self, _: &fluree_doc_vision::Pixels) -> Result<WordReading, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("no model".into())
+        }
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn an_engine_reads_an_image_drawn_three_times_once() {
+        let content = format!(
+            "{}{}{}",
+            capture_at(50, 40),
+            capture_at(300, 40),
+            capture_at(50, 100)
+        );
+        let bytes = form_pdf(&content, &[("Cap", 200, 30)]);
+        let pdf = hayro_syntax::Pdf::new(std::sync::Arc::new(bytes.clone())).unwrap();
+        let mut doc = crate::extract::extract_bytes(bytes.clone()).unwrap();
+        let engine = OneWord(Default::default());
+        let stored = crate::escalate::CropScale::Stored;
+        let pass = read_pages(&mut doc, &pdf, &engine, None, stored, 0);
+        assert_eq!(engine.0.lock().unwrap().len(), 1);
+        let taken: Vec<(Crop, usize)> = pass.injected.iter().map(|r| (r.crop, r.taken)).collect();
+        assert_eq!(
+            taken,
+            [
+                (Crop::Region(0), 1),
+                (Crop::Region(1), 1),
+                (Crop::Region(2), 1)
+            ]
+        );
+        assert_eq!(text_of(&doc.pages[0]).matches("HELLO").count(), 3);
+        // Where the one reading fails, each drawing is told of.
+        let mut doc = crate::extract::extract_bytes(bytes).unwrap();
+        let engine = Broken(Default::default());
+        let pass = read_pages(&mut doc, &pdf, &engine, None, stored, 0);
+        assert_eq!(engine.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let failed: Vec<&str> = pass.failed.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(failed, ["p0_r0", "p0_r1", "p0_r2"]);
+        assert!(pass.injected.is_empty());
     }
 
     #[test]
@@ -2526,12 +3968,15 @@ mod tests {
                 x1: 300.0,
                 y1: y0 + 30.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: Some(ppi),
             bitonal: false,
             grid: (1000, 1000),
+            key: None,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 (0..1500)
                     .flat_map(|i| {
@@ -2656,6 +4101,8 @@ mod tests {
         // A text page carrying a capture too small for a model: region 0 is
         // the engine's.
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 (0..1500)
                     .flat_map(|i| {
@@ -2669,10 +4116,11 @@ mod tests {
                         x1: 300.0,
                         y1: 130.0,
                     },
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -2703,6 +4151,8 @@ mod tests {
     #[test]
     fn a_scanned_page_takes_its_words_in_page_units() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -2720,8 +4170,238 @@ mod tests {
         // Halved onto the page, and spread evenly along it.
         assert!((g[0].bbox.unwrap().x0 - 72.0).abs() < 1e-9);
         assert!((g[6].bbox.unwrap().x1 - 142.0).abs() < 1e-9);
-        assert!((g[0].font_size - 10.0).abs() < 0.1);
+        // A detector box 13 pt tall on the page, at the engine's calibration.
+        assert!(
+            (f64::from(g[0].font_size) - 13.0 / box_height_em("Account", 140.0 / 26.0)).abs()
+                < 0.01
+        );
         assert_eq!(r[0].mean_conf, Some(0.9));
+    }
+
+    #[test]
+    fn a_reading_taken_is_reported_with_its_engine_and_confidence() {
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let conf = |w: OcrWord, c: Option<f64>| OcrWord { conf: c, ..w };
+        let reading = WordReading {
+            engine: Some("test-engine".into()),
+            ..px(vec![
+                conf(word("Account", [144.0, 200.0, 284.0, 226.0]), Some(0.95)),
+                conf(word("number", [300.0, 200.0, 420.0, 226.0]), Some(0.62111)),
+                // A word with no score counts as a word, not as a score.
+                conf(word("4471", [440.0, 200.0, 520.0, 226.0]), None),
+            ])
+        };
+        let r = inject(
+            &mut doc,
+            &[
+                (0, Crop::Page, reading),
+                // A region the page does not have: set aside, not reported.
+                (
+                    0,
+                    Crop::Region(3),
+                    px(vec![word("x", [144.0, 300.0, 160.0, 320.0])]),
+                ),
+            ],
+        );
+        assert_eq!(r[1].refused, Some("region not routed to a reader"));
+        let elements = analysed(&mut doc, &r);
+        assert_eq!(
+            readings(&r, &elements),
+            vec![fluree_doc_model::OcrReading {
+                page: Some(0),
+                image: None,
+                crop: "full".into(),
+                engine: Some("test-engine".into()),
+                words: 3,
+                mean_confidence: Some(0.7856),
+                min_confidence: Some(0.6211),
+                set_aside: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_reading_scored_on_another_scale_reports_no_confidence() {
+        // Tesseract's 0-100, not divided: its 1 and its 0.5 are not near
+        // certain and even odds, so no word's score is reported.
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let conf = |w: OcrWord, c: f64| OcrWord { conf: Some(c), ..w };
+        let reading = px(vec![
+            conf(word("Account", [144.0, 200.0, 284.0, 226.0]), 96.0),
+            conf(word("number", [300.0, 200.0, 420.0, 226.0]), 1.0),
+            conf(word("4471", [440.0, 200.0, 520.0, 226.0]), 0.5),
+        ]);
+        let r = inject(&mut doc, &[(0, Crop::Page, reading)]);
+        assert_eq!((r[0].taken, r[0].mean_conf, r[0].min_conf), (3, None, None));
+        let elements = analysed(&mut doc, &r);
+        let listed = readings(&r, &elements);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].mean_confidence, listed[0].min_confidence),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_region_reading_scored_0_100_is_judged_noise_by_its_boxes_alone() {
+        // One decision for the whole reading: a score outside 0-1 says all
+        // of them are on another scale, a 0 out of 100 among them. Judged
+        // word by word, the 0 would be a score of 0-1 and the mean of the
+        // words that have one under the noise rule's floor.
+        let mut doc = prose_with_a_photograph();
+        let reading = scored(
+            &[
+                ("Account", [60.0, 382.0, 100.0, 398.0]),
+                ("4471", [110.0, 382.0, 140.0, 398.0]),
+                ("ref", [150.0, 382.0, 170.0, 398.0]),
+            ],
+            None,
+        );
+        let reading = WordReading {
+            words: (reading.words.into_iter().zip([96.0, 0.0, 88.0]))
+                .map(|(w, c)| OcrWord { conf: Some(c), ..w })
+                .collect(),
+            ..reading
+        };
+        assert_eq!(reading.scores_out_of_range(), 2);
+        let r = inject(&mut doc, &[(0, Crop::Region(0), reading)]);
+        assert_eq!((r[0].taken, r[0].mean_conf), (3, None), "{r:?}");
+    }
+
+    #[test]
+    fn readings_are_reported_in_page_then_crop_order() {
+        let r = [
+            Injected::new(1, Crop::Page),
+            Injected::new(0, Crop::Region(10)),
+            Injected::new(0, Crop::Page),
+            Injected::new(0, Crop::Region(2)),
+        ];
+        let order: Vec<(Option<usize>, String)> = readings(&r, &[])
+            .into_iter()
+            .map(|o| (o.page, o.crop))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Some(0), "full".to_string()),
+                (Some(0), "r2".into()),
+                (Some(0), "r10".into()),
+                (Some(1), "full".into()),
+            ]
+        );
+        // A reading with no scored word reports none.
+        assert_eq!(readings(&r, &[])[0].mean_confidence, None);
+    }
+
+    #[test]
+    fn a_reading_a_models_page_reading_replaced_is_not_reported() {
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let r = inject(
+            &mut doc,
+            &[(
+                0,
+                Crop::Page,
+                px(vec![word("Account", [144.0, 200.0, 284.0, 226.0])]),
+            )],
+        );
+        let mut elements = analysed(&mut doc, &r);
+        assert_eq!(readings(&r, &elements).len(), 1);
+        // Only an element of the reading's own page holds its words.
+        let elsewhere: Vec<fluree_doc_model::Element> = elements
+            .iter()
+            .map(|e| fluree_doc_model::Element {
+                page: 1,
+                ..e.clone()
+            })
+            .collect();
+        assert!(readings(&r, &elsewhere).is_empty());
+        // A model's reading of the whole page, as `--tier-results` splices
+        // it: OCR's elements are gone, and so is its reading.
+        // Its element covers the page, OCR's characters included: only its
+        // provenance tells it apart.
+        elements = vec![fluree_doc_model::Element {
+            page: 0,
+            bbox: Some(full_page_image().bbox),
+            ..fluree_doc_model::Element::new("doco:Paragraph", "Account", "vlm", "page-tier")
+        }];
+        assert!(readings(&r, &elements).is_empty());
+        // A reading that took no word shows, unless its page was replaced.
+        let empty = [Injected::new(0, Crop::Page)];
+        assert!(readings(&empty, &elements).is_empty());
+        assert_eq!(readings(&empty, &[]).len(), 1);
+        // Another page's model reading does not replace this one's.
+        assert_eq!(
+            readings(&[Injected::new(1, Crop::Page)], &elements).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_reading_joined_to_a_native_line_is_reported() {
+        // A native label with a scanned amount just after it: the amount's
+        // word joins the label's line, which is then OCR's, a character read
+        // from pixels never being presented as the PDF's own. Text enough
+        // elsewhere for the page to be read as it is.
+        let mut glyphs = native("Total amount due:", 60.0, 500.0);
+        glyphs.extend(
+            (0..1500)
+                .flat_map(|i| native("a", 20.0 + (i % 50) as f64 * 10.0, 600.0 + (i / 50) as f64)),
+        );
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(
+                glyphs,
+                vec![ImagePlacement {
+                    bbox: BBox {
+                        x0: 164.0,
+                        y0: 488.0,
+                        x1: 260.0,
+                        y1: 506.0,
+                    },
+                    texty: Some(true),
+                    ppi: None,
+                    bitonal: false,
+                    grid: (1000, 1000),
+                    key: None,
+                }],
+            )],
+            title: None,
+        };
+        let r = inject(
+            &mut doc,
+            &[(
+                0,
+                Crop::Region(0),
+                page_units(vec![word("4471", [168.0, 491.0, 192.0, 502.0])]),
+            )],
+        );
+        assert_eq!(r[0].taken, 1, "{r:?}");
+        let elements = analysed(&mut doc, &r);
+        let line = elements
+            .iter()
+            .find(|e| e.text.contains("4471"))
+            .expect("the amount is in the output");
+        assert!(line.text.contains("Total amount due"), "{elements:?}");
+        assert_eq!(line.provenance, "ocr");
+        let listed = readings(&r, &elements);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((listed[0].crop.as_str(), listed[0].words), ("r0", 1));
     }
 
     #[test]
@@ -2733,6 +4413,8 @@ mod tests {
             .collect();
         let before = glyphs.len();
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, Vec::new())],
             title: None,
         };
@@ -2752,6 +4434,8 @@ mod tests {
     fn a_word_over_the_text_layer_is_dropped() {
         // A scan with a stamped header the text layer already carries.
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(native("REF", 72.0, 60.0), vec![full_page_image()])],
             title: None,
         };
@@ -2784,6 +4468,8 @@ mod tests {
         let mut doc = Document {
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
+            pages_past_limit: 0,
+            cut_short: None,
         };
         let r = inject(
             &mut doc,
@@ -2814,6 +4500,8 @@ mod tests {
         let mut doc = Document {
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
+            pages_past_limit: 0,
+            cut_short: None,
         };
         let r = inject(
             &mut doc,
@@ -2841,6 +4529,8 @@ mod tests {
         let mut doc = Document {
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
+            pages_past_limit: 0,
+            cut_short: None,
         };
         let unstated = OcrWord {
             conf: None,
@@ -2848,6 +4538,263 @@ mod tests {
         };
         let r = inject(&mut doc, &[(0, Crop::Page, px(vec![unstated]))]);
         assert_eq!((r[0].taken, r[0].dropped), (1, 0));
+    }
+
+    #[test]
+    fn a_poster_s_columns_under_a_word_set_huge_read_one_after_the_other() {
+        // A poster read whole: a title and a word set huge across the top,
+        // then two columns of numbered panels. Its boxes sized by their
+        // letters, the huge word is laid as tall as its box, a dozen of the
+        // body's lines high; with the title it filled nearly a third of the
+        // page's rows in the gutter, and the columns read line across line
+        // ([`crate::column`] counts a glyph at most two rows high).
+        let mut words = vec![
+            word("TEN THINGS WORTH KNOWING", [100.0, 40.0, 1120.0, 120.0]),
+            word("POSTER", [140.0, 150.0, 1080.0, 420.0]),
+        ];
+        // Each panel's number in the margin left of its text, the right
+        // column's lines set half a line lower than the left's, and ragged.
+        for (col, x, drop) in [("left", 80.0, 0.0), ("right", 660.0, 17.0)] {
+            for panel in 0..4 {
+                let top = 520.0 + panel as f64 * 250.0 + drop;
+                words.push(word(
+                    &format!("{}", panel + 1),
+                    [x, top, x + 30.0, top + 50.0],
+                ));
+                for line in 0..5 {
+                    let y = top + 30.0 + line as f64 * 34.0;
+                    let len = [470.0, 430.0, 455.0, 400.0, 220.0][line];
+                    words.push(word(
+                        &format!("the {col} panel goes on with line {line}"),
+                        [x + 60.0, y, x + 60.0 + len, y + 24.0],
+                    ));
+                }
+            }
+        }
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let injected = inject(&mut doc, &[(0, Crop::Page, px(words))]);
+        let text: Vec<String> = analysed(&mut doc, &injected)
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        let text = text.join("\n");
+        let last_left = text.rfind("left panel").expect("the left column");
+        let first_right = text.find("right panel").expect("the right column");
+        assert!(last_left < first_right, "{text}");
+    }
+
+    #[test]
+    fn a_region_reading_s_rules_are_placed_cut_to_it_and_kept_apart() {
+        // The screenshot of the test below, its reading carrying the rules
+        // its pixels draw: one across the crop, margin to margin, and one
+        // down it.
+        let mut glyphs = Vec::new();
+        for row in 0..12 {
+            glyphs.extend(native("Body text line", 72.0, 80.0 + row as f64 * 14.0));
+        }
+        let shot = BBox {
+            x0: 100.0,
+            y0: 300.0,
+            x1: 500.0,
+            y1: 500.0,
+        };
+        let image = ImagePlacement {
+            bbox: shot,
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        };
+        let mut doc = Document {
+            pages: vec![page(glyphs, vec![image])],
+            title: None,
+            pages_past_limit: 0,
+            cut_short: None,
+        };
+        let drawn = doc.pages[0].rules.len();
+        let reading = WordReading {
+            coords: Coords::Px,
+            width: Some(1648.0),
+            height: Some(848.0),
+            engine: None,
+            words: vec![word("Balance", [24.0, 100.0, 184.0, 140.0])],
+            rules: vec![
+                fluree_doc_vision::rules::DrawnRule {
+                    bbox: [0.0, 200.0, 1648.0, 204.0],
+                    axis: fluree_doc_vision::rules::Axis::Horizontal,
+                },
+                fluree_doc_vision::rules::DrawnRule {
+                    bbox: [424.0, 24.0, 428.0, 824.0],
+                    axis: fluree_doc_vision::rules::Axis::Vertical,
+                },
+            ],
+        };
+        inject(&mut doc, &[(0, Crop::Region(0), reading)]);
+        let p = &doc.pages[0];
+        // Not the page's ruling: only a table read from the picture makes
+        // them that.
+        assert_eq!(p.rules.len(), drawn);
+        let rules = &p.ocr.as_ref().unwrap().rules;
+        assert_eq!(rules.len(), 2);
+        // 200 px down the crop is 50 units, 344 on the page; the margins
+        // either side are cut off at the region's edges.
+        let a = rules[0];
+        assert_eq!(a.orientation, crate::rule::Orientation::Horizontal);
+        assert!(
+            (a.bbox.x0 - 100.0).abs() < 1e-9 && (a.bbox.x1 - 500.0).abs() < 1e-9,
+            "{a:?}"
+        );
+        assert!(
+            (a.bbox.y0 - 344.0).abs() < 1e-9 && (a.bbox.y1 - 345.0).abs() < 1e-9,
+            "{a:?}"
+        );
+        let d = rules[1];
+        assert_eq!(d.orientation, crate::rule::Orientation::Vertical);
+        assert!(
+            (d.bbox.x0 - 200.0).abs() < 1e-9 && (d.bbox.y0 - 300.0).abs() < 1e-9,
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn a_reading_none_of_whose_words_land_on_the_page_is_set_aside() {
+        // Every word off the page, as an origin or a scale not the page's
+        // puts them: not a reading that came back blank, listed with no
+        // word, but one that could not be placed, and is not listed.
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let off = vec![
+            word("Account", [1000.0, 100.0, 1080.0, 116.0]),
+            word("4417", [1100.0, 100.0, 1140.0, 116.0]),
+        ];
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(off.clone()))]);
+        assert_eq!(r[0].refused, Some("none of the reading could be placed"));
+        assert!(readings(&r, &[]).is_empty());
+        // So is a reading of a page of text, whole or of one of its regions.
+        for crop in [Crop::Page, Crop::Region(0)] {
+            let mut doc = page_with_regions(&[UPPER, LOWER]);
+            let r = inject(&mut doc, &[(0, crop, page_units(off.clone()))]);
+            let why = Some("none of the reading could be placed");
+            assert_eq!(r[0].refused, why, "{crop:?}");
+            assert!(readings(&r, &[]).is_empty(), "{crop:?}");
+        }
+        // A region's reading whose words land on the page, but in another
+        // region: the origin is not the region's either. Also on a page
+        // drawn turned, whose crops are cut in the display frame.
+        for rotation in [0, 90] {
+            let doc = || {
+                let mut doc = page_with_regions(&[UPPER, LOWER]);
+                doc.pages[0].rotation = rotation;
+                doc
+            };
+            // A word in the lower region, as the image read shows it.
+            let (cx, cy) = doc().pages[0].to_display_point((100.0, 508.0));
+            let lower = vec![word("Account", [cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0])];
+            let mut upper = doc();
+            let r = inject(
+                &mut upper,
+                &[(0, Crop::Region(0), page_units(lower.clone()))],
+            );
+            let why = Some("none of the reading could be placed");
+            assert_eq!(r[0].refused, why, "{rotation}");
+            assert!(readings(&r, &[]).is_empty(), "{rotation}");
+            // Read as the other region's, the word lands on what was read.
+            let r = inject(&mut doc(), &[(0, Crop::Region(1), page_units(lower))]);
+            assert_eq!((r[0].refused, r[0].taken), (None, 1), "{rotation}");
+        }
+        // Every word over the text layer of a scan with a stamped header:
+        // the page is read, and holds nothing more. That reading is listed.
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(native("REF", 72.0, 60.0), vec![full_page_image()])],
+            title: None,
+        };
+        let over = px(vec![word("REF", [144.0, 100.0, 180.0, 124.0])]);
+        let r = inject(&mut doc, &[(0, Crop::Page, over)]);
+        assert_eq!((r[0].refused, r[0].taken, r[0].dropped), (None, 0, 1));
+        assert_eq!(readings(&r, &[]).len(), 1);
+        // A reading with no word at all came back blank, and is listed.
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(Vec::new(), vec![full_page_image()])],
+            title: None,
+        };
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(Vec::new()))]);
+        assert_eq!(r[0].refused, None);
+        assert_eq!(readings(&r, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_region_reading_most_of_whose_words_land_off_its_crop_is_set_aside() {
+        // The upper region's crop, its margin included, is 502 x 212
+        // units: read at 4 pixels a unit, its words boxed at 8, as a crop
+        // rendered at twice the scale its reading says. A grid of 16 words
+        // over the image read: the 4 of its top left corner land on the
+        // crop, the rest off it.
+        let (w, h) = (502.0 * 4.0, 212.0 * 4.0);
+        let grid: Vec<OcrWord> = (0..16)
+            .map(|k| {
+                let (x, y) = (
+                    f64::from(k % 4) * 2.0 * w / 4.0,
+                    f64::from(k / 4) * 2.0 * h / 4.0,
+                );
+                word("Account", [x + 40.0, y + 60.0, x + 400.0, y + 140.0])
+            })
+            .collect();
+        let at = |words: Vec<OcrWord>| WordReading {
+            coords: Coords::Px,
+            width: Some(w),
+            height: Some(h),
+            engine: None,
+            words,
+            rules: Vec::new(),
+        };
+        let mut doc = page_with_regions(&[UPPER, LOWER]);
+        let glyphs = doc.pages[0].glyphs.len();
+        let r = inject(&mut doc, &[(0, Crop::Region(0), at(grid.clone()))]);
+        let why = Some("most of the reading could not be placed");
+        assert_eq!(r[0].refused, why, "{r:?}");
+        assert_eq!(doc.pages[0].glyphs.len(), glyphs);
+        assert!(readings(&r, &[]).is_empty());
+        // At its own scale, every word lands. A word in the crop's margin,
+        // the text beside the image, is placed where it was read, though
+        // not in the region: with one in the region, the reading is taken.
+        let own: Vec<OcrWord> = (grid.iter())
+            .map(|g| {
+                let [x0, y0, x1, y1] = g.bbox;
+                word("Account", [x0 / 2.0, y0 / 2.0, x1 / 2.0, y1 / 2.0])
+            })
+            .collect();
+        let r = inject(
+            &mut page_with_regions(&[UPPER, LOWER]),
+            &[(0, Crop::Region(0), at(own))],
+        );
+        assert_eq!((r[0].refused, r[0].taken), (None, 16), "{r:?}");
+        let margin = vec![
+            word("Fig", [2.0, 2.0, 20.0, 20.0]),
+            word("Account", [100.0, 100.0, 400.0, 160.0]),
+        ];
+        let r = inject(
+            &mut page_with_regions(&[UPPER, LOWER]),
+            &[(0, Crop::Region(0), at(margin))],
+        );
+        assert_eq!(
+            (r[0].refused, r[0].taken, r[0].dropped),
+            (None, 1, 1),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -2864,14 +4811,17 @@ mod tests {
             y1: 500.0,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 glyphs,
                 vec![ImagePlacement {
                     bbox: shot,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -2893,19 +4843,24 @@ mod tests {
                 // In the margin above the region: a neighbour's text.
                 word("cut", [400.0, 2.0, 460.0, 20.0]),
             ],
+            rules: Vec::new(),
         };
         let r = inject(&mut doc, &[(0, Crop::Region(0), reading)]);
         assert_eq!((r[0].taken, r[0].dropped), (1, 1));
         let g = doc.pages[0].glyphs.iter().rfind(|g| g.text == "B").unwrap();
         assert!((g.bbox.unwrap().x0 - 100.0).abs() < 1e-9);
-        // Inside the word's band, 319 to 329 on the page.
+        // On the word's band, 319 to 329 on the page: laid in a line box
+        // of its size, an em and a little, where a box over a word with no
+        // descenders is a little under an em.
         let b = g.bbox.unwrap();
-        assert!(b.y0 >= 319.0 && b.y1 <= 329.5, "{b:?}");
+        assert!(b.y0 >= 318.5 && b.y1 <= 329.5, "{b:?}");
     }
 
     #[test]
     fn a_crop_the_router_did_not_ask_for_is_refused() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -2921,6 +4876,214 @@ mod tests {
         assert!(doc.pages[0].glyphs.is_empty());
     }
 
+    /// A page of prose with, under it, a capture too small for a model
+    /// (region 0, which an OCR engine reads) and a photograph a sixth of the
+    /// page that the probe does not take for text (read by nothing).
+    fn prose_with_a_photograph() -> Document {
+        let image = |texty, (x0, y0, x1, y1)| ImagePlacement {
+            bbox: BBox { x0, y0, x1, y1 },
+            texty,
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        };
+        let line = "The account review and the record shown below";
+        Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(
+                (0..30)
+                    .flat_map(|i| native(line, 56.0, 60.0 + 10.0 * f64::from(i)))
+                    .collect(),
+                vec![
+                    image(Some(true), (56.0, 380.0, 200.0, 400.0)),
+                    image(Some(false), (56.0, 450.0, 556.0, 600.0)),
+                ],
+            )],
+            title: None,
+        }
+    }
+
+    /// Words in PDF units, each scored `conf`.
+    fn scored(words: &[(&str, [f64; 4])], conf: Option<f64>) -> WordReading {
+        WordReading {
+            coords: Coords::Page,
+            width: None,
+            height: None,
+            engine: None,
+            words: words
+                .iter()
+                .map(|&(text, bbox)| OcrWord {
+                    text: text.into(),
+                    bbox,
+                    angle: None,
+                    conf,
+                    ink: None,
+                })
+                .collect(),
+            rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_routed_table_of_figures_is_not_set_aside_as_fragments() {
+        // The page of prose with a raster table of one- and two-digit cells
+        // where the photograph was: routed (r0), the capture after it (r1).
+        let mut doc = prose_with_a_photograph();
+        doc.pages[0].images[1].texty = Some(true);
+        let table = doc.pages[0].images[1].bbox;
+        let capture = doc.pages[0].images[0].bbox;
+        assert_eq!(
+            route::ocr_regions(&doc.pages[0]),
+            [table, capture],
+            "the table routed, the capture after it"
+        );
+        // Six rows of four cells, every one a fragment, read at 0.7 in the
+        // mean: under the fragments' floor, over the picture's.
+        let cells: Vec<(String, [f64; 4])> = (0..24)
+            .map(|k| {
+                let (x, y) = (80.0 + 120.0 * (k % 4) as f64, 460.0 + 22.0 * (k / 4) as f64);
+                (format!("{}", 3 + 7 * k % 90), [x, y, x + 14.0, y + 12.0])
+            })
+            .collect();
+        let cells: Vec<(&str, [f64; 4])> = cells.iter().map(|(t, b)| (t.as_str(), *b)).collect();
+        let r = inject(&mut doc, &[(0, Crop::Region(0), scored(&cells, Some(0.7)))]);
+        assert_eq!((r[0].taken, r[0].dropped), (24, 0), "{:?}", r[0]);
+
+        // The same figures read in the small capture are set aside: the
+        // net behind the probe for foliage it took for text.
+        let mut doc = prose_with_a_photograph();
+        doc.pages[0].images[1].texty = Some(true);
+        let figures = [
+            ("12", [60.0, 382.0, 72.0, 398.0]),
+            ("4", [80.0, 382.0, 86.0, 398.0]),
+            ("37", [100.0, 382.0, 112.0, 398.0]),
+        ];
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Region(1), scored(&figures, Some(0.7)))],
+        );
+        assert_eq!((r[0].taken, r[0].dropped), (0, 3), "{:?}", r[0]);
+    }
+
+    #[test]
+    fn a_reading_of_a_region_that_is_noise_is_set_aside() {
+        // The capture's own box is 56,380 to 200,400; its crop, its margin
+        // included, 50,374 to 206,406.
+        let strokes = [
+            ("M", [60.0, 382.0, 100.0, 398.0]),
+            ("I7", [120.0, 384.0, 140.0, 398.0]),
+        ];
+        let whole_crop = [("7", [50.0, 374.0, 206.0, 406.0])];
+        let run = |reading: WordReading, crop: Crop| {
+            let mut doc = prose_with_a_photograph();
+            assert_eq!(
+                (doc.pages[0].routing().declined.iter())
+                    .map(|d| (d.1, d.2))
+                    .collect::<Vec<_>>(),
+                [
+                    (route::Declined::Small, Some(0)),
+                    (route::Declined::NotTexty, None)
+                ]
+            );
+            let glyphs = doc.pages[0].glyphs.len();
+            let r = inject(&mut doc, &[(0, crop, reading)]);
+            let unread: Vec<String> = crate::unread_regions(&doc, &[])
+                .into_iter()
+                .map(|u| u.reason)
+                .collect();
+            let added: String = (doc.pages[0].glyphs[glyphs..].iter())
+                .map(|g| g.text.as_str())
+                .collect();
+            (r[0].clone(), added, unread)
+        };
+        // Unsure in the mean; fragments of one or two letters or figures,
+        // more than two thirds of the words, not sure enough to be a
+        // chart's or a code's; or one fragment boxed over the whole crop,
+        // however sure, or with no confidence: noise, set aside, and the
+        // capture is still listed.
+        let mostly_fragments = [
+            ("1", [60.0, 382.0, 66.0, 398.0]),
+            ("I7", [70.0, 382.0, 80.0, 398.0]),
+            ("J", [90.0, 382.0, 96.0, 398.0]),
+            ("Total", [110.0, 382.0, 150.0, 398.0]),
+        ];
+        for reading in [
+            scored(&strokes, Some(0.3)),
+            scored(&strokes, Some(0.6)),
+            scored(&mostly_fragments, Some(0.7)),
+            scored(&whole_crop, None),
+            scored(&whole_crop, Some(0.66)),
+            scored(&whole_crop, Some(0.99)),
+        ] {
+            let (r, added, unread) = run(reading.clone(), Crop::Region(0));
+            assert_eq!(
+                (r.refused, r.taken, r.dropped, added.as_str()),
+                (None, 0, reading.words.len(), ""),
+                "{reading:?}"
+            );
+            assert_eq!(unread, ["Small", "NotTexty"]);
+            // Kept with what it held, for the listing to say so.
+            let conf = reading.words[0].conf;
+            assert_eq!(
+                r.noise,
+                Some(Noise {
+                    words: reading.words.len(),
+                    mean_conf: conf,
+                    min_conf: conf,
+                }),
+                "{reading:?}"
+            );
+        }
+        // Listed as set aside, with the confidence that made it noise.
+        let (r, _, _) = run(scored(&strokes, Some(0.3)), Crop::Region(0));
+        let listed = readings(&[r], &[]);
+        assert_eq!((listed[0].words, listed[0].mean_confidence), (2, Some(0.3)));
+        assert_eq!(listed[0].set_aside.as_deref(), Some("noise"));
+        // A date, read unsure but as words; exactly two thirds of the words
+        // fragments, not more; fragments read as surely as a chart's axis
+        // or a code; a line of text over the whole of a tight crop, read
+        // surely: text, taken, and no longer listed.
+        let date = [
+            ("1", [60.0, 382.0, 66.0, 398.0]),
+            ("2026-03-14 10:42", [80.0, 384.0, 190.0, 398.0]),
+        ];
+        let two_thirds = &mostly_fragments[1..];
+        let line = [("Account 4417", [50.0, 374.0, 206.0, 406.0])];
+        for reading in [
+            scored(&date, Some(0.66)),
+            scored(two_thirds, Some(0.7)),
+            scored(&strokes, Some(0.9)),
+            scored(&line, Some(0.99)),
+        ] {
+            let (r, added, unread) = run(reading.clone(), Crop::Region(0));
+            assert_eq!(r.taken, reading.words.len(), "{r:?}");
+            assert!(!added.is_empty());
+            assert_eq!(unread, ["NotTexty"]);
+        }
+        // The photograph is offered to no engine: a reading of it is
+        // refused, and it stays listed.
+        let (r, added, unread) = run(
+            scored(&[("Sunset", [80.0, 470.0, 160.0, 490.0])], Some(0.99)),
+            Crop::Region(1),
+        );
+        assert_eq!(r.refused, Some("region not routed to a reader"));
+        assert!(added.is_empty());
+        assert_eq!(unread, ["Small", "NotTexty"]);
+        // A whole reading of the page is not judged: its words in the
+        // capture are taken however unsure, and those in the photograph
+        // land in no region it may fill.
+        let acct = ("ACCT 4417", [70.0, 384.0, 150.0, 396.0]);
+        let mut both = scored(&[("", [0.0; 4]), acct], Some(0.3));
+        both.words
+            .extend(scored(&[("M", [80.0, 470.0, 160.0, 520.0])], Some(0.3)).words);
+        let (r, added, unread) = run(both, Crop::Page);
+        assert_eq!(r.taken, 1, "{r:?}");
+        assert_eq!(added, "ACCT 4417");
+        assert_eq!(unread, ["NotTexty"]);
+    }
+
     #[test]
     fn a_broken_text_page_trades_its_glyphs_for_the_reading() {
         // Glyphs whose Unicode never resolved: the page is there, the text
@@ -2930,6 +5093,8 @@ mod tests {
             g.text.clear();
         }
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, Vec::new())],
             title: None,
         };
@@ -2946,6 +5111,11 @@ mod tests {
             )],
         );
         assert_eq!(text_of(&doc.pages[0]), "Total");
+        // Marked as the file's own text read again, not a picture's.
+        assert!(doc.pages[0]
+            .ocr
+            .as_ref()
+            .is_some_and(|o| o.whole && o.replaced));
         // The broken glyphs are gone, not only blank: none from before the
         // reading is left.
         assert_eq!(
@@ -2961,6 +5131,8 @@ mod tests {
     #[test]
     fn a_line_reading_keeps_its_spaces_as_spaces() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -2980,13 +5152,25 @@ mod tests {
     #[test]
     fn a_turned_word_runs_along_its_angle() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
         let mut w = word("AB", [100.0, 100.0, 140.0, 120.0]);
         w.angle = Some(90.0);
-        inject(&mut doc, &[(0, Crop::Page, px(vec![w]))]);
-        let g = &doc.pages[0].glyphs;
+        // Most of the page level, so it is read as it stands.
+        let level = vec![
+            word("Name", [300.0, 400.0, 360.0, 420.0]),
+            word("Date", [300.0, 440.0, 360.0, 460.0]),
+        ];
+        inject(&mut doc, &[(0, Crop::Page, px([vec![w], level].concat()))]);
+        assert_eq!(doc.pages[0].rotation, 0);
+        let g: Vec<_> = doc.pages[0]
+            .glyphs
+            .iter()
+            .filter(|g| g.text == "A" || g.text == "B")
+            .collect();
         assert!((g[0].rotation_deg - 90.0).abs() < 1e-6);
         // Read bottom to top: the second letter sits above the first.
         assert!(g[1].origin.1 < g[0].origin.1);
@@ -2995,6 +5179,8 @@ mod tests {
     #[test]
     fn a_slightly_skewed_word_is_laid_level() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3056,6 +5242,8 @@ mod tests {
     #[test]
     fn a_scanned_page_reads_as_paragraphs_and_a_table() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3097,6 +5285,7 @@ mod tests {
             height: None,
             engine: None,
             words,
+            rules: Vec::new(),
         }
     }
 
@@ -3129,6 +5318,8 @@ mod tests {
         for stated in [true, false] {
             for deg in [0.6, 1.0, 2.0, 3.0, 5.0, -3.0] {
                 let mut doc = Document {
+                    pages_past_limit: 0,
+                    cut_short: None,
                     pages: vec![page(Vec::new(), vec![full_page_image()])],
                     title: None,
                 };
@@ -3191,6 +5382,8 @@ mod tests {
             }
         }
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3204,6 +5397,77 @@ mod tests {
         assert_eq!(kinds.len(), 2, "{kinds:?}");
         assert_eq!(kinds[1].0, "doco:Paragraph");
         assert!(kinds[1].1.ends_with("more or less necessary"));
+    }
+
+    #[test]
+    fn a_heading_read_in_a_screenshot_on_a_page_of_text_is_a_paragraph() {
+        // A page of text with a heading of its own, and a pasted screenshot
+        // whose reading holds a large title line and a line of body text.
+        let mut glyphs: Vec<Glyph> = native("Findings", 72.0, 60.0)
+            .into_iter()
+            .map(|g| Glyph {
+                font_size: 18.0,
+                ..g
+            })
+            .collect();
+        // Lines whose spaces fall in different places, as prose's do.
+        let prose = [
+            "The quarterly figures are summarised in the screen shown below",
+            "where each account carries its balance and its last reference",
+            "as the branch recorded them when the period was closed for review",
+        ];
+        for row in 0..30 {
+            glyphs.extend(native(prose[row % 3], 72.0, 90.0 + row as f64 * 12.0));
+        }
+        let shot = ImagePlacement {
+            bbox: BBox {
+                x0: 60.0,
+                y0: 470.0,
+                x1: 550.0,
+                y1: 600.0,
+            },
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        };
+        let doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(glyphs, vec![shot])],
+            title: None,
+        };
+        let mut words = vec![
+            word("Balance", [80.0, 480.0, 200.0, 510.0]),
+            word("9,876.54", [210.0, 480.0, 340.0, 510.0]),
+        ];
+        let mut x = 80.0;
+        for w in "Reference ABC-7781 opened at the branch office on the date shown".split(' ') {
+            let len = w.len() as f64 * 6.0;
+            words.push(word(w, [x, 540.0, x + len, 551.0]));
+            x += len + 6.0;
+        }
+        // The screenshot's crop read, or the whole page, whose words land in
+        // the same region: the rule is the same.
+        for crop in [Crop::Region(0), Crop::Page] {
+            let mut doc = doc.clone();
+            let injected = inject(&mut doc, &[(0, crop, page_units(words.clone()))]);
+            assert_eq!(injected[0].taken, 13, "{crop:?}");
+            let els = analysed(&mut doc, &injected);
+            let kind = |text: &str| {
+                els.iter()
+                    .find(|e| e.text.contains(text))
+                    .map(|e| (e.kind.as_str(), e.level, e.provenance))
+            };
+            // The document's heading stays one; the screen's is a paragraph.
+            assert_eq!(kind("Findings").unwrap().0, "doco:SectionTitle");
+            assert_eq!(
+                kind("9,876.54"),
+                Some(("doco:Paragraph", None, "ocr")),
+                "{crop:?} {els:?}"
+            );
+        }
     }
 
     #[test]
@@ -3230,12 +5494,15 @@ mod tests {
         };
         let shots = [r0, r1].map(|bbox| ImagePlacement {
             bbox,
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (1000, 1000),
+            key: None,
         });
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, shots.to_vec())],
             title: None,
         };
@@ -3279,6 +5546,8 @@ mod tests {
             ..native("x", 127.0, 133.0).remove(0)
         });
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, vec![full_page_image()])],
             title: None,
         };
@@ -3295,6 +5564,8 @@ mod tests {
             g.text.clear();
         }
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, Vec::new())],
             title: None,
         };
@@ -3312,6 +5583,8 @@ mod tests {
     #[test]
     fn words_off_the_page_or_without_a_box_are_dropped() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3413,7 +5686,12 @@ mod tests {
             p.index = m - 1;
             pages.push(p);
         }
-        let mut doc = Document { pages, title: None };
+        let mut doc = Document {
+            pages,
+            pages_past_limit: 0,
+            cut_short: None,
+            title: None,
+        };
         let readings: Vec<(usize, Crop, WordReading)> = (1..=4)
             .map(|m| {
                 let mut w = run_words(
@@ -3461,7 +5739,12 @@ mod tests {
             p.index = m;
             pages.push(p);
         }
-        let mut doc = Document { pages, title: None };
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages,
+            title: None,
+        };
         let readings: Vec<(usize, Crop, WordReading)> = (0..3)
             .map(|m| {
                 let mut w = Vec::new();
@@ -3556,6 +5839,33 @@ mod tests {
     }
 
     #[test]
+    fn the_space_between_two_words_sits_on_their_letters_line() {
+        // Two words boxed a tenth of an em apart: the space between them is
+        // all that parts them, and a table cell finds it only on their line.
+        let words = vec![
+            word("Valve", [100.0, 50.0, 125.0, 62.0]),
+            word("body", [126.0, 50.0, 146.0, 62.0]),
+        ];
+        let mut doc = blank_scan();
+        inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let gs = &doc.pages[0].glyphs;
+        let space = gs.iter().find(|g| g.text == " ").expect("a space glyph");
+        let letters: Vec<f64> = gs
+            .iter()
+            .filter(|g| g.bbox.is_some())
+            .map(|g| g.origin.1)
+            .collect();
+        assert!(!letters.is_empty());
+        for y in letters {
+            assert!(
+                (space.origin.1 - y).abs() < 1e-6,
+                "space at {} letters at {y}",
+                space.origin.1
+            );
+        }
+    }
+
+    #[test]
     fn a_label_boxed_on_its_value_stays_apart() {
         // A screen's field labels set a few points over their values, the
         // boxes overlapping: as boxed, `Reference` read as the value's
@@ -3620,7 +5930,12 @@ mod tests {
             p.index = i;
             pages.push(p);
         }
-        let mut doc = Document { pages, title: None };
+        let mut doc = Document {
+            pages,
+            pages_past_limit: 0,
+            cut_short: None,
+            title: None,
+        };
         let rows = [("Widget", "12"), ("Bolt", "7"), ("Nut", "45"), ("Pin", "3")];
         let readings: Vec<(usize, Crop, WordReading)> = (0..6)
             .map(|i| {
@@ -3708,10 +6023,18 @@ mod tests {
             width: Some(1224.0),
             height: Some(792.0),
             engine: None,
-            words: vec![word("Account Holder", [600.0, 200.0, 640.0, 290.0])],
+            words: vec![
+                word("Account Holder", [600.0, 200.0, 640.0, 290.0]),
+                // Most of the page level, so it is read as it stands.
+                word("Name", [100.0, 500.0, 200.0, 520.0]),
+                word("Date", [100.0, 540.0, 200.0, 560.0]),
+            ],
+            rules: Vec::new(),
         };
         inject(&mut doc, &[(0, Crop::Page, reading)]);
-        for g in doc.pages[0].glyphs.iter().filter_map(|g| g.bbox) {
+        assert_eq!(doc.pages[0].rotation, 0);
+        let holder = doc.pages[0].glyphs.iter().filter(|g| g.origin.0 > 250.0);
+        for g in holder.filter_map(|g| g.bbox) {
             assert!(g.y0 >= 199.0 && g.y1 <= 291.0, "{g:?}");
         }
     }
@@ -3752,8 +6075,75 @@ mod tests {
     }
 
     #[test]
+    fn a_region_reading_leaves_the_page_routed_as_drawn() {
+        // A short page whose font resolves 45 of its 99 glyphs, under the
+        // 100 glyph events the router needs before it judges their Unicode,
+        // and two captures in glyph voids, A then B. A's reading adds glyph
+        // events: counted, they route the page `BrokenText`, and B, which
+        // nothing read, would lose its anchor.
+        let mut glyphs = Vec::new();
+        for row in 0..3 {
+            glyphs.extend(native(&"a".repeat(33), 72.0, 40.0 + row as f64 * 14.0));
+        }
+        for g in glyphs.iter_mut().skip(45) {
+            g.text = String::new();
+        }
+        for (i, g) in glyphs.iter_mut().enumerate() {
+            g.draw_index = i;
+        }
+        let image = |y0, y1| ImagePlacement {
+            bbox: BBox {
+                x0: 60.0,
+                y0,
+                x1: 560.0,
+                y1,
+            },
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        };
+        let (a, b) = (image(150.0, 300.0), image(400.0, 550.0));
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![page(glyphs, vec![a, b])],
+            title: None,
+        };
+        let drawn = route::Route::VlmRegions(vec![a.bbox, b.bbox]);
+        assert_eq!(route::decide(&doc.pages[0]).0, drawn);
+        let words = vec![word("Balance", [80.0, 160.0, 200.0, 190.0])];
+        let r = inject(&mut doc, &[(0, Crop::Region(0), page_units(words))]);
+        assert!(r[0].taken > 0, "{r:?}");
+        assert_eq!(
+            route::decide(&doc.pages[0]).0,
+            route::Route::Vlm(route::Reason::BrokenText),
+            "the reading's glyphs tip the page as it now stands"
+        );
+        let a = crate::document::analyze_with(
+            &mut doc,
+            &[],
+            &crate::document::AnalyzeOptions {
+                emit_anchors: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(doc.pages[0].routing().route, drawn);
+        let anchors: Vec<(&str, Option<BBox>)> = a
+            .elements
+            .iter()
+            .filter(|e| e.text.starts_with("[[VLM"))
+            .map(|e| (e.text.as_str(), e.bbox))
+            .collect();
+        assert_eq!(anchors, vec![("[[VLM:p0:r1]]", Some(b.bbox))]);
+    }
+
+    #[test]
     fn decomposed_accents_are_composed_and_angles_wrap() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3768,6 +6158,8 @@ mod tests {
     #[test]
     fn a_page_ocr_read_whole_asks_no_model_for_a_reading() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3787,6 +6179,8 @@ mod tests {
     #[test]
     fn abutting_boxes_on_a_line_are_two_words() {
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         };
@@ -3817,14 +6211,17 @@ mod tests {
             y1: 700.0,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 glyphs,
                 vec![ImagePlacement {
                     bbox: note,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -3847,6 +6244,8 @@ mod tests {
 
     fn blank_scan() -> Document {
         Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(Vec::new(), vec![full_page_image()])],
             title: None,
         }
@@ -3910,6 +6309,166 @@ mod tests {
         assert_eq!(texts(&mut doc, &r), [lines.join(" ")]);
     }
 
+    /// Three lines of words on a landscape sheet scanned on a portrait page,
+    /// their text running up the page (`angle` 90°) or down it (-90°), as an
+    /// engine that says so reads them; `off` of them pushed off the page.
+    fn sideways_words(angle: f64, off: usize) -> Vec<OcrWord> {
+        let lines = [
+            "The quick brown fox jumps over the dog",
+            "Pack my box with five dozen liquor jugs",
+            "How vexingly quick daft zebras jump",
+        ];
+        let mut words = Vec::new();
+        for (k, line) in lines.iter().enumerate() {
+            for w in run_words(line, 72.0, 100.0 + 14.0 * k as f64, 13.0, 6.0) {
+                // The word's box on the 792 x 612 sheet, moved to where the
+                // turned sheet shows its center: still the box, turned about
+                // its center by `angle`.
+                let [x0, y0, x1, y1] = w.bbox;
+                let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                let (nx, ny) = if angle > 0.0 {
+                    (cy, 792.0 - cx)
+                } else {
+                    (612.0 - cy, cx)
+                };
+                let (hw, hh) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+                let shift = if words.len() < off { 5000.0 } else { 0.0 };
+                words.push(OcrWord {
+                    bbox: [nx - hw + shift, ny - hh, nx + hw + shift, ny + hh],
+                    angle: Some(angle),
+                    ..w
+                });
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn a_page_read_sideways_reads_line_by_line() {
+        let lines = [
+            "The quick brown fox jumps over the dog",
+            "Pack my box with five dozen liquor jugs",
+            "How vexingly quick daft zebras jump",
+        ];
+        for (angle, turn) in [(90.0, 270), (-90.0, 90)] {
+            let mut doc = blank_scan();
+            let words = sideways_words(angle, 0);
+            let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+            assert_eq!(r[0].taken, 22, "{angle}");
+            assert_eq!(doc.pages[0].rotation, turn, "{angle}");
+            // In the turned frame the words run level, and are laid as runs,
+            // a space between them, not one by one about their centers.
+            let glyphs = &doc.pages[0].glyphs;
+            assert!(
+                glyphs.iter().all(|g| g.rotation_deg.abs() < 1e-3),
+                "{angle}"
+            );
+            let first: String = glyphs[..4].iter().map(|g| g.text.as_str()).collect();
+            assert_eq!(first, "The ", "{angle}");
+            assert_eq!(texts(&mut doc, &r), [lines.join(" ")], "{angle}");
+        }
+    }
+
+    #[test]
+    fn a_page_turned_a_quarter_for_a_reading_it_then_refuses_is_turned_back() {
+        // Most of the words off the page, or all of them: the page, turned a
+        // quarter for them, is turned back, not on by a further quarter.
+        for angle in [90.0, -90.0] {
+            for (off, refused) in [
+                (15, Some("most of the reading could not be placed")),
+                (22, Some("none of the reading could be placed")),
+            ] {
+                let mut doc = blank_scan();
+                let before = doc.pages[0].images[0].bbox;
+                let words = sideways_words(angle, off);
+                let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+                assert_eq!((r[0].refused, r[0].taken), (refused, 0), "{angle} {off}");
+                let p = &doc.pages[0];
+                assert_eq!(p.rotation, 0, "{angle} {off}");
+                assert_eq!((p.width, p.height), (612.0, 792.0), "{angle} {off}");
+                let after = p.images[0].bbox;
+                assert!(
+                    (after.x0 - before.x0).abs() < 1e-9
+                        && (after.y0 - before.y0).abs() < 1e-9
+                        && (after.x1 - before.x1).abs() < 1e-9
+                        && (after.y1 - before.y1).abs() < 1e-9,
+                    "{angle} {off}: {after:?}"
+                );
+            }
+        }
+    }
+
+    /// Four lines of upright text at the top of the page, a header over
+    /// whatever the page holds below.
+    fn upright_header() -> (Vec<OcrWord>, Vec<&'static str>) {
+        let lines = vec![
+            "Account number 4417-0093-21",
+            "Date of birth 15-OCT-1997",
+            "Policy holder Margaret Holloway",
+            "Premium due on the first of March",
+        ];
+        let words = (lines.iter().enumerate())
+            .flat_map(|(k, l)| run_words(l, 72.0, 60.0 + 20.0 * k as f64, 13.0, 6.0))
+            .collect();
+        (words, lines)
+    }
+
+    #[test]
+    fn an_upright_page_holding_a_table_set_sideways_keeps_its_frame() {
+        // Below the header, a table turned a quarter: eight rows of four
+        // cells, each a word read along its angle, over two thirds of the
+        // page's words and characters sideways.
+        for angle in [90.0, -90.0] {
+            let (mut words, header) = upright_header();
+            let cells = ["SKU-60138", "Bracket", "Spindle", "Washer"];
+            for row in 0..8 {
+                for (col, cell) in cells.iter().enumerate() {
+                    let (x, y) = (150.0 + 20.0 * row as f64, 300.0 + 80.0 * col as f64);
+                    let len = 6.0 * cell.len() as f64;
+                    words.push(OcrWord {
+                        angle: Some(angle),
+                        ..word(cell, [x - len / 2.0, y - 6.5, x + len / 2.0, y + 6.5])
+                    });
+                }
+            }
+            let mut doc = blank_scan();
+            let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+            assert_eq!(r[0].taken, 32 + 18, "{angle}");
+            assert_eq!(doc.pages[0].rotation, 0, "{angle}");
+            let t = texts(&mut doc, &r).join("\n");
+            let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+            for pair in header.windows(2) {
+                assert!(at(pair[0]) < at(pair[1]), "{angle}: {t}");
+            }
+            assert!(at(header[3]) < at("SKU-60138"), "{angle}: {t}");
+        }
+    }
+
+    #[test]
+    fn an_upright_page_holding_a_grid_of_digits_keeps_its_frame() {
+        // A survey form's scores: single digits, each boxed taller than wide
+        // and stated sideways by the engine, far more of them than lines.
+        let (mut words, header) = upright_header();
+        for row in 0..10 {
+            for col in 0..8 {
+                let (x, y) = (72.0 + 40.0 * col as f64, 200.0 + 25.0 * row as f64);
+                let digit = ((row * 3 + col * 7) % 10).to_string();
+                words.push(OcrWord {
+                    angle: Some(-90.0),
+                    ..word(&digit, [x, y, x + 10.0, y + 7.0])
+                });
+            }
+        }
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        assert_eq!(doc.pages[0].rotation, 0);
+        let t = texts(&mut doc, &r).join("\n");
+        let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+        for pair in header.windows(2) {
+            assert!(at(pair[0]) < at(pair[1]), "{t}");
+        }
+    }
+
     /// Three lines of words as a sheet fed upside down shows them, every
     /// word at 180°; `off` of them pushed off the page.
     fn upside_down_words(off: usize) -> Vec<OcrWord> {
@@ -3939,10 +6498,93 @@ mod tests {
     }
 
     #[test]
+    fn a_page_upside_down_holding_digits_is_turned_a_half() {
+        // Single digits read at whatever angle the engine gives them, here
+        // a quarter off, outnumbering the page's words: they do not count.
+        let mut words = upside_down_words(0);
+        for k in 0..60 {
+            let (x, y) = (
+                100.0 + 30.0 * (k % 12) as f64,
+                250.0 - 25.0 * (k / 12) as f64,
+            );
+            words.push(OcrWord {
+                angle: Some(90.0),
+                ..word(&(k % 10).to_string(), [x, y, x + 10.0, y + 7.0])
+            });
+        }
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        assert_eq!(doc.pages[0].rotation, 180);
+        let t = texts(&mut doc, &r).join("\n");
+        assert!(t.starts_with("The quick brown fox"), "{t}");
+    }
+
+    #[test]
+    fn a_page_upside_down_under_an_upright_fax_header_is_turned_a_half() {
+        // A sheet fed upside down, two lines of it, and the header the fax
+        // machine stamped upright on its pixels, read as one line: two fifths
+        // of the text level, the rest upside down. Read in the page's frame,
+        // its lines would come out last first.
+        let header = "From: +1 555 0100 Nov 12 2025 14:02 Page 001 of 003";
+        let mut words = vec![word(header, [30.0, 15.0, 330.0, 25.0])];
+        words.extend(upside_down_words(0).into_iter().take(16));
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        assert_eq!(r[0].taken, 17);
+        assert_eq!(doc.pages[0].rotation, 180);
+        let t = texts(&mut doc, &r).join("\n");
+        let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+        assert!(at("The quick brown fox") < at("Pack my box with"), "{t}");
+        assert!(t.contains(header), "{t}");
+    }
+
+    #[test]
+    fn a_page_upside_down_with_a_table_set_sideways_is_turned_a_half() {
+        // Three lines running up the page, as a table set sideways on it
+        // would, and two upside down: more of the text sideways, but the
+        // lines upside down are the page's own text. Kept in the page's
+        // frame, they would come out last first.
+        let mut words = sideways_words(90.0, 0);
+        words.extend(upside_down_words(0).into_iter().take(16).map(|w| OcrWord {
+            text: w.text.to_uppercase(),
+            ..w
+        }));
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        assert_eq!(doc.pages[0].rotation, 180);
+        let t = texts(&mut doc, &r).join("\n");
+        let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+        assert!(at("THE QUICK BROWN FOX") < at("PACK MY BOX WITH"), "{t}");
+    }
+
+    #[test]
+    fn a_word_upside_down_does_not_turn_a_sideways_page_a_half() {
+        // A short sheet scanned sideways, its line running up the page, a
+        // stamp read upside down and a word read level: more of the rest
+        // upside down than level, the two together over a quarter of the
+        // text, but a stamp's worth, not a line of the sheet's own text.
+        // The page turns a quarter for its line.
+        let mut words: Vec<OcrWord> = sideways_words(90.0, 0).into_iter().take(8).collect();
+        words.push(OcrWord {
+            angle: Some(180.0),
+            ..word("SPECIMEN", [300.0, 600.0, 348.0, 613.0])
+        });
+        words.push(word("Copy", [300.0, 700.0, 324.0, 713.0]));
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        assert_eq!(r[0].taken, 10);
+        assert_eq!(doc.pages[0].rotation, 270);
+        let t = texts(&mut doc, &r).join("\n");
+        assert!(t.contains("The quick brown fox jumps over the dog"), "{t}");
+    }
+
+    #[test]
     fn a_page_with_text_of_its_own_is_not_turned_for_an_upside_down_reading() {
         // A fax: a full-page image, and a header the machine drew as text.
         let header = native("FAX FROM ACME", 40.0, 20.0);
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(header.clone(), vec![full_page_image()])],
             title: None,
         };
@@ -4113,6 +6755,8 @@ mod tests {
             baseline,
             x0,
             x1,
+            top: baseline - BASELINE_FROM_TOP * font,
+            bottom: baseline + (1.0 - BASELINE_FROM_TOP) * font,
         };
         let mut runs: Vec<Run> = (0..14)
             .map(|k| run(10.0, 100.0 + 14.0 * k as f64, 72.0, 300.0))
@@ -4124,6 +6768,54 @@ mod tests {
         assert_eq!(runs[14].font, 50.0);
         assert_eq!(runs[15].font, 25.0);
         assert!(runs[..14].iter().all(|r| r.font == 10.0));
+    }
+
+    #[test]
+    fn a_logo_beside_its_lettering_moves_up_clear_of_it() {
+        // A logo's large `EPA` beside its three lines of lettering, boxed
+        // from above the first to below the last and touching them by the
+        // detector's padding: the sizes and places EPA Method 200.7's cover
+        // reads at. Its baseline falls by the last line's, so it is moved
+        // clear of theirs. Moved down, the nearer way, it landed below the
+        // first line, which read before it as a paragraph of its own. Boxed
+        // above them all, it moves up, and reads before them.
+        let run = |font: f64, baseline: f64, x: (f64, f64), y: (f64, f64)| Run {
+            words: Vec::new(),
+            font,
+            baseline,
+            x0: x.0,
+            x1: x.1,
+            top: y.0,
+            bottom: y.1,
+        };
+        let lettering =
+            |runs: &[Run]| -> Vec<f64> { runs[1..].iter().map(|r| r.baseline).collect() };
+        let mut runs = vec![
+            run(40.48, 63.74, (37.92, 128.61), (27.0, 74.1)),
+            run(12.61, 41.46, (126.40, 203.68), (31.8, 44.2)),
+            run(12.61, 53.52, (125.75, 269.82), (43.6, 56.3)),
+            run(12.61, 66.37, (125.91, 170.12), (55.7, 69.4)),
+        ];
+        let before = lettering(&runs);
+        let lines: Vec<Vec<usize>> = (0..runs.len()).map(|r| vec![r]).collect();
+        fit_stacked(&mut runs, &lines);
+        assert_eq!(runs[0].font, 40.48, "the logo keeps its size");
+        assert_eq!(lettering(&runs), before, "the lettering stays");
+        let glyphs = glyph_baseline(runs[0].baseline, runs[0].font);
+        let first = glyph_baseline(runs[1].baseline, runs[1].font);
+        assert!(
+            glyphs <= first - MERGED_WITHIN_EM * 40.48 + 1e-9,
+            "moved up, clear of the first line: {glyphs} against {first}"
+        );
+        // Boxed among them, it still takes the nearest clear baseline.
+        let mut among = vec![
+            run(40.48, 63.74, (37.92, 128.61), (40.0, 60.0)),
+            run(12.61, 41.46, (126.40, 203.68), (31.8, 44.2)),
+            run(12.61, 53.52, (125.75, 269.82), (43.6, 56.3)),
+            run(12.61, 66.37, (125.91, 170.12), (55.7, 69.4)),
+        ];
+        fit_stacked(&mut among, &lines);
+        assert!(among[0].baseline > 63.74, "{}", among[0].baseline);
     }
 
     #[test]
@@ -4177,6 +6869,8 @@ mod tests {
             y1: 600.0,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 (0..1500)
                     .flat_map(|i| {
@@ -4185,10 +6879,11 @@ mod tests {
                     .collect(),
                 vec![ImagePlacement {
                     bbox: region,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -4216,6 +6911,8 @@ mod tests {
     /// A page of native text below two routed regions.
     fn page_with_regions(regions: &[BBox]) -> Document {
         Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 (0..1500)
                     .flat_map(|i| {
@@ -4226,10 +6923,11 @@ mod tests {
                     .iter()
                     .map(|&bbox| ImagePlacement {
                         bbox,
-                        texty: true,
+                        texty: Some(true),
                         ppi: None,
                         bitonal: false,
                         grid: (1000, 1000),
+                        key: None,
                     })
                     .collect(),
             )],
@@ -4250,6 +6948,102 @@ mod tests {
         y1: 600.0,
     };
 
+    /// An element a model's reading of a region is spliced in as: with the
+    /// region's box, in the display frame.
+    fn spliced(b: BBox, evidence: &'static str) -> fluree_doc_model::Element {
+        fluree_doc_model::Element {
+            page: 0,
+            bbox: Some(b),
+            ..fluree_doc_model::Element::new("doco:Paragraph", "Balance", "vlm", evidence)
+        }
+    }
+
+    #[test]
+    fn an_empty_region_reading_a_model_then_read_is_not_reported() {
+        // Also on a page drawn turned: the model's reading is spliced in the
+        // display frame, the region read in the page's own.
+        for rotation in [0, 90] {
+            let mut doc = page_with_regions(&[UPPER, LOWER]);
+            doc.pages[0].rotation = rotation;
+            let r = inject(
+                &mut doc,
+                &[
+                    (0, Crop::Region(0), page_units(Vec::new())),
+                    (0, Crop::Region(1), page_units(Vec::new())),
+                ],
+            );
+            let shown = |b: BBox| doc.pages[0].to_display(b);
+            assert_eq!(r[0].regions, [shown(UPPER)], "{rotation}");
+            assert_eq!(readings(&r, &[]).len(), 2, "{rotation}");
+            for evidence in ["region-splice", "region-chart"] {
+                let listed = readings(&r, &[spliced(shown(UPPER), evidence)]);
+                assert_eq!(
+                    listed.iter().map(|o| o.crop.as_str()).collect::<Vec<_>>(),
+                    ["r1"],
+                    "{evidence} {rotation}"
+                );
+            }
+            // Another element in the same box is not a model's reading of it.
+            assert_eq!(
+                readings(&r, &[spliced(shown(UPPER), "layout-block")]).len(),
+                2,
+                "{rotation}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_whole_reading_of_regions_a_model_all_read_is_not_reported() {
+        // A whole reading of a page of text is a reading of its regions: a
+        // model that read each of them replaced it, one that read only one
+        // did not.
+        let mut doc = page_with_regions(&[UPPER, LOWER]);
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(Vec::new()))]);
+        let shown = |b: BBox| doc.pages[0].to_display(b);
+        assert_eq!(r[0].regions, [shown(UPPER), shown(LOWER)]);
+        let listed = |els: &[fluree_doc_model::Element]| {
+            readings(&r, els)
+                .iter()
+                .map(|o| (o.crop.clone(), o.words))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&[]), [("full".to_string(), 0)]);
+        let upper = spliced(shown(UPPER), "region-splice");
+        assert_eq!(
+            listed(std::slice::from_ref(&upper)),
+            [("full".to_string(), 0)]
+        );
+        let lower = spliced(shown(LOWER), "region-chart");
+        assert!(listed(&[upper, lower]).is_empty());
+    }
+
+    #[test]
+    fn an_empty_whole_reading_of_a_region_no_model_reads_is_reported() {
+        // A routed region and a capture too small for a model: a whole
+        // reading is a reading of both, and a model's reading of the first
+        // leaves the second read by nothing but the empty reading.
+        let small = BBox {
+            x0: 60.0,
+            y0: 430.0,
+            x1: 260.0,
+            y1: 460.0,
+        };
+        let mut doc = page_with_regions(&[UPPER, small]);
+        assert_eq!(
+            route::decide(&doc.pages[0]).0,
+            Route::VlmRegions(vec![UPPER])
+        );
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(Vec::new()))]);
+        let shown = |b: BBox| doc.pages[0].to_display(b);
+        assert_eq!(r[0].regions, [shown(UPPER), shown(small)]);
+        let model = spliced(shown(UPPER), "region-splice");
+        let listed: Vec<(String, usize)> = readings(&r, &[model])
+            .iter()
+            .map(|o| (o.crop.clone(), o.words))
+            .collect();
+        assert_eq!(listed, [("full".to_string(), 0)]);
+    }
+
     /// A reading of `rows` on the page, a line of boxes 12pt tall each, the
     /// engine `conf` sure of every box.
     fn rows_read(rows: &[&[&str]], conf: f64) -> WordReading {
@@ -4264,6 +7058,7 @@ mod tests {
                         bbox: [x, y, x + 100.0, y + 12.0],
                         angle: None,
                         conf: Some(conf),
+                        ink: None,
                     }
                 })
             })
@@ -4357,13 +7152,16 @@ mod tests {
                 Vec::new(),
                 vec![ImagePlacement {
                     bbox: UPPER,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
+            pages_past_limit: 0,
+            cut_short: None,
         };
         let mut only = vec![(0, Crop::Region(0), rows_read(weak, 0.78))];
         assert!(set_aside_unsure(&bare, &mut only).is_empty());
@@ -4492,12 +7290,15 @@ mod tests {
                 x1: 550.0,
                 y1,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (1000, 1000),
+            key: None,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 (0..1500)
                     .flat_map(|i| {
@@ -4574,6 +7375,7 @@ mod tests {
             height: Some(w * 2.0),
             engine: None,
             words: vec![word("Total", [20.0, 20.0, 120.0, 46.0])],
+            rules: Vec::new(),
         };
         let r = inject(&mut doc, &[(0, Crop::Page, reading)]);
         assert_eq!(
@@ -4587,6 +7389,7 @@ mod tests {
             height: Some(h * 2.0),
             engine: None,
             words: vec![word("Total", [20.0, 20.0, 120.0, 46.0])],
+            rules: Vec::new(),
         };
         assert_eq!(
             inject(&mut blank_scan(), &[(0, Crop::Page, reading)])[0].taken,
@@ -4824,6 +7627,8 @@ mod tests {
             g.text.clear();
         }
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(glyphs, Vec::new())],
             title: None,
         };
@@ -4846,14 +7651,17 @@ mod tests {
             y1: 700.0,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 glyphs,
                 vec![ImagePlacement {
                     bbox: note,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -4923,14 +7731,17 @@ mod tests {
             y1: 300.0,
         };
         let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![page(
                 glyphs,
                 vec![ImagePlacement {
                     bbox: shot,
-                    texty: true,
+                    texty: Some(true),
                     ppi: None,
                     bitonal: false,
                     grid: (1000, 1000),
+                    key: None,
                 }],
             )],
             title: None,
@@ -5014,7 +7825,8 @@ mod tests {
 
     /// A one-page Letter PDF: twenty lines of Helvetica at the top, so the
     /// page has a text layer, then `content`, drawing the image masks
-    /// `masks` names, each `(name, width, height)` pixels, all ink.
+    /// `masks` names, each `(name, width, height)` pixels, all ink. `/F3`
+    /// is a Type3 font, whose one glyph, `x`, a cross, has no outline.
     fn form_pdf(content: &str, masks: &[(&str, u32, u32)]) -> Vec<u8> {
         let text: String = (0..20)
             .map(|i| {
@@ -5035,8 +7847,14 @@ mod tests {
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << \
-                 /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
-                 /XObject << {xobjects}>> >> /Contents 4 0 R >>"
+                 /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                 /F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+                 /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /x {cross} 0 R >> \
+                 /Encoding << /Type /Encoding /Differences [120 /x] >> \
+                 /FirstChar 120 /LastChar 120 /Widths [600] /ToUnicode {cmap} 0 R >> >> \
+                 /XObject << {xobjects}>> >> /Contents 4 0 R >>",
+                cross = 5 + masks.len(),
+                cmap = 6 + masks.len()
             )
             .into_bytes(),
             format!(
@@ -5059,6 +7877,20 @@ mod tests {
                     b"\nendstream".to_vec(),
                 ]
                 .concat(),
+            );
+        }
+        let cross = "600 0 0 0 600 600 d1 100 100 m 500 500 l 100 500 m 500 100 l S";
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+                    1 begincodespacerange <00> <FF> endcodespacerange \
+                    1 beginbfchar <78> <0078> endbfchar endcmap \
+                    CMapName currentdict /CMap defineresource pop end end";
+        for stream in [cross, cmap] {
+            objects.push(
+                format!(
+                    "<< /Length {} >>\nstream\n{stream}\nendstream",
+                    stream.len()
+                )
+                .into_bytes(),
             );
         }
         let mut out = b"%PDF-1.4\n".to_vec();
@@ -5151,10 +7983,349 @@ mod tests {
         );
         let doc = crate::extract_bytes(form_pdf(&twice, &[("Cap", 200, 30)])).unwrap();
         assert_eq!(doc.pages[0].images.len(), 3);
+        // Two regions, the third drawing a copy of the first, which
+        // reads it for both ([`copies`]).
+        assert_eq!(route::ocr_regions(&doc.pages[0]).len(), 2);
+        assert_eq!(crops_of(&doc), [(0, "r0".to_string())]);
+        assert_eq!(copies(&doc, None), [((0, 1), (0, 0))]);
+    }
+
+    #[test]
+    fn an_image_drawn_again_at_its_size_is_read_once_for_every_drawing() {
+        // The capture three times at one size, once wider, another image
+        // drawn at the capture's size, the capture mirrored, and the
+        // capture cut short by the page's edge.
+        let content = format!(
+            "{}{}{}q 220 0 0 30 50 200 cm /Cap Do Q\nq 200 0 0 30 300 200 cm /Two Do Q\n\
+             q -200 0 0 30 250 300 cm /Cap Do Q\nq 200 0 0 30 500 400 cm /Cap Do Q\n",
+            capture_at(50, 40),
+            capture_at(300, 40),
+            capture_at(50, 100),
+        );
+        let mut doc =
+            crate::extract_bytes(form_pdf(&content, &[("Cap", 200, 30), ("Two", 200, 32)]))
+                .unwrap();
+        let tags =
+            |doc: &Document| -> Vec<String> { crops_of(doc).into_iter().map(|(_, t)| t).collect() };
+        assert_eq!(tags(&doc), ["r0", "r3", "r4", "r5", "r6"]);
+        assert_eq!(copies(&doc, None), [((0, 1), (0, 0)), ((0, 2), (0, 0))]);
+        assert!(copies(&doc, Some(&[1])).is_empty());
+
+        // Past the limit, a copy counts only through what it copies: kept
+        // with it, and left unread with it. A page routed a region of its
+        // own comes first, and with one crop allowed the capture and its
+        // two copies, the wider one, the other image, the mirrored one and
+        // the one cut short are left unread.
+        assert_eq!(ocr_jobs(&doc, None, 5), (ocr_jobs(&doc, None, 0).0, 0));
+        let mut routed = page(
+            native("The quarterly statement lists every account.", 40.0, 40.0),
+            vec![ImagePlacement {
+                bbox: BBox {
+                    x0: 50.0,
+                    y0: 400.0,
+                    x1: 550.0,
+                    y1: 600.0,
+                },
+                texty: Some(true),
+                ppi: None,
+                bitonal: false,
+                grid: (1000, 400),
+                key: None,
+            }],
+        );
+        routed.index = 1;
+        let mut two = doc.clone();
+        two.pages.push(routed);
+        assert_eq!(ocr_jobs(&two, None, 1).1, 7);
+        assert_eq!(ocr_jobs(&two, None, 2).1, 4);
+
+        // The capture's reading, in its crop's pixels, is laid on each
+        // drawing where it is drawn; one in page units is of its own
+        // region only.
+        let reading = |coords| WordReading {
+            coords,
+            width: Some(100.0),
+            height: Some(100.0),
+            engine: None,
+            words: vec![OcrWord {
+                text: "Account".into(),
+                bbox: [10.0, 30.0, 90.0, 70.0],
+                angle: None,
+                conf: Some(0.99),
+                ink: None,
+            }],
+            rules: Vec::new(),
+        };
+        let page_units = with_copies(
+            &doc,
+            None,
+            vec![(0, Crop::Region(0), reading(Coords::Page))],
+        );
+        assert_eq!(page_units.len(), 1);
+        let readings = with_copies(&doc, None, vec![(0, Crop::Region(0), reading(Coords::Px))]);
+        let crops: Vec<Crop> = readings.iter().map(|r| r.1).collect();
+        assert_eq!(crops, [Crop::Region(0), Crop::Region(1), Crop::Region(2)]);
+        let regions = route::ocr_regions(&doc.pages[0]);
+        let r = inject(&mut doc, &readings);
+        for (r, region) in r.iter().zip(&regions) {
+            assert_eq!(r.taken, 1, "{r:?}");
+            let c = r.chars[0];
+            let (cx, cy) = ((c.x0 + c.x1) * 0.5, (c.y0 + c.y1) * 0.5);
+            assert!(region.contains(cx, cy), "{r:?} {region:?}");
+        }
+        // A region with a reading of its own keeps it.
+        let own = with_copies(
+            &doc,
+            None,
+            vec![
+                (0, Crop::Region(0), reading(Coords::Px)),
+                (0, Crop::Region(2), reading(Coords::Page)),
+            ],
+        );
+        assert_eq!(own.len(), 3);
+        assert_eq!(own[2].2.coords, Coords::Page);
+    }
+
+    #[test]
+    fn a_copy_is_numbered_on_the_page_as_the_analysis_routes_it() {
+        // Page 1: prose, a capture with a caption drawn twice over it (26
+        // glyphs as drawn, enough to say the text layer covers it; 13 once
+        // the bold counts once, a glyph void), then a logo. Page 2: prose
+        // and the logo again. As the analysis routes page 1, the capture is
+        // r0 and the logo r1; as drawn, the logo would be r0, and its copy
+        // on page 2 would take the capture's reading.
+        let small = |x0: f64, x1: f64, key: u64| ImagePlacement {
+            bbox: BBox {
+                x0,
+                y0: 262.0,
+                x1,
+                y1: 322.0,
+            },
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (400, 120),
+            key: Some(key),
+        };
+        let prose = || -> Vec<Glyph> {
+            (0..4)
+                .flat_map(|l| {
+                    native(
+                        "The account review and the record",
+                        40.0,
+                        40.0 + 14.0 * l as f64,
+                    )
+                })
+                .collect()
+        };
+        let mut first = prose();
+        for _ in 0..2 {
+            first.extend(native("Figure 1 data", 60.0, 300.0));
+        }
+        let mut second = page(prose(), vec![small(300.0, 400.0, 2)]);
+        second.index = 1;
+        let doc = Document {
+            pages: vec![
+                page(first, vec![small(56.0, 256.0, 1), small(300.0, 400.0, 2)]),
+                second,
+            ],
+            title: None,
+            pages_past_limit: 0,
+            cut_short: None,
+        };
+        assert_eq!(route::ocr_regions(&doc.pages[0]).len(), 1, "as drawn");
+        assert_eq!(copies(&doc, None), [((1, 0), (0, 1))]);
         assert_eq!(
             crops_of(&doc),
             [(0, "r0".to_string()), (0, "r1".to_string())]
         );
+        // The logo's reading, and not the capture's, is lent to its copy.
+        let read = |text: &str| WordReading {
+            coords: Coords::Px,
+            width: Some(100.0),
+            height: Some(100.0),
+            engine: None,
+            words: vec![OcrWord {
+                text: text.into(),
+                bbox: [10.0, 30.0, 90.0, 70.0],
+                angle: None,
+                conf: Some(0.99),
+                ink: None,
+            }],
+            rules: Vec::new(),
+        };
+        let readings = with_copies(
+            &doc,
+            None,
+            vec![
+                (0, Crop::Region(0), read("Invoice 4417")),
+                (0, Crop::Region(1), read("ACME")),
+            ],
+        );
+        let lent: Vec<&str> = (readings.iter())
+            .filter(|(page, _, _)| *page == 1)
+            .map(|(_, _, r)| r.words[0].text.as_str())
+            .collect();
+        assert_eq!(lent, ["ACME"]);
+    }
+
+    #[test]
+    fn a_field_frame_with_a_value_typed_in_it_lends_no_copy_its_reading() {
+        // One 200 × 40 stencil, a field's frame, drawn three times; only
+        // the first holds a value, set as text over it. Its crop shows the
+        // value: laid on the two empty fields, it would fill them with it.
+        let content = "q 200 0 0 40 50 300 cm /Fr Do Q\n\
+                       BT /F1 9 Tf 60 315 Td (Approved 2026) Tj ET\n\
+                       q 200 0 0 40 50 200 cm /Fr Do Q\n\
+                       q 200 0 0 40 50 100 cm /Fr Do Q\n";
+        let doc = crate::extract_bytes(form_pdf(content, &[("Fr", 200, 40)])).unwrap();
+        assert_eq!(route::ocr_regions(&doc.pages[0]).len(), 3);
+        assert_eq!(doc.pages[0].images[0].key, None);
+        // The two empty frames show the same pixels, and still read once.
+        assert_eq!(copies(&doc, None), [((0, 2), (0, 1))]);
+        let tags: Vec<String> = crops_of(&doc).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(tags, ["r0", "r1"]);
+
+        // A tick drawn over a box, as a path, or another image drawn
+        // across one, makes it a picture of its own too.
+        let content = "q 200 0 0 40 50 300 cm /Fr Do Q\n\
+                       q 200 0 0 40 50 200 cm /Fr Do Q\n\
+                       q 200 0 0 40 50 100 cm /Fr Do Q\n\
+                       q 200 0 0 40 300 100 cm /Fr Do Q\n\
+                       60 310 m 70 330 l S\n\
+                       q 20 0 0 20 60 210 cm /Ck Do Q\n";
+        let doc =
+            crate::extract_bytes(form_pdf(content, &[("Fr", 200, 40), ("Ck", 20, 20)])).unwrap();
+        let keys: Vec<bool> = (doc.pages[0].images.iter())
+            .map(|i| i.key.is_some())
+            .collect();
+        assert_eq!(keys, [false, false, true, true, false]);
+        assert_eq!(copies(&doc, None), [((0, 3), (0, 2))]);
+    }
+
+    #[test]
+    fn a_cross_a_type3_font_sets_on_a_box_lends_no_copy_its_reading() {
+        // Four boxes from one stencil. A Type3 cross, a glyph with no
+        // outline, is set at the first box's very corner, and another just
+        // under the second, its letter rising into the box: those two boxes
+        // show more than the stencil, the last two are one picture.
+        let content = "q 200 0 0 40 50 300 cm /Fr Do Q\n\
+                       q 200 0 0 40 50 200 cm /Fr Do Q\n\
+                       q 200 0 0 40 50 100 cm /Fr Do Q\n\
+                       q 200 0 0 40 300 100 cm /Fr Do Q\n\
+                       BT /F3 12 Tf 50 300 Td (x) Tj ET\n\
+                       BT /F3 12 Tf 120 198 Td (x) Tj ET\n";
+        let doc = crate::extract_bytes(form_pdf(content, &[("Fr", 200, 40)])).unwrap();
+        let crosses: Vec<&Glyph> = (doc.pages[0].glyphs.iter())
+            .filter(|g| g.text == "x")
+            .collect();
+        assert_eq!(crosses.len(), 2);
+        let keys: Vec<bool> = (doc.pages[0].images.iter())
+            .map(|i| i.key.is_some())
+            .collect();
+        assert_eq!(keys, [false, false, true, true]);
+        assert_eq!(copies(&doc, None), [((0, 3), (0, 2))]);
+    }
+
+    #[test]
+    fn a_tick_over_a_box_on_a_page_set_sideways_lends_no_copy_its_reading() {
+        // A page whose text runs up it, read turned a quarter, with three
+        // boxes from one stencil and a tick painted over the second: the
+        // tick is turned with the boxes, and still shows on its box.
+        let sideways: String = (0..200)
+            .map(|i| {
+                format!(
+                    "BT /F1 9 Tf 0 1 -1 0 {} 420 Tm (The quarterly statement lists every account.) Tj ET\n",
+                    20 + i
+                )
+            })
+            .collect();
+        let content = format!(
+            "{sideways}q 200 0 0 40 50 100 cm /Fr Do Q\n\
+             q 200 0 0 40 300 100 cm /Fr Do Q\n\
+             q 200 0 0 40 50 200 cm /Fr Do Q\n\
+             310 110 m 330 130 l S\n"
+        );
+        let doc = crate::extract_bytes(form_pdf(&content, &[("Fr", 200, 40)])).unwrap();
+        assert_ne!(doc.pages[0].rotation, 0);
+        let keys: Vec<bool> = (doc.pages[0].images.iter())
+            .map(|i| i.key.is_some())
+            .collect();
+        assert_eq!(keys, [true, false, true]);
+        assert_eq!(copies(&doc, None), [((0, 2), (0, 0))]);
+    }
+
+    #[test]
+    fn a_sprite_drawn_through_two_clips_is_read_twice() {
+        // One 200 × 40 image drawn twice at one size, each time through a
+        // clip showing one of its halves: two pictures. Drawn whole, twice,
+        // and once through a clip that leaves it whole, it is one.
+        let content = "q 50 300 200 20 re W n 200 0 0 40 50 300 cm /Sp Do Q\n\
+                       q 50 220 200 20 re W n 200 0 0 40 50 200 cm /Sp Do Q\n\
+                       q 200 0 0 40 50 100 cm /Sp Do Q\n\
+                       q 290 90 220 60 re W n 200 0 0 40 300 100 cm /Sp Do Q\n\
+                       q 300 300 m 500 300 l 400 340 l h W n 200 0 0 40 300 300 cm /Sp Do Q\n";
+        let doc = crate::extract_bytes(form_pdf(content, &[("Sp", 200, 40)])).unwrap();
+        let keys: Vec<bool> = (doc.pages[0].images.iter())
+            .map(|i| i.key.is_some())
+            .collect();
+        assert_eq!(keys, [false, false, true, true, false]);
+        assert_eq!(route::ocr_regions(&doc.pages[0]).len(), 5);
+        assert_eq!(copies(&doc, None), [((0, 3), (0, 2))]);
+    }
+
+    #[test]
+    fn a_form_of_checkboxes_drawn_from_one_mask_is_read_once() {
+        // 200 checkboxes, one 24 × 24 stencil drawn 12 pt square under the
+        // prose, a label beside each: one crop, its reading lent to all.
+        let boxes: String = (0..200)
+            .map(|i| {
+                let (x, y) = (40 + (i % 8) * 70, 60 + (i / 8) * 18);
+                format!(
+                    "q 12 0 0 12 {x} {y} cm /Cb Do Q\nBT /F1 9 Tf {} {} Td (Yes) Tj ET\n",
+                    x + 16,
+                    y + 2
+                )
+            })
+            .collect();
+        let doc = crate::extract_bytes(form_pdf(&boxes, &[("Cb", 24, 24)])).unwrap();
+        assert_eq!(route::ocr_regions(&doc.pages[0]).len(), 200);
+        assert_eq!(copies(&doc, None).len(), 199);
+        assert_eq!(crops_of(&doc), [(0, "r0".to_string())]);
+    }
+
+    #[test]
+    fn an_image_on_pages_turned_unlike_lends_no_copy() {
+        // One image, one key, one square box, on two pages: the second
+        // turned a quarter to be read upright. Its crop shows the image
+        // turned, and an upright reading's pixels would land in the wrong
+        // frame.
+        let square = ImagePlacement {
+            bbox: BBox {
+                x0: 100.0,
+                y0: 200.0,
+                x1: 160.0,
+                y1: 260.0,
+            },
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (120, 120),
+            key: Some(7),
+        };
+        let text = || native("The quarterly statement lists every account.", 40.0, 40.0);
+        let p0 = page(text(), vec![square]);
+        let mut p1 = page(text(), vec![square]);
+        p1.index = 1;
+        let mut doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![p0, p1],
+            title: None,
+        };
+        assert_eq!(copies(&doc, None), [((1, 0), (0, 0))]);
+        doc.pages[1].rotation = 90;
+        assert!(copies(&doc, None).is_empty());
     }
 
     #[test]
@@ -5168,10 +8339,11 @@ mod tests {
                 x1: 150.0,
                 y1: y + 30.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (200, 60),
+            key: None,
         };
         let text = || native("The quarterly statement lists every account.", 40.0, 40.0);
         let mut p0 = page(text(), vec![small(200.0), small(300.0), small(400.0)]);
@@ -5185,14 +8357,17 @@ mod tests {
                 x1: 550.0,
                 y1: 600.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (1000, 400),
+            key: None,
         };
         let mut p2 = page(text(), vec![small(200.0), routed]);
         p2.index = 2;
         let doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
             pages: vec![p0, p1, p2],
             title: None,
         };
@@ -5233,6 +8408,1061 @@ mod tests {
         );
     }
 
+    /// Lines of the given sizes in points, each boxed as tall as a detector
+    /// boxes its letters at that size, as long as [`lines_every`] boxes it.
+    fn boxed<'a>(lines: &[(&'a str, f64)]) -> Vec<(&'a str, f64)> {
+        lines
+            .iter()
+            .map(|&(t, pt)| (t, box_tall(t, pt, 6.0 * t.chars().count() as f64)))
+            .collect()
+    }
+
+    /// How tall a detector boxes `text` set at `pt`, in a box `len` long:
+    /// the height its aspect gives, found by iterating.
+    fn box_tall(text: &str, pt: f64, len: f64) -> f64 {
+        (0..32).fold(pt, |h, _| pt * box_height_em(text, len / h))
+    }
+
+    /// A form's lines as a detector boxes them, one box a line, each `h`
+    /// tall, two lines' height apart.
+    fn detected_lines(lines: &[(&str, f64)]) -> Vec<OcrWord> {
+        lines_every(lines, 26.0)
+    }
+
+    /// Lines as a detector boxes them, one box a line, each `h` tall, their
+    /// tops `pitch` apart.
+    fn lines_every(lines: &[(&str, f64)], pitch: f64) -> Vec<OcrWord> {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(k, &(text, h))| {
+                let y = 72.0 + pitch * k as f64;
+                let w = 6.0 * text.chars().count() as f64;
+                word(text, [72.0, y, 72.0 + w, y + h])
+            })
+            .collect()
+    }
+
+    /// A document of one page per reading, every page a scan.
+    fn scans(pages: usize) -> Document {
+        Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: (0..pages)
+                .map(|index| Page {
+                    index,
+                    ..page(Vec::new(), vec![full_page_image()])
+                })
+                .collect(),
+            title: None,
+        }
+    }
+
+    const FORM: [&str; 6] = [
+        "Account number 4417-0093-21",
+        "Date of birth 15-OCT-1997",
+        "Policy holder Margaret Holloway",
+        "Premium due on the first of March",
+        "Beneficiary Jonathan Pemberton",
+        "Coverage amount 250,000 dollars",
+    ];
+
+    /// The lines read as headings, the document's title among them.
+    fn headings(els: &[fluree_doc_model::Element]) -> Vec<&str> {
+        els.iter()
+            .filter(|e| matches!(e.kind.as_str(), "doco:SectionTitle" | "doco:Title"))
+            .map(|e| e.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_line_boxed_taller_for_its_descenders_is_not_a_heading() {
+        // One size of type throughout, and one line with descenders among
+        // lines with none, boxed 13% taller than they are, as the built-in
+        // engine boxes a form in 11 pt at 150 dpi (26 px over 23): over the
+        // band of a size taken whatever the letters.
+        let lines: Vec<(&str, f64)> = [
+            "Account number 4417-0093-21",
+            "Date of birth 15-OCT-1997",
+            "Policy holder Margaret Holloway",
+            "Premium due on the first of March",
+            "Contract reference AB-1180",
+            "Branch office North Street 14",
+            "Renewal date 01-MAR-2027",
+            "Total amount 1,250.00 EUR",
+        ]
+        .iter()
+        .map(|&t| (t, if t.starts_with("Policy") { 14.7 } else { 13.0 }))
+        .collect();
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(detected_lines(&lines)))],
+        );
+        let els = analysed(&mut doc, &r);
+        assert!(
+            !headings(&els).iter().any(|h| h.contains("Policy holder")),
+            "{els:?}"
+        );
+    }
+
+    #[test]
+    fn a_heading_set_larger_on_a_scan_is_still_a_heading() {
+        // Below the page's first lines, where only its size makes it one.
+        let mut lines: Vec<(&str, f64)> = FORM[..4].iter().map(|&t| (t, 12.0)).collect();
+        // A sixth larger than the body, over what a heading set larger by
+        // its size alone needs to be.
+        lines.push(("Policy schedule", 14.0));
+        lines.extend(FORM[4..].iter().map(|&t| (t, 12.0)));
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(detected_lines(&boxed(&lines))))],
+        );
+        let els = analysed(&mut doc, &r);
+        assert_eq!(headings(&els), ["Policy schedule"], "{els:?}");
+    }
+
+    /// A paragraph's lines, each as long as the others.
+    const CLAUSE: [&str; 9] = [
+        "This agreement is made between the lender and the borrower named",
+        "below and sets out the terms on which the loan is advanced to them",
+        "and the schedule on which it is to be repaid with interest accrued",
+        "at the rate stated in the schedule attached to this agreement here",
+        "and the borrower agrees to repay the loan in monthly instalments a",
+        "set out in the schedule with the interest accrued on each of them",
+        "until the whole of the loan and its interest have been repaid and",
+        "the lender may call the loan in should any instalment go unpaid a",
+        "month after the date on which it fell due under this agreement now",
+    ];
+
+    #[test]
+    fn a_heading_with_no_descenders_over_prose_that_has_them_is_a_heading() {
+        // A 14 pt heading over 11.5 pt prose. Its letters stop at the
+        // baseline, and the engine boxes it 0.96 em tall, 13.4 pt: within a
+        // tenth of the prose's boxes, which reach below their descenders,
+        // and taken as one height whatever their letters, it was set to the
+        // body.
+        let mut lines = boxed(&CLAUSE[..4].iter().map(|&t| (t, 11.5)).collect::<Vec<_>>());
+        lines.push(("Exclusions", 13.4));
+        lines.extend(boxed(
+            &CLAUSE[4..].iter().map(|&t| (t, 11.5)).collect::<Vec<_>>(),
+        ));
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(lines_every(&lines, 16.0)))],
+        );
+        let els = analysed(&mut doc, &r);
+        assert_eq!(headings(&els), ["Exclusions"], "{els:?}");
+    }
+
+    #[test]
+    fn a_detector_box_is_as_tall_as_its_letters_make_it() {
+        // The median height, in ems, the built-in engine boxes each line of
+        // prose at over five fonts, 8 to 18 pt, 100 to 300 dpi.
+        for (text, measured) in [
+            ("Policy holder Margaret Holloway", 1.09),
+            ("Terms of cover and exclusions", 1.0),
+            ("ACCOUNT SUMMARY", 0.96),
+            ("paying your premium", 1.09),
+            ("we serve on mere success", 0.87),
+        ] {
+            let em = box_height_em(text, 14.0);
+            assert!((em - measured).abs() < 0.03, "{text}: {em}");
+        }
+    }
+
+    #[test]
+    fn a_short_or_accented_line_reads_at_the_size_of_the_prose() {
+        // The median height, in ems of its type, and aspect the built-in
+        // engine boxes each line at in paragraphs set 1.3 em apart, over
+        // DejaVu Sans and Serif, Liberation Sans, Serif and Mono at 10 to 12
+        // pt, 200 and 300 dpi. A word alone on its line boxes taller for its
+        // type than a line of prose, and a mark over or under its letters, or
+        // a bracket, reaches further than its letters: each must read within
+        // a tenth of its type, short of the margin a heading needs.
+        let prose = 1.08
+            / box_height_em(
+                "Nous vous informons que votre contrat arrive à échéance prochainement.",
+                33.7,
+            );
+        for (text, aspect, measured) in [
+            ("Reçu", 2.1, 1.24),
+            ("Année", 3.0, 1.08),
+            ("Été 2026", 3.9, 1.14),
+            ("Änderung", 3.8, 1.26),
+            ("Größe", 2.8, 1.13),
+            ("Noël", 2.2, 1.15),
+            ("Ça va", 2.5, 1.18),
+            ("zéro", 2.0, 1.17),
+            ("Total", 2.3, 1.13),
+            ("Bill to:", 3.1, 1.08),
+            ("x; y", 1.9, 1.15),
+            ("(1,250.00)", 4.7, 1.09),
+            ("$ 98.40", 3.6, 1.08),
+            ("Name / Surname", 8.2, 0.91),
+            (
+                "le détail des garanties souscrites et la date limite de règlement.",
+                29.0,
+                1.06,
+            ),
+            // Set a fifth larger than the paragraphs around them.
+            ("Échéance", 4.2, 1.11),
+            ("Über uns", 3.8, 1.19),
+            ("Terms", 3.0, 1.02),
+        ] {
+            let read = measured / box_height_em(text, aspect) / prose;
+            assert!((read - 1.0).abs() < 0.1, "{text}: {read}");
+        }
+    }
+
+    #[test]
+    fn a_line_opening_on_an_accented_capital_reads_at_the_size_of_its_paragraph() {
+        // The median height, in ems of its type, and aspect the built-in
+        // engine boxes each line at, in 11 pt paragraphs set 1.3 em apart,
+        // over DejaVu Sans and Serif, Liberation Sans and Serif, at 150, 200
+        // and 300 dpi: each line with its capital accented, and the same
+        // line without the accent. The mark over one capital of a line
+        // raised its box about half as much as the mark over a word's: sized
+        // as a word's, these lines read 3% under the others, and pulled the
+        // page's median down until `Reçu` at body size read as a heading
+        // over it.
+        use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+        let mut read: Vec<f64> = [
+            (
+                "À compter du premier janvier, votre contrat sera renouvelé par tacite reconduction.",
+                1.109,
+                1.076,
+                36.0,
+            ),
+            (
+                "Équipe de gestion : votre conseiller reste joignable par téléphone ou par courrier.",
+                1.152,
+                1.097,
+                35.0,
+            ),
+            (
+                "État des lieux : la visite aura lieu le jeudi suivant, à partir de quatorze heures.",
+                1.129,
+                1.076,
+                33.6,
+            ),
+            (
+                "Éventuellement, vous pouvez résilier avant la date d'échéance du contrat en cours.",
+                1.146,
+                1.043,
+                36.1,
+            ),
+        ]
+        .iter()
+        .map(|&(accented, with, without, aspect)| {
+            let plain: String = accented.nfd().filter(|c| !is_combining_mark(*c)).collect();
+            (with / box_height_em(accented, aspect)) / (without / box_height_em(&plain, aspect))
+        })
+        .collect();
+        read.sort_by(f64::total_cmp);
+        let median = (read[1] + read[2]) / 2.0;
+        assert!((median - 1.0).abs() < 0.02, "{read:?}");
+        // Only a mark reaches over a capital: a line of CJK, as tall as its
+        // characters, is not one with a mark.
+        let cjk = box_height_em("保险合同续期通知书", 14.0);
+        assert!(
+            (cjk - (BOX_BASE_EM + BOX_INK_SHARE * CJK_HEIGHT_EM)).abs() < 1e-9,
+            "{cjk}"
+        );
+    }
+
+    #[test]
+    fn a_word_s_ink_reaches_as_far_as_its_marks_and_punctuation() {
+        let (cap, x, desc) = (CAP_HEIGHT_EM, X_HEIGHT_EM, DESCENDER_EM);
+        for (text, reach) in [
+            ("zero", Some((x, 0.0))),
+            ("zéro", Some((cap, 0.0))),
+            ("über", Some((cap, 0.0))),
+            ("Été", Some((ACCENTED_CAP_EM, 0.0))),
+            ("Über", Some((ACCENTED_CAP_EM, 0.0))),
+            ("ça", Some((x, desc))),
+            ("Reçu", Some((cap, desc))),
+            ("ąę", Some((x, desc))),
+            ("(annual)", Some((cap, desc))),
+            ("[eur]", Some((cap, desc))),
+            ("a|b", Some((cap, desc))),
+            ("1,250.00", Some((cap, TAIL_EM))),
+            ("x; z", Some((x, TAIL_EM))),
+            ("$ 98.40", Some((cap, TAIL_EM))),
+            ("a/c", Some((cap, 0.0))),
+            ("'one'", Some((cap, 0.0))),
+            ("“once”", Some((cap, 0.0))),
+            ("now?", Some((cap, 0.0))),
+            // A mark stands over the letter before it, not over a comma.
+            ("x,\u{301}", Some((x, TAIL_EM))),
+            ("(),;", None),
+        ] {
+            assert_eq!(ink_extent(text), reach, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_alone_with_accents_at_body_size_is_not_a_heading() {
+        // A letter in 11 pt with words alone on their lines between its
+        // paragraphs, each boxed as tall and as long as the built-in engine
+        // boxes it (`a_short_or_accented_line_reads_at_the_size_of_the_prose`).
+        // Sized with no mark over or under their letters counted, or as a
+        // line of prose is whatever its length, they read a fifth larger than
+        // the paragraphs and came out as headings: `## Reçu`, `#### Année`.
+        let prose = [
+            (
+                "Nous vous informons que votre contrat arrive à échéance prochainement.",
+                1.08,
+                33.7,
+            ),
+            (
+                "Le montant de la prime pour la période à venir figure ci-dessous, avec",
+                1.02,
+                32.6,
+            ),
+            (
+                "le détail des garanties souscrites et la date limite de règlement.",
+                1.06,
+                29.0,
+            ),
+        ];
+        let lines: Vec<(&str, f64, f64)> = prose
+            .iter()
+            .copied()
+            .chain([
+                ("Reçu", 1.24, 2.1),
+                ("Année", 1.08, 3.0),
+                ("Été 2026", 1.14, 3.9),
+                ("Änderung", 1.26, 3.8),
+                ("Größe", 1.13, 2.8),
+            ])
+            .chain(prose.iter().copied())
+            .collect();
+        let words: Vec<OcrWord> = lines
+            .iter()
+            .enumerate()
+            .map(|(k, &(text, em, aspect))| {
+                let (y, h) = (72.0 + 14.3 * k as f64, 11.0 * em);
+                word(text, [72.0, y, 72.0 + aspect * h, y + h])
+            })
+            .collect();
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let els = analysed(&mut doc, &r);
+        assert_eq!(headings(&els), [""; 0], "{els:?}");
+    }
+
+    #[test]
+    fn a_page_of_lines_boxed_a_pixel_apart_is_set_at_one_size() {
+        // Capitals and figures only, no descenders: each line boxes 0.98 em
+        // of its type, a pixel taller or shorter by the engine's noise. The
+        // page's median is taken as the lines are sized, by their letters;
+        // taken as a line of prose is sized, it was a tenth under every line,
+        // none was set to it, and the page read at two sizes.
+        let lines: Vec<(&str, f64)> = (0..10)
+            .map(|k| {
+                (
+                    "ACCOUNT 4417 TOTAL 1250",
+                    if k % 2 == 0 { 13.0 } else { 13.8 },
+                )
+            })
+            .collect();
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(lines_every(&lines, 20.0)))],
+        );
+        assert_eq!(r[0].taken, 10);
+        let sizes: Vec<f32> = doc.pages[0].glyphs.iter().map(|g| g.font_size).collect();
+        assert!(sizes.iter().all(|&f| f == sizes[0]), "{sizes:?}");
+    }
+
+    #[test]
+    fn a_line_of_dashes_reads_at_the_size_of_the_lines_around_it() {
+        // A rule typed as dashes holds no letter to size it by, and is taken
+        // as a line of prose: boxed as tall as the prose around it, it is
+        // set at its size. Taken as letters of the x-height, it read a
+        // quarter larger.
+        let mut lines: Vec<(&str, f64)> = CLAUSE[..4].iter().map(|&t| (t, 13.0)).collect();
+        lines.push(("------------------------------------", 13.0));
+        lines.extend(CLAUSE[4..].iter().map(|&t| (t, 13.0)));
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(lines_every(&lines, 16.0)))],
+        );
+        let size = |c: &str| {
+            doc.pages[0]
+                .glyphs
+                .iter()
+                .find(|g| g.text == c)
+                .map(|g| g.font_size)
+        };
+        assert_eq!(r[0].taken, 10);
+        assert_eq!(size("-"), size("T"));
+    }
+
+    #[test]
+    fn a_stamp_set_at_an_angle_is_sized_by_its_letters() {
+        // `void` turned 30 degrees over level text: no capital and no
+        // descender, a dot over its `i`, and four letters to a box under four
+        // times as long as it is thick.
+        let mut words = Vec::new();
+        for k in 0..20 {
+            words.extend(run_words(
+                "The quick brown fox jumps over the dog",
+                72.0,
+                100.0 + 14.0 * k as f64,
+                13.0,
+                6.0,
+            ));
+        }
+        words.push(OcrWord {
+            angle: Some(30.0),
+            ..word("void", [250.0, 300.0, 350.0, 326.0])
+        });
+        let mut doc = blank_scan();
+        inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let v = doc.pages[0].glyphs.iter().find(|g| g.text == "v").unwrap();
+        let font = 26.0 / box_height_em("void", 100.0 / 26.0);
+        assert!(
+            (f64::from(v.font_size) - font).abs() < 0.01,
+            "{}",
+            v.font_size
+        );
+    }
+
+    #[test]
+    fn a_baseline_a_blocker_s_reach_away_is_clear_of_it() {
+        // `110.4 - 10.5315` is 10.531499999999994 below `110.4`: short of
+        // the reach by rounding alone, and refused, the stamp's nearer
+        // candidate gave way to the farther side.
+        let (b, d) = (110.4, 10.5315);
+        assert_eq!(clear_baseline(105.0, &[(b, d)], Way::Either), b - d);
+        // A baseline clear already stays.
+        assert_eq!(clear_baseline(99.0, &[(b, d)], Way::Either), 99.0);
+        // Held to one side, it takes that side's clear baseline even where
+        // the other's is nearer.
+        assert_eq!(clear_baseline(108.0, &[(b, d)], Way::Up), b - d);
+        assert_eq!(clear_baseline(105.0, &[(b, d)], Way::Down), b + d);
+    }
+
+    #[test]
+    fn a_run_is_snapped_within_a_tenth_of_its_page_s_size_and_no_further() {
+        let run = |font: f64| Run {
+            words: Vec::new(),
+            font,
+            baseline: 0.0,
+            x0: 0.0,
+            x1: 1.0,
+            top: 0.0,
+            bottom: 1.0,
+        };
+        let mut runs: Vec<Run> = [8.9, 9.1, 10.9, 11.1].into_iter().map(run).collect();
+        snap_sizes(&mut runs, 10.0);
+        let fonts: Vec<f64> = runs.iter().map(|r| r.font).collect();
+        assert_eq!(fonts, [8.9, 10.0, 10.0, 11.1]);
+    }
+
+    #[test]
+    fn a_page_set_larger_than_the_others_reads_as_its_own_body() {
+        // Two pages of one body and a third set about 11% larger, its lines
+        // boxed a little apart as a reading boxes them. Snapped to the
+        // document's median, the lines of the third that fall within the
+        // band were set down to it and the others kept their size: the
+        // paragraph came apart line by line, and its larger lines read as
+        // headings.
+        let mut doc = scans(3);
+        let readings: Vec<(usize, Crop, WordReading)> = (0..3)
+            .map(|i| {
+                let lines: Vec<(&str, f64)> = CLAUSE
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &t)| {
+                        let pt = match (i, k % 2) {
+                            (2, 0) => 12.95,
+                            (2, _) => 13.7,
+                            _ => 12.0,
+                        };
+                        (t, pt)
+                    })
+                    .collect();
+                let pitch = if i == 2 { 17.0 } else { 15.0 };
+                (
+                    i,
+                    Crop::Page,
+                    page_units(lines_every(&boxed(&lines), pitch)),
+                )
+            })
+            .collect();
+        let r = inject(&mut doc, &readings);
+        let els = analysed(&mut doc, &r);
+        assert_eq!(headings(&els), [""; 0], "{:?}", headings(&els));
+        let third: Vec<&str> = els
+            .iter()
+            .filter(|e| e.page == 2)
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(third.len(), 1, "{third:?}");
+    }
+
+    #[test]
+    fn a_table_page_is_sized_by_its_text_not_its_cells() {
+        // A paragraph over a table of figures. A box over a figure or a
+        // word alone is taller for its length than one over a line of
+        // prose, and the cells outnumber the lines: the median of the boxes
+        // is the cells', the paragraph's lines are too far under it to be
+        // set to it, and its last line, one word boxed a little taller,
+        // was set to it alone and read as a heading.
+        let mut lines: Vec<(&str, f64)> = CLAUSE[..3].iter().map(|&t| (t, 11.0)).collect();
+        lines.push(("transfer.", 11.9));
+        let mut words = lines_every(&boxed(&lines), 15.0);
+        let cell = box_tall("1,250.00", 13.0, 48.0);
+        for row in 0..6 {
+            for col in 0..3 {
+                let x = 72.0 + 120.0 * col as f64;
+                let y = 180.0 + 22.0 * row as f64;
+                words.push(word("1,250.00", [x, y, x + 48.0, y + cell]));
+            }
+        }
+        let mut doc = blank_scan();
+        let r = inject(&mut doc, &[(0, Crop::Page, page_units(words))]);
+        let els = analysed(&mut doc, &r);
+        assert_eq!(headings(&els), [""; 0], "{els:?}");
+        assert!(
+            els.iter()
+                .any(|e| e.text.ends_with("interest accrued transfer.")),
+            "{els:?}"
+        );
+    }
+
+    #[test]
+    fn a_page_of_few_lines_is_sized_with_the_document() {
+        // Three short pages of one size of type, each boxed a little taller
+        // than the one before by its reading, as pages read turned can be,
+        // the last two fed upside down, and the lines set apart. Each page
+        // sized by its own few lines, or none snapped, the lines of the
+        // third would read as headings over the first's body.
+        let mut doc = scans(3);
+        let at = |h: f64| -> Vec<(&str, f64)> { FORM.iter().map(|&t| (t, h)).collect() };
+        let readings: Vec<(usize, Crop, WordReading)> = [12.0, 12.9, 14.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, pt)| {
+                let mut words = lines_every(&boxed(&at(pt)), 60.0);
+                if i > 0 {
+                    for w in &mut words {
+                        let [x0, y0, x1, y1] = w.bbox;
+                        w.bbox = [612.0 - x1, 792.0 - y1, 612.0 - x0, 792.0 - y0];
+                        w.angle = Some(180.0);
+                    }
+                }
+                (i, Crop::Page, page_units(words))
+            })
+            .collect();
+        let r = inject(&mut doc, &readings);
+        assert_eq!(doc.pages[2].rotation, 180);
+        let els = analysed(&mut doc, &r);
+        // The first line is the document's title, as on the born-digital
+        // page; no other line is a heading.
+        assert_eq!(
+            headings(&els),
+            ["Account number 4417-0093-21"],
+            "{:?}",
+            headings(&els)
+        );
+    }
+
+    /// A line of prose placed with its ink: a box 13 units thick and 120
+    /// long, read at 2 px a unit, its opening capital `cap` px tall and its
+    /// ascenders 5% over it.
+    fn inked(text: &str, cap: f64) -> Option<Placed> {
+        inked_lines(text, Some(cap), cap * 1.05)
+    }
+
+    /// [`inked`] with its lines given: an opening capital or none, and the
+    /// ascenders' line.
+    fn inked_lines(text: &str, cap: Option<f64>, top: f64) -> Option<Placed> {
+        Some(Placed {
+            text: text.into(),
+            quad: [(0.0, 0.0), (120.0, 0.0), (120.0, 13.0), (0.0, 13.0)],
+            angle: 0.0,
+            conf: None,
+            px_per_unit: Some(2.0),
+            ink: Some(Ink {
+                first_cap: cap,
+                top: Some(top),
+                top_line: Some(TopLine::Ascender),
+                x_height: Some(top * 0.7),
+                stem: None,
+                density: None,
+            }),
+            ink_font: None,
+            weight: None,
+        })
+    }
+
+    #[test]
+    fn a_pictures_words_keep_their_boxes_and_a_pages_take_their_ink() {
+        // The same reading, read as a page whole and as a picture of a page
+        // with text of its own: the page's words are sized and weighed by
+        // their ink; the picture's, its lettering, keep what their boxes say.
+        let reading = || -> Vec<Option<Placed>> {
+            [28.5, 30.0, 31.5, 30.0, 30.0, 36.0]
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| inked(&format!("Line {i} of prose"), c))
+                .collect()
+        };
+        let mut page = reading();
+        sized_by_ink(&mut page, &Area::Page);
+        assert!(page.iter().flatten().all(|w| w.ink_font.is_some()));
+        let mut picture = reading();
+        let region = BBox {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 100.0,
+            y1: 100.0,
+        };
+        sized_by_ink(&mut picture, &Area::Regions(vec![(0, region)]));
+        assert!(picture
+            .iter()
+            .flatten()
+            .all(|w| w.ink_font.is_none() && w.weight.is_none()));
+    }
+
+    #[test]
+    fn a_reading_with_its_ink_is_sized_by_it_at_its_boxes_scale() {
+        // Lines of prose whose capitals vary a pixel either way, and a
+        // heading whose capital stands a fifth over the middle one, all
+        // boxed alike: by their boxes they read one size. The heading's
+        // ascenders stand 10% over its capital, not the page's 5%: its
+        // capital is taken first.
+        let mut placed: Vec<Option<Placed>> = [28.5, 30.0, 31.5, 30.0, 30.0]
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| inked(&format!("Line {i} of prose"), c))
+            .collect();
+        placed.push(inked_lines("Payments received", Some(36.0), 39.6));
+        // A line opening on no capital is sized by its ascenders over the
+        // page's ratio.
+        placed.push(inked_lines("and the rest of it", None, 31.5));
+        let boxed = box_font(placed[0].as_ref().unwrap(), 13.0, 120.0 / 13.0);
+        size_by_ink(&mut placed);
+        let fonts: Vec<f64> = placed
+            .iter()
+            .map(|w| w.as_ref().unwrap().ink_font.unwrap())
+            .collect();
+        // The middle line keeps the size its box gives; the others stand to
+        // it as their capitals do.
+        assert!((fonts[1] - boxed).abs() < 1e-9, "{fonts:?} {boxed}");
+        assert!((fonts[0] / fonts[1] - 0.95).abs() < 1e-9, "{fonts:?}");
+        assert!((fonts[5] / fonts[1] - 1.2).abs() < 1e-9, "{fonts:?}");
+        assert!((fonts[6] / fonts[1] - 1.0).abs() < 1e-9, "{fonts:?}");
+        assert_eq!(
+            box_font(placed[5].as_ref().unwrap(), 13.0, 120.0 / 13.0),
+            fonts[5]
+        );
+    }
+
+    /// A 300 dpi scan of the page: 2550 × 3300 pixels.
+    fn px300(words: Vec<OcrWord>) -> WordReading {
+        WordReading {
+            coords: Coords::Px,
+            width: Some(2550.0),
+            height: Some(3300.0),
+            engine: None,
+            words,
+            rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_pixel_reading_places_its_words_with_its_pixels_per_unit() {
+        let p = page(Vec::new(), vec![full_page_image()]);
+        let reading = px300(vec![word("Total", [300.0, 300.0, 420.0, 350.0])]);
+        let placed = place(&p, None, &reading).unwrap();
+        let w = placed[0].as_ref().unwrap();
+        assert!(
+            (w.px_per_unit.unwrap() - 300.0 / 72.0).abs() < 1e-9,
+            "{:?}",
+            w.px_per_unit
+        );
+        // The short box's term is 12 of its pixels: a box 50 px thick sizes
+        // as (50 - 12 × short) px of type, over its pixels per unit.
+        let (thick, aspect) = (dist(w.quad[0], w.quad[3]), aspect(&w.quad));
+        let letters = box_letters_em("Total", aspect);
+        let want = (50.0 - SHORT_BOX_PX * short_share(aspect)) / letters / (300.0 / 72.0);
+        assert!((box_font(w, thick, aspect) - want).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scan_read_with_its_ink_sizes_its_heading_by_it() {
+        // Six lines of a 300 dpi scan boxed alike, 50 px thick; the last
+        // one's capitals a fifth taller in its ink. By their boxes, one
+        // size; by their ink, a heading over five lines of prose.
+        let mut doc = blank_scan();
+        let mut words: Vec<OcrWord> = (0..5)
+            .map(|i| {
+                let y = 600.0 + 120.0 * i as f64;
+                OcrWord {
+                    ink: Some(Ink {
+                        first_cap: Some(30.0),
+                        top: Some(31.5),
+                        top_line: Some(TopLine::Ascender),
+                        x_height: Some(21.0),
+                        stem: None,
+                        density: None,
+                    }),
+                    ..word(
+                        &format!("Line {i} of the prose read here"),
+                        [300.0, y, 1800.0, y + 50.0],
+                    )
+                }
+            })
+            .collect();
+        words.push(OcrWord {
+            ink: Some(Ink {
+                first_cap: Some(36.0),
+                top: Some(37.8),
+                top_line: Some(TopLine::Ascender),
+                x_height: Some(25.2),
+                stem: None,
+                density: None,
+            }),
+            ..word("Payments received this year", [300.0, 300.0, 1800.0, 350.0])
+        });
+        inject(&mut doc, &[(0, Crop::Page, px300(words))]);
+        let size = |c: &str| {
+            doc.pages[0]
+                .glyphs
+                .iter()
+                .find(|g| g.text == c)
+                .map(|g| f64::from(g.font_size))
+                .unwrap()
+        };
+        let ratio = size("P") / size("L");
+        assert!((ratio - 1.2).abs() < 0.02, "heading over prose: {ratio}");
+    }
+
+    /// A line placed with its ink's weight: capitals `cap` px tall, stems
+    /// `stem` px wide, its band `density` ink.
+    fn weighted(text: &str, cap: f64, stem: f64, density: f64) -> Option<Placed> {
+        let mut w = inked(text, cap);
+        // Sized by its ink: its capitals are its type, at 2 px a unit.
+        if let Some(w) = w.as_mut() {
+            w.ink_font = Some(cap / 2.0);
+        }
+        if let Some(Ink {
+            stem: s,
+            density: d,
+            ..
+        }) = w.as_mut().and_then(|w| w.ink.as_mut())
+        {
+            *s = Some(stem);
+            *d = Some(density);
+        }
+        w
+    }
+
+    #[test]
+    fn a_word_with_heavier_stems_and_ink_than_its_page_reads_bold() {
+        // Five lines of prose, stems 3 px under 30 px capitals; a heading
+        // at the same size, stems 4.5 and its band half as inked again.
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| {
+                weighted(
+                    &format!("Line {i} of prose"),
+                    30.0,
+                    3.0 + 0.1 * i as f64,
+                    0.30,
+                )
+            })
+            .collect();
+        placed.push(weighted("Payments received", 30.0, 4.5, 0.45));
+        // As heavy, but too small to tell: capitals 12 px, an x-height of 8.
+        placed.push(weighted("Small print", 12.0, 1.8, 0.45));
+        // As heavy, but two letters.
+        placed.push(weighted("No", 30.0, 4.5, 0.45));
+        // Wider stems alone are not bold: its band holds the page's ink.
+        placed.push(weighted("Wide stems", 30.0, 4.5, 0.31));
+        weigh_by_ink(&mut placed);
+        let weights: Vec<Option<u32>> = placed.iter().map(|w| w.as_ref().unwrap().weight).collect();
+        assert_eq!(
+            weights,
+            [
+                Some(REGULAR_WEIGHT),
+                Some(REGULAR_WEIGHT),
+                Some(REGULAR_WEIGHT),
+                Some(REGULAR_WEIGHT),
+                Some(REGULAR_WEIGHT),
+                Some(BOLD_WEIGHT),
+                None,
+                None,
+                Some(REGULAR_WEIGHT)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_of_bold_labels_weighs_them_against_its_prose() {
+        // A form: six bold labels of a word or two, three lines of prose.
+        // The labels outnumber the prose; the prose is what they are
+        // weighed against.
+        let mut placed: Vec<Option<Placed>> = (0..6)
+            .map(|i| weighted(&format!("Label {i}"), 30.0, 4.5, 0.45))
+            .collect();
+        placed.extend((0..3).map(|i| weighted(&format!("Line {i} of prose"), 30.0, 3.0, 0.30)));
+        weigh_by_ink(&mut placed);
+        let bold = placed
+            .iter()
+            .filter(|w| w.as_ref().unwrap().weight == Some(BOLD_WEIGHT))
+            .count();
+        assert_eq!(bold, 6);
+    }
+
+    #[test]
+    fn a_word_of_capitals_is_weighed_against_capitals_only() {
+        // `WARRANTY`, light capitals: its band is the capitals', which hold
+        // more ink than the prose's x-height band. With no lines of
+        // capitals to weigh it against, it has no weight.
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| weighted(&format!("Line {i} of prose"), 30.0, 3.0, 0.30))
+            .collect();
+        let mut caps = weighted("WARRANTY", 30.0, 4.5, 0.55);
+        if let Some(Ink { x_height, .. }) = caps.as_mut().and_then(|w| w.ink.as_mut()) {
+            *x_height = None;
+        }
+        placed.push(caps);
+        weigh_by_ink(&mut placed);
+        assert_eq!(placed[5].as_ref().unwrap().weight, None);
+    }
+
+    #[test]
+    fn a_word_its_ink_does_not_size_has_no_weight() {
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| weighted(&format!("Line {i} of prose"), 30.0, 3.0, 0.30))
+            .collect();
+        let mut heavy = weighted("Payments received", 30.0, 4.5, 0.45);
+        heavy.as_mut().unwrap().ink_font = None;
+        placed.push(heavy);
+        weigh_by_ink(&mut placed);
+        assert_eq!(placed[5].as_ref().unwrap().weight, None);
+    }
+
+    #[test]
+    fn a_bold_word_lays_bold_glyphs() {
+        let mut doc = blank_scan();
+        let line = |text: &str, y: f64, stem: f64, density: f64| OcrWord {
+            ink: Some(Ink {
+                first_cap: Some(30.0),
+                top: Some(31.5),
+                top_line: Some(TopLine::Ascender),
+                x_height: Some(21.0),
+                stem: Some(stem),
+                density: Some(density),
+            }),
+            ..word(text, [300.0, y, 1800.0, y + 50.0])
+        };
+        let mut words: Vec<OcrWord> = (0..5)
+            .map(|i| {
+                line(
+                    &format!("Line {i} of the prose read here"),
+                    600.0 + 120.0 * i as f64,
+                    3.0,
+                    0.3,
+                )
+            })
+            .collect();
+        words.push(line("Payments received this year", 300.0, 4.5, 0.45));
+        inject(&mut doc, &[(0, Crop::Page, px300(words))]);
+        let weight = |c: &str| {
+            doc.pages[0]
+                .glyphs
+                .iter()
+                .find(|g| g.text == c)
+                .unwrap()
+                .weight
+        };
+        assert_eq!(weight("P"), Some(BOLD_WEIGHT));
+        assert_eq!(weight("L"), Some(REGULAR_WEIGHT));
+    }
+
+    #[test]
+    fn an_opening_capital_off_its_top_line_is_not_taken() {
+        // Lines whose ascenders stand 10% over their capitals, as Courier's
+        // do; one whose opening capital ran into a descender beside it and
+        // measured 27% tall. It is sized by its top line as the others are.
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| inked_lines(&format!("Line {i} of prose"), Some(16.0), 17.6))
+            .collect();
+        placed.push(inked_lines("Agreement of the account", Some(20.3), 17.6));
+        size_by_ink(&mut placed);
+        let fonts: Vec<f64> = placed
+            .iter()
+            .map(|w| w.as_ref().unwrap().ink_font.unwrap())
+            .collect();
+        assert!((fonts[5] / fonts[0] - 1.0).abs() < 1e-9, "{fonts:?}");
+    }
+
+    #[test]
+    fn a_label_in_another_face_reads_as_much_larger_as_its_capitals_stand() {
+        // A known limit, held here so a change to it is seen: a form typed
+        // in Courier (capitals 0.562 of the size) and a label printed in
+        // Helvetica (0.718), boxed alike, one size. The label reads 1.28
+        // times the prose's, as a heading a fifth larger boxed alike reads
+        // 1.2 times (`a_reading_with_its_ink_is_sized_by_it_at_its_boxes_scale`):
+        // its ink cannot tell a face from a size.
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| inked(&format!("Line {i} of prose"), 16.0))
+            .collect();
+        placed.push(inked("Account holder", 16.0 * 0.718 / 0.562));
+        size_by_ink(&mut placed);
+        let fonts: Vec<f64> = placed
+            .iter()
+            .map(|w| w.as_ref().unwrap().ink_font.unwrap())
+            .collect();
+        assert!(
+            (fonts[5] / fonts[0] - 0.718 / 0.562).abs() < 1e-6,
+            "{fonts:?}"
+        );
+    }
+
+    #[test]
+    fn a_word_whose_ink_stands_far_off_its_box_keeps_its_box() {
+        let mut placed: Vec<Option<Placed>> = (0..5)
+            .map(|i| inked(&format!("Line {i} of prose"), 20.0))
+            .collect();
+        // The end of a `T`'s bar measured alone: 2.4 px.
+        placed.push(inked("The account", 2.4));
+        size_by_ink(&mut placed);
+        assert!(placed[0].as_ref().unwrap().ink_font.is_some());
+        assert_eq!(placed[5].as_ref().unwrap().ink_font, None);
+    }
+
+    #[test]
+    fn a_reading_with_few_words_measured_is_sized_by_its_boxes() {
+        let mut placed: Vec<Option<Placed>> =
+            (0..4).map(|i| inked(&format!("Line {i}"), 20.0)).collect();
+        size_by_ink(&mut placed);
+        assert!(placed
+            .iter()
+            .all(|w| w.as_ref().unwrap().ink_font.is_none()));
+    }
+
+    #[test]
+    fn a_short_box_grows_by_the_engines_pixels_not_by_its_type() {
+        let placed = |px_per_unit| Placed {
+            text: "Total".into(),
+            quad: [(0.0, 0.0); 4],
+            angle: 0.0,
+            conf: None,
+            px_per_unit,
+            ink: None,
+            ink_font: None,
+            weight: None,
+        };
+        // `Total` at 11 pt alone on its line, boxed as the engine boxes it:
+        // its letters, and 12 px more for its shortness, at 150 and at 300
+        // dpi. Both read 11 pt; taken as a share of the type, the term
+        // reads the 300 dpi box smaller than the 150 dpi one.
+        let aspect = 2.5;
+        let fonts: Vec<f64> = [150.0, 300.0]
+            .iter()
+            .map(|dpi| {
+                let px = dpi / 72.0;
+                let thick = 11.0 * px * box_letters_em("Total", aspect)
+                    + SHORT_BOX_PX * short_share(aspect);
+                box_font(&placed(Some(px)), thick / px, aspect)
+            })
+            .collect();
+        for font in &fonts {
+            assert!((font - 11.0).abs() < 1e-9, "{fonts:?}");
+        }
+        // A reading in page units has no pixels: its term is in ems.
+        assert_eq!(
+            box_font(&placed(None), 13.0, aspect),
+            13.0 / box_height_em("Total", aspect)
+        );
+        // Text a few pixels tall takes no more than the cap.
+        let letters = box_letters_em("Total", 1.0);
+        assert!(
+            (box_font(&placed(Some(1.0)), 10.0, 1.0)
+                - 10.0 / (letters + SHORT_BOX_MAX_EM * short_share(1.0)))
+            .abs()
+                < 1e-9
+        );
+        // A box long enough to be a line has no term, whatever its pixels.
+        let long = 8.0;
+        assert_eq!(
+            box_font(&placed(Some(4.0)), 13.0, long),
+            13.0 / box_letters_em("Total", long)
+        );
+    }
+
+    /// A letter's lines at 10 pt on a leading of 1.35, boxed as the built-in
+    /// engine boxes them: each line's box `h` ems tall (about 1.05 over
+    /// prose, 1.0 over a line with no descenders), its baseline `down` of
+    /// the box from its top. Measured on synthetic pages of Helvetica, Times
+    /// and Courier at 8 to 24 pt, rendered at 100 to 300 dpi.
+    fn letter_as_detected() -> Vec<OcrWord> {
+        let lines: [(&str, f64, f64, usize); 8] = [
+            ("January 10, 2026", 1.08, 0.79, 0),
+            ("Quinn Testwell", 1.0, 0.86, 2),
+            ("7 Orchard Road", 0.99, 0.86, 3),
+            ("Lakeside, WA 98002", 1.02, 0.84, 4),
+            ("Dear Policyholder,", 1.1, 0.78, 6),
+            ("Thank you for your letter of last week.", 1.05, 0.79, 8),
+            ("We have reviewed the account: the balance", 1.05, 0.79, 9),
+            ("is due by August 7; quote the reference.", 1.05, 0.79, 10),
+        ];
+        lines
+            .iter()
+            .map(|&(text, h, down, k)| {
+                let baseline = 120.0 + 13.5 * k as f64;
+                let top = baseline - down * h * 10.0;
+                let w = 5.0 * text.chars().count() as f64;
+                word(text, [72.0, top, 72.0 + w, top + h * 10.0])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_letter_read_by_the_engine_keeps_its_size_and_its_blocks() {
+        let mut doc = blank_scan();
+        let r = inject(
+            &mut doc,
+            &[(0, Crop::Page, page_units(letter_as_detected()))],
+        );
+        let body = doc.pages[0]
+            .glyphs
+            .iter()
+            .find(|g| g.text == "T")
+            .unwrap()
+            .font_size;
+        assert!((f64::from(body) - 10.0).abs() < 0.6, "10 pt read as {body}");
+        let els = analysed(&mut doc, &r);
+        let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        // The address is one block, as on the born-digital page: its lines,
+        // judged one by one, made `7 Orchard Road` a numbered heading. Its
+        // lines are stacked by hand, so the block keeps their breaks.
+        assert!(
+            texts.contains(&"Quinn Testwell\n7 Orchard Road\nLakeside, WA 98002"),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("Thank you") && t.ends_with("the reference.")),
+            "{texts:?}"
+        );
+        // No line is a heading, as on the born-digital page: the first is a
+        // date, a value read as text.
+        assert!(headings(&els).is_empty(), "{texts:?}");
+    }
+
     #[test]
     fn a_crowded_pages_small_regions_are_read_the_largest_first() {
         // A drawing's callouts: twelve small captures on one page, of
@@ -5244,10 +9474,11 @@ mod tests {
                 x1: 80.0 + i as f64 * 8.0,
                 y1: 130.0 + i as f64 * 40.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (200, 60),
+            key: None,
         };
         let routed = ImagePlacement {
             bbox: BBox {
@@ -5256,10 +9487,11 @@ mod tests {
                 x1: 580.0,
                 y1: 700.0,
             },
-            texty: true,
+            texty: Some(true),
             ppi: None,
             bitonal: false,
             grid: (1000, 1000),
+            key: None,
         };
         let mut images: Vec<ImagePlacement> = (0..12).map(capture).collect();
         images.push(routed);
@@ -5269,6 +9501,8 @@ mod tests {
                 images,
             )],
             title: None,
+            pages_past_limit: 0,
+            cut_short: None,
         };
         let count = |jobs: &OcrJobs| {
             jobs.iter()

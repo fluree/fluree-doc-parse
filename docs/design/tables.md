@@ -92,12 +92,80 @@ the frame alone too and stays a row; so does a blank row inside one table,
 its columns ruled alike either side, and the band over a box of one row or a
 diagram's panel, which is no table to part off.
 
+Two rules closer than a cell's height, eight points, are one line drawn
+twice, or a border beside a cell's edge: the band between them is no row. A
+table set in small type rules a band as thin as its type, though: an export
+from a spreadsheet, shrunk to fit its page, sets each section's name in
+5.5 point type between rules 7.5 points apart. A thin band stays a row
+where all of these hold:
+- it is shaded across the table, as a section's band is drawn;
+- a line of type stands inside it, the ink of two letters or figures between
+  its rules, each under the rule at its top and over the one at its foot;
+- it alone is thin: the rows either side of it are half again its height or
+  more.
+
+A blank spacer, a double rule or a thick coloured rule holds no text, and a
+stray mark is no line. A line of a cell merged down beside the band is not
+under the band's rules, which are drawn in the other columns. A table whose
+rows are all about as thin as its type (a rate table in 6 point type, its
+row lines 8 points apart, its bands as thin) rules no band apart from its
+rows.
+
 A grid's top and bottom are trimmed of bands no vertical crosses: a heading's
 underline welded on above a ruled box. Only verticals within a row's height
 of its rows count.
 Read page-wide, a grid takes in every rule on the page, and a logo's strokes
 at the page foot crossed none of a horizontals-only spec table's rows, so it
 was trimmed to its last two.
+
+A grid ends at the first blank row under its text: a rule below a table, such
+as a footer's separator, extends the grid past it, and the page's footer is no
+row of the table. A blank row the table rules as its own goes on, though:
+- the table has two columns or more;
+- every column edge is drawn down through the blank row and through the rows
+  with text either side of it;
+- the rows taken in under it hold their text as cells do, each glyph within
+  its row and no line run across a column edge closer than 0.4 em, about a
+  word space. A glyph past its row's edge counts only where a rule is drawn
+  along that edge over it: a site's name centred down a cell merged over its
+  contracts' rows crosses the grid's row lines, which are drawn only in the
+  other columns.
+
+A band merged across the table, blank, goes on as well: the box's two sides
+run down through it, unbroken, and every column edge through the rows either
+side. A contract list sets one, shaded, between each site's contracts and the
+next site's. Two tables sharing one frame with a blank band between them
+rule their columns at different places, and were parted before (see Grouping
+and trimming).
+
+Tables set such a row between groups of rows: a parameter table puts one
+before each instrument's settings, a SKU table between two sets of
+capacities. Ended there, the rows under it read as paragraphs, or as a table
+of their own headed by its first row. A chart's gridlines rule every band of
+its plot, and run on down past its legend, but the legend's words straddle
+them. A table has also begun over the blank row, two rows of it, and goes on
+under it in a row of two cells or more: one line of a chart's labels over its
+plot, or a column of legend values under it, is neither.
+
+The blank row is the ruling's spacing, not data, and is not emitted: the rows
+under it number on from the rows over it. A row a merged cell spans, its text
+read into the cell's first row, belongs to that cell and stays.
+
+A table's last row printed over a page break, alone at the head of the next
+page inside the table's ruling (`Needle Wash | Methanol`), is a ruled row on
+its own, and one row stands alone as no table. It is the table's row,
+continuing it, when:
+- the page before ends on a ruled table, two lines of text or fewer under it
+  (a folio, a running line);
+- the page opens on the row, two lines or fewer over it;
+- it is ruled as the table is: rules over and under it across the table's
+  width, its sides drawn at the table's, and every column rule in it at one
+  of the table's columns;
+- it is one row, no taller than three of the table's rows, with text in two
+  cells or more.
+
+It is read in the table's columns. Two rows or more under the break are a
+table of their own, read as any is, and the continued table joins them.
 
 A grid the trim runs down to the three lines a grid needs without finding a
 band any vertical crosses has only its rules to say where its rows are.
@@ -305,6 +373,26 @@ rows it is missing from span it. Pieces drawn a few points apart in different
 rows, never two in one row, are one line, because a word processor sizes each
 row's cells on its own.
 
+A rule drawn in one row only is no column of the grid: a form sizes each
+row's boxes on its own. But it still parts the text of the cell it runs
+through. A purchase order's footer sets an ordering office's box beside an
+address box, a rule between them for their height, in one cell of the
+grid. Read as one, their lines took turns (`Ordered on behalf of the
+Secretary of LONDON 102 PETTY FRANCE (MOJ), Ministry of … State for
+Justice:`). A cell a rule parts is read a side at a time: the lines over
+the rule, each side's, left to right, then the lines under it. A label then
+reads with its own value (`3. ORDER NO. 89303421FEM400009`, not both labels
+before both values).
+
+The rule parts the cell only where it stands between two boxes of text:
+- it stands inside the cell, 3 points or more from its edges, where a
+  column's own rule does not;
+- no glyph's ink crosses it within its height: a stroke drawn through a
+  word is a drawing's;
+- each side holds two lines or more, one of three words or more. A small
+  table set in a cell rules its columns of values apart, and reads across
+  its rows.
+
 ## The table's outer edge
 
 A first column of labels that each span several rows (`Ceilings` over four)
@@ -359,6 +447,15 @@ one row's:
   rows were never ruled names a row on every line. In a table ruled with
   horizontals alone, no line runs across a column's edge either, as a
   paragraph set between two tables would.
+- **Or a description wrapped down the first column.** The first column may
+  run to more lines where they are one row's description: a contract's long
+  title beside its number, dates and value, or the contractors of a multiple
+  award listed down their own column. Half the other columns holding text,
+  two of them at least, set a line or two each, the row's values; a body
+  never ruled sets a value beside each of its names in most of its columns.
+  And the description's lines stand at one leading, each gap within half
+  again the narrowest: labels scattered over a schematic's wires stand at
+  none, and the wires' bands are no table's.
 
 The band a table opens with, its rules running on through it into the rows
 below, is its header row however tall: column labels wrap over as many lines
@@ -408,6 +505,32 @@ body text, a box laid out around paragraphs, a drawing's labels.
   numbered section, as a contract's `(b) "Board" means …` did. Those stay
   as they are read until heading detection can tell a list's numbering
   from a section's (#451).
+- **Bulleted lists side by side.** A fact sheet sets two lists of points
+  side by side, each under its own heading. Where their lines fall level,
+  alignment reads their items as rows of a table of two columns,
+  `Clean, tune, repair… | • Install insulation…`. A grid read from
+  alignment whose every column is a list is read as lists: each of its
+  non-empty cells opens on a bullet or carries on the item above in lower
+  case, with at least two bullets in each column. A bullet may hang left of
+  its column, outside the grid, where no cell reads it; one standing on the
+  cell's row within two of its ems of the edge counts. A row of other text,
+  a head over each column of points, keeps the grid a table. So do rules
+  across it, one above and one below within the grid's own height: there
+  the grid is part of one row of a ruled table whose cells hold points.
+
+  Lists that line up so with nothing to corroborate a table are refused as
+  one, and read as the page's prose. Where the page's text runs on below
+  them in one column across their gutter, the page has no gutter between
+  them, and their lines were read across both lists by turns, an item's
+  wrapped line parted from it by the other list's item. Each column of such
+  a run that is a bulleted list is read as a box: the page reads boxes side
+  by side each whole, left to right, so each list reads under its own head.
+  A column is a list where two lines or more open on a bullet and every
+  other line is its head (the first) or set in past the bullets. Columns
+  part at the middle of each gutter, so a bullet hanging left of its column
+  is its list's. A list's last item may wrap past the run's last row: lines
+  set where its items' wrapped lines are, a line's leading apart, carry it
+  on.
 - **A box round paragraphs.** A ruled box whose one row under its labels
   holds a paragraph (sixty words or more in a cell) is a page laid out in
   columns, not a table.
@@ -771,6 +894,17 @@ The first row of a ruled or aligned grid is the table's title when:
 The title is read out as a paragraph just above the table, and the table is
 read from the row under it.
 
+The title reads the glyphs the row's cells would read: each word whole, in
+the row that holds its centre of mass. A word set across the table's edge is
+then read once: in the title when the table takes it from the page, in the
+prose when it does not. Picked glyph by glyph, a head line set out past the
+table's edge lost its first letter (`ECIMAL MILLIMETERS`), and a chart's
+column heads read the end of a word the prose had already read (`World` and
+`ld`). A row read as one cell across the table is read the same way. Its
+words are spaced by the gaps between their ink, not by the spaces the text
+draws: a space drawn between two cells' labels would join them into one line
+run across the columns.
+
 The row under the title is not presumed the header: it earns it. A table
 whose title band sits over a block of fields (`Form Factor | SFF (2.5”) |
 Carrier | …`) or a list of parts has no header at all. Its first row is a
@@ -800,6 +934,25 @@ which is worse than a header read as one more row.
 Labels set apart within their columns, each under one ruled cell across the
 table (`Area | Competence`), are the columns' own. So is a group label over
 some of the columns (`Dates` over `Start | Next review`).
+
+A band that is the first of the table's section bands is no title. A table
+that groups its rows under bands, each one label across the row, opens on its
+first band: `Carrier Gas Settings (helium)` over `Injection parameters` and
+`GC parameters` in a parameter table, or `Gastrointestinal disorders` over
+`Eye disorders` in an adverse-reactions table continued from the page
+before. Read out as a title, the band named none of the rows under it. The
+first row stays in the table, as a band labelling the rows under it, with no
+header row, when:
+
+- the row under it does not head the table, by the tests above;
+- a later row of the table is a band, as the sub-headers below are found;
+- that band is set as the first row is: in one size (to 5%) and one weight,
+  shaded or bare alike, and with the table's outer edges drawn through both
+  or through neither.
+
+A title set apart from the bands, larger, bold over plain bands, or shaded
+over bare ones (a BMC table's shaded first row over its italic bands), stays
+a title. So does one over a header.
 
 A table read from its text takes a title band the same way, under stricter
 conditions:
@@ -1139,7 +1292,10 @@ Such a table often shades its header's cells and then every other row from
 the first. The shaded run at the top then takes in the first row of data
 as well. Where the rows from the run's last row on are shaded every other
 row, and that row holds figures as the rows under it do (`ethanol | 1000 |
-- | 1000`), it is the body's first stripe, and the header ends above it.
+- | 1000`), it is the body's first stripe, and the header ends above it. So
+it is where it is shaded in the stripes' paint and the header over it in
+another: a schedule's dark header over its lines striped pale, a code and a
+title in each.
 
 A row that holds only a label in its first column, drawn as cells of the
 table rather than a band across it, labels the rows beneath it when the row
@@ -1503,7 +1659,12 @@ plain as a rule; stripes are not, nor a row of cells a group's cell beside it
 leaves short. And a band whose values each wrap under themselves under a
 labelled line (`1.47 lb (.67 kg)` over `±10%`), the first column left empty,
 holds one row, not two; lines with no label under none (a statement's
-header, years over units) are lines of their own.
+header, years over units) are lines of their own. Nor is a header shaded
+apart two rows: the table's first band, shaded across in a paint that shades
+none of the bands under it, its lines words alone, is the columns' names
+wrapped over two lines or three (`CLIN/` over `SubCLIN`, `Estimated` over
+`Cost`). A table striped row by row, or a section's band, shades its body
+too, and a band holding a line of figures holds a row's values.
 
 Read from its text, a table runs on through lines that carry figures in its
 columns. A line ruled off above and below, after a line ruled the same way,
@@ -1653,6 +1814,38 @@ reading order, a table set inside another's box follows it.
 The parts stay separate elements, because an element and its box sit on one
 page. Each later part names the one before it, and the DoCO and Markdown
 emitters read the chain as one table.
+
+### In HTML: a table cut at a CSS page break
+
+A filing set as pages closes a long table at each page's foot and opens it
+again on the next: `</table>`, the page's folio, `<hr
+style="page-break-after:always">`, and a `<table>` sized as the first. An
+Exhibit 21's list of subsidiaries is one table per page. The HTML reader has
+no page geometry, so it links the parts on what the markup states. The part
+after a break carries on the table before it when:
+
+- a CSS page break (`page-break-before` or `-after`, `break-before` or
+  `-after: page`) stands between them, and only the page's furniture does
+  besides. Furniture is a folio (`2`, `Page 3`, `- ii -`), a note at the
+  page's foot (`* denotes Guarantor`), a line saying the table goes on
+  (`Exhibit 21 (continued)`), or a running head the document set before;
+- its cells declare the same widths, cell for cell, as the part before's;
+- it opens on a row laid out as one of the part before's, its text in
+  columns one of them fills, or some of them where the break cut a cell;
+- it sets no header row of its own over its values, unless it opens on the
+  table's opening row over again. A budget's second table, `Section |
+  Scorpius Service Fee | Invoice Amount` under one whose columns were
+  `… | Estimated Consumables`, is another table;
+- where it opens as the table opened, its title rows are the table's: a
+  statement after a statement, each under the company's name and its own
+  title, is a new table set the same way.
+
+A part repeating the table's header keeps it as its header; any other has
+none. A part that is the one before over again, every row, is the next copy
+of a form. Each later part's rows are then the table's: under the column
+names the first part sets, and under the band open at the part before's
+end. In a list of names, one to a row, a page ending on a name ends on a row
+like any other, not on a band the break cut, so the band carries on.
 
 ### Parts of one table on one page
 

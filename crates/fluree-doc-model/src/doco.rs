@@ -41,10 +41,12 @@
 //!   while the physical index is always defined and always unique. For
 //!   paginationless sources it is the slide or sheet index.
 
-use crate::element::{Attachment, DocumentInfo, Element, Target};
+use crate::element::{Attachment, DocumentInfo, Element, Link, Target};
 use crate::message::{Mailbox, Message};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 
 /// Display-label budget: full text lives in `nif:isString`, the label is a
 /// preview for graph canvases.
@@ -82,6 +84,23 @@ pub struct DocoOptions {
     /// node as `doc:unreadPages`, so a consumer can tell an empty page from a
     /// page that was not read.
     pub unread: Vec<crate::element::UnreadPage>,
+    /// Raster regions of otherwise read pages that nothing transcribed.
+    /// Emitted on the document node as `doc:unreadRegions`, beside
+    /// `doc:unreadPages` and for the same reason: a page of prose whose
+    /// pasted screenshot nobody read looks read.
+    pub unread_regions: Vec<crate::element::UnreadRegion>,
+    /// What the parser reported while reading the pages. Emitted on the
+    /// document node as `doc:parseWarnings`: an image that failed to decode
+    /// is otherwise indistinguishable from one that held nothing.
+    pub warnings: Vec<crate::element::ParseWarning>,
+    /// Images placed in the flow whose text nothing read. Emitted on the
+    /// document node as `doc:unreadImages`, so a pasted screenshot nothing
+    /// read is not mistaken for a picture with no text in it.
+    pub unread_images: Vec<crate::element::UnreadImage>,
+    /// The OCR readings taken into the output, with the engine's own
+    /// confidence. Emitted on the document node as `doc:ocrReadings`, so a
+    /// caller can spot a reading that failed as a whole.
+    pub ocr_readings: Vec<crate::element::OcrReading>,
     /// Page sizes, in PDF user units, for sources that have pages.
     ///
     /// Emitted on the document node as `doc:pages`. A `doc:bbox` cannot be
@@ -154,9 +173,7 @@ pub fn slug(name: &str) -> String {
 pub fn to_text(elements: &[Element]) -> String {
     let mut out = String::new();
     for p in projection(elements) {
-        if !out.is_empty() {
-            out.push_str(SEPARATOR);
-        }
+        out.push_str(p.sep);
         out.push_str(&p.text);
     }
     if !out.is_empty() {
@@ -166,6 +183,11 @@ pub fn to_text(elements: &[Element]) -> String {
 }
 
 /// What the projection puts between one element's text and the next's.
+///
+/// But a paragraph a page break cut reads whole: its later part follows the
+/// earlier with a space, or with nothing where the break fell inside a word
+/// ([`crate::join::part_separator`]), so each part's offsets cut its own
+/// text out of the one paragraph.
 const SEPARATOR: &str = "\n\n";
 
 /// One element's place in the text projection.
@@ -174,6 +196,9 @@ pub struct Projected<'a> {
     /// The element's position in the slice walked.
     pub index: usize,
     pub element: &'a Element,
+    /// What the projection puts before it: nothing for the first,
+    /// [`SEPARATOR`] or a paragraph's part separator after that.
+    pub sep: &'static str,
     /// Its text as the projection holds it: [`projection_text`].
     pub text: String,
     /// Where that text begins and ends in the projection, in characters.
@@ -193,7 +218,7 @@ pub fn projection(elements: &[Element]) -> Projection<'_> {
     Projection {
         elements: elements.iter().enumerate(),
         cursor: 0,
-        first: true,
+        prev: None,
     }
 }
 
@@ -202,7 +227,8 @@ pub fn projection(elements: &[Element]) -> Projection<'_> {
 pub struct Projection<'a> {
     elements: std::iter::Enumerate<std::slice::Iter<'a, Element>>,
     cursor: usize,
-    first: bool,
+    /// The last element that put text into the projection.
+    prev: Option<&'a Element>,
 }
 
 impl<'a> Iterator for Projection<'a> {
@@ -214,15 +240,21 @@ impl<'a> Iterator for Projection<'a> {
             if text.is_empty() {
                 continue;
             }
-            if !self.first {
-                self.cursor += SEPARATOR.chars().count();
-            }
-            self.first = false;
+            let sep = match self.prev {
+                None => "",
+                Some(prev) if crate::join::continues_paragraph(prev, element) => {
+                    crate::join::part_separator(&prev.text, &element.text)
+                }
+                Some(_) => SEPARATOR,
+            };
+            self.cursor += sep.chars().count();
+            self.prev = Some(element);
             let begin = self.cursor;
             self.cursor += text.chars().count();
             return Some(Projected {
                 index,
                 element,
+                sep,
                 text,
                 begin,
                 end: self.cursor,
@@ -242,7 +274,7 @@ pub fn projection_text(e: &Element) -> String {
     match (projected_cells(e), e.kind.as_str()) {
         (Some(rows), "doco:Table") => table_projection(&rows).0,
         (None, "doco:Table") => strip_tags(&e.text).trim().to_string(),
-        _ => e.text.trim().to_string(),
+        _ => crate::join::part_text(e.text.trim()).to_string(),
     }
 }
 
@@ -506,38 +538,686 @@ fn column_headers(
     };
     // One header row: a column the row leaves empty, inside a label's span,
     // is under that label. A column with text of its own keeps it, since a
-    // PDF's merged run can set its words across the columns it spans.
+    // PDF's merged run can set its words across the columns it spans. The
+    // owner is carried along the row, as below.
     if n_header == 1 {
-        return (0..ncols)
-            .map(|c| {
-                let mut owner = c;
-                while owner > 0 && continues_left(0, owner) && rows[0][owner].trim().is_empty() {
-                    owner -= 1;
-                }
+        let mut owner = 0;
+        let mut names = Vec::with_capacity(ncols);
+        for c in 0..ncols {
+            if c == 0
+                || !continues_left(0, c)
+                || !rows[0].get(c).is_some_and(|t| t.trim().is_empty())
+            {
+                owner = c;
+            }
+            names.push(
                 rows[0]
                     .get(owner)
                     .map(|t| t.trim())
                     .unwrap_or("")
-                    .to_string()
-            })
-            .collect();
+                    .to_string(),
+            );
+        }
+        return names;
     }
-    (0..ncols)
-        .map(|c| {
-            let mut path: Vec<&str> = Vec::new();
-            for (r, row) in rows.iter().enumerate().take(n_header) {
-                let mut owner = c;
-                while owner > 0 && continues_left(r, owner) {
-                    owner -= 1;
-                }
-                let label = row.get(owner).map(|t| t.trim()).unwrap_or("");
-                if !label.is_empty() && !path.contains(&label) {
-                    path.push(label);
+    let mut paths: Vec<Vec<&str>> = vec![Vec::new(); ncols];
+    // The labels on each column's path, looked up rather than searched for
+    // along it: a header of thousands of rows made that the square of
+    // their number in each column.
+    let mut on_path: Vec<std::collections::HashSet<&str>> =
+        vec![std::collections::HashSet::new(); ncols];
+    for (r, row) in rows.iter().enumerate().take(n_header) {
+        // The cell holding the label over column `c`, carried along the
+        // row rather than walked back to from each column.
+        let mut owner = 0;
+        for (c, (path, seen)) in paths.iter_mut().zip(&mut on_path).enumerate() {
+            if c == 0 || !continues_left(r, c) {
+                owner = c;
+            }
+            let label = row.get(owner).map(|t| t.trim()).unwrap_or("");
+            if !label.is_empty() && seen.insert(label) {
+                path.push(label);
+            }
+        }
+    }
+    paths.into_iter().map(|path| path.join(" / ")).collect()
+}
+
+/// What the DoCO output copies of a table's cells, beyond the cells a
+/// reader made: see [`table_copies`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Copies {
+    /// Cells with no text of their own, each a `doc:TableCell` node all the
+    /// same (a merge's copy fills it, or its value is empty): the nodes the
+    /// output makes past the cells that hold text of their own.
+    pub cells: u64,
+    /// Text copied, at [`text_cost`](crate::budget::text_cost): a merged
+    /// value repeated into each cell it covers, and the labels each cell
+    /// node carries (`doc:columnHeader`, `doc:rowHeader`,
+    /// `doc:sectionLabel`).
+    pub text: u64,
+    /// The part of `text` the merges copy, the labels left out: what the
+    /// text projection copies too, a value merged down shown on each row
+    /// ([`projected_cells`]), where DoCO copies the labels as well.
+    pub merged: u64,
+}
+
+/// What [`to_doco`] copies of `e`'s cells, sized without making a copy.
+///
+/// A cell DoCO writes must describe itself, so a value merged down is
+/// repeated into each row of its span (the fragments of a merged cell joined
+/// first, `merges::denormalize`), the projection shows it on each row too
+/// ([`projected_cells`]), and every cell node carries its column's header,
+/// its row's first cell and its section's band. A file states none of these
+/// copies: a few kilobytes of merges, or one long label over many rows, make
+/// gigabytes of output. A reader spends them from the document's budget
+/// ([`Budget::spend_copies`](crate::budget::Budget::spend_copies)) before
+/// the table is kept.
+///
+/// This walks the table as the writer does, with each cell's text replaced
+/// by its cost: the vertical runs, the horizontal runs and the full-width
+/// bands of `denormalize`, then the labels of each cell that becomes a node.
+/// A stacked header's path is counted at every label on it, the repeats
+/// the writer drops included, so it is never under the writer's.
+///
+/// This counts a table standing alone. A part that carries on another
+/// (`continues`, a PDF's page break) takes that one's header, the band open
+/// at its end and the value its last row holds in a cell the break cut:
+/// [`TableCopies`] counts those, given the parts in the order they are
+/// written.
+pub fn table_copies(e: &Element) -> Copies {
+    part_copies(e, None, u64::MAX).0
+}
+
+/// What [`to_doco`] copies of a document's tables, counted table by table
+/// in the order they are written, each part a page break carried on with
+/// what it takes from the part before ([`table_copies`] counts a table
+/// alone).
+///
+/// The writer copies onto a part's rows the column names in force at the
+/// end of the part it carries on (`doc:columnHeader`), the band open there
+/// (`doc:sectionLabel`, on each row until the part's own first band or
+/// break), and, at the top of a part with no header, the value the part
+/// before ends on in a cell the break cut. None is in the part's own cells:
+/// a band of a few kilobytes at the foot of one page, over ten thousand
+/// rows on the next, is tens of megabytes written. So each is counted on
+/// every cell node it lands on, at its text's cost, as the part's own
+/// labels are: each part keeps what the next would take from it, the names
+/// and header rows shared with the part before where it has none of its
+/// own, so the count stays linear in the parts' cells.
+#[derive(Debug, Clone, Default)]
+pub struct TableCopies {
+    parts: HashMap<String, PartEnd>,
+}
+
+impl TableCopies {
+    /// The copies the table `e` makes, with what it takes from the part it
+    /// carries on, where that one was counted before it. `room` is the
+    /// text, at [`text_cost`](crate::budget::text_cost), the budget has
+    /// left: a header block past it is not copied to be counted, and is
+    /// given as its cost alone, which the budget refuses.
+    pub fn count(&mut self, e: &Element, room: u64) -> Copies {
+        let before = e.continues.as_ref().and_then(|id| self.parts.get(id));
+        let (copies, end) = part_copies(e, before, room);
+        // The writer keeps only tables for a later part to carry on.
+        if let Some(end) = end.filter(|_| e.kind == "doco:Table") {
+            self.parts.insert(e.id.clone(), end);
+        }
+        copies
+    }
+}
+
+/// What a part of a table hands the part a page break carries on from it,
+/// as the writer's [`TablePart`] does: its header rows (with which of their
+/// cells continue the one to the left), whether it is all header, the
+/// column names in force at its last row, that row read whole, and the cost
+/// of the band open over it (at most: the band the writer carries is this
+/// one or none).
+#[derive(Debug, Clone)]
+struct PartEnd {
+    head: std::sync::Arc<Vec<Vec<String>>>,
+    head_left: std::sync::Arc<Vec<bool>>,
+    header_only: bool,
+    names: std::sync::Arc<Vec<String>>,
+    last: Vec<String>,
+    band: u64,
+}
+
+/// Row `s` of `raw` as the writer reads it once the merges are applied
+/// (`merges::denormalize`, the values merged down joined from their
+/// fragments, then across, then a band's whole row), without reading the
+/// other rows: `top`, where given, is the first row as the writer fills it
+/// from the part before. The runs through the row are walked once each, so
+/// this is linear in the table's cells.
+fn read_row(e: &Element, raw: &[Vec<String>], top: Option<&[String]>, s: usize) -> Vec<String> {
+    let at = |r: usize| -> &[String] {
+        match top {
+            Some(t) if r == 0 => t,
+            _ => &raw[r],
+        }
+    };
+    let mut row = at(s).to_vec();
+    if e.merged_down.is_none() && e.merged_left.is_none() && e.sub_headers.is_none() {
+        return row;
+    }
+    let (n, cols) = (raw.len(), raw[0].len());
+    let flag = |m: &Option<Vec<bool>>, i: usize| m.as_ref().and_then(|m| m.get(i)) == Some(&true);
+    for c in 0..cols.min(row.len()) {
+        let (mut a, mut b) = (s, s);
+        while a > 0 && flag(&e.merged_down, a * cols + c) {
+            a -= 1;
+        }
+        while b + 1 < n && flag(&e.merged_down, (b + 1) * cols + c) {
+            b += 1;
+        }
+        if b > a {
+            row[c] = (a..=b)
+                .map(|i| at(i).get(c).map_or("", |t| t.trim()))
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    let m = crate::merges::Merges {
+        continues_above: vec![false; row.len()],
+        continues_left: (0..cols)
+            .map(|c| flag(&e.merged_left, s * cols + c))
+            .collect(),
+        full_width_row: vec![e.sub_headers.iter().flatten().any(|&b| b == s)],
+    };
+    crate::merges::denormalize(std::slice::from_mut(&mut row), &m);
+    row
+}
+
+/// [`table_copies`] for a part carrying on `before` (the part it continues,
+/// counted before it), and what this part hands the next one. The header
+/// block is copied to name the columns: where its text alone is past
+/// `room`, it is not, and its cost is the answer, past what is left.
+fn part_copies(e: &Element, before: Option<&PartEnd>, room: u64) -> (Copies, Option<PartEnd>) {
+    use crate::budget::text_cost;
+    use std::sync::Arc;
+    let Some(raw) = &e.cells else {
+        return (Copies::default(), None);
+    };
+    let n = raw.len();
+    let cols = raw.first().map_or(0, Vec::len);
+    // A table whose first row has no cell names no column, and its cells
+    // are not counted: nor is what a part carrying it on takes from it.
+    if n == 0 || cols == 0 {
+        return (Copies::default(), None);
+    }
+    // The writer carries a part on only where its columns line up.
+    let before = before.filter(|p| p.last.len() == cols);
+    // A cell the page break cut, empty at the top of a part with no header
+    // of its own and spanning down or labelling the row: the writer fills
+    // it with the value the part before ends on.
+    let top: Option<Vec<String>> = match before {
+        Some(p) if e.header_rows == Some(0) => {
+            let spans =
+                |c: usize| e.merged_down.as_ref().and_then(|m| m.get(cols + c)) == Some(&true);
+            let labels = raw[0].iter().skip(1).any(|t| !t.trim().is_empty());
+            let mut row = raw[0].clone();
+            for (c, value) in p.last.iter().enumerate() {
+                if row[c].trim().is_empty() && (spans(c) || (c == 0 && labels)) {
+                    row[c].clone_from(value);
                 }
             }
-            path.join(" / ")
+            Some(row)
+        }
+        _ => None,
+    };
+    // Each cell's trimmed text by its cost; 0 is an empty cell. A value
+    // filled from the part before is read as the cell's, and counted as a
+    // copy below.
+    let own: Vec<u64> = raw
+        .iter()
+        .enumerate()
+        .flat_map(|(r, row)| {
+            let row = match &top {
+                Some(t) if r == 0 => t,
+                _ => row,
+            };
+            (0..cols).map(move |c| row.get(c).map_or(0, |t| text_cost(t.trim())))
         })
-        .collect()
+        .collect();
+    let filled_in = own[..cols]
+        .iter()
+        .zip(&raw[0])
+        .map(|(&o, t)| o - text_cost(t.trim()))
+        .sum::<u64>();
+    // Texts joined by one space, as `denormalize` joins them.
+    let joined = |parts: &mut dyn Iterator<Item = u64>| {
+        let (sum, k) = parts
+            .filter(|&p| p > 0)
+            .fold((0u64, 0u64), |(s, k), p| (s.saturating_add(p), k + 1));
+        sum.saturating_add(k.saturating_sub(1))
+    };
+    let mut text = 0u64;
+    let mut d = own.clone();
+    let subs = e.sub_header_rows(n);
+    let n_header = e.header_rows.unwrap_or(1).min(n);
+    if e.merged_down.is_some() || e.merged_left.is_some() || e.sub_headers.is_some() {
+        let flag = |m: &Option<Vec<bool>>, i: usize| {
+            m.as_ref().and_then(|m| m.get(i)).copied().unwrap_or(false)
+        };
+        for c in 0..cols {
+            let mut r = 0;
+            while r < n {
+                let mut end = r + 1;
+                while end < n && flag(&e.merged_down, end * cols + c) {
+                    end += 1;
+                }
+                if end > r + 1 {
+                    let v = joined(&mut (r..end).map(|i| d[i * cols + c]));
+                    for i in r..end {
+                        text = text.saturating_add(v.saturating_sub(own[i * cols + c]));
+                        d[i * cols + c] = v;
+                    }
+                }
+                r = end;
+            }
+        }
+        for r in 0..n {
+            let row = r * cols;
+            let mut c = 0;
+            while c < cols {
+                let mut end = c + 1;
+                while end < cols && flag(&e.merged_left, row + end) {
+                    end += 1;
+                }
+                if end > c + 1 {
+                    // The text moves to the first cell; the spaces it is
+                    // joined by are new.
+                    let v = joined(&mut (c..end).map(|k| d[row + k]));
+                    let parts = d[row + c..row + end].iter().sum::<u64>();
+                    // A value set across data columns may be copied into
+                    // each of them ([`spread_across_columns`]): count a copy
+                    // in every column of the run.
+                    let spread =
+                        c > 0 && r >= n_header && !subs[r] && flag(&e.spread_left, row + c);
+                    let copies = if spread { (end - c) as u64 } else { 1 };
+                    text = text.saturating_add(v.saturating_mul(copies).saturating_sub(parts));
+                    d[row + c] = v;
+                    if spread {
+                        d[row + c + 1..row + end].fill(v);
+                    } else {
+                        d[row + c + 1..row + end].fill(0);
+                    }
+                }
+                c = end;
+            }
+            if subs[r] {
+                // The band is the whole row, cells past the first row's
+                // width included.
+                let past = raw[r].iter().skip(cols).map(|t| text_cost(t.trim()));
+                let past = past.collect::<Vec<_>>();
+                let v = joined(&mut d[row..row + cols].iter().chain(&past).copied());
+                let parts = d[row..row + cols].iter().chain(&past).sum::<u64>();
+                text = text.saturating_add(v.saturating_sub(parts));
+                d[row] = v;
+                d[row + 1..row + cols].fill(0);
+            }
+        }
+    }
+    // The text projection shows no value filled from the part before.
+    let merged = text;
+    text = text.saturating_add(filled_in);
+    // The header block, as the writer takes it: this part's own, the part
+    // before's where this one has none, or both where the break fell inside
+    // it (the part before is nothing but header).
+    // What copying the header block costs, from the cells' costs once
+    // merged: a label spanning a thousand header rows is copied into each.
+    // Past what is left, it is not copied at all.
+    // A cell no merge joins is copied as the file has it, spaces and all.
+    let own_head = (0..n_header)
+        .flat_map(|r| {
+            let d = &d;
+            (0..raw[r].len().max(cols)).map(move |c| {
+                let merged = if c < cols { d[r * cols + c] } else { 0 };
+                merged.max(raw[r].get(c).map_or(0, |t| text_cost(t)))
+            })
+        })
+        .fold(0u64, |s, c| s.saturating_add(c));
+    let head_cost = match before {
+        Some(p) if p.header_only && n_header > 0 => own_head.saturating_add(
+            p.head
+                .iter()
+                .flatten()
+                .fold(0u64, |s, t| s.saturating_add(text_cost(t))),
+        ),
+        Some(_) if n_header == 0 => 0,
+        _ => own_head,
+    };
+    // The header cells' own text is the table's, counted with it: only the
+    // copies past it (a label set down many header rows, written in each)
+    // must fit in what is left.
+    let own_text = (0..n_header)
+        .flat_map(|r| raw[r].iter().map(|t| text_cost(t.trim())))
+        .fold(0u64, |s, c| s.saturating_add(c));
+    if head_cost.saturating_sub(own_text) > room {
+        let copies = Copies {
+            text: head_cost,
+            merged: head_cost,
+            ..Copies::default()
+        };
+        return (copies, None);
+    }
+    let left = e.merged_left.as_deref().filter(|m| m.len() == n * cols);
+    let own_left = left.map_or_else(
+        || vec![false; n_header * cols],
+        |m| m[..n_header * cols].to_vec(),
+    );
+    let (head, head_left, column_names) = match before {
+        Some(p) if p.header_only && n_header > 0 => {
+            let mut h = (*p.head).clone();
+            h.extend(header_block(e, raw, n_header, &subs));
+            let mut l = (*p.head_left).clone();
+            l.extend(own_left);
+            let names = column_headers(&h, h.len(), Some(&l));
+            (Arc::new(h), Arc::new(l), Arc::new(names))
+        }
+        Some(p) if n_header == 0 => (p.head.clone(), p.head_left.clone(), p.names.clone()),
+        _ => {
+            let h = header_block(e, raw, n_header, &subs);
+            let names = column_headers(&h, n_header, left.map(|m| &m[..n_header * cols]));
+            (Arc::new(h), Arc::new(own_left), Arc::new(names))
+        }
+    };
+    // Each column's name as the writer gives it ([`column_headers`]), and
+    // the record a wrapped table's cell belongs to ([`record_width`]): its
+    // row label is the record's first cell, not the row's.
+    let header: Vec<u64> = column_names.iter().map(|h| text_cost(h)).collect();
+    let width = record_width(&column_names).unwrap_or(cols).max(1);
+    // A row restated partway down names the columns beneath it, each label
+    // under the header's upper rows' (`K25W951 / By wt`): at most that
+    // much, or the header's own name where the row leaves it empty.
+    let slash = text_cost(" / ");
+    let upper_names = if head.len() > 1 {
+        let k = head.len() - 1;
+        let l = head_left.get(..k * cols).unwrap_or(&[]);
+        column_headers(&head[..k], k, Some(l))
+    } else {
+        Vec::new()
+    };
+    let upper: Vec<u64> = upper_names.iter().map(|h| text_cost(h)).collect();
+    let mut restated_rows = vec![false; n];
+    for &s in e
+        .restated_headers
+        .iter()
+        .flatten()
+        .filter(|&&s| s >= n_header && s < n)
+    {
+        restated_rows[s] = true;
+    }
+    let mut restated: Option<usize> = None;
+    let column_label = |c: usize, restated: Option<usize>| {
+        let own = header.get(c).copied().unwrap_or(0);
+        match restated.map(|s| d.get(s * cols + c).copied().unwrap_or(0)) {
+            Some(label) if label > 0 => own.max(
+                upper
+                    .get(c)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(slash)
+                    .saturating_add(label),
+            ),
+            _ => own,
+        }
+    };
+    let flag = |m: &Option<Vec<bool>>, i: usize| {
+        m.as_ref().and_then(|m| m.get(i)).copied().unwrap_or(false)
+    };
+    // A band no data row follows is a row of its own, written as one.
+    let last_data = (0..n).rposition(|r| !subs[r]);
+    // The band open at the foot of the part before lands on each row of
+    // this one, until a band or a break of this part's own: at most, as
+    // the writer may find a row there that names something else.
+    let band_before = before.map_or(0, |p| p.band);
+    let first_band = (n_header..n).find(|&s| subs[s]).unwrap_or(n);
+    let first_break = (e.section_breaks.iter().flatten().copied().min()).unwrap_or(usize::MAX);
+    // A header restated beside a label set down its rows names those rows
+    // alone (the label's last row kept with it); any other, every row
+    // after it. Which one is in force at the last row names the rows the
+    // next part carries on.
+    let stub_span_end = |s: usize| -> Option<usize> {
+        let at = |r: usize| flag(&e.merged_down, r * cols);
+        at(s + 1).then(|| (s + 1..n).take_while(|&r| at(r)).last().unwrap_or(s + 1))
+    };
+    let mut restated_now: Option<usize> = None;
+    let mut nested_now: Vec<(usize, usize)> = Vec::new();
+    // The nodes: each cell below the header, outside a band, empty or
+    // not; each with its labels. The bands over a
+    // row are joined from the top down, a group's over its sub-group's.
+    let mut nodes = 0u64;
+    // The cells among those nodes that hold text of their own, which the
+    // reader spent as such: the header's, and the rows not written as
+    // cells (a band, a header restated), are not among them.
+    let mut filled = 0u64;
+    let mut section = 0u64;
+    for r in 0..n {
+        if r < n_header {
+            continue;
+        }
+        if subs[r] {
+            let above = if r > n_header && subs[r - 1] {
+                section
+            } else {
+                0
+            };
+            let own = d[r * cols];
+            section = match (above, own) {
+                (0, x) | (x, 0) => x,
+                (a, x) => a.saturating_add(slash).saturating_add(x),
+            };
+            if last_data.is_some_and(|l| l > r) {
+                continue;
+            }
+        }
+        if restated_rows[r] {
+            restated = Some(r);
+            match stub_span_end(r) {
+                Some(end) => nested_now.push((end, r)),
+                None => {
+                    restated_now = Some(r);
+                    nested_now.clear();
+                }
+            }
+            continue;
+        }
+        let section_here = if subs[r] {
+            0
+        } else if r < first_band && r < first_break {
+            band_before
+        } else {
+            section
+        };
+        let cost = |c: usize| {
+            if c < cols {
+                d[r * cols + c]
+            } else {
+                raw[r].get(c).map_or(0, |t| text_cost(t.trim()))
+            }
+        };
+        // A row longer than the first keeps its cells past it as they are.
+        // A cell's row is named by the groups set down the columns before
+        // it in its record and by the row's own label beside them: at most
+        // every column from the record's first to the last one spanning
+        // down, and the one after it, joined by ` / `.
+        let spans_down = |k: usize| {
+            (r > n_header && flag(&e.merged_down, r * cols + k))
+                || (r + 1 < n && flag(&e.merged_down, (r + 1) * cols + k))
+        };
+        let mut record = usize::MAX;
+        let mut last_group = 0;
+        let (mut names, mut joins) = (0u64, 0u64);
+        for c in 0..raw[r].len() {
+            let first = c - c % width;
+            if first != record {
+                record = first;
+                (names, joins) = (0, 0);
+                last_group = first;
+                while last_group + 1 < first + width && spans_down(last_group) {
+                    last_group += 1;
+                }
+            }
+            if c > first && c - 1 <= last_group {
+                if c - 1 > first {
+                    joins += 1;
+                }
+                names = names.saturating_add(cost(c - 1));
+            }
+            // An empty cell is a node too, named by its labels as any
+            // other: a form's blank rows, a row with a value missing.
+            nodes += 1;
+            filled += u64::from(raw[r].get(c).is_some_and(|t| !t.trim().is_empty()));
+            let row_header = if c > first {
+                names.saturating_add(slash.saturating_mul(joins))
+            } else {
+                0
+            };
+            let labels = column_label(c, restated)
+                .saturating_add(row_header)
+                .saturating_add(section_here);
+            text = text.saturating_add(labels);
+        }
+    }
+    let copies = Copies {
+        cells: nodes.saturating_sub(filled),
+        text,
+        merged,
+    };
+    // What names the rows the next part carries on: the header restated
+    // in force at the last row, read as the writer reads it, else the
+    // part's own names.
+    while nested_now.last().is_some_and(|&(end, _)| end < n - 1) {
+        nested_now.pop();
+    }
+    let names_at_end = match nested_now.pop().map(|(_, s)| s).or(restated_now) {
+        Some(s) => {
+            let row = read_row(e, raw, top.as_deref(), s);
+            let nested = stub_span_end(s).is_some();
+            let names = (0..cols).map(|c| {
+                let label = row.get(c).map_or("", |t| t.trim());
+                if label.is_empty() || (nested && c == 0) {
+                    return column_names.get(c).cloned().unwrap_or_default();
+                }
+                match (upper_names.get(c).map(|u| u.trim())).filter(|u| !u.is_empty()) {
+                    Some(u) if u != label => format!("{u} / {label}"),
+                    _ => label.to_string(),
+                }
+            });
+            Arc::new(names.collect())
+        }
+        None => column_names.clone(),
+    };
+    // The last row, as the writer keeps it: its merges read, and a value
+    // set across data columns copied into each ([`spread_across_columns`]).
+    let s = n - 1;
+    let mut last = read_row(e, raw, top.as_deref(), s);
+    let set_apart = (e.sub_headers.iter().flatten())
+        .chain(e.restated_headers.iter().flatten())
+        .any(|&b| b == s);
+    if let (Some(ml), Some(sl), false, true) = (
+        left,
+        e.spread_left.as_deref().filter(|m| m.len() == n * cols),
+        set_apart || s < n_header,
+        last.len() >= cols,
+    ) {
+        let row = vec![last[..cols].to_vec()];
+        let spread = spread_across_columns(
+            &row,
+            &raw[s..],
+            &column_names,
+            0,
+            Some(&ml[s * cols..]),
+            Some(&sl[s * cols..]),
+            &[],
+        );
+        if let Some(rows) = spread.rows {
+            last[..cols].clone_from_slice(&rows[0]);
+        }
+    }
+    // The band over a row past the last: this part's last, where it has
+    // one, else the one carried in, unless a break of its own ends it.
+    let band = if first_band < n {
+        section
+    } else if first_break <= n {
+        0
+    } else {
+        band_before
+    };
+    let end = PartEnd {
+        head,
+        head_left,
+        header_only: e.header_only(),
+        names: names_at_end,
+        last,
+        band,
+    };
+    (copies, Some(end))
+}
+
+/// The header rows [`to_doco`] names a table's columns by
+/// ([`column_headers`]): its first `n_header` rows, their merges read as
+/// the writer reads them (`subs`, each row's band). Only the header rows
+/// are copied.
+///
+/// A value merged down from the header into the rows below it is joined
+/// from all its fragments, those below the header too. They are gathered
+/// once per column into one row set under the header, which the value
+/// runs into, rather than the rows below copied and the value repeated
+/// into each: a `<th rowspan=20000>` of 300 KB made 6 GB of copies here,
+/// before the budget, which counts them by cost alone, refused the table.
+fn header_block(
+    e: &Element,
+    raw: &[Vec<String>],
+    n_header: usize,
+    subs: &[bool],
+) -> Vec<Vec<String>> {
+    let Some(cols) = raw.first().map(Vec::len).filter(|_| n_header > 0) else {
+        return Vec::new();
+    };
+    let flag = |m: &Option<Vec<bool>>, i: usize| m.as_ref().and_then(|m| m.get(i)) == Some(&true);
+    let k = n_header * cols;
+    let mut head = raw[..n_header].to_vec();
+    if e.merged_down.is_some() || e.merged_left.is_some() || e.sub_headers.is_some() {
+        let mut continues_above: Vec<bool> = (0..k).map(|i| flag(&e.merged_down, i)).collect();
+        let mut continues_left: Vec<bool> = (0..k).map(|i| flag(&e.merged_left, i)).collect();
+        let mut full_width_row = subs[..n_header].to_vec();
+        // Below the header, each column's run on from it, its fragments
+        // joined as `denormalize` joins them: in one row, they join the
+        // header's fragments into the same value.
+        let mut below = vec![String::new(); cols];
+        let mut runs_on = vec![false; cols];
+        for (c, (tail, on)) in below.iter_mut().zip(&mut runs_on).enumerate() {
+            let mut r = n_header;
+            while r < raw.len() && flag(&e.merged_down, r * cols + c) {
+                let t = raw[r].get(c).map_or("", |t| t.trim());
+                if !t.is_empty() {
+                    if !tail.is_empty() {
+                        tail.push(' ');
+                    }
+                    tail.push_str(t);
+                }
+                *on = true;
+                r += 1;
+            }
+        }
+        if runs_on.iter().any(|&on| on) {
+            head.push(below);
+            continues_above.extend(runs_on);
+            continues_left.extend(std::iter::repeat_n(false, cols));
+            full_width_row.push(false);
+        }
+        let m = crate::merges::Merges {
+            continues_above,
+            continues_left,
+            full_width_row,
+        };
+        crate::merges::denormalize(&mut head, &m);
+        head.truncate(n_header);
+    }
+    head
 }
 
 /// Minimal tag stripper for model-arbitrated tables whose text is HTML.
@@ -560,22 +1240,283 @@ fn strip_tags(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-struct Emitter<'a> {
+/// What a node's IRI says it is: `{base_iri}-{kind}-{n}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Element,
+    Section,
+    Table,
+    Cell,
+    Link,
+    Mailbox,
+    Message,
+    Signature,
+    Notes,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Element => "element",
+            Kind::Section => "section",
+            Kind::Table => "table",
+            Kind::Cell => "cell",
+            Kind::Link => "link",
+            Kind::Mailbox => "mailbox",
+            Kind::Message => "message",
+            Kind::Signature => "signature",
+            Kind::Notes => "notes",
+        }
+    }
+}
+
+/// What the first walk of [`write_doco`] finds that a node cannot know when
+/// it is made: what it contains, its header, and a signature's text, which
+/// its elements give it after it. Nodes are numbered as they are made, the
+/// number their IRI ends in.
+///
+/// A node is written before the nodes it contains (the body first, then
+/// everything in it), so its `po:contains` must be known before they are
+/// made. The first walk makes every node and keeps only this; the second
+/// makes them again and writes each as soon as it is whole. A table's
+/// cells are numbered one after the other, so its half million cells are
+/// one run here, not half a million IRIs.
+#[derive(Debug, Default)]
+struct Plan {
+    /// Each node's kind, by number: a child's IRI is written from it.
+    kinds: Vec<Kind>,
+    /// What each node contains, in order, as runs of consecutive numbers.
+    children: HashMap<usize, Vec<std::ops::Range<usize>>>,
+    /// The node each node holds as its header.
+    headers: HashMap<usize, usize>,
+    /// Each signature's text and the span it covers, set when it closes.
+    signatures: HashMap<usize, (String, usize, usize)>,
+}
+
+impl Plan {
+    /// How many nodes `parent` contains so far.
+    fn child_count(&self, parent: usize) -> usize {
+        self.children
+            .get(&parent)
+            .map_or(0, |runs| runs.iter().map(|r| r.len()).sum())
+    }
+
+    /// Put `child` among what `parent` contains at place `place` (its
+    /// `place`th child, the rest after it), splitting the run it falls in:
+    /// a slide's speaker notes go after its content, which other slides'
+    /// content may already follow.
+    fn insert_child(&mut self, parent: usize, place: usize, child: usize) {
+        let runs = self.children.entry(parent).or_default();
+        let mut seen = 0;
+        for i in 0..runs.len() {
+            let run = runs[i].clone();
+            if place <= seen + run.len() {
+                let cut = run.start + (place - seen);
+                let mut parts = Vec::new();
+                if cut > run.start {
+                    parts.push(run.start..cut);
+                }
+                parts.push(child..child + 1);
+                if cut < run.end {
+                    parts.push(cut..run.end);
+                }
+                runs.splice(i..=i, parts);
+                return;
+            }
+            seen += run.len();
+        }
+        runs.push(child..child + 1);
+    }
+}
+
+/// `{base}{sep}{kind}-{n}`, as [`Emitter::mint`] makes it: see
+/// [`DocoOptions::base_iri`].
+fn iri(base: &str, kind: Kind, n: usize) -> String {
+    let sep = if base.is_empty() || base.ends_with(['/', '#', ':']) {
+        ""
+    } else {
+        "-"
+    };
+    format!("{base}{sep}{}-{n}", kind.name())
+}
+
+/// The DoCO document written as `serde_json::to_string_pretty` writes it,
+/// a node at a time: `@context`, then each node of `@graph` as it comes.
+struct GraphWriter<W: Write> {
+    out: std::io::BufWriter<W>,
+    nodes: usize,
+}
+
+/// `out` with `indent` written after each line break: a value pretty
+/// printed on its own, set where the whole document would nest it. JSON
+/// escapes a line break inside a string, so every one written is the
+/// printer's own.
+struct Indented<'a, W: Write> {
+    out: &'a mut W,
+    indent: &'static [u8],
+}
+
+impl<W: Write> Write for Indented<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut rest = buf;
+        while let Some(i) = rest.iter().position(|&b| b == b'\n') {
+            self.out.write_all(&rest[..=i])?;
+            self.out.write_all(self.indent)?;
+            rest = &rest[i + 1..];
+        }
+        self.out.write_all(rest)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl<W: Write> GraphWriter<W> {
+    fn begin(out: W, context: &Value) -> std::io::Result<Self> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
+        out.write_all(b"{\n  \"@context\": ")?;
+        let mut indented = Indented {
+            out: &mut out,
+            indent: b"  ",
+        };
+        serde_json::to_writer_pretty(&mut indented, context)?;
+        out.write_all(b",\n  \"@graph\": [")?;
+        Ok(Self { out, nodes: 0 })
+    }
+
+    fn node(&mut self, node: &impl Serialize) -> std::io::Result<()> {
+        let sep: &[u8] = if self.nodes == 0 {
+            b"\n    "
+        } else {
+            b",\n    "
+        };
+        self.out.write_all(sep)?;
+        let mut indented = Indented {
+            out: &mut self.out,
+            indent: b"    ",
+        };
+        serde_json::to_writer_pretty(&mut indented, node)?;
+        self.nodes += 1;
+        Ok(())
+    }
+
+    fn end(mut self) -> std::io::Result<()> {
+        let close: &[u8] = if self.nodes == 0 {
+            b"]\n}"
+        } else {
+            b"\n  ]\n}"
+        };
+        self.out.write_all(close)?;
+        self.out.flush()
+    }
+}
+
+/// A node as it is written: its properties, with `po:contains` and
+/// `doc:link` (held as placeholders, so they sort where the map puts them)
+/// written from runs of numbers rather than built as arrays first: a
+/// table's cells run to half a million, a line's links to 600,000.
+struct NodeOut<'a> {
+    props: &'a Map<String, Value>,
+    contains: Contains<'a>,
+    /// Its `doc:link`, held as a placeholder too: the link nodes after it.
+    links: Contains<'a>,
+}
+
+impl Serialize for NodeOut<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(self.props.len()))?;
+        for (k, v) in self.props {
+            if k == "po:contains" {
+                map.serialize_entry(k, &self.contains)?;
+            } else if k == "doc:link" {
+                map.serialize_entry(k, &self.links)?;
+            } else {
+                map.serialize_entry(k, v)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// The IRIs of a node's children, from their runs of numbers.
+struct Contains<'a> {
+    base: &'a str,
+    kinds: &'a [Kind],
+    runs: &'a [std::ops::Range<usize>],
+}
+
+impl Serialize for Contains<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let n = self.runs.iter().map(ExactSizeIterator::len).sum();
+        let mut seq = s.serialize_seq(Some(n))?;
+        for i in self.runs.iter().cloned().flatten() {
+            seq.serialize_element(&iri(self.base, self.kinds[i], i))?;
+        }
+        seq.end()
+    }
+}
+
+/// Builds the graph's nodes in the order they are written, on either walk
+/// of [`write_doco`]: the first records the [`Plan`] and writes nothing,
+/// the second writes each node once it is whole, with what the plan says it
+/// contains.
+struct Emitter<'a, W: Write> {
     opts: &'a DocoOptions,
-    nodes: Vec<Map<String, Value>>,
-    /// node index → ordered child IRIs (kept separate so `po:contains` can be
-    /// attached in one pass at the end).
-    children: Vec<Vec<String>>,
-    /// node index → the child IRI it holds as its header.
-    headers: Vec<Option<String>>,
+    /// The nodes made and not yet written, from node `written` on. A node
+    /// is whole once the element that made it is emitted (a cell, once it
+    /// is made): nothing set later is set on the node itself.
+    pending: Vec<Map<String, Value>>,
+    written: usize,
+    /// Where the second walk writes; `None` on the first.
+    out: Option<GraphWriter<W>>,
+    /// On the first walk, what the second needs; on the second, read.
+    plan: Plan,
+    /// The first walk keeping every node rather than dropping it once
+    /// whole, for the tests' reference: the graph built whole.
+    keep: bool,
+    /// The `doc:Link` nodes each element not yet written names, by
+    /// number: its `doc:link`.
+    link_runs: HashMap<usize, std::ops::Range<usize>>,
+    /// The element whose links [`Emitter::emit_links`] makes next, and
+    /// where its text starts in the projection.
+    links_due: Option<(usize, Option<usize>)>,
+    /// The first node the second walk made otherwise than the first did
+    /// ([`Emitter::mint`]).
+    parted: Option<usize>,
+    /// The most nodes held at once, for the tests.
+    #[cfg(test)]
+    most_held: usize,
     counter: usize,
     /// (id-index of open section, its level)
     open_sections: Vec<(usize, usize)>,
     /// The `doc:Message` node the current email message's elements go into.
     open_message: Option<usize>,
+    /// The slide whose speaker notes are open, and their
+    /// `doc:SpeakerNotes` node.
+    open_notes: Option<(usize, usize)>,
+    /// Each slide's own section, by its index: the one its first heading
+    /// opens.
+    slide_sections: HashMap<usize, usize>,
+    /// Where each slide's content ends, by its index: the node holding it,
+    /// its own section where it has one, and how many children that node
+    /// had then. A slide's notes go there.
+    slide_ends: HashMap<usize, (usize, usize)>,
+    /// Notes put into each node so far, which move the places after them.
+    notes_in: HashMap<usize, usize>,
+    /// Each slide's node, by its index: its first section, or on the title
+    /// slide the deck's title. A slide's notes point at it.
+    slide_nodes: HashMap<usize, String>,
     /// `doc:Message` nodes by the id of the element that opened them, for
     /// an element that goes back to one.
     messages: HashMap<String, usize>,
+    /// Each `doc:Message` node's `doc:from`, for the signatures in it: the
+    /// message itself may be written by then.
+    senders: HashMap<usize, Value>,
+    /// The mailboxes minted with an address, in order, with their name and
+    /// IRI, for a mailbox written with a name alone.
+    addressed: Vec<(Option<String>, String)>,
     /// The `doc:Signature` the current elements go into, with its text so
     /// far and where that starts and ends in the projection.
     open_signature: Option<OpenSignature>,
@@ -585,77 +1526,215 @@ struct Emitter<'a> {
     /// Each table emitted so far, by element id, for a part that carries it
     /// on across a page break.
     tables: HashMap<String, TablePart>,
+    /// Each paragraph's node, by element id, for a part that carries it on
+    /// across a page break.
+    paragraphs: HashMap<String, String>,
     body_idx: usize,
 }
 
 /// What a table's continuation takes from it: the node it links to, the
 /// names of its columns, its header rows with which of their cells continue
 /// the one to the left, its last row read whole, and how many data rows it
-/// and the parts before it hold.
+/// and the parts before it hold. And what names its last rows, for the rows
+/// the page break carried on: the columns' names in force there (a header
+/// restated partway down, where one is), and the band open over them, with
+/// the label its last row holds alone where it does; and
+/// the table's opening rows (its header and the rows over its first band,
+/// as its first part sets them), which a later page may set again: shared
+/// by every part of the table, not copied into each.
 struct TablePart {
     iri: String,
-    header: Vec<String>,
     head: Vec<Vec<String>>,
     head_left: Vec<bool>,
     header_only: bool,
     last: Vec<String>,
     rows: usize,
+    names_at_end: Vec<String>,
+    band_at_end: Option<String>,
+    lone_end: Option<String>,
+    opening: std::rc::Rc<Vec<Vec<String>>>,
+    page: usize,
+    placed: bool,
 }
 
-impl<'a> Emitter<'a> {
-    fn mint(&mut self, kind: &str) -> String {
-        let base = &self.opts.base_iri;
-        let sep = if base.is_empty() || base.ends_with(['/', '#', ':']) {
-            ""
-        } else {
-            "-"
-        };
-        let iri = format!("{base}{sep}{kind}-{}", self.counter);
+impl<'a, W: Write> Emitter<'a, W> {
+    fn new(opts: &'a DocoOptions, out: Option<GraphWriter<W>>, plan: Plan) -> Self {
+        Emitter {
+            opts,
+            pending: Vec::new(),
+            written: 0,
+            out,
+            plan,
+            keep: false,
+            link_runs: HashMap::new(),
+            links_due: None,
+            parted: None,
+            #[cfg(test)]
+            most_held: 0,
+            counter: 0,
+            open_sections: Vec::new(),
+            open_message: None,
+            messages: HashMap::new(),
+            senders: HashMap::new(),
+            addressed: Vec::new(),
+            open_signature: None,
+            mailboxes: HashMap::new(),
+            tables: HashMap::new(),
+            paragraphs: HashMap::new(),
+            open_notes: None,
+            slide_sections: HashMap::new(),
+            slide_ends: HashMap::new(),
+            notes_in: HashMap::new(),
+            slide_nodes: HashMap::new(),
+            body_idx: 0,
+        }
+    }
+
+    /// Whether this is the first walk, which plans and writes nothing.
+    fn planning(&self) -> bool {
+        self.out.is_none()
+    }
+
+    /// Whether this is the first walk, and it keeps no node: a node's
+    /// properties are not needed, only that it is there.
+    fn only_planning(&self) -> bool {
+        self.planning() && !self.keep
+    }
+
+    /// Number the next node, of `kind`, returning its number and IRI. On
+    /// the second walk, a node the first did not make, or made of another
+    /// kind, is noted: the walks parted, and the next [`flush`](Self::flush)
+    /// fails before a node is written with IRIs the plan does not hold.
+    fn mint(&mut self, kind: Kind) -> (usize, String) {
+        let n = self.counter;
         self.counter += 1;
-        iri
+        if self.planning() {
+            self.plan.kinds.push(kind);
+        } else if self.plan.kinds.get(n) != Some(&kind) {
+            self.parted.get_or_insert(n);
+        }
+        (n, iri(&self.opts.base_iri, kind, n))
+    }
+
+    /// The error the walks parting is: a fault of the writer's, never of
+    /// the document's.
+    fn parted_error(n: usize) -> std::io::Error {
+        std::io::Error::other(format!(
+            "the DoCO writer's two walks parted at node {n}: the graph is not written"
+        ))
+    }
+
+    /// The IRI node `idx`, of `kind`, was minted with.
+    fn iri_of(&self, kind: Kind, idx: usize) -> String {
+        iri(&self.opts.base_iri, kind, idx)
+    }
+
+    /// The properties of node `idx`, not written yet.
+    fn at(&mut self, idx: usize) -> &mut Map<String, Value> {
+        let i = idx
+            .checked_sub(self.written)
+            .expect("a DoCO node is set before it is written");
+        &mut self.pending[i]
     }
 
     /// Create a node stamped with its source document, returning its index.
-    fn node(&mut self, kind: &str, doco_type: &str, tag: Option<&str>) -> usize {
+    fn node(&mut self, kind: Kind, doco_type: &str, tag: Option<&str>) -> usize {
         let idx = self.unstamped(kind, doco_type, tag);
         if let Some(doc_iri) = &self.opts.doc_iri {
-            self.nodes[idx].insert("doc:sourceDocument".into(), json!({ "@id": doc_iri }));
+            let stamp = json!({ "@id": doc_iri });
+            self.at(idx).insert("doc:sourceDocument".into(), stamp);
         }
         idx
     }
 
     /// Create a node without the `doc:sourceDocument` stamp, for a node
     /// always reached through a stamped parent.
-    fn unstamped(&mut self, kind: &str, doco_type: &str, tag: Option<&str>) -> usize {
-        let iri = self.mint(kind);
+    fn unstamped(&mut self, kind: Kind, doco_type: &str, tag: Option<&str>) -> usize {
+        let (idx, iri) = self.mint(kind);
         let mut m = Map::new();
         m.insert("@id".into(), Value::String(iri));
         m.insert("@type".into(), Value::String(doco_type.into()));
         if let Some(tag) = tag {
             m.insert("doc:xhtmlTag".into(), Value::String(tag.into()));
         }
-        self.nodes.push(m);
-        self.children.push(Vec::new());
-        self.headers.push(None);
-        self.nodes.len() - 1
+        self.pending.push(m);
+        #[cfg(test)]
+        {
+            self.most_held = self.most_held.max(self.pending.len());
+        }
+        idx
     }
 
     /// Attach `child` as `parent`'s header: DoCO's `po:containsAsHeader`,
     /// and `po:contains` too, so a query for everything a section holds
     /// needs no second property.
     fn attach_header(&mut self, parent: usize, child: usize) {
-        self.headers[parent] = Some(self.nodes[child]["@id"].as_str().unwrap().to_string());
+        if self.planning() {
+            self.plan.headers.insert(parent, child);
+        }
         self.attach(parent, child);
     }
 
+    /// Record `child` as the next node `parent` contains: on the first
+    /// walk, which the second writes it from.
     fn attach(&mut self, parent: usize, child: usize) {
-        let child_iri = self.nodes[child]["@id"].as_str().unwrap().to_string();
-        self.children[parent].push(child_iri);
+        if !self.planning() {
+            return;
+        }
+        let runs = self.plan.children.entry(parent).or_default();
+        match runs.last_mut() {
+            Some(run) if run.end == child => run.end += 1,
+            _ => runs.push(child..child + 1),
+        }
+    }
+
+    /// Write every node made so far, each whole by now; on the first walk,
+    /// drop them (or, for the tests' reference, keep them).
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(n) = self.parted {
+            return Err(Self::parted_error(n));
+        }
+        let Some(out) = &mut self.out else {
+            if !self.keep {
+                self.written += self.pending.len();
+                self.pending.clear();
+                self.link_runs.clear();
+            }
+            return Ok(());
+        };
+        let base = &self.opts.base_iri;
+        for (i, mut props) in self.pending.drain(..).enumerate() {
+            let idx = self.written + i;
+            if let Some(&h) = self.plan.headers.get(&idx) {
+                let header = iri(base, self.plan.kinds[h], h);
+                props.insert("po:containsAsHeader".into(), Value::String(header));
+            }
+            let runs = self.plan.children.get(&idx).map_or(&[][..], Vec::as_slice);
+            if !runs.is_empty() {
+                props.insert("po:contains".into(), Value::Null);
+            }
+            let links = self.link_runs.remove(&idx);
+            let kinds = &self.plan.kinds;
+            out.node(&NodeOut {
+                props: &props,
+                contains: Contains { base, kinds, runs },
+                links: Contains {
+                    base,
+                    kinds,
+                    runs: links.as_slice(),
+                },
+            })?;
+        }
+        self.written = self.counter;
+        Ok(())
     }
 
     /// The open signature, else the innermost open section, else the open
     /// message, else the body.
     fn current_parent(&self) -> usize {
+        if let Some((_, notes)) = self.open_notes {
+            return notes;
+        }
         self.open_signature
             .as_ref()
             .map(|s| s.node)
@@ -670,14 +1749,71 @@ impl<'a> Emitter<'a> {
     /// can tell a place named in a signature from a place the message talks
     /// about, and keep it on `doc:signer`: the address under a name is that
     /// sender's office, not the office of the company the thread discusses.
+    /// Note where slide `slide`'s content ends, once: in its own section
+    /// where it opened one, else in the node its last element went into
+    /// (the body, on a title slide), after what that node holds so far.
+    /// Placed on the first walk, which plans what each node contains: the
+    /// second has no use for it.
+    fn end_slide(&mut self, slide: usize) {
+        if !self.planning() || self.slide_ends.contains_key(&slide) {
+            return;
+        }
+        let at = self
+            .slide_sections
+            .get(&slide)
+            .copied()
+            .unwrap_or_else(|| self.current_parent());
+        let count = self.plan.child_count(at);
+        self.slide_ends.insert(slide, (at, count));
+    }
+
+    /// Open the `doc:SpeakerNotes` of a deck's slide: what the presenter
+    /// says over the slide. The slide holds them, after its own content:
+    /// its section, or on a title slide the body, right after the slide's
+    /// last element. Their text comes after every slide's in the text
+    /// projection, so the body's offsets stay as they are without them;
+    /// here alone the graph's order and the text's differ. They point at
+    /// the slide's node too (`doc:notesFor`).
+    fn open_notes(&mut self, slide: usize) {
+        let idx = self.node(Kind::Notes, "doc:SpeakerNotes", Some("section"));
+        self.at(idx).insert("doc:pageIndex".into(), json!(slide));
+        if let Some(iri) = self.slide_nodes.get(&slide).cloned() {
+            // A node reference written out, so the context every document
+            // carries stays as it was.
+            self.at(idx)
+                .insert("doc:notesFor".into(), json!({ "@id": iri }));
+        }
+        // Placed among what the slide's node contains on the first walk,
+        // whose plan the second writes.
+        if self.planning() {
+            let body = self.body_idx;
+            let (at, end) = self
+                .slide_ends
+                .get(&slide)
+                .copied()
+                .unwrap_or_else(|| (body, self.plan.child_count(body)));
+            let before = self.notes_in.entry(at).or_default();
+            let place = (end + *before).min(self.plan.child_count(at));
+            *before += 1;
+            self.plan.insert_child(at, place, idx);
+        }
+        self.open_notes = Some((slide, idx));
+    }
+
     fn open_signature(&mut self) {
         let parent = self.open_message.unwrap_or_else(|| self.current_parent());
-        let idx = self.node("signature", "doc:Signature", None);
+        let idx = self.node(Kind::Signature, "doc:Signature", None);
         if let Some(from) = self
             .open_message
-            .and_then(|m| self.nodes[m].get("doc:from").cloned())
+            .and_then(|m| self.senders.get(&m).cloned())
         {
-            self.nodes[idx].insert("doc:signer".into(), from);
+            self.at(idx).insert("doc:signer".into(), from);
+        }
+        // Its text is its elements', which come after it: the first walk
+        // found it.
+        if let Some((text, start, end)) = self.plan.signatures.get(&idx).cloned() {
+            self.set_text(idx, &text);
+            self.set_offsets(idx, start, end);
         }
         self.attach(parent, idx);
         self.open_signature = Some(OpenSignature {
@@ -687,15 +1823,23 @@ impl<'a> Emitter<'a> {
         });
     }
 
-    /// Close the open signature, giving it the span its elements cover.
+    /// Close the open signature, giving it the span its elements cover: on
+    /// the first walk, recorded for the second, which writes the signature
+    /// before its elements.
     fn close_signature(&mut self) {
         let Some(sig) = self.open_signature.take() else {
             return;
         };
-        if let Some((start, end)) = sig.span {
+        let (Some((start, end)), true) = (sig.span, self.planning()) else {
+            return;
+        };
+        if self.keep {
             self.set_text(sig.node, &sig.text);
             self.set_offsets(sig.node, start, end);
         }
+        self.plan
+            .signatures
+            .insert(sig.node, (sig.text, start, end));
     }
 
     /// Go on with the `doc:Message` the element `opener` opened.
@@ -736,29 +1880,29 @@ impl<'a> Emitter<'a> {
                     continue;
                 }
             }
-            let idx = self.node("mailbox", "doc:Mailbox", None);
+            let idx = self.node(Kind::Mailbox, "doc:Mailbox", None);
             if let Some(a) = &m.address {
-                self.nodes[idx].insert("doc:address".into(), Value::String(a.clone()));
+                self.at(idx)
+                    .insert("doc:address".into(), Value::String(a.clone()));
             }
             if let Some(n) = &m.name {
-                self.nodes[idx].insert("doc:name".into(), Value::String(n.clone()));
+                self.at(idx)
+                    .insert("doc:name".into(), Value::String(n.clone()));
             }
-            let iri = self.nodes[idx]["@id"].as_str().unwrap().to_string();
+            let iri = self.iri_of(Kind::Mailbox, idx);
+            if m.address.is_some() {
+                self.addressed.push((m.name.clone(), iri.clone()));
+            }
             self.mailboxes.insert(key, iri);
         }
     }
 
+    /// The first mailbox minted with an address under `name`, any case.
     fn mailbox_by_name(&self, name: &str) -> Option<String> {
-        self.nodes
+        self.addressed
             .iter()
-            .find(|n| {
-                n["@type"] == "doc:Mailbox"
-                    && n.get("doc:address").is_some()
-                    && n.get("doc:name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|v| v.eq_ignore_ascii_case(name))
-            })
-            .map(|n| n["@id"].as_str().unwrap().to_string())
+            .find(|(n, _)| n.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(name)))
+            .map(|(_, iri)| iri.clone())
     }
 
     /// Open a `doc:Message` for an element that starts one, and describe it.
@@ -770,7 +1914,7 @@ impl<'a> Emitter<'a> {
     /// open stay inside it.
     fn open_message(&mut self, m: &Message, opener: &str) {
         self.open_sections.clear();
-        let idx = self.node("message", "doc:Message", None);
+        let idx = self.node(Kind::Message, "doc:Message", None);
         self.messages.insert(opener.to_string(), idx);
         for (key, boxes) in [
             ("doc:from", &m.from),
@@ -784,30 +1928,35 @@ impl<'a> Emitter<'a> {
                 .map(Value::String)
                 .collect();
             if !iris.is_empty() {
-                self.nodes[idx].insert(key.into(), Value::Array(iris));
+                if key == "doc:from" {
+                    self.senders.insert(idx, Value::Array(iris.clone()));
+                }
+                self.at(idx).insert(key.into(), Value::Array(iris));
             }
         }
         if let Some(d) = &m.date {
             if let Some(d) = date_time(d) {
-                self.nodes[idx].insert("doc:sentAt".into(), d);
+                self.at(idx).insert("doc:sentAt".into(), d);
             }
         }
         if let Some(s) = &m.subject {
-            self.nodes[idx].insert("doc:subject".into(), Value::String(s.clone()));
+            self.at(idx)
+                .insert("doc:subject".into(), Value::String(s.clone()));
         }
         if let Some(id) = &m.message_id {
-            self.nodes[idx].insert("doc:messageId".into(), Value::String(id.clone()));
+            self.at(idx)
+                .insert("doc:messageId".into(), Value::String(id.clone()));
         }
         for (key, ids) in [
             ("doc:inReplyTo", &m.in_reply_to),
             ("doc:references", &m.references),
         ] {
             if !ids.is_empty() {
-                self.nodes[idx].insert(key.into(), json!(ids));
+                self.at(idx).insert(key.into(), json!(ids));
             }
         }
         if m.quoted {
-            self.nodes[idx].insert("doc:quoted".into(), Value::Bool(true));
+            self.at(idx).insert("doc:quoted".into(), Value::Bool(true));
         }
         let body = self.body_idx;
         self.attach(body, idx);
@@ -824,7 +1973,8 @@ impl<'a> Emitter<'a> {
         if trimmed.is_empty() {
             return;
         }
-        self.nodes[idx].insert("nif:isString".into(), Value::String(text.into()));
+        self.at(idx)
+            .insert("nif:isString".into(), Value::String(text.into()));
         let label: String = if trimmed.chars().count() > LABEL_MAX_CHARS {
             let mut l: String = trimmed.chars().take(LABEL_MAX_CHARS).collect();
             l.push('\u{2026}');
@@ -832,44 +1982,65 @@ impl<'a> Emitter<'a> {
         } else {
             trimmed.into()
         };
-        self.nodes[idx].insert("rdfs:label".into(), Value::String(label));
+        self.at(idx)
+            .insert("rdfs:label".into(), Value::String(label));
     }
 
     fn set_provenance(&mut self, idx: usize, e: &Element) {
-        self.nodes[idx].insert("doc:pageIndex".into(), json!(e.page));
+        self.at(idx).insert("doc:pageIndex".into(), json!(e.page));
         // Only sources with layout carry a box. Emitting zeros for the rest
         // would hand every consumer a real-looking position.
         if let Some(b) = e.bbox {
-            self.nodes[idx].insert(
+            self.at(idx).insert(
                 "doc:bbox".into(),
                 Value::String(format!("{:.2},{:.2},{:.2},{:.2}", b.x0, b.y0, b.x1, b.y1)),
             );
         }
-        self.nodes[idx].insert("doc:evidence".into(), Value::String(e.evidence.into()));
+        self.at(idx)
+            .insert("doc:evidence".into(), Value::String(e.evidence.into()));
         // A recording places an element in time rather than on a page.
         // Plain integers, so "what was said between minute 4 and 5" is a
         // numeric comparison in any query language.
         if let Some(t) = &e.turn {
             if let Some(s) = &t.speaker {
-                self.nodes[idx].insert("doc:speaker".into(), Value::String(s.clone()));
+                self.at(idx)
+                    .insert("doc:speaker".into(), Value::String(s.clone()));
             }
-            self.nodes[idx].insert("doc:startMs".into(), json!(t.start_ms));
-            self.nodes[idx].insert("doc:endMs".into(), json!(t.end_ms));
+            self.at(idx).insert("doc:startMs".into(), json!(t.start_ms));
+            self.at(idx).insert("doc:endMs".into(), json!(t.end_ms));
         }
     }
 
     fn set_offsets(&mut self, idx: usize, start: usize, end: usize) {
-        self.nodes[idx].insert("nif:beginIndex".into(), json!(start));
-        self.nodes[idx].insert("nif:endIndex".into(), json!(end));
+        self.at(idx).insert("nif:beginIndex".into(), json!(start));
+        self.at(idx).insert("nif:endIndex".into(), json!(end));
     }
 
-    /// Emit a `doc:Link` node per link on this element and reference them
-    /// from it.
+    /// Reference from element `idx` a `doc:Link` node per link on it,
+    /// made by [`Emitter::emit_links`] once the element is whole.
     ///
     /// A node rather than a property on the element, because an element can
     /// carry several links and each one has its own anchor: flattening them
     /// onto the element would leave a consumer with a set of targets and no
     /// way to tell which words point where.
+    ///
+    /// The link nodes are numbered right after the element's own, so the
+    /// element names them before they are made: `doc:link` is held as a
+    /// placeholder and written from their run of numbers, as `po:contains`
+    /// is. An element of 600,000 links holds none of their nodes.
+    fn set_links(&mut self, idx: usize, e: &Element, text_start: Option<usize>) {
+        let n = e.links.as_ref().map_or(0, Vec::len);
+        if n == 0 {
+            return;
+        }
+        self.at(idx).insert("doc:link".into(), Value::Null);
+        let first = self.counter;
+        self.link_runs.insert(idx, first..first + n);
+        self.links_due = Some((idx, text_start));
+    }
+
+    /// Make the `doc:Link` nodes [`Emitter::set_links`] named for `e`, once
+    /// the element is written, each written once made.
     ///
     /// Anchor offsets land in the same space as every other offset in the
     /// graph — characters into the text projection — so the interval lookup
@@ -878,46 +2049,67 @@ impl<'a> Emitter<'a> {
     /// projection is not the element's own text (a table, whose cells are
     /// joined with tabs) it is `None`, and the link is emitted without
     /// offsets rather than with wrong ones.
-    fn set_links(&mut self, idx: usize, e: &Element, text_start: Option<usize>) {
-        let Some(links) = e.links.clone() else {
-            return;
+    fn emit_links(&mut self, e: &Element) -> std::io::Result<()> {
+        let Some((idx, text_start)) = self.links_due.take() else {
+            return Ok(());
         };
+        let links = e.links.as_deref().unwrap_or_default();
+        debug_assert_eq!(
+            self.link_runs.get(&idx).map(|r| r.start),
+            Some(self.counter)
+        );
+        self.flush()?;
         // The projection trims the element's text, so offsets into it have
         // to trim with it.
         let lead = e.text.chars().take_while(|c| c.is_whitespace()).count();
-        let mut iris = Vec::new();
-        for l in &links {
-            let node = self.node("link", "doc:Link", None);
+        // Where each anchor's first and last characters start, found in one
+        // walk of the text: skipping to each anchor is quadratic in an
+        // element of many links (600,000 on one line), and where every
+        // character starts is eight bytes a character.
+        let mut wanted: Vec<usize> = (links.iter().filter_map(Link::span))
+            .flat_map(|(b, end)| [b, end.max(b)])
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut bytes = Vec::with_capacity(wanted.len());
+        let mut chars = e.text.char_indices().map(|(i, _)| i).enumerate();
+        for &c in &wanted {
+            let byte = chars.by_ref().find(|&(k, _)| k == c).map(|(_, i)| i);
+            // Past the text, its end.
+            bytes.push(byte.unwrap_or(e.text.len()));
+            if byte.is_none() {
+                break;
+            }
+        }
+        bytes.resize(wanted.len(), e.text.len());
+        let at = |c: usize| bytes[wanted.binary_search(&c).unwrap_or_default()];
+        for l in links {
+            let node = self.node(Kind::Link, "doc:Link", None);
             match &l.target {
                 // A literal, not a node: every directory of every address
                 // a corpus links to would otherwise become a namespace in
                 // the store, and which ones is up to the documents.
                 Target::Uri { uri } => {
-                    self.nodes[node].insert(
+                    self.at(node).insert(
                         "doc:linkTarget".into(),
                         json!({ "@value": uri, "@type": "xsd:anyURI" }),
                     );
                 }
                 Target::Page { page } => {
-                    self.nodes[node].insert("doc:linkPage".into(), json!(page));
+                    self.at(node).insert("doc:linkPage".into(), json!(page));
                 }
             }
             if let (Some(start), Some((b, end))) = (text_start, l.span()) {
                 if b >= lead {
                     self.set_offsets(node, start + b - lead, start + end - lead);
-                    let anchor: String = e.text.chars().skip(b).take(end - b).collect();
-                    self.nodes[node].insert("nif:isString".into(), Value::String(anchor));
+                    let anchor = e.text[at(b)..at(end.max(b))].to_string();
+                    self.at(node)
+                        .insert("nif:isString".into(), Value::String(anchor));
                 }
             }
-            iris.push(self.nodes[node]["@id"].as_str().unwrap().to_string());
+            self.flush()?;
         }
-        if iris.is_empty() {
-            return;
-        }
-        self.nodes[idx].insert(
-            "doc:link".into(),
-            Value::Array(iris.into_iter().map(Value::String).collect()),
-        );
+        Ok(())
     }
 }
 
@@ -947,57 +2139,151 @@ fn date_time(v: &str) -> Option<Value> {
     Some(json!({ "@value": v, "@type": ty }))
 }
 
+/// The DoCO JSON-LD graph of `elements`, as one string: what
+/// [`write_doco`] writes, made in memory. A document of many table cells
+/// is written rather than held: see [`write_doco`].
 pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
-    let mut em = Emitter {
-        opts,
-        nodes: Vec::new(),
-        children: Vec::new(),
-        headers: Vec::new(),
-        counter: 0,
-        open_sections: Vec::new(),
-        open_message: None,
-        messages: HashMap::new(),
-        open_signature: None,
-        mailboxes: HashMap::new(),
-        tables: HashMap::new(),
-        body_idx: 0,
-    };
+    let mut out = Vec::new();
+    write_doco(elements, opts, &mut out).expect("writing into memory does not fail");
+    String::from_utf8(out).expect("JSON is written as UTF-8")
+}
 
+/// Write the DoCO JSON-LD graph of `elements` to `out`, a node at a time,
+/// byte for byte what [`to_doco`] returns. `out` is buffered here.
+///
+/// The graph is never held whole: a table's cells are most of a large
+/// document's graph, half a million nodes for a table of half a million
+/// cells, each with its labels, and held they took 3 KB a cell. Each node
+/// is written once it is whole, so what is held is the elements, the state
+/// the walk carries (the sections open, a table's column names, the IRIs of
+/// the mailboxes) and, for each node, its kind and what it contains.
+///
+/// The elements are walked twice. A node is written before the nodes it
+/// contains, the body first, a table before its cells, so what it contains
+/// must be known before they are made: the first walk finds it and writes
+/// nothing, the second writes.
+pub fn write_doco<W: Write>(
+    elements: &[Element],
+    opts: &DocoOptions,
+    out: W,
+) -> std::io::Result<()> {
+    let mut first = Emitter::<std::io::Sink>::new(opts, None, Plan::default());
+    walk(&mut first, elements)?;
+    let out = GraphWriter::begin(out, &context())?;
+    let mut second = Emitter::new(opts, Some(out), first.plan);
+    walk(&mut second, elements)?;
+    second.flush()?;
+    // Every node the first walk planned made again, and no other.
+    if second.counter != second.plan.kinds.len() {
+        return Err(Emitter::<W>::parted_error(
+            second.counter.min(second.plan.kinds.len()),
+        ));
+    }
+    match second.out.take() {
+        Some(out) => out.end(),
+        None => unreachable!("the second walk writes"),
+    }
+}
+
+/// The graph's `@context`.
+fn context() -> Value {
+    json!({
+        "doco": "http://purl.org/spar/doco/",
+        "po": "http://www.essepuntato.it/2008/12/pattern#",
+        "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+        "nif": "http://persistence.uni-leipzig.org/nlp2rdf/ontologies/nif-core#",
+        "doc": "https://ns.flur.ee/doc#",
+        "dcterms": "http://purl.org/dc/terms/",
+        "foaf": "http://xmlns.com/foaf/0.1/",
+        "xsd": "http://www.w3.org/2001/XMLSchema#",
+        // Containment edges must ingest as IRI references, not literals.
+        "po:contains": { "@type": "@id" },
+        "po:containsAsHeader": { "@type": "@id" },
+        // A link's anchor is a node of the graph. Its target is an
+        // `xsd:anyURI` literal on that node.
+        "doc:link": { "@type": "@id" },
+        // A message's sender and recipients, and a signature's signer,
+        // are the graph's mailbox nodes.
+        "doc:from": { "@type": "@id" },
+        "doc:to": { "@type": "@id" },
+        "doc:cc": { "@type": "@id" },
+        "doc:bcc": { "@type": "@id" },
+        "doc:signer": { "@type": "@id" },
+        // A table carried on from the page before names the part it
+        // carries on.
+        "doc:continues": { "@type": "@id" },
+    })
+}
+
+/// One walk of `elements`, making the graph's nodes in order: the document,
+/// its body, the mailboxes, then each element's.
+fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Result<()> {
+    let opts = em.opts;
     // FOAF's document class: DoCO roots its own examples in a FaBiO
     // bibliographic class, which a spreadsheet or an email is not.
-    let doc_idx = em.node("element", "foaf:Document", Some("html"));
+    let doc_idx = em.node(Kind::Element, "foaf:Document", Some("html"));
     if let Some(h) = &opts.sha256 {
-        em.nodes[doc_idx].insert("doc:sha256".into(), Value::String(h.clone()));
+        em.at(doc_idx)
+            .insert("doc:sha256".into(), Value::String(h.clone()));
     }
     if let Some(n) = &opts.source_name {
-        em.nodes[doc_idx].insert("doc:sourceName".into(), Value::String(n.clone()));
+        em.at(doc_idx)
+            .insert("doc:sourceName".into(), Value::String(n.clone()));
     }
     if !opts.running_text.is_empty() {
-        em.nodes[doc_idx].insert(
+        em.at(doc_idx).insert(
             "doc:runningText".into(),
             json!({ "@type": "@json", "@value": opts.running_text }),
         );
     }
     if !opts.unread.is_empty() {
-        em.nodes[doc_idx].insert(
+        em.at(doc_idx).insert(
             "doc:unreadPages".into(),
             json!({ "@type": "@json", "@value": opts.unread }),
+        );
+    }
+    if !opts.warnings.is_empty() {
+        em.at(doc_idx).insert(
+            "doc:parseWarnings".into(),
+            json!({ "@type": "@json", "@value": opts.warnings }),
+        );
+    }
+    if !opts.unread_regions.is_empty() {
+        em.at(doc_idx).insert(
+            "doc:unreadRegions".into(),
+            json!({ "@type": "@json", "@value": opts.unread_regions }),
+        );
+    }
+    if !opts.unread_images.is_empty() {
+        em.at(doc_idx).insert(
+            "doc:unreadImages".into(),
+            json!({ "@type": "@json", "@value": opts.unread_images }),
+        );
+    }
+    if !opts.ocr_readings.is_empty() {
+        // A JSON literal, as the unread pages are: facts about how the
+        // document was read, not things a graph should grow edges to.
+        em.at(doc_idx).insert(
+            "doc:ocrReadings".into(),
+            json!({ "@type": "@json", "@value": opts.ocr_readings }),
         );
     }
     if !opts.pages.is_empty() {
         // A JSON literal rather than a node per page: these are the page's
         // measurements, not things a graph should grow edges to.
-        em.nodes[doc_idx].insert(
+        em.at(doc_idx).insert(
             "doc:pages".into(),
             json!({ "@type": "@json", "@value": opts.pages }),
         );
     }
     let info = &opts.info;
     if let Some(t) = &info.title {
-        em.nodes[doc_idx].insert("dcterms:title".into(), Value::String(t.clone()));
+        em.at(doc_idx)
+            .insert("dcterms:title".into(), Value::String(t.clone()));
     }
     if !info.creators.is_empty() {
-        em.nodes[doc_idx].insert("dcterms:creator".into(), json!(info.creators));
+        em.at(doc_idx)
+            .insert("dcterms:creator".into(), json!(info.creators));
     }
     for (key, value) in [
         ("dcterms:created", &info.created),
@@ -1005,34 +2291,61 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
     ] {
         if let Some(v) = value {
             if let Some(v) = date_time(v) {
-                em.nodes[doc_idx].insert(key.into(), v);
+                em.at(doc_idx).insert(key.into(), v);
             }
         }
     }
     if !opts.attachments.is_empty() {
-        em.nodes[doc_idx].insert(
+        em.at(doc_idx).insert(
             "doc:attachments".into(),
             json!({ "@type": "@json", "@value": opts.attachments }),
         );
     }
-    let body_idx = em.node("element", "doco:BodyMatter", Some("body"));
+    let body_idx = em.node(Kind::Element, "doco:BodyMatter", Some("body"));
     em.body_idx = body_idx;
     em.attach(doc_idx, body_idx);
     em.register_mailboxes(elements);
 
     // Where each element's text sits in the `to_text` projection.
     let mut spans: Vec<Option<(usize, usize)>> = vec![None; elements.len()];
+    // Whether each element carries on the paragraph the projection read just
+    // before it, as one paragraph a page break cut.
+    let mut carried = vec![false; elements.len()];
+    let mut prev: Option<&Element> = None;
     for p in projection(elements) {
         spans[p.index] = Some((p.begin, p.end));
+        carried[p.index] = prev.is_some_and(|q| crate::join::continues_paragraph(q, p.element));
+        prev = Some(p.element);
     }
 
     // The lists open here, outermost first: each list's node, its items'
     // depth, and its last item, which holds a list one deeper.
     let mut open_lists: Vec<(usize, usize, Option<usize>)> = Vec::new();
     let mut titled = false;
+    // The slide the elements so far belong to: a deck's notes go where its
+    // content ends.
+    let notes = elements.iter().any(|e| e.notes_for.is_some());
+    let mut slide: Option<usize> = None;
     for (i, (e, &span)) in elements.iter().zip(&spans).enumerate() {
         if !open_lists.is_empty() && e.kind != "doc:ListItem" && !counted_across(elements, i) {
             open_lists.clear();
+        }
+        if notes && e.notes_for.is_none() && slide != Some(e.page) {
+            if let Some(s) = slide {
+                em.end_slide(s);
+            }
+            slide = Some(e.page);
+        }
+        if let Some(of) = e.notes_for {
+            if let Some(s) = slide.take() {
+                em.end_slide(s);
+            }
+            if em.open_notes.map(|(s, _)| s) != Some(of) {
+                open_lists.clear();
+                em.close_signature();
+                em.open_sections.clear();
+                em.open_notes(of);
+            }
         }
         if let Some(m) = &e.message {
             open_lists.clear();
@@ -1057,7 +2370,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
             // heading.
             "doco:Title" if !titled => {
                 titled = true;
-                let title = em.node("element", "doco:Title", Some("h1"));
+                let title = em.node(Kind::Element, "doco:Title", Some("h1"));
                 let text = projection_text(e);
                 em.set_text(title, &text);
                 em.set_provenance(title, e);
@@ -1067,6 +2380,8 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 let start = span.map(|(s, _)| s);
                 em.set_links(title, e, start);
                 em.attach_header(doc_idx, title);
+                let iri = em.iri_of(Kind::Element, title);
+                em.slide_nodes.entry(e.page).or_insert(iri);
             }
             "doco:SectionTitle" | "doco:Title" => {
                 let level = match e.kind.as_str() {
@@ -1077,11 +2392,16 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                     em.open_sections.pop();
                 }
                 let parent = em.current_parent();
-                let section = em.node("section", "doco:Section", None);
-                em.nodes[section].insert("doc:sectionLevel".into(), json!(level));
+                let section = em.node(Kind::Section, "doco:Section", None);
+                em.at(section)
+                    .insert("doc:sectionLevel".into(), json!(level));
                 em.attach(parent, section);
 
-                let title = em.node("element", "doco:SectionTitle", Some(&format!("h{level}")));
+                let title = em.node(
+                    Kind::Element,
+                    "doco:SectionTitle",
+                    Some(&format!("h{level}")),
+                );
                 let text = projection_text(e);
                 em.set_text(title, &text);
                 em.set_provenance(title, e);
@@ -1092,6 +2412,11 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 em.set_links(title, e, start);
                 em.attach_header(section, title);
                 em.open_sections.push((section, level));
+                let iri = em.iri_of(Kind::Section, section);
+                em.slide_nodes.entry(e.page).or_insert(iri);
+                if notes && e.notes_for.is_none() {
+                    em.slide_sections.entry(e.page).or_insert(section);
+                }
             }
             "doc:ListItem" => {
                 // Close the lists deeper than the item. The outermost takes
@@ -1108,14 +2433,14 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                     Some(&(l, depth, last)) if depth == d || last.is_none() => l,
                     // One deeper: a list inside the item before.
                     Some(&(_, _, Some(parent))) => {
-                        let l = em.node("element", "doco:List", Some("ul"));
+                        let l = em.node(Kind::Element, "doco:List", Some("ul"));
                         em.attach(parent, l);
                         open_lists.push((l, d, None));
                         l
                     }
                     _ => {
                         let parent = em.current_parent();
-                        let l = em.node("element", "doco:List", Some("ul"));
+                        let l = em.node(Kind::Element, "doco:List", Some("ul"));
                         em.attach(parent, l);
                         open_lists.push((l, d, None));
                         l
@@ -1123,7 +2448,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 };
                 // A list item is the block it holds, a paragraph; being
                 // contained by the list is what makes it a member.
-                let item = em.node("element", "doco:Paragraph", Some("li"));
+                let item = em.node(Kind::Element, "doco:Paragraph", Some("li"));
                 let text = projection_text(e);
                 em.set_text(item, &text);
                 em.set_provenance(item, e);
@@ -1139,7 +2464,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
             }
             "doco:Table" => {
                 let parent = em.current_parent();
-                let table = em.node("table", "doco:Table", Some("table"));
+                let table = em.node(Kind::Table, "doco:Table", Some("table"));
                 let text = projection_text(e);
                 em.set_text(table, &text);
                 em.set_provenance(table, e);
@@ -1161,19 +2486,42 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                     .as_ref()
                     .and_then(|id| em.tables.get(id))
                     .filter(|p| Some(p.last.len()) == ncols);
-                let (header_before, last_before, rows_before, head_before) = match earlier {
-                    Some(p) => {
-                        em.nodes[table]
-                            .insert("doc:continues".into(), Value::String(p.iri.clone()));
-                        (
-                            Some(p.header.clone()),
-                            Some(p.last.clone()),
-                            p.rows,
-                            Some((p.head.clone(), p.head_left.clone(), p.header_only)),
-                        )
-                    }
-                    None => (None, None, 0, None),
+                let (
+                    continues,
+                    header_before,
+                    last_before,
+                    rows_before,
+                    head_before,
+                    band_before,
+                    opening_before,
+                    lone_before,
+                ) = match earlier {
+                    Some(p) => (
+                        Some(p.iri.clone()),
+                        Some(p.names_at_end.clone()),
+                        Some(p.last.clone()),
+                        p.rows,
+                        Some((p.head.clone(), p.head_left.clone(), p.header_only)),
+                        // A part split from the one before on the same page
+                        // was parted at the table's own rule or gap, which
+                        // closes the band over it as a blank row does: the
+                        // band carries over a page break only. Parts the
+                        // page does not place (HTML's, all page 0) are linked
+                        // by their reader at a page break only.
+                        p.band_at_end
+                            .clone()
+                            .filter(|_| p.page < e.page || !(p.placed && e.bbox.is_some())),
+                        Some(p.opening.clone()),
+                        p.lone_end.clone(),
+                    ),
+                    None => (None, None, None, 0, None, None, None, None),
                 };
+                if let Some(iri) = continues {
+                    em.at(table)
+                        .insert("doc:continues".into(), Value::String(iri));
+                }
+                // The table is whole: its links come next, then its cells.
+                em.emit_links(e)?;
 
                 // Cell entities: data rows index from 0 below the measured
                 // header (`header_rows` — absent means undetected, treated
@@ -1219,9 +2567,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                 .merged_left
                                 .clone()
                                 .unwrap_or_else(|| vec![false; rows.len() * ncols]),
-                            full_width_row: (0..rows.len())
-                                .map(|r| e.sub_headers.as_ref().is_some_and(|s| s.contains(&r)))
-                                .collect(),
+                            full_width_row: e.sub_header_rows(rows.len()),
                         };
                         crate::merges::denormalize(&mut rows, &m);
                     }
@@ -1256,7 +2602,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                             column_headers(rows, n_header, e.merged_left.as_deref()),
                         ),
                     };
-                    let subs = e.sub_headers.clone().unwrap_or_default();
+                    let sub_rows = e.sub_headers.clone().unwrap_or_default();
                     // A value set once across data columns that each have a
                     // header of their own is each column's value.
                     let spread = spread_across_columns(
@@ -1267,12 +2613,13 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                         e.merged_left.as_deref(),
                         e.spread_left.as_deref(),
                         &[
-                            subs.as_slice(),
+                            sub_rows.as_slice(),
                             e.restated_headers.as_deref().unwrap_or(&[]),
                         ]
                         .concat(),
                     );
                     let rows = spread.rows.as_ref().unwrap_or(rows);
+                    let subs = e.sub_header_rows(rows.len());
                     // A row set like the header, partway down, names the
                     // columns of the rows beneath it in the header's place:
                     // its labels stand for the header's lowest row, under
@@ -1285,11 +2632,30 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                     } else {
                         Vec::new()
                     };
+                    // A header restated in a row whose first cell spans down
+                    // the rows under it names those rows alone: a table
+                    // nested in a list of fields, its label set down its rows
+                    // (`Gradient` beside `Time (min) | A% | B%`). The fields
+                    // after the span go back to the table's own names, and
+                    // the label is the rows' own, no column's name.
+                    let stub_span_end = |s: usize| -> Option<usize> {
+                        let m = e.merged_down.as_deref()?;
+                        let at = |r: usize| m.get(r * ncols).copied().unwrap_or(false);
+                        if !at(s + 1) {
+                            return None;
+                        }
+                        let mut end = s + 1;
+                        while end + 1 < rows.len() && at(end + 1) {
+                            end += 1;
+                        }
+                        Some(end)
+                    };
                     let restated_header = |s: usize| -> Vec<String> {
+                        let nested = stub_span_end(s).is_some();
                         (0..ncols)
                             .map(|c| {
                                 let label = rows[s].get(c).map_or("", |t| t.trim());
-                                if label.is_empty() {
+                                if label.is_empty() || (nested && c == 0) {
                                     return header.get(c).cloned().unwrap_or_default();
                                 }
                                 match upper.get(c).map(|u| u.trim()).filter(|u| !u.is_empty()) {
@@ -1299,17 +2665,140 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                             })
                             .collect()
                     };
-                    let restated_headers: Vec<(usize, Vec<String>)> = restated
+                    let mut is_restated = vec![false; rows.len()];
+                    for &s in restated
                         .iter()
                         .filter(|&&s| s >= n_header && s < rows.len())
-                        .map(|&s| (s, restated_header(s)))
-                        .collect();
+                    {
+                        is_restated[s] = true;
+                    }
                     // A table wrapped into side-by-side copies of its columns
                     // holds one record per copy on each row.
                     let width = record_width(&header).unwrap_or(ncols).max(1);
                     // A band labels the rows beneath it: no data row follows
                     // the last band, or the band is a row of its own.
-                    let data_after = |s: usize| (s + 1..rows.len()).any(|r| !subs.contains(&r));
+                    let last_data = (0..rows.len()).rposition(|r| !subs[r]);
+                    let data_after = |s: usize| last_data.is_some_and(|d| d > s);
+                    // Carried down the table rather than searched for at each
+                    // row: the header restated last, and the bands over the
+                    // rows below the last band, joined once per band.
+                    let mut restated_now: Option<Vec<String>> = None;
+                    // The headers restated beside a label set down their
+                    // rows, each with the last row it names, the latest on
+                    // top: one that ends is never read again.
+                    let mut nested_now: Vec<(usize, Vec<String>)> = Vec::new();
+                    let mut section_now: Option<String> = None;
+                    let mut is_break = vec![false; rows.len()];
+                    for &b in e.section_breaks.as_deref().unwrap_or(&[]) {
+                        if let Some(x) = is_break.get_mut(b) {
+                            *x = true;
+                        }
+                    }
+                    // The part before ending on a label alone, no band: part
+                    // of this part's first label, cut by the break, and the
+                    // band before it goes on. That label holds it
+                    // (`Musculoskeletal` of `Musculoskeletal pain`, a mark
+                    // `†` of `Fatigue †`) or runs on from it in lower case
+                    // (`Median in` over `months (95% CI)`). Otherwise it is a
+                    // band the reading left as a row, set at the page's foot
+                    // (`Infections` over `Upper respiratory tract
+                    // infection`), and the band before it ends there.
+                    let band_before = match (band_before, lone_before.as_deref()) {
+                        (Some(b), Some(lone)) => rows
+                            .get(n_header)
+                            .and_then(|row| row.first())
+                            .filter(|t| {
+                                t.contains(lone) || t.trim_start().starts_with(char::is_lowercase)
+                            })
+                            .map(|_| b),
+                        (b, _) => b,
+                    };
+                    // Rows a page break carried on from the part before are
+                    // under the band open at its end, until a band or a break
+                    // of this part's own.
+                    // Rows at the part's top setting the table's opening
+                    // rows again (a page repeating its header, the date and
+                    // unit lines under the column names) are the head's,
+                    // under no band. Only at the top: further down, a row
+                    // like one of the opening ones (`Frequency | Annual`) is
+                    // data. The opening rows are looked up by their trimmed
+                    // text, not compared one by one with each row: a part
+                    // repeating thousands of them was their product.
+                    let trimmed = |row: &[String]| -> Option<Vec<String>> {
+                        row.iter()
+                            .any(|t| !t.trim().is_empty())
+                            .then(|| row.iter().map(|t| t.trim().to_string()).collect())
+                    };
+                    let opening: std::collections::HashSet<Vec<String>> = opening_before
+                        .as_deref()
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .filter_map(|o| trimmed(o))
+                        .collect();
+                    let repeated_to = if opening.is_empty() {
+                        n_header
+                    } else {
+                        (n_header..rows.len())
+                            .find(|&r| !trimmed(&rows[r]).is_some_and(|t| opening.contains(&t)))
+                            .unwrap_or(rows.len())
+                    };
+                    let opening_again = |r: usize| r >= n_header && r < repeated_to;
+                    // And only while they name themselves in their first
+                    // cell, as the band's rows on the page before do: a row
+                    // with none opens something else, the table's title or
+                    // header set again (`Table 15-1.` over its years).
+                    // A row with no text at all parts nothing (an HTML
+                    // table's sizing row): the carry goes on past it.
+                    let named_to = (repeated_to.max(n_header)..rows.len())
+                        .find(|&r| {
+                            rows[r].first().is_none_or(|t| t.trim().is_empty())
+                                && rows[r].iter().any(|t| !t.trim().is_empty())
+                        })
+                        .unwrap_or(rows.len());
+                    // The part's first band and first break, for the rows
+                    // a band of its own comes over.
+                    let first_band = (n_header..rows.len()).find(|&s| subs[s]);
+                    let first_break = e.section_breaks.as_deref().and_then(|b| b.iter().min());
+                    let carried_band = |r: usize| -> Option<String> {
+                        let own = first_band.is_some_and(|s| s < r)
+                            || subs.get(r).copied().unwrap_or(false)
+                            || first_break.is_some_and(|&b| b <= r)
+                            || opening_again(r)
+                            || (named_to < rows.len() && r >= named_to);
+                        if own {
+                            return None;
+                        }
+                        band_before.clone()
+                    };
+                    // The run a value merged down makes in each column: for
+                    // each cell, the first and last rows of the run it is
+                    // in, below the header. Found once for the table, not
+                    // walked again for each cell beside a group.
+                    let merged_at = |r: usize, c: usize| {
+                        e.merged_down
+                            .as_ref()
+                            .and_then(|m| m.get(r * ncols + c))
+                            .copied()
+                            .unwrap_or(false)
+                    };
+                    let mut run_top = vec![0usize; rows.len() * ncols];
+                    let mut run_end = vec![0usize; rows.len() * ncols];
+                    for c in 0..ncols {
+                        for r in 0..rows.len() {
+                            run_top[r * ncols + c] = if r > n_header && merged_at(r, c) {
+                                run_top[(r - 1) * ncols + c]
+                            } else {
+                                r
+                            };
+                        }
+                        for r in (0..rows.len()).rev() {
+                            run_end[r * ncols + c] = if r + 1 < rows.len() && merged_at(r + 1, c) {
+                                run_end[(r + 1) * ncols + c]
+                            } else {
+                                r
+                            };
+                        }
+                    }
                     for (r, row) in rows.iter().enumerate().skip(n_header) {
                         // A sub-header band labels the rows beneath it; it is
                         // not itself data. Its text rides on those rows as
@@ -1317,39 +2806,62 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                         // the section it belongs to. A band no data row
                         // follows labels nothing, and is a cell of its own:
                         // a table's closing notes.
-                        if subs.contains(&r) && data_after(r) {
-                            continue;
+                        // A section runs on to the next band, or to a break the
+                        // table set between its groups (a blank row), where
+                        // the rows go on with no section over them.
+                        if is_break[r] && !subs[r] {
+                            section_now = None;
                         }
-                        if restated.contains(&r) {
-                            continue;
-                        }
-                        let header = restated_headers
-                            .iter()
-                            .rev()
-                            .find(|(s, _)| *s < r)
-                            .map_or(&header, |(_, h)| h);
-                        // The bands over a row: the nearest above it, and
-                        // each band set directly over that one, a group over
-                        // its sub-group (`Power Management` over `Average
-                        // power requirements (W)`), joined from the top down
-                        // as a stacked header's labels are.
-                        let section = (!subs.contains(&r))
-                            .then(|| subs.iter().filter(|s| **s < r && **s >= n_header).max())
-                            .flatten()
-                            .map(|&s| {
-                                let mut top = s;
-                                while top > n_header && subs.contains(&(top - 1)) {
-                                    top -= 1;
+                        if subs[r] {
+                            // The bands over a row: the nearest above it,
+                            // and each band set directly over that one, a
+                            // group over its sub-group (`Power Management`
+                            // over `Average power requirements (W)`), joined
+                            // from the top down as a stacked header's labels
+                            // are.
+                            let mut joined = if r > n_header && subs[r - 1] {
+                                section_now.take().unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            if let Some(label) =
+                                rows[r].first().map(|t| t.trim()).filter(|t| !t.is_empty())
+                            {
+                                if !joined.is_empty() {
+                                    joined.push_str(" / ");
                                 }
-                                (top..=s)
-                                    .filter_map(|b| rows[b].first())
-                                    .map(|t| t.trim())
-                                    .filter(|t| !t.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" / ")
-                            })
+                                joined.push_str(label);
+                            }
+                            section_now = Some(joined);
+                            if data_after(r) {
+                                continue;
+                            }
+                        }
+                        if is_restated[r] {
+                            // A header restated beside a label set down its
+                            // rows names those rows alone; any other names
+                            // every row after it, until the next.
+                            match stub_span_end(r) {
+                                Some(end) => nested_now.push((end, restated_header(r))),
+                                None => {
+                                    restated_now = Some(restated_header(r));
+                                    nested_now.clear();
+                                }
+                            }
+                            continue;
+                        }
+                        while nested_now.last().is_some_and(|(end, _)| *end < r) {
+                            nested_now.pop();
+                        }
+                        let header = (nested_now.last().map(|(_, h)| h))
+                            .or(restated_now.as_ref())
+                            .unwrap_or(&header);
+                        let own_section = (!subs[r])
+                            .then_some(section_now.as_deref())
+                            .flatten()
                             .filter(|t| !t.is_empty());
-                        let section = section.as_deref();
+                        let carried = own_section.is_none().then(|| carried_band(r)).flatten();
+                        let section = own_section.or(carried.as_deref());
                         // A group label set down the first column, a span
                         // over the rows it groups, beside each row's own
                         // label: the row is named by both, group first
@@ -1367,8 +2879,11 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                             (r > n_header && at(r)) || (r + 1 < rows.len() && at(r + 1))
                         };
                         // The rows the cell at `r`, `c` spans: its first and
-                        // last.
+                        // last, as found for the whole table above.
                         let span = |r: usize, c: usize| {
+                            if c < ncols {
+                                return (run_top[r * ncols + c], run_end[r * ncols + c]);
+                            }
                             let at = |r: usize| {
                                 e.merged_down
                                     .as_ref()
@@ -1395,6 +2910,11 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                     c.is_ascii_digit() || ",.$€£¥%()-+\u{2212}/<>≤≥± ".contains(c)
                                 })
                         };
+                        // The groups of the record a cell is in, found once
+                        // for the record.
+                        let mut record = usize::MAX;
+                        let mut groups: Vec<(usize, &str)> = Vec::new();
+                        let mut k = 0;
                         for (c, cell) in row.iter().enumerate() {
                             let first = c - c % width;
                             let group = row.get(first).map(|t| t.trim()).unwrap_or("");
@@ -1407,24 +2927,27 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                             // more of the group (its colour, its volumes
                             // carried down), and is read as the row's own, as
                             // is the first column spanning nothing.
-                            let mut groups: Vec<(usize, &str)> = Vec::new();
-                            let mut k = first;
-                            let mut outer: Option<(usize, usize)> = None;
-                            while k + 1 < first + width && spans_down(r, k) {
-                                let t = row.get(k).map(|t| t.trim()).unwrap_or("");
-                                let rows_spanned = span(r, k);
-                                if t.is_empty()
-                                    || outer.is_some_and(|o| {
-                                        rows_spanned.1 - rows_spanned.0 >= o.1 - o.0
-                                    })
-                                {
-                                    break;
+                            if first != record {
+                                record = first;
+                                groups.clear();
+                                k = first;
+                                let mut outer: Option<(usize, usize)> = None;
+                                while k + 1 < first + width && spans_down(r, k) {
+                                    let t = row.get(k).map(|t| t.trim()).unwrap_or("");
+                                    let rows_spanned = span(r, k);
+                                    if t.is_empty()
+                                        || outer.is_some_and(|o| {
+                                            rows_spanned.1 - rows_spanned.0 >= o.1 - o.0
+                                        })
+                                    {
+                                        break;
+                                    }
+                                    if groups.last().map(|g| g.1) != Some(t) {
+                                        groups.push((k, t));
+                                    }
+                                    outer = Some(rows_spanned);
+                                    k += 1;
                                 }
-                                if groups.last().map(|g| g.1) != Some(t) {
-                                    groups.push((k, t));
-                                }
-                                outer = Some(rows_spanned);
-                                k += 1;
                             }
                             // The groups set left of column `c`.
                             let left_of = |c: usize| {
@@ -1436,10 +2959,30 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                     .join(" / ")
                             };
                             let own = row.get(k).map(|t| t.trim()).unwrap_or("");
+                            // Nor a value set as the next column's are, its
+                            // words and figures in the same places (`Run 1:
+                            // 74.8` beside `Run 1: 89.0`, a sample's run
+                            // under `Shrimp` beside `Tilapia`'s): that column
+                            // is the first of the values, not the rows' names.
+                            let shape = |t: &str| -> String {
+                                t.split_whitespace()
+                                    .map(|w| {
+                                        w.chars()
+                                            .map(|ch| if ch.is_ascii_digit() { '0' } else { ch })
+                                            .collect::<String>()
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            };
+                            let next = row.get(k + 1).map(|t| t.trim()).unwrap_or("");
+                            let valued = own.chars().any(|ch| ch.is_ascii_digit())
+                                && !next.is_empty()
+                                && shape(own) == shape(next);
                             let stacked = (c > k
                                 && !groups.is_empty()
                                 && !own.is_empty()
                                 && !figure(own)
+                                && !valued
                                 && groups.last().map(|g| g.1) != Some(own))
                             .then(|| format!("{} / {own}", left_of(k)));
                             // A cell among the groups is named by those left
@@ -1451,32 +2994,48 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                     left_of(c)
                                 }
                             });
+                            // An empty cell is a cell too, its value
+                            // empty: a form's blank rows, a row with a
+                            // value missing. Its row and column still name
+                            // it, and it cuts nothing from the text, so it
+                            // carries no offsets.
                             let value = cell.trim();
-                            if value.is_empty() {
+                            let cell_idx = em.unstamped(Kind::Cell, "doc:TableCell", None);
+                            em.attach(table, cell_idx);
+                            // The first walk needs of a cell only that it
+                            // is there.
+                            if em.only_planning() {
+                                em.flush()?;
                                 continue;
                             }
-                            let cell_idx = em.unstamped("cell", "doc:TableCell", None);
-                            em.nodes[cell_idx]
+                            em.at(cell_idx)
                                 .insert("doc:rowIndex".into(), json!(rows_before + r - n_header));
-                            em.nodes[cell_idx].insert("doc:columnIndex".into(), json!(c));
+                            em.at(cell_idx).insert("doc:columnIndex".into(), json!(c));
+                            // A cell set across every column of its row, a
+                            // band or a note closing the table, is no one
+                            // column's value: the first column's header
+                            // does not name it.
+                            let whole_row = c == 0
+                                && ncols > 1
+                                && (subs[r] || (1..ncols).all(|k| own_left[r * ncols + k]));
                             if let Some(h) = spread
                                 .heads
                                 .get(&(r, c))
                                 .or(header.get(c))
-                                .filter(|h| !h.is_empty())
+                                .filter(|h| !h.is_empty() && !whole_row)
                             {
-                                em.nodes[cell_idx]
+                                em.at(cell_idx)
                                     .insert("doc:columnHeader".into(), Value::String(h.clone()));
                             }
                             if let Some(s) = section {
-                                em.nodes[cell_idx]
+                                em.at(cell_idx)
                                     .insert("doc:sectionLabel".into(), Value::String(s.into()));
                             }
                             if c > first && !row_header.is_empty() {
-                                em.nodes[cell_idx]
+                                em.at(cell_idx)
                                     .insert("doc:rowHeader".into(), Value::String(row_header));
                             }
-                            em.nodes[cell_idx]
+                            em.at(cell_idx)
                                 .insert("doc:cellValue".into(), Value::String(value.into()));
                             // Whether the value is this cell's own: merge
                             // denormalisation can synthesise or rejoin
@@ -1507,29 +3066,98 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                                 .then(|| e.datums.as_ref()?.get(r)?.get(c)?.as_ref())
                                 .flatten()
                             {
-                                em.nodes[cell_idx].insert(
+                                em.at(cell_idx).insert(
                                     "doc:cellDatum".into(),
                                     json!({ "@value": d.value, "@type": d.datatype }),
                                 );
                             }
-                            em.attach(table, cell_idx);
+                            // Written now: a table of half a million cells
+                            // is not held.
+                            em.flush()?;
                         }
                     }
                     if let Some(last) = rows.last() {
-                        let iri = em.nodes[table]["@id"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string();
+                        let iri = em.iri_of(Kind::Table, table);
+                        // What names the rows the break carries on: a header
+                        // restated down to the last row (or on it), else the
+                        // part's own; the band open over them. The loop above
+                        // left both as they stand at the last row.
+                        let end = rows.len() - 1;
+                        while nested_now.last().is_some_and(|(last, _)| *last < end) {
+                            nested_now.pop();
+                        }
+                        let names_at_end = (nested_now.pop().map(|(_, h)| h))
+                            .or(restated_now)
+                            .unwrap_or_else(|| header.clone());
+                        // A band whose rows under it are all unlabelled
+                        // figures is a label set on a line of its own over
+                        // them (`Total, General science` over `17,114 …`), no
+                        // band:
+                        // it names nothing the next page carries on. A band
+                        // at the very foot, with no rows under it, does.
+                        let open = (n_header..rows.len()).rev().find(|&s| subs[s]);
+                        let over_figures = open.is_some_and(|s| {
+                            let figure = |t: &str| {
+                                let t = t.trim();
+                                t.is_empty()
+                                    || (t.chars().any(|c| c.is_ascii_digit() || c == '-')
+                                        && t.chars().all(|c| {
+                                            c.is_ascii_digit() || ",.()-–—%$ ".contains(c)
+                                        }))
+                            };
+                            let mut under = (s + 1..rows.len()).filter(|&r| !subs[r]).peekable();
+                            under.peek().is_some()
+                                && under.all(|r| {
+                                    rows[r].first().is_none_or(|t| t.trim().is_empty())
+                                        && rows[r].iter().all(|t| figure(t))
+                                })
+                        });
+                        // The band over a row past the last: the one the
+                        // loop left open, else the one carried in.
+                        let band_at_end = if over_figures {
+                            None
+                        } else {
+                            // A break set after the last row ends it too.
+                            let broken = e
+                                .section_breaks
+                                .as_deref()
+                                .is_some_and(|b| b.contains(&rows.len()));
+                            (section_now.filter(|t| !t.is_empty() && !broken))
+                                .or_else(|| carried_band(rows.len()))
+                        };
+                        // A last row holding its first cell alone, no band,
+                        // in a table whose rows hold values beside their
+                        // labels. A list of names, one to a row, ends on one
+                        // like any other: no label cut by the break.
+                        let valued = (n_header..rows.len()).any(|r| {
+                            !subs[r] && rows[r].iter().skip(1).any(|t| !t.trim().is_empty())
+                        });
+                        let lone_end = (valued
+                            && !subs[end]
+                            && rows[end].iter().skip(1).all(|t| t.trim().is_empty()))
+                        .then(|| rows[end].first().map(|t| t.trim().to_string()))
+                        .flatten()
+                        .filter(|t| !t.is_empty());
+                        // The table's opening rows, as its first part set them.
+                        let opening = opening_before.clone().unwrap_or_else(|| {
+                            let first_band = first_band.unwrap_or(n_header).min(rows.len());
+                            std::rc::Rc::new(rows[..first_band].to_vec())
+                        });
                         em.tables.insert(
                             e.id.clone(),
                             TablePart {
                                 iri,
-                                header,
                                 head,
                                 head_left,
                                 header_only: e.header_only(),
                                 last: last.clone(),
                                 rows: rows_before + rows.len() - n_header,
+                                names_at_end,
+                                band_at_end,
+                                lone_end,
+                                opening,
+                                page: e.page,
+                                placed: e.bbox.is_some(),
                             },
                         );
                     }
@@ -1544,7 +3172,7 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
             // the bbox travels with it.
             "doco:Figure" => {
                 let parent = em.current_parent();
-                let f = em.node("element", "doco:Figure", Some("figure"));
+                let f = em.node(Kind::Element, "doco:Figure", Some("figure"));
                 let text = projection_text(e);
                 em.set_text(f, &text);
                 em.set_provenance(f, e);
@@ -1554,14 +3182,32 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 let start = span.map(|(s, _)| s);
                 em.set_links(f, e, start);
                 if let Some(id) = &e.figure {
-                    em.nodes[f].insert("doc:figure".into(), Value::String(id.clone()));
+                    em.at(f)
+                        .insert("doc:figure".into(), Value::String(id.clone()));
                 }
                 em.attach(parent, f);
             }
             // doco:Paragraph and anything else text-bearing.
             _ => {
                 let parent = em.current_parent();
-                let p = em.node("element", &e.kind, Some("p"));
+                let p = em.node(Kind::Element, &e.kind, Some("p"));
+                // The later part of a paragraph a page break cut links to
+                // the part it carries on, as a continued table's part does:
+                // read next to it, or a page's foot away, a note going on
+                // under the next page's text. Set before the node is
+                // written.
+                let goes_on = carried[i] || (e.continues_apart && e.kind == "doco:Paragraph");
+                if goes_on {
+                    if let Some(earlier) = e.continues.as_ref().and_then(|c| em.paragraphs.get(c)) {
+                        let earlier = earlier.clone();
+                        em.at(p)
+                            .insert("doc:continues".into(), Value::String(earlier));
+                    }
+                }
+                if e.kind == "doco:Paragraph" {
+                    let iri = em.iri_of(Kind::Element, p);
+                    em.paragraphs.insert(e.id.clone(), iri);
+                }
                 let text = projection_text(e);
                 em.set_text(p, &text);
                 em.set_provenance(p, e);
@@ -1573,71 +3219,23 @@ pub fn to_doco(elements: &[Element], opts: &DocoOptions) -> String {
                 em.attach(parent, p);
             }
         }
-        if let (Some(sig), Some((start, end))) = (em.open_signature.as_mut(), span) {
+        // The element is whole: the links it names are made after it.
+        em.emit_links(e)?;
+        // A signature's text is gathered on the first walk, which records it
+        // for the second.
+        let planning = em.planning();
+        if let (Some(sig), Some((start, end)), true) = (em.open_signature.as_mut(), span, planning)
+        {
             if !sig.text.is_empty() {
                 sig.text.push_str("\n\n");
             }
             sig.text.push_str(&projection_text(e));
             sig.span = Some((sig.span.map_or(start, |s| s.0), end));
         }
+        em.flush()?;
     }
     em.close_signature();
-
-    // Attach po:contains and build the graph.
-    let Emitter {
-        nodes,
-        children,
-        headers,
-        ..
-    } = em;
-    let graph: Vec<Value> = nodes
-        .into_iter()
-        .zip(children)
-        .zip(headers)
-        .map(|((mut n, kids), header)| {
-            if let Some(h) = header {
-                n.insert("po:containsAsHeader".into(), Value::String(h));
-            }
-            if !kids.is_empty() {
-                n.insert(
-                    "po:contains".into(),
-                    Value::Array(kids.into_iter().map(Value::String).collect()),
-                );
-            }
-            Value::Object(n)
-        })
-        .collect();
-
-    let doc = json!({
-        "@context": {
-            "doco": "http://purl.org/spar/doco/",
-            "po": "http://www.essepuntato.it/2008/12/pattern#",
-            "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
-            "nif": "http://persistence.uni-leipzig.org/nlp2rdf/ontologies/nif-core#",
-            "doc": "https://ns.flur.ee/doc#",
-            "dcterms": "http://purl.org/dc/terms/",
-            "foaf": "http://xmlns.com/foaf/0.1/",
-            "xsd": "http://www.w3.org/2001/XMLSchema#",
-            // Containment edges must ingest as IRI references, not literals.
-            "po:contains": { "@type": "@id" },
-            "po:containsAsHeader": { "@type": "@id" },
-            // A link's anchor is a node of the graph. Its target is an
-            // `xsd:anyURI` literal on that node.
-            "doc:link": { "@type": "@id" },
-            // A message's sender and recipients, and a signature's signer,
-            // are the graph's mailbox nodes.
-            "doc:from": { "@type": "@id" },
-            "doc:to": { "@type": "@id" },
-            "doc:cc": { "@type": "@id" },
-            "doc:bcc": { "@type": "@id" },
-            "doc:signer": { "@type": "@id" },
-            // A table carried on from the page before names the part it
-            // carries on.
-            "doc:continues": { "@type": "@id" },
-        },
-        "@graph": graph,
-    });
-    serde_json::to_string_pretty(&doc).unwrap()
+    em.flush()
 }
 
 /// The number an ordered list's item opens with, `3.` or `3)`.
@@ -1676,6 +3274,7 @@ fn counted_across(elements: &[Element], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::element::Link;
     use crate::geom::BBox;
 
     fn el(kind: &str, text: &str, level: Option<usize>) -> Element {
@@ -1702,13 +3301,222 @@ mod tests {
         }
     }
 
+    /// `to_doco`, held to the graph built whole: every test of the graph
+    /// is a test that writing it a node at a time changes no byte.
+    fn doco(elements: &[Element], opts: &DocoOptions) -> String {
+        let written = to_doco(elements, opts);
+        assert_eq!(written, whole(elements, opts), "written apart from whole");
+        written
+    }
+
+    /// The graph built whole, every node held, then printed at once: what
+    /// `to_doco` returned before the graph was written a node at a time,
+    /// and the reference the written one is held to, byte for byte.
+    fn whole(elements: &[Element], opts: &DocoOptions) -> String {
+        let mut em = Emitter::<std::io::Sink>::new(opts, None, Plan::default());
+        em.keep = true;
+        walk(&mut em, elements).unwrap();
+        let (base, plan) = (&opts.base_iri, &em.plan);
+        let node = |i: usize| Value::String(iri(base, plan.kinds[i], i));
+        let graph: Vec<Value> = (em.pending.iter().cloned().enumerate())
+            .map(|(i, mut n)| {
+                if let Some(&h) = plan.headers.get(&i) {
+                    n.insert("po:containsAsHeader".into(), node(h));
+                }
+                if let Some(runs) = plan.children.get(&i) {
+                    let kids = runs.iter().cloned().flatten().map(node).collect();
+                    n.insert("po:contains".into(), Value::Array(kids));
+                }
+                if let Some(links) = em.link_runs.get(&i) {
+                    let links = links.clone().map(node).collect();
+                    n.insert("doc:link".into(), Value::Array(links));
+                }
+                Value::Object(n)
+            })
+            .collect();
+        let doc = json!({ "@context": context(), "@graph": graph });
+        serde_json::to_string_pretty(&doc).unwrap()
+    }
+
     fn graph(elements: &[Element]) -> Vec<Value> {
-        let v: Value = serde_json::from_str(&to_doco(elements, &opts())).unwrap();
+        let v: Value = serde_json::from_str(&doco(elements, &opts())).unwrap();
         v["@graph"].as_array().unwrap().clone()
+    }
+
+    /// The parts of a paragraph a page break cut, each on its page, and a
+    /// paragraph after them.
+    fn cut(before: &str, after: &str) -> Vec<Element> {
+        let mut a = el("doco:Paragraph", before, None);
+        a.id = "p1".into();
+        let mut b = el("doco:Paragraph", after, None);
+        b.id = "p2".into();
+        b.page = 1;
+        b.continues = Some("p1".into());
+        let mut c = el("doco:Paragraph", "Next paragraph.", None);
+        c.id = "p3".into();
+        c.page = 1;
+        vec![a, b, c]
+    }
+
+    /// Each paragraph node's text, the text its offsets cut from the
+    /// projection, and what it continues.
+    fn parts(els: &[Element]) -> Vec<(String, String, Option<String>)> {
+        let text: Vec<char> = to_text(els).chars().collect();
+        let g = graph(els);
+        let iri = |v: &Value| v["@id"].as_str().unwrap().to_string();
+        let paras: Vec<&Value> = g
+            .iter()
+            .filter(|n| n["@type"] == "doco:Paragraph")
+            .collect();
+        paras
+            .iter()
+            .map(|n| {
+                let (b, e) = (
+                    n["nif:beginIndex"].as_u64().unwrap() as usize,
+                    n["nif:endIndex"].as_u64().unwrap() as usize,
+                );
+                let continues = n.get("doc:continues").and_then(Value::as_str).map(|c| {
+                    let k = paras.iter().position(|p| iri(p) == c).unwrap();
+                    format!("part {k}")
+                });
+                (
+                    n["nif:isString"].as_str().unwrap().to_string(),
+                    text[b..e].iter().collect(),
+                    continues,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_paragraph_cut_at_a_word_end_reads_whole_in_the_projection() {
+        let els = cut("decisions and", "can affect inflation.");
+        assert_eq!(
+            to_text(&els),
+            "decisions and can affect inflation.\n\nNext paragraph.\n"
+        );
+        let p = parts(&els);
+        // Each part's offsets cut its own text, a space apart, and the later
+        // part links to the earlier.
+        assert_eq!(p[0], ("decisions and".into(), "decisions and".into(), None));
+        assert_eq!(
+            p[1],
+            (
+                "can affect inflation.".into(),
+                "can affect inflation.".into(),
+                Some("part 0".into())
+            )
+        );
+        assert_eq!(p[2].2, None);
+    }
+
+    #[test]
+    fn a_word_the_page_break_cut_reads_whole_in_the_projection() {
+        let els = cut(
+            &format!("a re{}", crate::join::PART_BREAK),
+            "strictive level.",
+        );
+        assert_eq!(to_text(&els), "a restrictive level.\n\nNext paragraph.\n");
+        let p = parts(&els);
+        assert_eq!(p[0].0, "a re");
+        assert_eq!(p[0].1, "a re");
+        assert_eq!(p[1].1, "strictive level.");
+        assert_eq!(p[1].2.as_deref(), Some("part 0"));
+    }
+
+    #[test]
+    fn a_compound_the_page_break_cut_keeps_its_hyphen_in_the_projection() {
+        let els = cut("a long-", "term view.");
+        assert_eq!(to_text(&els), "a long-term view.\n\nNext paragraph.\n");
+        assert_eq!(parts(&els)[0].1, "a long-");
+    }
+
+    #[test]
+    fn a_paragraph_not_linked_stays_apart() {
+        let mut els = cut("decisions and", "can affect inflation.");
+        els[1].continues = None;
+        assert_eq!(
+            to_text(&els),
+            "decisions and\n\ncan affect inflation.\n\nNext paragraph.\n"
+        );
+        assert!(parts(&els).iter().all(|p| p.2.is_none()));
     }
 
     fn find<'a>(g: &'a [Value], ty: &str) -> Vec<&'a Value> {
         g.iter().filter(|n| n["@type"] == ty).collect()
+    }
+
+    #[test]
+    fn a_slides_speaker_notes_are_held_by_the_slide_after_its_content() {
+        let at = |kind: &str, text: &str, page: usize, level: Option<usize>| Element {
+            page,
+            level,
+            ..Element::new(kind, text, "pptx", "pptx")
+        };
+        // A title slide, then two slides with titles of their own.
+        let slides = vec![
+            at("doco:Title", "Deck", 0, None),
+            at("doco:Paragraph", "By the team", 0, None),
+            at("doco:SectionTitle", "One", 1, Some(1)),
+            at("doco:Paragraph", "Body one", 1, None),
+            at("doco:SectionTitle", "Two", 2, Some(1)),
+            at("doco:Paragraph", "Body two", 2, None),
+        ];
+        let mut deck = slides.clone();
+        for (slide, said) in [(0, "Welcome"), (2, "Said over two")] {
+            deck.push(Element {
+                notes_for: Some(slide),
+                ..at("doco:Paragraph", said, slide, None)
+            });
+        }
+        let g = graph(&deck);
+        let id = |n: &Value| n["@id"].as_str().unwrap().to_string();
+        let by_text = |t: &str| {
+            g.iter()
+                .find(|n| n["nif:isString"] == t)
+                .unwrap_or_else(|| panic!("{t}"))
+        };
+        let contains = |n: &Value| -> Vec<String> {
+            n["po:contains"]
+                .as_array()
+                .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+                .unwrap_or_default()
+        };
+        let notes = find(&g, "doc:SpeakerNotes");
+        assert_eq!(notes.len(), 2);
+        assert!(find(&g, "doco:BackMatter").is_empty());
+        // The second slide's notes: last in its section, after its body.
+        let sections = find(&g, "doco:Section");
+        let two = contains(sections[1]);
+        assert_eq!(two.last(), Some(&id(notes[1])), "{two:?}");
+        assert!(two.contains(&id(by_text("Body two"))));
+        assert_eq!(notes[1]["doc:notesFor"]["@id"], sections[1]["@id"]);
+        assert_eq!(contains(notes[1]), [id(by_text("Said over two"))]);
+        // The title slide's notes: in the body, right after the slide's last
+        // element and before the next slide's section.
+        let body = contains(find(&g, "doco:BodyMatter")[0]);
+        let place = |x: &str| body.iter().position(|b| b == x).unwrap();
+        assert_eq!(place(&id(notes[0])), place(&id(by_text("By the team"))) + 1);
+        assert!(place(&id(notes[0])) < place(&id(sections[0])));
+        // The body's offsets are what they were without the notes, and the
+        // notes' text comes after the body's.
+        let offsets = |g: &[Value]| -> Vec<(Value, Value)> {
+            g.iter()
+                .filter(|n| {
+                    n["nif:beginIndex"].is_u64()
+                        && !["Welcome", "Said over two"]
+                            .contains(&n["nif:isString"].as_str().unwrap_or(""))
+                })
+                .map(|n| (n["nif:beginIndex"].clone(), n["nif:endIndex"].clone()))
+                .collect()
+        };
+        assert_eq!(offsets(&g), offsets(&graph(&slides)));
+        let body_end = offsets(&g)
+            .iter()
+            .map(|(_, e)| e.as_u64().unwrap())
+            .max()
+            .unwrap();
+        assert!(by_text("Welcome")["nif:beginIndex"].as_u64().unwrap() > body_end);
     }
 
     #[test]
@@ -1894,8 +3702,14 @@ mod tests {
         ]);
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
-        // "Revenue" (no column header), "10" (both headers); empty cell dropped.
-        assert_eq!(cells.len(), 2);
+        // "Revenue" (no column header), "10" (both headers), and the empty
+        // cell under 2024, a cell with no value, named all the same.
+        assert_eq!(cells.len(), 3);
+        let empty = cells.iter().find(|c| c["doc:cellValue"] == "").unwrap();
+        assert_eq!(empty["doc:columnIndex"], json!(2));
+        assert_eq!(empty["doc:columnHeader"], "2024");
+        assert_eq!(empty["doc:rowHeader"], "Revenue");
+        assert!(empty.get("nif:beginIndex").is_none(), "it cuts nothing");
         let ten = cells.iter().find(|c| c["doc:cellValue"] == "10").unwrap();
         assert_eq!(ten["doc:rowIndex"], json!(0));
         assert_eq!(ten["doc:columnIndex"], json!(1));
@@ -1957,10 +3771,71 @@ mod tests {
             .expect("the closing band is a cell");
         assert_eq!(notes["doc:columnIndex"], json!(0));
         assert!(notes.get("doc:sectionLabel").is_none());
+        // Across every column, it is no one column's value.
+        assert!(notes.get("doc:columnHeader").is_none());
         // A band with data under it is no cell of its own.
         assert!(!cells
             .iter()
             .any(|c| c["doc:cellValue"] == "Power Management"));
+    }
+
+    #[test]
+    fn a_note_merged_across_every_column_has_no_column_header() {
+        // A settings table closed by a note in one cell across the table,
+        // its columns' rules not drawn through it.
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(
+            [
+                ["Time (min)", "Ions", "Gain"],
+                ["0 - 2.6", "29 - 45", "5"],
+                ["2.6 - 4", "29 - 65", "1"],
+                ["Ions 78 and 51 are read in SIM mode.", "", ""],
+            ]
+            .iter()
+            .map(|r| r.iter().map(|c| c.to_string()).collect())
+            .collect(),
+        );
+        t.header_rows = Some(1);
+        let mut left = vec![false; 12];
+        left[10] = true;
+        left[11] = true;
+        t.merged_left = Some(left);
+        let g = graph(&[t]);
+        let cells = find(&g, "doc:TableCell");
+        let note = cells
+            .iter()
+            .find(|c| c["doc:cellValue"] == "Ions 78 and 51 are read in SIM mode.")
+            .expect("the note is a cell");
+        assert!(note.get("doc:columnHeader").is_none());
+        let time = cells
+            .iter()
+            .find(|c| c["doc:cellValue"] == "2.6 - 4")
+            .unwrap();
+        assert_eq!(time["doc:columnHeader"], "Time (min)");
+
+        // Merged across two of three columns, a value stays the first's.
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(
+            [
+                ["Time (min)", "Ions", "Gain"],
+                ["0 - 2.6", "29 - 45", "5"],
+                ["Not read", "", "1"],
+            ]
+            .iter()
+            .map(|r| r.iter().map(|c| c.to_string()).collect())
+            .collect(),
+        );
+        t.header_rows = Some(1);
+        let mut left = vec![false; 9];
+        left[7] = true;
+        t.merged_left = Some(left);
+        let g = graph(&[t]);
+        let cells = find(&g, "doc:TableCell");
+        let part = cells
+            .iter()
+            .find(|c| c["doc:cellValue"] == "Not read")
+            .unwrap();
+        assert_eq!(part["doc:columnHeader"], "Time (min)");
     }
 
     fn row_header_of<'a>(cells: &'a [Value], value: &str) -> &'a Value {
@@ -2070,8 +3945,8 @@ mod tests {
         let projection = to_text(&els);
         let g = graph(&els);
         let cells = find(&g, "doc:TableCell");
-        assert_eq!(cells.len(), 5, "five non-empty data cells");
-        for cell in &cells {
+        assert_eq!(cells.len(), 6, "five data cells and an empty one");
+        for cell in cells.iter().filter(|c| c["doc:cellValue"] != "") {
             let s = cell["nif:beginIndex"].as_u64().unwrap() as usize;
             let e = cell["nif:endIndex"].as_u64().unwrap() as usize;
             let slice: String = projection.chars().skip(s).take(e - s).collect();
@@ -2230,6 +4105,48 @@ mod tests {
     }
 
     #[test]
+    fn a_column_of_values_beside_a_group_is_no_rows_own_label() {
+        // A recovery table: a spiking level set down the first column over
+        // its runs, each sample's run in its own column, `Run 1: 74.8`
+        // under `Shrimp` set as `Run 1: 89.0` under `Tilapia` is.
+        let mut t = el("doco:Table", "", None);
+        t.id = "elem-00001".into();
+        let row = |a: &str, b: &str, c: &str| vec![a.into(), b.into(), c.into()];
+        t.cells = Some(vec![
+            row("Sample", "Shrimp", "Tilapia"),
+            row("100 ppb", "Run 1: 74.8", "Run 1: 89.0"),
+            row("", "Run 2: 74.9", "Run 2: 84.5"),
+            row("Average", "75.5", "85.0"),
+        ]);
+        t.header_rows = Some(1);
+        let mut md = vec![false; 12];
+        md[2 * 3] = true; // `100 ppb` spans its runs
+        t.merged_down = Some(md);
+        let g = graph(&[t.clone()]);
+        let cell = |g: &[Value], value: &str| -> Value {
+            g.iter()
+                .find(|n| n["doc:cellValue"] == value)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(cell(&g, "Run 1: 89.0")["doc:rowHeader"], "100 ppb");
+        assert_eq!(cell(&g, "Run 2: 84.5")["doc:rowHeader"], "100 ppb");
+        // A row's own label beside the values is still its own.
+        let mut own = t;
+        own.cells = Some(vec![
+            row("Class", "Reaction", "Arm A"),
+            row("Gastrointestinal", "Nausea", "12 (3%)"),
+            row("", "Diarrhoea", "9 (2%)"),
+            row("Average", "", "10"),
+        ]);
+        let g = graph(&[own]);
+        assert_eq!(
+            cell(&g, "9 (2%)")["doc:rowHeader"],
+            "Gastrointestinal / Diarrhoea"
+        );
+    }
+
+    #[test]
     fn a_row_restating_the_header_names_the_rows_under_it() {
         let mut t = el("doco:Table", "", None);
         t.id = "elem-00001".into();
@@ -2265,6 +4182,73 @@ mod tests {
     }
 
     #[test]
+    fn a_section_ends_where_the_table_set_a_break_between_its_groups() {
+        let mut t = el("doco:Table", "", None);
+        t.id = "elem-00001".into();
+        let row = |a: &str, b: &str| vec![a.into(), b.into()];
+        t.cells = Some(vec![
+            row("Instrument", "GC 2010 Plus"),
+            row("Conditions", ""),
+            row("Carrier Gas", "Helium"),
+            row("Sampler", "AOC-5000"),
+            row("Injection Volume", "1000 µL"),
+        ]);
+        t.header_rows = Some(0);
+        t.sub_headers = Some(vec![1]);
+        t.section_breaks = Some(vec![3]);
+        let g = graph(&[t]);
+        let cell = |value: &str| -> Value {
+            g.iter()
+                .find(|n| n["doc:cellValue"] == value)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(cell("Helium")["doc:sectionLabel"], "Conditions");
+        assert!(cell("AOC-5000").get("doc:sectionLabel").is_none());
+        assert!(cell("1000 µL").get("doc:sectionLabel").is_none());
+        assert!(cell("GC 2010 Plus").get("doc:sectionLabel").is_none());
+    }
+
+    #[test]
+    fn a_header_restated_beside_a_label_set_down_its_rows_names_those_rows_alone() {
+        // A list of conditions, no header row; `Gradient` set down the rows
+        // of a table nested in its value column, that table's header beside
+        // it; a field after it.
+        let mut t = el("doco:Table", "", None);
+        t.id = "elem-00001".into();
+        let row = |a: &str, b: &str, c: &str, d: &str| vec![a.into(), b.into(), c.into(), d.into()];
+        t.cells = Some(vec![
+            row("Flow Rate", "0.5 mL/min", "", ""),
+            row("Gradient", "Time (min)", "A%", "B%"),
+            row("", "0", "95", "5"),
+            row("", "8.0", "10", "90"),
+            row("Injection Volume", "5 µL", "", ""),
+        ]);
+        t.header_rows = Some(0);
+        let mut down = vec![false; 20];
+        down[2 * 4] = true;
+        down[3 * 4] = true;
+        t.merged_down = Some(down);
+        t.restated_headers = Some(vec![1]);
+        let g = graph(&[t]);
+        let cell = |value: &str| -> Value {
+            g.iter()
+                .find(|n| n["doc:cellValue"] == value)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(cell("8.0")["doc:columnHeader"], "Time (min)");
+        assert_eq!(cell("90")["doc:columnHeader"], "B%");
+        assert_eq!(cell("8.0")["doc:rowHeader"], "Gradient");
+        // The field after the span is no time, and the label names no
+        // column.
+        assert!(cell("5 µL").get("doc:columnHeader").is_none());
+        assert!(g
+            .iter()
+            .all(|n| n.get("doc:columnHeader").and_then(Value::as_str) != Some("Gradient")));
+    }
+
+    #[test]
     fn a_label_cut_by_the_break_is_carried_beside_its_values() {
         // The break cuts a row: its label stays above, the rest of its
         // values open the next page beside an empty first cell that spans
@@ -2290,6 +4274,339 @@ mod tests {
             .find(|n| n["doc:cellValue"] == "Old column")
             .unwrap();
         assert_eq!(old["doc:rowHeader"], "Broadening");
+    }
+
+    #[test]
+    fn rows_the_break_carries_on_keep_their_columns_and_band() {
+        // A price table whose head part opens on a band over its header,
+        // the header set as a restated row (no header rows of its own),
+        // and a second band over its first rows. The next page carries the
+        // rows on with no header and no band of its own until its second.
+        let r = |a: &str, b: &str, c: &str| vec![a.to_string(), b.into(), c.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("Base Period", "", ""),
+            r("Labor Category", "Hours", "Rate"),
+            r("Year 4", "", ""),
+            r("Expert 8", "0", "$407.51"),
+        ]);
+        a.header_rows = Some(0);
+        a.restated_headers = Some(vec![1]);
+        a.sub_headers = Some(vec![0, 2]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![
+            r("Expert 7", "14", "$378.34"),
+            r("Year 5", "", ""),
+            r("Expert 6", "3", "$297.83"),
+        ]);
+        b.header_rows = Some(0);
+        b.sub_headers = Some(vec![1]);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let cell = |value: &str| g.iter().find(|n| n["doc:cellValue"] == value).unwrap();
+        assert_eq!(cell("14")["doc:columnHeader"], "Hours");
+        assert_eq!(cell("$378.34")["doc:columnHeader"], "Rate");
+        assert_eq!(cell("14")["doc:sectionLabel"], "Year 4");
+        // The part's own band takes over from the one carried.
+        assert_eq!(cell("3")["doc:sectionLabel"], "Year 5");
+        assert_eq!(cell("3")["doc:columnHeader"], "Hours");
+        // No text is added: the carried names are labels on the cells, and
+        // the cells are the data rows' alone (3 on the first page, 6 on the
+        // second).
+        let cells = g.iter().filter(|n| n["@type"] == "doc:TableCell").count();
+        assert_eq!(cells, 9);
+    }
+
+    #[test]
+    fn a_page_repeating_the_head_sets_it_under_no_band() {
+        // A balance sheet's page repeats its column names, dates and units
+        // at its top, then opens a band of its own: those rows are the
+        // head's, not the band's open at the page before's end. Further
+        // down, a row like one of the opening ones is data, and keeps the
+        // band carried over it.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("", "2024"),
+            r("", "JPY m"),
+            r("Non-current assets", ""),
+            r("Goodwill", "10"),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![2]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r("", "2024"), r("", "JPY m"), r("Patents", "4")]);
+        b.header_rows = Some(1);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let units: Vec<&Value> = g.iter().filter(|n| n["doc:cellValue"] == "JPY m").collect();
+        assert_eq!(units.len(), 2);
+        assert!(units.iter().all(|n| n.get("doc:sectionLabel").is_none()));
+        let patents = g.iter().find(|n| n["doc:cellValue"] == "4").unwrap();
+        assert_eq!(patents["doc:sectionLabel"], "Non-current assets");
+    }
+
+    #[test]
+    fn a_label_alone_at_the_foot_carries_no_band_before_it() {
+        // The page ends on a band the reading left as a row (`Infections`,
+        // no values beside it): the next page's rows are under it, not
+        // under the band before it.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("Adverse Reaction", "%"),
+            r("Endocrine", ""),
+            r("Hypothyroidism", "14"),
+            r("Infections", ""),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r("Upper respiratory tract infection", "13")]);
+        b.header_rows = Some(0);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let urti = g.iter().find(|n| n["doc:cellValue"] == "13").unwrap();
+        assert!(urti.get("doc:sectionLabel").is_none());
+        assert_eq!(urti["doc:columnHeader"], "%");
+    }
+
+    #[test]
+    fn a_list_of_names_carries_its_band_over_the_break() {
+        // A list of subsidiaries, a name to a row under each country's band:
+        // a page ending on a name ends on a row like any other, and the next
+        // page's names are still that country's.
+        let r = |a: &str| vec![a.to_string(), String::new()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("United States of America"),
+            r("Bunge North America LLC"),
+            r("Viterra USA Investment LLC"),
+        ]);
+        a.header_rows = Some(0);
+        a.sub_headers = Some(vec![0]);
+        a.merged_left = Some(vec![false, true, false, true, false, true]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r(""), r("Bunge USA LLC")]);
+        b.header_rows = Some(0);
+        b.merged_left = Some(vec![false, true, false, true]);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let usa = g
+            .iter()
+            .find(|n| n["doc:cellValue"] == "Bunge USA LLC")
+            .unwrap();
+        assert_eq!(usa["doc:sectionLabel"], "United States of America");
+    }
+
+    #[test]
+    fn a_label_the_break_cut_keeps_the_band_over_it() {
+        // The page ends on the first words of a row's label (`Median in`);
+        // the next page runs on with the rest, in lower case, beside the
+        // row's values: still under the band before.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("Endpoint", "Arm A"),
+            r("PFS", ""),
+            r("Number of events (%)", "507 (80%)"),
+            r("Median in", ""),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r("months (95% CI)", "5.4 (4.3, 6.2)")]);
+        b.header_rows = Some(0);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let median = g
+            .iter()
+            .find(|n| n["doc:cellValue"] == "5.4 (4.3, 6.2)")
+            .unwrap();
+        assert_eq!(median["doc:sectionLabel"], "PFS");
+    }
+
+    #[test]
+    fn a_band_runs_on_through_a_page_of_its_rows_alone() {
+        // Three pages: the band opens on the first, the second holds one of
+        // its rows and nothing else, the third carries on.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let part = |id: &str, page: usize, rows: Vec<Vec<String>>| {
+            let mut t = el("doco:Table", "", None);
+            t.id = id.into();
+            t.page = page;
+            t.cells = Some(rows);
+            t.header_rows = Some(1);
+            t
+        };
+        let mut a = part(
+            "elem-00001",
+            0,
+            vec![
+                r("Contaminant", "MCL"),
+                r("A. Microbiological", ""),
+                r("1f. E. coli", "TT"),
+            ],
+        );
+        a.sub_headers = Some(vec![1]);
+        let mut b = part(
+            "elem-00002",
+            1,
+            vec![r("Contaminant", "MCL"), r("1g. E. coli", "Zero")],
+        );
+        b.continues = Some("elem-00001".into());
+        let mut c = part(
+            "elem-00003",
+            2,
+            vec![r("Contaminant", "MCL"), r("2a. Turbidity", "1 NTU")],
+        );
+        c.continues = Some("elem-00002".into());
+        let g = graph(&[a, b, c]);
+        let cell = |value: &str| g.iter().find(|n| n["doc:cellValue"] == value).unwrap();
+        assert_eq!(cell("Zero")["doc:sectionLabel"], "A. Microbiological");
+        assert_eq!(cell("1 NTU")["doc:sectionLabel"], "A. Microbiological");
+    }
+
+    #[test]
+    fn a_page_restating_its_title_carries_no_band() {
+        // A budget table's page sets its title and years again in rows with
+        // no label of their own: the band open at the page before's end
+        // (a total read as a band) names none of them.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("Science programs", "8,717"),
+            r("Total, General science", ""),
+            r("", "17,114"),
+        ]);
+        a.header_rows = Some(0);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![
+            r("", "Table 15-1."),
+            r("250 General Science:", "2025"),
+        ]);
+        b.header_rows = Some(0);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a.clone(), b.clone()]);
+        let year = g.iter().find(|n| n["doc:cellValue"] == "2025").unwrap();
+        assert!(year.get("doc:sectionLabel").is_none());
+        // Nor where the page restates its years beside a label of its own.
+        let mut b2 = b;
+        b2.cells = Some(vec![r("250 General Science:", "2025"), r("Programs", "9")]);
+        let g2 = graph(&[a, b2]);
+        let year = g2.iter().find(|n| n["doc:cellValue"] == "2025").unwrap();
+        assert!(year.get("doc:sectionLabel").is_none());
+        let title = g
+            .iter()
+            .find(|n| n["doc:cellValue"] == "Table 15-1.")
+            .unwrap();
+        assert!(title.get("doc:sectionLabel").is_none());
+    }
+
+    #[test]
+    fn a_part_split_on_the_same_page_carries_no_band() {
+        // A schedule parted by a rule under its last group's closing row:
+        // the carrying amounts under the rule are no part of that group.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("", "Patents"),
+            r("Depreciation", ""),
+            r("Closing balance", "421"),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.cells = Some(vec![r("Carrying amount", "50")]);
+        b.header_rows = Some(0);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let fifty = g.iter().find(|n| n["doc:cellValue"] == "50").unwrap();
+        assert!(fifty.get("doc:sectionLabel").is_none());
+        assert_eq!(fifty["doc:columnHeader"], "Patents");
+    }
+
+    #[test]
+    fn parts_the_page_does_not_place_carry_their_band() {
+        // An HTML list cut into tables at its page breaks: every element is
+        // page 0 and has no box, and the later table opens on an empty
+        // sizing row before the rows still under the earlier one's band.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.bbox = None;
+        a.cells = Some(vec![
+            r("Name", "Jurisdiction"),
+            r("United States of America", ""),
+            r("Example Holdings LLC", "Delaware"),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.bbox = None;
+        b.cells = Some(vec![r("", ""), r("Example USA LLC", "Delaware")]);
+        b.header_rows = Some(0);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let usa = g
+            .iter()
+            .find(|n| n["doc:cellValue"] == "Example USA LLC")
+            .unwrap();
+        assert_eq!(usa["doc:sectionLabel"], "United States of America");
+        assert_eq!(usa["doc:columnHeader"], "Name");
+    }
+
+    #[test]
+    fn a_break_in_the_carried_rows_ends_their_band() {
+        // Rows carried on under a band until a blank row the table set
+        // between its groups: the rows after it have no band over them.
+        let r = |a: &str, b: &str| vec![a.to_string(), b.into()];
+        let mut a = el("doco:Table", "", None);
+        a.id = "elem-00001".into();
+        a.cells = Some(vec![
+            r("Name", "Value"),
+            r("Mass Spectrometer Conditions", ""),
+            r("Gas", "Nitrogen"),
+        ]);
+        a.header_rows = Some(1);
+        a.sub_headers = Some(vec![1]);
+        let mut b = el("doco:Table", "", None);
+        b.id = "elem-00002".into();
+        b.page = 1;
+        b.cells = Some(vec![r("MRM 1", "74 amu"), r("Note", "See text")]);
+        b.header_rows = Some(0);
+        b.section_breaks = Some(vec![1]);
+        b.continues = Some("elem-00001".into());
+        let g = graph(&[a, b]);
+        let cell = |value: &str| g.iter().find(|n| n["doc:cellValue"] == value).unwrap();
+        assert_eq!(
+            cell("74 amu")["doc:sectionLabel"],
+            "Mass Spectrometer Conditions"
+        );
+        assert_eq!(cell("74 amu")["doc:columnHeader"], "Value");
+        assert!(cell("See text").get("doc:sectionLabel").is_none());
     }
 
     #[test]
@@ -2622,8 +4939,9 @@ mod tests {
         t.header_rows = Some(0);
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
-        // Both non-empty cells of row 0 and row 1 materialise as data.
-        assert_eq!(cells.len(), 3);
+        // Every cell of row 0 and row 1 materialises as data, the empty one
+        // too.
+        assert_eq!(cells.len(), 4);
         let first = cells
             .iter()
             .find(|c| c["doc:cellValue"] == "6,785")
@@ -2645,6 +4963,92 @@ mod tests {
     }
 
     #[test]
+    fn parse_warnings_are_declared_on_the_document_node() {
+        use crate::element::ParseWarning;
+        let els = vec![el("doco:Paragraph", "Review memo", None)];
+        let o = DocoOptions {
+            warnings: vec![ParseWarning {
+                page: 2,
+                kind: "ImageDecodeFailure".into(),
+                count: 3,
+            }],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&els, &o)).unwrap();
+        let g = v["@graph"].as_array().unwrap();
+        assert_eq!(
+            find(g, "foaf:Document")[0]["doc:parseWarnings"],
+            json!({ "@type": "@json", "@value": [
+                { "pageIndex": 2, "kind": "ImageDecodeFailure", "count": 3 }
+            ] })
+        );
+        assert!(find(&graph(&els), "foaf:Document")[0]
+            .get("doc:parseWarnings")
+            .is_none());
+    }
+
+    #[test]
+    fn unread_regions_are_declared_on_the_document_node() {
+        use crate::element::UnreadRegion;
+        let els = vec![el("doco:Paragraph", "Review memo", None)];
+        let o = DocoOptions {
+            unread_regions: vec![UnreadRegion {
+                page: 0,
+                bbox: BBox {
+                    x0: 56.0,
+                    y0: 582.0,
+                    x1: 556.0,
+                    y1: 732.0,
+                },
+                reason: "Region".into(),
+            }],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&els, &o)).unwrap();
+        let g = v["@graph"].as_array().unwrap();
+        let doc = find(g, "foaf:Document")[0];
+        // A JSON literal, the box written as `doc:bbox` writes one.
+        assert_eq!(
+            doc["doc:unreadRegions"],
+            json!({ "@type": "@json", "@value": [
+                { "pageIndex": 0, "bbox": "56.00,582.00,556.00,732.00", "reason": "Region" }
+            ] })
+        );
+        // None, no key: a document read whole says nothing.
+        let quiet = &graph(&els);
+        assert!(find(quiet, "foaf:Document")[0]
+            .get("doc:unreadRegions")
+            .is_none());
+    }
+
+    #[test]
+    fn an_unread_image_is_listed_on_the_document_by_its_figure() {
+        let o = DocoOptions {
+            base_iri: "urn:test".into(),
+            unread_images: vec![crate::element::UnreadImage {
+                figure: "figure-0-1".into(),
+                image: "m1".into(),
+                part: "word/media/image1.png".into(),
+                reason: "NotRead".into(),
+            }],
+            ..Default::default()
+        };
+        let v: Value = serde_json::from_str(&doco(&[], &o)).unwrap();
+        let doc = &v["@graph"][0];
+        assert_eq!(doc["doc:unreadImages"]["@type"], "@json");
+        assert_eq!(
+            doc["doc:unreadImages"]["@value"],
+            serde_json::json!([{
+                "figure": "figure-0-1", "image": "m1",
+                "part": "word/media/image1.png", "reason": "NotRead"
+            }])
+        );
+        // Nothing unread, nothing said.
+        let v: Value = serde_json::from_str(&doco(&[], &opts())).unwrap();
+        assert!(v["@graph"][0].get("doc:unreadImages").is_none());
+    }
+
+    #[test]
     fn the_document_node_says_which_bytes_it_was_read_from() {
         let sha = "661511bb2b30c4e8a9f2d71b05e3c6a48f90d2b17e5a3c8f4b6d1e09a7c25f3e";
         let o = DocoOptions {
@@ -2660,7 +5064,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let v: Value = serde_json::from_str(&to_doco(&[], &o)).unwrap();
+        let v: Value = serde_json::from_str(&doco(&[], &o)).unwrap();
         let doc = &v["@graph"][0];
         assert_eq!(doc["@type"], "foaf:Document");
         assert_eq!(doc["doc:sha256"], sha);
@@ -2668,6 +5072,50 @@ mod tests {
         assert_eq!(
             doc["doc:attachments"]["@value"][0]["sha256"],
             "c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3"
+        );
+    }
+
+    #[test]
+    fn the_document_node_lists_its_ocr_readings_with_their_confidence() {
+        use crate::element::OcrReading;
+        // None read: nothing is said.
+        let v: Value = serde_json::from_str(&doco(&[], &opts())).unwrap();
+        assert!(v["@graph"][0].get("doc:ocrReadings").is_none());
+        let o = DocoOptions {
+            ocr_readings: vec![
+                OcrReading {
+                    page: Some(0),
+                    image: None,
+                    crop: "r1".into(),
+                    engine: Some("oar-ocr".into()),
+                    words: 12,
+                    mean_confidence: Some(0.9812),
+                    min_confidence: Some(0.4),
+                    set_aside: None,
+                },
+                OcrReading {
+                    page: None,
+                    image: Some("m2".into()),
+                    crop: "full".into(),
+                    engine: None,
+                    words: 3,
+                    mean_confidence: None,
+                    min_confidence: None,
+                    set_aside: Some("noise".into()),
+                },
+            ],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&[], &o)).unwrap();
+        let r = &v["@graph"][0]["doc:ocrReadings"];
+        assert_eq!(r["@type"], "@json");
+        assert_eq!(
+            r["@value"],
+            json!([
+                {"pageIndex": 0, "crop": "r1", "engine": "oar-ocr", "words": 12,
+                 "meanConfidence": 0.9812, "minConfidence": 0.4},
+                {"image": "m2", "crop": "full", "words": 3, "setAside": "noise"}
+            ])
         );
     }
 
@@ -2720,7 +5168,7 @@ mod tests {
             base_iri: "https://example.org/doc/7f3a/".into(),
             ..Default::default()
         };
-        let v: Value = serde_json::from_str(&to_doco(&els, &o)).unwrap();
+        let v: Value = serde_json::from_str(&doco(&els, &o)).unwrap();
         assert_eq!(
             v["@graph"][0]["@id"],
             "https://example.org/doc/7f3a/element-0"
@@ -2809,6 +5257,18 @@ mod tests {
     }
 
     #[test]
+    fn anchors_are_cut_by_characters_past_multi_byte_ones() {
+        let mut e = el("doco:Paragraph", "é ç ü €", None);
+        let uri = crate::element::Link::uri;
+        // The last one runs past the text, and is cut at its end.
+        e.links = Some(vec![uri("a").spanning(2, 3), uri("b").spanning(6, 9)]);
+        let g = graph(&[e]);
+        let link = find(&g, "doc:Link");
+        assert_eq!(link[0]["nif:isString"], "ç");
+        assert_eq!(link[1]["nif:isString"], "€");
+    }
+
+    #[test]
     fn an_internal_jump_carries_a_page_rather_than_an_address() {
         let mut e = el("doco:Paragraph", "see Chapter 4", None);
         e.links = Some(vec![crate::element::Link::page(11).spanning(4, 13)]);
@@ -2816,6 +5276,221 @@ mod tests {
         let link = find(&g, "doc:Link");
         assert_eq!(link[0]["doc:linkPage"], 11);
         assert!(link[0].get("doc:linkTarget").is_none());
+    }
+
+    #[test]
+    fn a_graph_written_a_node_at_a_time_is_the_graph_built_whole() {
+        // One document of everything a node is made for, its notes on the
+        // document node: each written as the graph built whole prints it.
+        let mut title = el("doco:Title", "Annual Report", None);
+        title.links = Some(vec![Link::uri("https://example.com").spanning(0, 6)]);
+        let mut item = el("doc:ListItem", "First, see page 2", None);
+        item.links = Some(vec![Link::page(1).spanning(11, 17)]);
+        let mut deeper = el("doc:ListItem", "A point under it", None);
+        deeper.depth = 1;
+        let mut figure = el("doco:Figure", "Sales 40%", None);
+        figure.figure = Some("fig-1".into());
+        let mut stacked = el("doco:Table", "", None);
+        stacked.cells = Some(vec![
+            vec!["Item".into(), "Price".into(), "".into()],
+            vec!["".into(), "Unit".into(), "Line".into()],
+            vec!["Pie".into(), "14.50".into(), "29.00".into()],
+            vec!["".into(), "3.00".into(), "6.00".into()],
+        ]);
+        stacked.header_rows = Some(2);
+        let mut ml = vec![false; 12];
+        ml[2] = true;
+        let mut md = vec![false; 12];
+        md[3] = true;
+        md[9] = true;
+        stacked.merged_left = Some(ml);
+        stacked.merged_down = Some(md);
+        let mailbox = |name: &str, address: Option<&str>| Mailbox {
+            name: Some(name.into()),
+            address: address.map(Into::into),
+        };
+        let mut opener = el("doco:Paragraph", "From: Kai Moreno", None);
+        opener.id = "m1".into();
+        opener.message = Some(Box::new(Message {
+            from: vec![mailbox("Kai Moreno", Some("kai@example.net"))],
+            subject: Some("Report".into()),
+            date: Some("2026-07-17T13:48:00Z".into()),
+            ..Default::default()
+        }));
+        // A quoted header names the sender alone: the same mailbox.
+        let mut quoted = el("doco:Paragraph", "Kai Moreno wrote:", None);
+        quoted.id = "m2".into();
+        quoted.message = Some(Box::new(Message {
+            from: vec![mailbox("kai moreno", None)],
+            quoted: true,
+            ..Default::default()
+        }));
+        let mut sign_off = el("doco:Paragraph", "--", None);
+        sign_off.resumes = Some("m1".into());
+        sign_off.signature = true;
+        let mut block = el("doco:Paragraph", "Kai Moreno\nSpringfield", None);
+        block.signature = true;
+        let mut els = vec![
+            title,
+            el("doco:SectionTitle", "Overview", Some(1)),
+            el("doco:Paragraph", "Up on last year.", None),
+            item,
+            deeper,
+            el("doc:ListItem", "Second", None),
+            figure,
+            el("doco:SectionTitle", "Detail", Some(2)),
+            stacked,
+        ];
+        els.extend(split_table());
+        els.extend([opener, el("doco:Paragraph", "Done.", None), quoted]);
+        els.extend([sign_off, block]);
+        let full = DocoOptions {
+            running_text: vec!["ACME".into()],
+            pages: vec![crate::geom::PageSize {
+                index: 0,
+                width: 612.0,
+                height: 792.0,
+                folio: Some("iv".into()),
+            }],
+            info: DocumentInfo {
+                title: Some("Report".into()),
+                creators: vec!["Ada".into()],
+                created: Some("2026-07-17".into()),
+                modified: None,
+            },
+            sha256: Some("ab".repeat(32)),
+            source_name: Some("report.pdf".into()),
+            ..opts()
+        };
+        let written = doco(&els, &full);
+        let g: Value = serde_json::from_str(&written).unwrap();
+        for ty in ["doco:Title", "doco:List", "doco:Figure", "doc:Link"] {
+            assert!(
+                !find(g["@graph"].as_array().unwrap(), ty).is_empty(),
+                "{ty}"
+            );
+        }
+        for ty in [
+            "doc:TableCell",
+            "doc:Mailbox",
+            "doc:Message",
+            "doc:Signature",
+        ] {
+            assert!(
+                !find(g["@graph"].as_array().unwrap(), ty).is_empty(),
+                "{ty}"
+            );
+        }
+        // Through `write_doco` too, and minted under any base.
+        let mut out = Vec::new();
+        write_doco(&els, &full, &mut out).unwrap();
+        assert_eq!(out, written.as_bytes());
+        for base in ["", "urn:x:", "https://example.com/doc/"] {
+            let o = DocoOptions {
+                base_iri: base.into(),
+                doc_iri: None,
+                ..opts()
+            };
+            doco(&els, &o);
+        }
+    }
+
+    #[test]
+    fn a_large_table_is_written_without_holding_its_cells() {
+        // 20,000 cells: each written once made, never more than the
+        // document, its body, the table and one cell held at once.
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(
+            (0..2_001)
+                .map(|r| (0..10).map(|c| format!("r{r}c{c}")).collect())
+                .collect(),
+        );
+        let o = opts();
+        let mut first = Emitter::<std::io::Sink>::new(&o, None, Plan::default());
+        walk(&mut first, std::slice::from_ref(&t)).unwrap();
+        // What the table contains is planned as one run of numbers.
+        let table = first.plan.kinds.iter().position(|&k| k == Kind::Table);
+        let runs = &first.plan.children[&table.unwrap()];
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].len(), 20_000);
+        assert!(first.most_held <= 4, "{}", first.most_held);
+        let out = GraphWriter::begin(std::io::sink(), &context()).unwrap();
+        let mut second = Emitter::new(&o, Some(out), first.plan);
+        walk(&mut second, std::slice::from_ref(&t)).unwrap();
+        assert_eq!(second.counter, 20_003);
+        assert!(second.most_held <= 4, "{}", second.most_held);
+    }
+
+    #[test]
+    fn an_element_of_many_links_is_written_a_link_at_a_time() {
+        let words: Vec<String> = (0..10_000).map(|i| format!("w{i}")).collect();
+        let mut p = el("doco:Paragraph", &words.join(" "), None);
+        let mut at = 0;
+        let links = words.iter().map(|w| {
+            let l = Link::uri(format!("https://example.com/{w}")).spanning(at, at + w.len());
+            at += w.len() + 1;
+            l
+        });
+        p.links = Some(links.collect());
+        let o = opts();
+        let mut first = Emitter::<std::io::Sink>::new(&o, None, Plan::default());
+        walk(&mut first, std::slice::from_ref(&p)).unwrap();
+        let out = GraphWriter::begin(Vec::new(), &context()).unwrap();
+        let mut second = Emitter::new(&o, Some(out), first.plan);
+        walk(&mut second, std::slice::from_ref(&p)).unwrap();
+        assert!(second.most_held <= 3, "{}", second.most_held);
+        assert!(second.link_runs.is_empty());
+        // Each anchor is its word, and the paragraph names every link.
+        let g = graph(std::slice::from_ref(&p));
+        let links = find(&g, "doc:Link");
+        assert_eq!(links.len(), 10_000);
+        assert_eq!(links[9_999]["nif:isString"], "w9999");
+        let para = &find(&g, "doco:Paragraph")[0];
+        assert_eq!(para["doc:link"][9_999], links[9_999]["@id"]);
+    }
+
+    #[test]
+    fn walks_that_part_fail_the_write_before_a_wrong_node_is_written() {
+        // The second walk making a node the plan holds as another kind.
+        let o = opts();
+        let plan = Plan {
+            kinds: vec![Kind::Section],
+            ..Plan::default()
+        };
+        let out = GraphWriter::begin(Vec::new(), &context()).unwrap();
+        let mut em = Emitter::new(&o, Some(out), plan);
+        em.node(Kind::Element, "doco:Paragraph", Some("p"));
+        let e = em.flush().unwrap_err();
+        assert!(e.to_string().contains("parted at node 0"), "{e}");
+        assert_eq!(em.out.as_ref().unwrap().nodes, 0, "nothing written");
+        // Or a node past the plan.
+        let out = GraphWriter::begin(Vec::new(), &context()).unwrap();
+        let mut em = Emitter::new(&o, Some(out), Plan::default());
+        em.node(Kind::Element, "doco:Paragraph", Some("p"));
+        assert!(em.flush().is_err());
+    }
+
+    #[test]
+    fn a_write_that_fails_stops_the_graph_with_its_error() {
+        struct Full(usize);
+        impl Write for Full {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.0 < buf.len() {
+                    return Err(std::io::Error::other("disk full"));
+                }
+                self.0 -= buf.len();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let els: Vec<Element> = (0..5_000)
+            .map(|i| el("doco:Paragraph", &format!("Paragraph {i}."), None))
+            .collect();
+        let e = write_doco(&els, &opts(), Full(100_000)).unwrap_err();
+        assert_eq!(e.to_string(), "disk full");
+        assert!(write_doco(&els, &opts(), Full(usize::MAX)).is_ok());
     }
 
     #[test]
@@ -2890,5 +5565,721 @@ mod tests {
         let slice: String = projection.chars().skip(b).take(e - b).collect();
         assert_eq!(slice, "--\n\nKai Moreno\n1 Main Street, Springfield");
         assert_eq!(sig["nif:isString"], slice.as_str());
+    }
+
+    /// A one-column table of `rows`, no header, each row continuing the
+    /// one above but the first.
+    fn merged_column(rows: Vec<String>) -> Element {
+        let n = rows.len();
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(rows.into_iter().map(|r| vec![r]).collect());
+        t.header_rows = Some(0);
+        t.merged_down = Some((0..n).map(|r| r > 0).collect());
+        t
+    }
+
+    #[test]
+    fn a_long_value_merged_down_is_counted_once_a_row() {
+        let n = 50;
+        let long = "v".repeat(1000);
+        let mut rows = vec![long.clone()];
+        rows.resize(n, String::new());
+        let t = merged_column(rows);
+        let copies = table_copies(&t);
+        // Each covered row is a node of its own, holding the whole value.
+        assert_eq!(
+            copies,
+            Copies {
+                cells: (n - 1) as u64,
+                text: (n as u64 - 1) * 1000,
+                merged: (n as u64 - 1) * 1000
+            }
+        );
+        let g = graph(std::slice::from_ref(&t));
+        let cells = find(&g, "doc:TableCell");
+        assert_eq!(cells.len(), n);
+        assert!(cells.iter().all(|c| c["doc:cellValue"] == long.as_str()));
+    }
+
+    #[test]
+    fn fragments_merged_down_are_joined_then_counted_on_each_row() {
+        // A run of n fragments is one value of 2n - 1 characters, on each
+        // of its n rows: the square of the run, not the run.
+        let n = 1000u64;
+        let t = merged_column(vec!["x".into(); n as usize]);
+        let copies = table_copies(&t);
+        assert_eq!(
+            copies,
+            Copies {
+                cells: 0,
+                text: n * (2 * n - 1) - n,
+                merged: n * (2 * n - 1) - n
+            }
+        );
+        let small = merged_column(vec!["x".into(); 4]);
+        let g = graph(&[small]);
+        assert!(find(&g, "doc:TableCell")
+            .iter()
+            .all(|c| c["doc:cellValue"] == "x x x x"));
+    }
+
+    #[test]
+    fn each_cell_counts_the_labels_it_carries() {
+        let long = "w".repeat(100);
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(vec![
+            vec!["Name".into(), "Code".into()],
+            vec![long.clone(), "".into()],
+            vec![long.clone(), "".into()],
+            vec!["Alpha".into(), "1".into()],
+            vec!["Beta".into(), "2".into()],
+        ]);
+        t.header_rows = Some(1);
+        // Row 1 is a band; rows 3 and 4 fall under it.
+        t.sub_headers = Some(vec![1]);
+        t.merged_left = Some(vec![
+            false, false, false, true, false, false, false, false, false, false,
+        ]);
+        let copies = table_copies(&t);
+        // Each cell under the band carries its column's header and the
+        // band's text, and each but the first its row's first cell: the
+        // empty cell beside row 2's label too, a node all the same.
+        let row2 = (4 + 100) + (4 + 100 + 100);
+        let row3 = (4 + 100) + (4 + 5 + 100);
+        let row4 = (4 + 100) + (4 + 4 + 100);
+        assert_eq!(
+            copies,
+            Copies {
+                // That empty cell: the header's cells and the band's are
+                // no nodes, so their text does not stand for it.
+                cells: 1,
+                text: row2 + row3 + row4,
+                // The band is one cell's text already: nothing is joined.
+                merged: 0
+            }
+        );
+        assert_eq!(written(&t).0, 6, "rows 2 to 4 are written as cells");
+    }
+
+    #[test]
+    fn a_table_of_many_bands_is_written_in_linear_time() {
+        // Each row searched the list of bands, twice, for whether it is one
+        // and for the last above it: 170,000 bands took 28 s.
+        let table = |n: usize| {
+            let mut t = el("doco:Table", "", None);
+            let mut rows = vec![vec!["Name".to_string(), "Code".to_string()]];
+            for i in 0..n {
+                rows.push(vec![format!("Band {i}"), String::new()]);
+                rows.push(vec![format!("Item {i}"), i.to_string()]);
+            }
+            t.cells = Some(rows);
+            t.header_rows = Some(1);
+            t.sub_headers = Some((0..n).map(|i| 1 + 2 * i).collect());
+            t
+        };
+        crate::scaling::assert_linear("a table of many bands", 2_000, table, |t| {
+            graph(std::slice::from_ref(t));
+            crate::emit::to_xhtml(std::slice::from_ref(t));
+        });
+        let n = 2_000;
+        let t = table(n);
+        let g = graph(std::slice::from_ref(&t));
+        let xhtml = crate::emit::to_xhtml(std::slice::from_ref(&t));
+        let cells = find(&g, "doc:TableCell");
+        assert_eq!(cells.len(), 2 * n);
+        let last = cells.last().unwrap();
+        assert_eq!(last["doc:sectionLabel"], format!("Band {}", n - 1));
+        assert_eq!(last["doc:cellValue"], (n - 1).to_string());
+        assert_eq!(xhtml.matches("<th colspan=\"2\">Band").count(), n);
+    }
+
+    #[test]
+    fn a_group_merged_down_many_rows_is_named_in_linear_time() {
+        // Each cell beside a group walked the group's run up and down to
+        // find the rows it spans: a group over 100,000 rows walked them
+        // for each of them, for 84 s.
+        let table = |n: usize| {
+            let mut t = el("doco:Table", "", None);
+            let mut rows = vec![vec![
+                "Group".to_string(),
+                "Item".to_string(),
+                "Code".to_string(),
+            ]];
+            for i in 0..n {
+                let group = if i == 0 { "All" } else { "" };
+                rows.push(vec![group.to_string(), format!("Item {i}"), i.to_string()]);
+            }
+            t.cells = Some(rows);
+            t.header_rows = Some(1);
+            let mut down = vec![false; (n + 1) * 3];
+            for r in 2..=n {
+                down[r * 3] = true;
+            }
+            t.merged_down = Some(down);
+            t
+        };
+        crate::scaling::assert_linear("a group merged down many rows", 2_000, table, |t| {
+            graph(std::slice::from_ref(t));
+        });
+        let n = 2_000;
+        let g = graph(std::slice::from_ref(&table(n)));
+        let cells = find(&g, "doc:TableCell");
+        let last = cells.last().unwrap();
+        assert_eq!(last["doc:cellValue"], (n - 1).to_string());
+        assert_eq!(last["doc:rowHeader"], format!("All / Item {}", n - 1));
+    }
+
+    #[test]
+    fn a_tall_stacked_header_is_named_in_time_linear_in_its_cells() {
+        // Each column walked back along its row to the cell holding its
+        // label: 128 rows merged across 16,384 columns took 4 s.
+        let h = 16;
+        let table = |cols: usize| {
+            let mut t = el("doco:Table", "", None);
+            let mut rows: Vec<Vec<String>> = (0..h)
+                .map(|r| {
+                    let mut row = vec![String::new(); cols];
+                    row[0] = format!("Level {r}");
+                    row
+                })
+                .collect();
+            rows.push((0..cols).map(|c| c.to_string()).collect());
+            t.cells = Some(rows);
+            t.header_rows = Some(h);
+            let mut left = vec![true; (h + 1) * cols];
+            for r in 0..=h {
+                left[r * cols] = false;
+            }
+            left[h * cols..].fill(false);
+            t.merged_left = Some(left);
+            t
+        };
+        crate::scaling::assert_linear("a tall header over many columns", 1_000, table, |t| {
+            graph(std::slice::from_ref(t));
+        });
+        let cols = 1_000;
+        let g = graph(std::slice::from_ref(&table(cols)));
+        let cells = find(&g, "doc:TableCell");
+        assert_eq!(cells.len(), cols);
+        let path = (0..h).map(|r| format!("Level {r}")).collect::<Vec<_>>();
+        assert_eq!(cells[cols - 1]["doc:columnHeader"], path.join(" / "));
+    }
+
+    /// What the DoCO output writes for a table's cells, at the budget's
+    /// costs: the nodes, and the text of their values and labels.
+    fn written(t: &Element) -> (u64, u64) {
+        written_all(std::slice::from_ref(t))
+    }
+
+    /// [`written`], for the cells of every table of `ts`.
+    fn written_all(ts: &[Element]) -> (u64, u64) {
+        let g = graph(ts);
+        let cells = find(&g, "doc:TableCell");
+        let text = cells
+            .iter()
+            .flat_map(|c| {
+                [
+                    "doc:cellValue",
+                    "doc:columnHeader",
+                    "doc:rowHeader",
+                    "doc:sectionLabel",
+                ]
+                .map(|k| c[k].as_str().map_or(0, crate::budget::text_cost))
+            })
+            .sum();
+        (cells.len() as u64, text)
+    }
+
+    #[test]
+    fn a_value_spread_across_columns_is_counted_in_each() {
+        // A long value set across four models' columns is written in each
+        // of them: the estimate must not be under the output.
+        let long = "w".repeat(1000);
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(vec![
+            ["Spec", "A", "B", "C", "D"].map(String::from).to_vec(),
+            vec![
+                "Warranty".into(),
+                long.clone(),
+                "".into(),
+                "".into(),
+                "".into(),
+            ],
+        ]);
+        t.header_rows = Some(1);
+        let mut left = vec![false; 10];
+        left[7..10].fill(true);
+        t.merged_left = Some(left);
+        let mut spread = vec![false; 10];
+        spread[6] = true;
+        t.spread_left = Some(spread);
+        let (nodes, text) = written(&t);
+        assert_eq!(nodes, 5, "the label and four copies");
+        let copies = table_copies(&t);
+        let raw = ["Spec", "A", "B", "C", "D", "Warranty", long.as_str()]
+            .map(crate::budget::text_cost)
+            .iter()
+            .sum::<u64>();
+        assert!(nodes <= 7 + copies.cells, "{nodes} nodes, {copies:?}");
+        assert!(text <= raw + copies.text, "{text} written, {copies:?}");
+    }
+
+    #[test]
+    fn a_wrapped_table_is_counted_by_its_records_and_its_spanned_header() {
+        // Two records a row: each cell after a record's first is labelled
+        // by that first cell, which the row's own first does not bound.
+        let long = "a label far longer than the row's own first cell";
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(vec![
+            vec!["Name".into(), "Value".into(), "Name".into(), "Value".into()],
+            vec!["".into(), "1".into(), long.into(), "2".into()],
+        ]);
+        t.header_rows = Some(1);
+        let raw = 4 + 5 + 4 + 5 + 1 + long.len() as u64 + 1;
+        let (_, text) = written(&t);
+        assert!(text <= raw + table_copies(&t).text, "{text} written");
+        // One header row: an empty cell a label spans is named by it.
+        let mut s = el("doco:Table", "", None);
+        s.cells = Some(vec![
+            vec!["Quarterly revenue by region".into(), "".into(), "".into()],
+            vec!["x".into(), "y".into(), "z".into()],
+        ]);
+        s.header_rows = Some(1);
+        s.merged_left = Some(vec![false, true, true, false, false, false]);
+        let (_, text) = written(&s);
+        assert!(text <= 27 + 3 + table_copies(&s).text, "{text} written");
+    }
+
+    /// A small xorshift generator, seeded alike on every run: `next(m)` is
+    /// below `m`.
+    fn rng() -> impl FnMut(u64) -> u64 {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        move |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        }
+    }
+
+    /// A table of every shape a small grid takes: merges each way, bands
+    /// and stacks of them, headers stacked or restated partway down, texts
+    /// with spaces and escapes; `cols` columns where given.
+    fn random_table(next: &mut dyn FnMut(u64) -> u64, cols: Option<usize>) -> Element {
+        let texts = ["", "", "a", "bb", " c d ", "\"&<", "é"];
+        let n = 1 + next(6) as usize;
+        let cols = cols.unwrap_or_else(|| 1 + next(4) as usize);
+        let mut t = el("doco:Table", "", None);
+        t.cells = Some(
+            (0..n)
+                .map(|_| {
+                    (0..cols)
+                        .map(|_| texts[next(7) as usize].to_string())
+                        .collect()
+                })
+                .collect(),
+        );
+        let flags = |p: u64, next: &mut dyn FnMut(u64) -> u64| {
+            (next(2) == 0).then(|| (0..n * cols).map(|_| next(100) < p).collect())
+        };
+        t.merged_down = flags(40, next);
+        t.merged_left = flags(30, next);
+        t.sub_headers = (next(3) == 0).then(|| (0..n).filter(|_| next(3) == 0).collect());
+        t.restated_headers = (next(4) == 0).then(|| (0..n).filter(|_| next(4) == 0).collect());
+        t.header_rows = [None, Some(0), Some(1), Some(2), Some(3)][next(5) as usize];
+        t
+    }
+
+    #[test]
+    fn labels_over_empty_cells_are_counted_in_a_part_and_the_one_after() {
+        // A header of two labels of 10,000 characters over 1,000 rows of
+        // empty cells: DoCO writes each empty cell as a node, its column's
+        // label on it. Counted, every one: the header's own text is spent
+        // with the table, and none of its cells is a node.
+        let label = "L".repeat(10_000);
+        let rows = 1_000;
+        let mut cells = vec![vec![label.clone(), label.clone()]];
+        cells.extend((0..rows).map(|_| vec![String::new(), String::new()]));
+        let mut first = el("doco:Table", "", None);
+        first.id = "t1".into();
+        first.cells = Some(cells);
+        first.header_rows = Some(1);
+        let copies = table_copies(&first);
+        let (nodes, text) = written(&first);
+        assert_eq!(nodes, 2 * rows as u64);
+        assert!(nodes <= copies.cells, "{nodes} nodes, {copies:?}");
+        assert!(text >= 2 * rows as u64 * 10_000, "{text} written");
+        assert!(copies.text >= text, "{text} written, {copies:?}");
+        // A part carrying it on past a page break, its own rows empty too
+        // and no header of its own: the labels it takes from the part
+        // before land on each of its cells, and are counted with it.
+        let mut next = el("doco:Table", "", None);
+        next.id = "t2".into();
+        next.cells = Some(vec![vec![String::new(), String::new()]; rows]);
+        next.header_rows = Some(0);
+        next.continues = Some("t1".into());
+        let mut tables = TableCopies::default();
+        tables.count(&first, u64::MAX);
+        let carried = tables.count(&next, u64::MAX);
+        assert!(carried.cells >= 2 * rows as u64, "{carried:?}");
+        assert!(carried.text >= 2 * rows as u64 * 10_000, "{carried:?}");
+        // A small file of them is refused as DoCO, before it is written.
+        let mut budget = crate::budget::Budget::new(64 << 20, 0);
+        assert!(budget.spend_copies(&first).is_err());
+    }
+
+    #[test]
+    fn the_copies_counted_are_never_fewer_than_those_written() {
+        // Tables of every shape a small grid takes: merges each way, bands
+        // and stacks of them, headers stacked or restated partway down,
+        // texts with spaces and escapes.
+        let mut next = rng();
+        for _ in 0..3000 {
+            let t = random_table(&mut next, None);
+            let (n, cols) = (
+                t.cells.as_ref().unwrap().len(),
+                t.cells.as_ref().unwrap()[0].len(),
+            );
+            let raw: u64 = t
+                .cells
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c.trim()))
+                .sum();
+            let filled = t
+                .cells
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|c| !c.trim().is_empty())
+                .count();
+            let copies = table_copies(&t);
+            let (nodes, text) = written(&t);
+            assert!(
+                nodes <= filled as u64 + copies.cells,
+                "{t:?}: {nodes} nodes, {copies:?}"
+            );
+            assert!(
+                text <= raw + copies.text,
+                "{t:?}: {text} written, {raw} + {copies:?}"
+            );
+            // The text projection copies the merges' text, not the labels.
+            let shown: u64 = projected_cells(&t)
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c.trim()))
+                .sum();
+            assert!(
+                shown <= raw + copies.merged,
+                "{t:?}: {shown} shown, {raw} + {copies:?}"
+            );
+            assert!(copies.merged <= copies.text, "{copies:?}");
+            // The header is named as the whole table, denormalized, names it.
+            let subs = t.sub_header_rows(n);
+            for n_header in 1..=t.header_rows.unwrap_or(1).min(n) {
+                let mut whole = t.cells.clone().unwrap();
+                let flag = |m: &Option<Vec<bool>>| {
+                    (0..n * cols)
+                        .map(|i| m.as_ref().is_some_and(|m| m[i]))
+                        .collect()
+                };
+                let m = crate::merges::Merges {
+                    continues_above: flag(&t.merged_down),
+                    continues_left: flag(&t.merged_left),
+                    full_width_row: subs.clone(),
+                };
+                crate::merges::denormalize(&mut whole, &m);
+                assert_eq!(
+                    column_headers(
+                        &header_block(&t, t.cells.as_ref().unwrap(), n_header, &subs),
+                        n_header,
+                        t.merged_left.as_deref().map(|m| &m[..n_header * cols])
+                    ),
+                    column_headers(&whole, n_header, t.merged_left.as_deref()),
+                    "{t:?}: {n_header} header rows"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_past_what_is_left_is_refused_before_it_is_copied() {
+        // The header block's cost, read from the cells' costs, is never under
+        // the block copied: with one unit less left than the copy, the count
+        // stops before copying it.
+        let mut next = rng();
+        for _ in 0..3000 {
+            let mut t = random_table(&mut next, None);
+            t.kind = "doco:Table".into();
+            let raw = t.cells.clone().unwrap();
+            let n = raw.len();
+            let n_header = t.header_rows.unwrap_or(1).min(n);
+            let subs = t.sub_header_rows(n);
+            let copied: u64 = header_block(&t, &raw, n_header, &subs)
+                .iter()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c))
+                .sum();
+            if copied == 0 {
+                continue;
+            }
+            // Past the header cells' own text, counted with the table.
+            let own: u64 = raw[..n_header]
+                .iter()
+                .flatten()
+                .map(|c| crate::budget::text_cost(c.trim()))
+                .sum();
+            assert!(part_copies(&t, None, u64::MAX).1.is_some());
+            let Some(room) = copied.saturating_sub(own).checked_sub(1) else {
+                continue;
+            };
+            let (copies, end) = part_copies(&t, None, room);
+            assert!(end.is_none(), "{t:?}: header copied past what is left");
+            assert!(copies.text >= copied, "{t:?}: {copies:?} < {copied}");
+        }
+        // A label 300 characters long down a thousand header rows: three
+        // hundred thousand to copy, refused with a few left.
+        let n = 1000;
+        let mut cells = vec![vec![String::new(), "Value".to_string()]; n + 1];
+        cells[0][0] = "x".repeat(300);
+        let mut down = vec![false; (n + 1) * 2];
+        for r in 1..n {
+            down[r * 2] = true;
+        }
+        let t = Element {
+            cells: Some(cells),
+            header_rows: Some(n),
+            merged_down: Some(down),
+            ..Element::new("doco:Table", "", "html", "html")
+        };
+        let mut tables = TableCopies::default();
+        assert!(tables.count(&t, 1000).text >= 300 * n as u64);
+    }
+
+    #[test]
+    fn the_copies_counted_of_parts_carried_on_are_never_fewer_than_those_written() {
+        // Tables split over two or three pages: each part carrying on the
+        // one before takes its header (the part before all header, or this
+        // one with none), the band open at its foot, the value it ends on
+        // in a cell the break cut, and the names a header restated there
+        // left in force.
+        let mut next = rng();
+        let mut carried = 0;
+        for _ in 0..3000 {
+            let mut parts = vec![random_table(&mut next, None)];
+            let cols = parts[0].cells.as_ref().unwrap()[0].len();
+            for i in 1..2 + next(2) as usize {
+                parts.push(random_table(&mut next, Some(cols)));
+                if next(2) == 0 {
+                    parts[i].header_rows = Some(0);
+                }
+            }
+            for (i, t) in parts.iter_mut().enumerate() {
+                let n = t.cells.as_ref().unwrap().len();
+                t.id = format!("t{i}");
+                t.page = i + 1;
+                if i > 0 {
+                    t.continues = Some(format!("t{}", i - 1));
+                }
+                // A band at or near the foot, open over the next page.
+                if next(2) == 0 {
+                    let at = n - 1 - next(2.min(n as u64)) as usize;
+                    t.sub_headers.get_or_insert_with(Vec::new).push(at);
+                }
+                // A part that is all header, its columns named on the next.
+                if next(6) == 0 {
+                    t.header_rows = Some(n);
+                }
+                if next(4) == 0 {
+                    t.section_breaks = Some(vec![next(n as u64 + 1) as usize]);
+                }
+                if next(4) == 0 {
+                    t.spread_left = Some((0..n * cols).map(|_| next(2) == 0).collect());
+                }
+            }
+            let cells = || {
+                parts
+                    .iter()
+                    .flat_map(|t| t.cells.iter().flatten().flatten())
+            };
+            let raw: u64 = cells().map(|c| crate::budget::text_cost(c.trim())).sum();
+            let filled = cells().filter(|c| !c.trim().is_empty()).count() as u64;
+            let mut counter = TableCopies::default();
+            let (mut nodes_counted, mut text_counted) = (filled, raw);
+            for t in &parts {
+                let copies = counter.count(t, u64::MAX);
+                nodes_counted += copies.cells;
+                text_counted += copies.text;
+            }
+            let alone: u64 = parts.iter().map(|t| table_copies(t).text).sum();
+            if text_counted > raw + alone {
+                carried += 1;
+            }
+            let (nodes, text) = written_all(&parts);
+            assert!(
+                nodes <= nodes_counted,
+                "{parts:?}: {nodes} nodes, {nodes_counted}"
+            );
+            assert!(
+                text <= text_counted,
+                "{parts:?}: {text} written, {text_counted}"
+            );
+        }
+        // The cases carry something on, as the parts counted alone do not.
+        assert!(carried > 500, "{carried} cases carry copies on");
+    }
+
+    #[test]
+    fn a_value_the_break_cuts_is_counted_as_the_part_before_ends_on_it() {
+        // The part before ends on a value set across two models' columns,
+        // copied into each ([`spread_across_columns`]); the break cut it,
+        // and the next part's first rows, empty and spanning down, take it
+        // in both columns, on each of their rows.
+        let long = "w".repeat(1000);
+        let mut first = el("doco:Table", "", None);
+        first.id = "t0".into();
+        first.page = 1;
+        first.cells = Some(vec![
+            ["Spec", "A", "B"].map(String::from).to_vec(),
+            vec!["Warranty".into(), long.clone(), String::new()],
+        ]);
+        first.header_rows = Some(1);
+        first.merged_left = Some(vec![false, false, false, false, false, true]);
+        first.spread_left = Some(vec![false, false, false, false, true, false]);
+        let mut second = el("doco:Table", "", None);
+        second.id = "t1".into();
+        second.page = 2;
+        second.continues = Some("t0".into());
+        second.cells = Some(vec![vec![String::new(); 3]; 2]);
+        second.header_rows = Some(0);
+        second.merged_down = Some(vec![false, false, false, true, true, true]);
+        let parts = [first, second];
+        let g = graph(&parts);
+        let cells = find(&g, "doc:TableCell");
+        let b: Vec<_> = (cells.iter())
+            .filter(|c| c["doc:columnHeader"] == "B" && c["doc:cellValue"] == long.as_str())
+            .collect();
+        assert_eq!(b.len(), 3, "the copy, and the two rows it is carried onto");
+        let mut counter = TableCopies::default();
+        let counted: u64 = parts.iter().map(|t| counter.count(t, u64::MAX).text).sum();
+        let raw = 4 + 1 + 1 + 8 + 1000;
+        let (_, text) = written_all(&parts);
+        assert!(text <= raw + counted, "{text} written, {raw} + {counted}");
+    }
+
+    #[test]
+    fn a_band_or_header_carried_onto_many_rows_spends_the_budget() {
+        // A band of a few kilobytes at the foot of one page lands on every
+        // row of the next as its `doc:sectionLabel`; so does a long column
+        // name, as the `doc:columnHeader` of a part with no header of its
+        // own. Counted with the part alone, neither was spent: 12 KB of
+        // cells wrote hundreds of megabytes.
+        let parts = |rows: usize, len: usize| {
+            let mut first = el("doco:Table", "", None);
+            first.id = "t0".into();
+            first.page = 1;
+            first.cells = Some(vec![
+                vec!["h".repeat(len), "Value".into()],
+                vec!["Item".into(), "1".into()],
+                vec!["b".repeat(len), String::new()],
+            ]);
+            first.header_rows = Some(1);
+            first.sub_headers = Some(vec![2]);
+            let mut second = el("doco:Table", "", None);
+            second.id = "t1".into();
+            second.page = 2;
+            second.continues = Some("t0".into());
+            second.cells = Some(
+                (0..rows)
+                    .map(|i| vec![format!("I{i}"), "1".into()])
+                    .collect(),
+            );
+            second.header_rows = Some(0);
+            vec![first, second]
+        };
+        // As written: each cell of the next page carries both.
+        let small = parts(20, 100);
+        let g = graph(&small);
+        let cells = find(&g, "doc:TableCell");
+        let last = cells.last().unwrap();
+        assert_eq!(last["doc:sectionLabel"], "b".repeat(100));
+        assert_eq!(cells[cells.len() - 2]["doc:columnHeader"], "h".repeat(100));
+        let mut counter = TableCopies::default();
+        let counted: u64 = small.iter().map(|t| counter.count(t, u64::MAX).text).sum();
+        let raw: u64 = small
+            .iter()
+            .flat_map(|t| t.cells.iter().flatten().flatten())
+            .map(|c| crate::budget::text_cost(c.trim()))
+            .sum();
+        assert!(written_all(&small).1 <= raw + counted);
+        // Counted on each of the next part's 40 cells: 100 B of band and,
+        // on the first column's 20, 100 B of name.
+        let alone = table_copies(&small[1]).text;
+        assert!(counted >= alone + 40 * 100 + 20 * 100, "{counted}, {alone}");
+
+        // 10,000 rows under a band and a name of 6,000 characters: 12 KB
+        // of text in the file, 180 MB of labels written. Alone, the part
+        // fits in a budget of two megabytes; carried on, it is refused there.
+        let big = parts(10_000, 6_000);
+        let budget = || crate::budget::Budget::new(2 << 20, 0);
+        let mut b = budget();
+        assert!(b.spend_copies(&big[1]).is_ok(), "the part alone");
+        let mut b = budget();
+        assert!(b.spend_copies(&big[0]).is_ok(), "the part before");
+        let refused = b.spend_copies(&big[1]).unwrap_err();
+        assert!(
+            refused.to_string().contains("copies of table cells"),
+            "{refused}"
+        );
+        // And counted in time linear in the rows.
+        crate::scaling::assert_linear(
+            "a band carried onto many rows",
+            2_000,
+            |rows| parts(rows, 1_000),
+            |ts| {
+                let mut counter = TableCopies::default();
+                for t in ts {
+                    std::hint::black_box(counter.count(t, u64::MAX));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_header_of_many_rows_is_named_in_linear_time() {
+        // Each row's label was looked for along the column's path so far.
+        let rows =
+            |n: usize| -> Vec<Vec<String>> { (0..n).map(|i| vec![format!("L{i}")]).collect() };
+        assert_eq!(column_headers(&rows(3), 3, None), ["L0 / L1 / L2"]);
+        let mut repeated = rows(2);
+        repeated.push(vec!["L0".into()]);
+        assert_eq!(column_headers(&repeated, 3, None), ["L0 / L1"]);
+        crate::scaling::assert_linear("a header's rows", 4_000, rows, |rows| {
+            std::hint::black_box(column_headers(rows, rows.len(), None));
+        });
+    }
+
+    #[test]
+    fn a_header_merged_down_a_long_table_is_not_copied_into_its_rows() {
+        // A label of `n` characters over `n` rows: copied into each, as the
+        // header was once named, it was `n²` of text before the budget,
+        // which counts the copies by their cost, could refuse them.
+        let table = |n: usize| {
+            let mut t = el("doco:Table", "", None);
+            let mut cells = vec![vec!["h".repeat(n), "Value".into()]];
+            cells.extend((1..n).map(|_| vec![String::new(), "1".into()]));
+            t.cells = Some(cells);
+            t.header_rows = Some(1);
+            t.merged_down = Some((0..2 * n).map(|i| i >= 2 && i % 2 == 0).collect());
+            t
+        };
+        let small = table(4);
+        let copies = table_copies(&small);
+        assert!(copies.text >= 3 * 4, "{copies:?}");
+        crate::scaling::assert_linear("a header merged down", 4_000, table, |t| {
+            std::hint::black_box(table_copies(t));
+        });
     }
 }

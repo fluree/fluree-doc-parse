@@ -181,88 +181,10 @@ impl Block {
     }
 }
 
-/// Whether a line ending in a dash set closed, or in a web address broken
-/// at a slash, runs on into the next with no space: `restore—` over `D2D`,
-/// `10–` over `20`, `…TechnicalDocumentLibrary/` over its file's name.
-///
-/// A dash set closed against the word before it joins that word to the
-/// next, as the line's own hyphen does; one with a space before it was set
-/// apart, and keeps its space. A slash ending a word may have had a space
-/// after it on the line the break took (`fuego/ desprendimiento`), but an
-/// address holds none.
-pub(crate) fn closed_join(before: &str, next: &str) -> bool {
-    let mut tail = before.chars().rev();
-    let (Some(mark), Some(prev)) = (tail.next(), tail.next()) else {
-        return false;
-    };
-    if prev.is_whitespace() || !next.chars().next().is_some_and(|c| !c.is_whitespace()) {
-        return false;
-    }
-    match mark {
-        '—' | '–' => true,
-        '/' => {
-            let token = before.rsplit(char::is_whitespace).next().unwrap_or("");
-            token.contains("://") || token.to_ascii_lowercase().starts_with("www.")
-        }
-        _ => false,
-    }
-}
-
-/// What a hyphen ending a line is, and so how the line joins the next.
-#[derive(Debug, PartialEq)]
-pub(crate) enum HyphenJoin {
-    /// A break wrapping set inside a word (`microcom-` over `puter`):
-    /// dropped, and the word read whole.
-    Word,
-    /// The text's own, in a number, a code, a compound or a range
-    /// (`1-800-222-` over `1222`, `Polish-` over `German`, `(A)-` over
-    /// `(L)`): kept, the lines joined without a space.
-    Hyphen,
-    /// A dash, set apart from the word before it (`a pause -`), or a
-    /// compound's first half left hanging for the second it shares
-    /// (`wage-` over `and price-setting`): kept, the lines joined with a
-    /// space.
-    Dash,
-}
-
-impl HyphenJoin {
-    /// Read from the text before the hyphen and the next line.
-    ///
-    /// A typesetter breaks a word between two letters of one case, and
-    /// leaves at least two on each side. Anything else at the end of a line
-    /// was printed there: a figure beside it, a capital after a lowercase
-    /// letter or before one (`Fly-Casting`, `R-warfarin`), a single letter
-    /// (`e-mail`, `X-Forwarded`). An all-capital compound (`BY-PRODUCTS`)
-    /// cannot be told from an all-capital word broken (`SO-LAR`), and is
-    /// read as the word.
-    pub(crate) fn of(stem: &str, next: &str) -> HyphenJoin {
-        let Some(before) = stem.chars().next_back().filter(|c| !c.is_whitespace()) else {
-            return HyphenJoin::Dash;
-        };
-        let Some(after) = next.chars().next() else {
-            return HyphenJoin::Hyphen;
-        };
-        let left = stem.chars().rev().take_while(|c| c.is_alphabetic()).count();
-        let right = next.chars().take_while(|c| c.is_alphabetic()).count();
-        // A conjunction after the hyphen joins two compounds that share
-        // their second half: no typesetter's break leaves one of these
-        // words whole on the next line.
-        let first = next
-            .split(|c: char| !c.is_alphabetic())
-            .next()
-            .unwrap_or("");
-        if left >= 2 && matches!(first, "and" | "or" | "nor") {
-            return HyphenJoin::Dash;
-        }
-        let one_case = (before.is_lowercase() && after.is_lowercase())
-            || (before.is_uppercase() && after.is_uppercase());
-        if one_case && left >= 2 && right >= 2 {
-            HyphenJoin::Word
-        } else {
-            HyphenJoin::Hyphen
-        }
-    }
-}
+// How a line ending on a hyphen, a closed dash or a broken address joins
+// the next is the model's, shared with the writers that join a paragraph's
+// parts across a page break.
+pub(crate) use fluree_doc_model::join::{closed_join, HyphenJoin};
 
 /// Largest gap that can plausibly be *within* a paragraph. Gaps beyond this are
 /// paragraph or section breaks in any typography, and must not be mistaken for
@@ -436,6 +358,44 @@ fn marker_shaped(text: &str) -> bool {
         .all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'))
 }
 
+/// Largest roman numeral a list's marker reads as without more evidence:
+/// `xx`. Lists count `i`, `ii`, `iii` to a score or so all the time.
+const PLAIN_ROMAN: u32 = 20;
+
+/// Whether `text`, a marker's (see [`marker_shaped`]), may be its item's
+/// marker given `romans`, the roman numerals the region's markers count
+/// (see [`count_values`]): anything but a roman numeral of two letters or
+/// more may; such a numeral may when it is a small one, up to
+/// [`PLAIN_ROMAN`], is punctuated as a list's number (`xxi.`, `xl)`), or
+/// another marker counts one less or one more.
+///
+/// Past those, a roman numeral is as often a word or an abbreviation as a
+/// number: `CC` read off a Creative Commons logo set beside a poster's
+/// panel spells 200, and as the panel's marker it was taken out of the
+/// text, turning the panel into a list's item; `CD`, `MD`, `MIX`, `CIV`,
+/// `LIV` read the same way, and `Cli`, a word's first letters. A list that
+/// numbers so far punctuates its numbers, or numbers the items around it
+/// in the same scheme: `xl` comes after `xxxix` and before `xli`. The
+/// neighbour is not always there to see: an item may be the page's first,
+/// or set apart from the next. `D` and `M` count nothing here, so `MD` or
+/// `DC` never marks.
+fn counts_as_roman(text: &str, romans: &[u32]) -> bool {
+    // A marker of two letters or more spells a roman numeral.
+    if text.chars().filter(|c| c.is_alphabetic()).count() < 2 {
+        return true;
+    }
+    let punctuated = text.trim().ends_with(['.', ')']);
+    count_values(text)
+        .into_iter()
+        .filter_map(|(kind, n)| (kind == 2).then_some(n))
+        .any(|n| {
+            n <= PLAIN_ROMAN
+                || punctuated
+                || romans.contains(&(n + 1))
+                || n.checked_sub(1).is_some_and(|p| romans.contains(&p))
+        })
+}
+
 /// A character that is content, not a bullet's shape: a letter or digit, a
 /// sign that stands for letters or digits — `™` for `TM`, `℃`, `№`, `㎡` —
 /// which line text keeps as printed and which spelled out was content, or a
@@ -520,6 +480,23 @@ fn is_marker(l: &Line, before: Option<&Line>, after: Option<&Line>, left_edge: f
     // over the `SYMM` mark below it.
     let fs = (l.font_size.max(nb.font_size) as f64).max(1.0);
     if worded && (l.bbox.y1.min(nb.bbox.y1) - l.bbox.y0.max(nb.bbox.y0)) < -fs * 0.5 {
+        return false;
+    }
+    // A number set larger than its item shares the item's baseline, so its
+    // middle falls within the item's first line. One whose middle stands
+    // above that line, its foot only reaching down into it, is a panel's
+    // number over the panel's text: a poster's `8`, at twice the text's
+    // size, over `When you re-use…`. Read as the item's number it was
+    // taken out of the text, and the panel read as a bullet. Only for a
+    // page read whole by OCR, whose boxes are sized by their letters: a
+    // file's glyphs report their font's line, and a pin number in a
+    // datasheet's drawing (`4` over `AGND`) still marks the line it heads.
+    let mid = (l.bbox.y0 + l.bbox.y1) * 0.5;
+    if worded
+        && l.ocr == Some(crate::glyph::OcrSource::Page)
+        && l.font_size as f64 > nb.font_size as f64 * STACK_SIZE_RATIO
+        && (mid < nb.bbox.y0 || mid > nb.bbox.y1)
+    {
         return false;
     }
     // Nor does it mark another such: a chart's tick labels set side by side,
@@ -1215,6 +1192,19 @@ fn assemble_lines(
     // Attach each marker to the block whose first line it sits nearest, by
     // vertical distance. A bullet belongs to the paragraph it introduces.
     let mut placed: Vec<(Line, usize, bool)> = Vec::new();
+    // Markers no block takes: each is a line of the page all the same, and
+    // is read as a block of its own where it stands, never dropped.
+    let mut orphans: Vec<Line> = Vec::new();
+    // Words set apart where no line says which they stand beside (see
+    // [`counts_as_roman`]): each a block of its own where it stands.
+    let mut apart: Vec<Line> = Vec::new();
+    // The roman numerals the markers count, for those that must count on
+    // from another to be one (see [`counts_as_roman`]).
+    let romans: Vec<u32> = markers
+        .iter()
+        .flat_map(|m| count_values(&m.text))
+        .filter_map(|(kind, n)| (kind == 2).then_some(n))
+        .collect();
     for m in markers {
         let my = m.bbox.y0;
         // Containment first: a superscript footnote reference sits *inside* the
@@ -1243,7 +1233,10 @@ fn assemble_lines(
         // names mid-line read as a marker and turned the whole author
         // block into a list item. Vertical containment alone cannot tell
         // them apart.
-        let Some(i) = idx else { continue };
+        let Some(i) = idx else {
+            orphans.push(m);
+            continue;
+        };
         let first = &blocks[i].lines[0];
         if m.bbox.x1 <= blocks[i].bbox.x0 + MARKER_OUTDENT_TOLERANCE {
             placed.push((m, i, false));
@@ -1252,6 +1245,8 @@ fn assemble_lines(
             // however far left a later line of its block starts; it is kept
             // only as the note's number.
             placed.push((m, i, true));
+        } else {
+            orphans.push(m);
         }
     }
     // A footnote's number, raised at the margin before its text, is the
@@ -1303,8 +1298,26 @@ fn assemble_lines(
             })
         })
         .collect();
-    for (((m, i, only_note), n), counts_on) in placed.into_iter().zip(raised).zip(continued) {
-        if n.is_some_and(|n| counts(i, n)) {
+    // A footnote nothing on its page counts with, the page's only note
+    // (`1`, or a lone `3`), is the note's all the same where it reads as
+    // one: set in a note's type, smaller than the body's, and nothing of
+    // the body's size below it on the page. A chart's tick labels stand
+    // beside its drawing with the page's text going on under it.
+    let lone: Vec<bool> = placed
+        .iter()
+        .map(|(_, i, _)| {
+            let b = &blocks[*i];
+            let note_type = |size: f32| (size as f64) < body * NOTE_SIZE;
+            note_type(b.font_size)
+                && !blocks
+                    .iter()
+                    .any(|o| o.bbox.y0 > b.bbox.y1 && !note_type(o.font_size))
+        })
+        .collect();
+    for ((((m, i, only_note), n), counts_on), lone) in
+        placed.into_iter().zip(raised).zip(continued).zip(lone)
+    {
+        if n.is_some_and(|n| counts(i, n) || lone) {
             let b = &mut blocks[i];
             b.bbox = b.bbox.union(&m.bbox);
             // Raised, it opens the block as a footnote's mark: no section's
@@ -1314,7 +1327,13 @@ fn assemble_lines(
             b.lines.insert(0, m);
             continue;
         }
-        if !only_note && blocks[i].marker.is_none() {
+        if only_note || blocks[i].marker.is_some() {
+            // Its block has a marker already, or it was taken as a note's
+            // number and reads as none: a line of its own.
+            orphans.push(m);
+            continue;
+        }
+        {
             // A count set apart from its item (`2` beside `Transaction
             // reported to you…` on a form, `(b)`, `iv.`, `[37]`) is part of
             // what the item says, as a number set inline is: it stays in
@@ -1338,6 +1357,37 @@ fn assemble_lines(
                 middle >= l.bbox.y0 - slack && middle <= l.bbox.y1 + slack
             });
             let b = &mut blocks[i];
+            // A roman numeral that counts nothing here is a word set apart
+            // beside its text, marking nothing. Set in the text's size, it
+            // opens the line it stands beside, as printed (`CD` beside a
+            // paragraph's third line). Taller than that line, it is a
+            // picture's lettering beside the whole paragraph (`CC` off a
+            // licence's logo, set across two lines), and opens it. Beside
+            // turned text, it is a piece of another line turned with it
+            // (`Cli` of a column's heading set upright): what stands
+            // "beside" there is no telling, and it is a line of its own.
+            if !counts_as_roman(&m.text, &romans) {
+                if m.rotation_bucket != 0 || b.lines.iter().any(|l| l.rotation_bucket != 0) {
+                    apart.push(m);
+                    continue;
+                }
+                let middle = (m.bbox.y0 + m.bbox.y1) * 0.5;
+                let off = |l: &Line| (middle - (l.bbox.y0 + l.bbox.y1) * 0.5).abs();
+                let Some(at) = (0..b.lines.len())
+                    .min_by(|&x, &y| off(&b.lines[x]).total_cmp(&off(&b.lines[y])))
+                else {
+                    apart.push(m);
+                    continue;
+                };
+                let at = if m.bbox.height() > WORD_ACROSS * b.lines[at].bbox.height() {
+                    0
+                } else {
+                    at
+                };
+                b.bbox = b.bbox.union(&m.bbox);
+                open_with(&mut b.lines[at], &m);
+                continue;
+            }
             b.marker = Some(m.text.clone());
             b.marker_x = Some(m.bbox.x0);
             if counts_on && level && !raised_mark {
@@ -1346,17 +1396,86 @@ fn assemble_lines(
                 // wherever the body's size is measured.
                 b.bbox = b.bbox.union(&m.bbox);
                 if let Some(first) = b.lines.first_mut() {
-                    first.text = format!("{} {}", m.text.trim(), first.text);
-                    first.bbox = first.bbox.union(&m.bbox);
-                    let mut glyphs = m.glyphs.clone();
-                    glyphs.extend(first.glyphs.iter().copied());
-                    first.glyphs = glyphs;
+                    open_with(first, &m);
                 }
             }
         }
     }
+    // A lone stroke (`.`, `—`, `(`) says nothing on its own: it is a rule's
+    // or a drawing's leftover. One set above or below all the text it was
+    // read with is a page's label (`D-1` at the foot): it stays out, as the
+    // folio it is, or it would part a paragraph running on across the page.
+    // One level with a line that starts to its right opens that line, as
+    // printed: a reference list's number whose text the item above took in
+    // (`… Cephalalgia 31:1116–1130 3. Big …`), a note's `(2)` read into the
+    // note before.
+    let n = blocks.len();
+    for m in orphans {
+        if !m.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let middle = (m.bbox.y0 + m.bbox.y1) * 0.5;
+        let opens = blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(b, blk)| {
+                blk.lines
+                    .iter()
+                    .enumerate()
+                    .map(move |(l, line)| (b, l, line))
+            })
+            .filter(|(_, _, l)| {
+                let slack = MARKER_LEVEL * (l.font_size as f64).max(1.0);
+                middle >= l.bbox.y0 - slack
+                    && middle <= l.bbox.y1 + slack
+                    && l.bbox.x0 >= m.bbox.x1 - MARKER_OUTDENT_TOLERANCE
+            })
+            .min_by(|a, b| a.2.bbox.x0.total_cmp(&b.2.bbox.x0))
+            .map(|(b, l, _)| (b, l));
+        if let Some((b, l)) = opens {
+            let blk = &mut blocks[b];
+            blk.bbox = blk.bbox.union(&m.bbox);
+            open_with(&mut blk.lines[l], &m);
+            continue;
+        }
+        let at = blocks
+            .iter()
+            .position(|b| b.bbox.y0 > m.bbox.y0)
+            .unwrap_or(blocks.len());
+        if n > 0 && (at == 0 || at == blocks.len()) {
+            continue;
+        }
+        blocks.insert(at, build(vec![m]));
+    }
+    for m in apart {
+        let at = blocks
+            .iter()
+            .position(|b| b.bbox.y0 > m.bbox.y0)
+            .unwrap_or(blocks.len());
+        blocks.insert(at, build(vec![m]));
+    }
     blocks
 }
+
+/// How many times its line's height a word set apart beside a paragraph
+/// stands to be a picture's lettering set across the paragraph's lines
+/// rather than a word of one line: `CC` off a licence's logo, twice the
+/// height of the lines beside it.
+const WORD_ACROSS: f64 = 1.5;
+
+/// Puts `m`, a short line set apart left of `line`, in front of it, as
+/// printed: its text, its box and its glyphs.
+fn open_with(line: &mut Line, m: &Line) {
+    line.text = format!("{} {}", m.text.trim(), line.text);
+    line.bbox = line.bbox.union(&m.bbox);
+    let mut glyphs = m.glyphs.clone();
+    glyphs.extend(line.glyphs.iter().copied());
+    line.glyphs = glyphs;
+}
+
+/// Largest size, against the body's, of a footnote's type: a step below
+/// it at least.
+const NOTE_SIZE: f64 = 0.9;
 
 /// Least size, against its item's, of a list's count: set near the item's
 /// type, if a little smaller. A chart's tick labels beside a column of text
@@ -1578,7 +1697,9 @@ fn continues(prev: &Line, next: &Line, leading: f64, edge: &Edge, hang: bool) ->
     // Indentation change, but only when the previous line was *not* full. A
     // full line ended because it ran out of room, so the next line continues
     // the same paragraph however its left edge moves.
-    let indent = (next.bbox.x0 - prev.bbox.x0).abs() / fs;
+    // From where the line above's text starts: past a drop cap, whose
+    // lines under it line up with its text.
+    let indent = (next.bbox.x0 - prev.text_x0.unwrap_or(prev.bbox.x0)).abs() / fs;
     if indent > INDENT_TOLERANCE
         && !prev_full
         && !(hang && hangs_under(prev, next, fs, edge))
@@ -3500,6 +3621,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -3852,6 +3974,41 @@ mod tests {
         for c in ['\u{2212}', '\u{2219}', '\u{2022}'] {
             assert!(!says_something(c), "{c}");
         }
+    }
+
+    #[test]
+    fn a_number_whose_item_another_took_in_opens_its_line() {
+        let mark = |t: &str, y: f64| {
+            let mut m = l(t, 40.0, y, 10.0);
+            m.bbox.x1 = 40.0 + 6.0 * t.len() as f64;
+            m
+        };
+        // Item 3's line set on under item 2's, at the same leading: one
+        // block, and its number is no block's marker.
+        let lines = vec![
+            mark("2.", 0.0),
+            l(
+                "Natoli JL, Manack A. Global prevalence of chronic",
+                60.0,
+                0.0,
+                10.0,
+            ),
+            l("migraine. Cephalalgia 31:1116–1130", 60.0, 12.0, 10.0),
+            mark("3.", 24.0),
+            l(
+                "Bigal ME, Lipton RB. The epidemiology of chronic",
+                60.0,
+                24.0,
+                10.0,
+            ),
+        ];
+        let text: String = assemble(&lines, 1.2)
+            .iter()
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("3. Bigal ME"), "{text}");
+        assert!(text.contains("2."), "{text}");
     }
 
     #[test]
@@ -4509,6 +4666,58 @@ mod tests {
     }
 
     #[test]
+    fn a_pages_only_footnote_keeps_its_number() {
+        // A 10pt page with one note at its foot: its number raised at the
+        // margin, 4pt, before 7pt text. Nothing counts with it.
+        let raised = |n: &str, y: f64| {
+            let mut m = l(n, 36.1, y, 4.0);
+            m.bbox.x1 = 38.0;
+            m.bbox.y1 = y + 2.6;
+            m
+        };
+        let note = |t: &str, y: f64| {
+            let mut line = l(t, 41.8, y, 7.0);
+            line.bbox.y1 = y + 5.0;
+            line.bbox.x1 = 250.0;
+            line
+        };
+        let body = |t: &str, y: f64| {
+            let mut line = l(t, 36.0, y, 10.0);
+            line.bbox.y1 = y + 7.0;
+            line.bbox.x1 = 520.0;
+            line
+        };
+        let lines = vec![
+            body(
+                "The page's own text, set at its body size, runs down the page.",
+                500.0,
+            ),
+            raised("1", 779.5),
+            note(
+                "Unless otherwise stated, all references accessed on 5 May 2025.",
+                780.0,
+            ),
+        ];
+        let b = assemble_with_marks(&lines, 1.3, &[], &[], &[], 10.0, &[]);
+        let note = b.last().unwrap();
+        assert_eq!(note.marker, None, "{b:?}");
+        assert!(note.text().starts_with("1 Unless"), "{:?}", note.text());
+        // Raised beside a figure's label with the page's text going on below
+        // it, a number is the figure's: it makes no note.
+        let lines = vec![
+            raised("1", 499.5),
+            {
+                let mut line = l("Share of population covered", 41.8, 500.0, 7.0);
+                line.bbox.y1 = 505.0;
+                line
+            },
+            body("The page's own text goes on below the figure.", 600.0),
+        ];
+        let b = assemble_with_marks(&lines, 1.3, &[], &[], &[], 10.0, &[]);
+        assert!(b.iter().all(|x| !x.text().starts_with("1 Share")), "{b:?}");
+    }
+
+    #[test]
     fn a_lettered_items_wrapped_line_hangs_under_its_text() {
         let at = |text: &str, x: f64, y: f64, x1: f64| {
             let mut line = l(text, x, y, 8.0);
@@ -4735,6 +4944,173 @@ mod tests {
         let b = assemble(&[num, text], 1.5);
         assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
         assert!(b.iter().any(|x| x.text() == "III."));
+    }
+
+    /// A short line set apart left of its item, at `y`.
+    fn mark_at(t: &str, x: f64, y: f64) -> Line {
+        let mut m = l(t, x, y, 10.0);
+        m.bbox.x1 = x + 6.0 * t.len() as f64;
+        m
+    }
+
+    #[test]
+    fn a_logo_spelling_a_roman_numeral_is_no_marker() {
+        // A licence logo read as `CC` beside a panel's text, level with its
+        // second line: 200 in roman numerals, with nothing around it
+        // counting 199 or 201. It is the panel's word, kept in front of the
+        // panel's text, and the panel is one paragraph, no list's item.
+        let lines = vec![
+            l("Share your work under an open licence.", 70.0, 0.0, 10.0),
+            mark_at("CC", 40.0, 12.0),
+            l("Others may then reuse it freely.", 70.0, 12.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
+        let texts: Vec<String> = b.iter().map(|x| x.text()).collect();
+        assert_eq!(
+            texts,
+            ["Share your work under an open licence. CC Others may then reuse it freely."],
+            "{b:?}"
+        );
+        // Set across both lines, near twice their height, it is the logo's
+        // lettering beside the whole panel, and opens it.
+        let mut logo = mark_at("CC", 40.0, 3.0);
+        logo.bbox.y1 = logo.bbox.y0 + 17.0;
+        let lines = vec![
+            l("Share your work under an open licence.", 70.0, 0.0, 10.0),
+            logo,
+            l("Others may then reuse it freely.", 70.0, 12.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
+        let texts: Vec<String> = b.iter().map(|x| x.text()).collect();
+        assert_eq!(
+            texts,
+            ["CC Share your work under an open licence. Others may then reuse it freely."],
+            "{b:?}"
+        );
+        // The same for the other numerals that spell words or
+        // abbreviations, and for a word's first letters.
+        for word in ["CD", "MD", "DC", "MIX", "CIV", "LIV", "XL", "Cli"] {
+            let lines = vec![
+                mark_at(word, 40.0, 0.0),
+                l("Share your work under an open licence.", 70.0, 0.0, 10.0),
+            ];
+            let b = assemble(&lines, 1.2);
+            assert!(b.iter().all(|x| x.marker.is_none()), "{word}: {b:?}");
+            let text = b.iter().map(|x| x.text()).collect::<Vec<_>>().join(" | ");
+            assert!(text.starts_with(&format!("{word} Share")), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_set_beside_a_later_line_opens_that_line() {
+        // `CD` beside a paragraph's third line opens the third line, where
+        // it is printed, not the paragraph.
+        let lines = vec![
+            l("Store the discs upright in their sleeves,", 70.0, 0.0, 10.0),
+            l("away from the sun and from any source of", 70.0, 12.0, 10.0),
+            mark_at("CD", 40.0, 24.0),
+            l("heat, and handle them by their edges.", 70.0, 24.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
+        let texts: Vec<String> = b.iter().map(|x| x.text()).collect();
+        assert_eq!(
+            texts,
+            ["Store the discs upright in their sleeves, away from the sun and from any source of CD heat, and handle them by their edges."],
+            "{b:?}"
+        );
+        // Beside turned text, a word is a piece of another line turned
+        // with it, `Cli` of a column's heading: a line of its own, joined
+        // to none.
+        let mut piece = mark_at("Cli", 40.0, 0.0);
+        piece.rotation_bucket = -90;
+        let mut heading = l("Climate change adaption (12)", 70.0, 0.0, 10.0);
+        heading.rotation_bucket = -90;
+        let b = assemble(&[piece, heading], 1.2);
+        assert!(b.iter().all(|x| x.marker.is_none()), "{b:?}");
+        let mut texts: Vec<String> = b.iter().map(|x| x.text()).collect();
+        texts.sort();
+        assert_eq!(texts, ["Cli", "Climate change adaption (12)"], "{b:?}");
+    }
+
+    #[test]
+    fn a_punctuated_roman_numeral_past_xx_marks_its_item_alone() {
+        let marks = |lines: &[Line]| -> Vec<String> {
+            let b = assemble(lines, 1.2);
+            b.iter().filter_map(|x| x.marker.clone()).collect()
+        };
+        // `xxi.` before `xxii.`, too long to be read as a marker, and so no
+        // neighbour to count on from.
+        let lines = vec![
+            mark_at("xxi.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("xxii.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+        ];
+        assert_eq!(marks(&lines)[..1], ["xxi."]);
+        // `xxx.` between `xxix.` and `xxxi.`, both as long.
+        let lines = vec![
+            mark_at("xxix.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("xxx.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+            mark_at("xxxi.", 40.0, 60.0),
+            l("Lift the unit from its bracket.", 70.0, 60.0, 10.0),
+        ];
+        assert!(
+            marks(&lines).contains(&"xxx.".to_string()),
+            "{:?}",
+            marks(&lines)
+        );
+        // A lone `xxi.`, the first item on a page, and items set far apart.
+        let lines = vec![
+            mark_at("xxi.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+        ];
+        assert_eq!(marks(&lines), ["xxi."]);
+        let lines = vec![
+            mark_at("xl.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("xli.", 40.0, 200.0),
+            l("Disconnect the supply cable.", 70.0, 200.0, 10.0),
+        ];
+        assert_eq!(marks(&lines), ["xl.", "xli."]);
+        for mark in ["xl)", "XXI."] {
+            let lines = vec![
+                mark_at(mark, 40.0, 0.0),
+                l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            ];
+            assert_eq!(marks(&lines), [mark], "{mark}");
+        }
+    }
+
+    #[test]
+    fn a_roman_numbered_list_keeps_its_markers() {
+        // `i.`, `ii.`, `iii.` set apart left of their items mark them.
+        let lines = vec![
+            mark_at("i.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("ii.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+            mark_at("iii.", 40.0, 60.0),
+            l("Lift the unit from its bracket.", 70.0, 60.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        let marks: Vec<_> = b.iter().filter_map(|x| x.marker.as_deref()).collect();
+        assert_eq!(marks, ["i.", "ii.", "iii."], "{b:?}");
+        // A long list numbered past `xx` marks its items too, where the
+        // items around one count on in the same scheme.
+        let lines = vec![
+            mark_at("xl.", 40.0, 0.0),
+            l("Remove the cover from the housing.", 70.0, 0.0, 10.0),
+            mark_at("xli.", 40.0, 30.0),
+            l("Disconnect the supply cable.", 70.0, 30.0, 10.0),
+        ];
+        let b = assemble(&lines, 1.2);
+        let marks: Vec<_> = b.iter().filter_map(|x| x.marker.as_deref()).collect();
+        assert_eq!(marks, ["xl.", "xli."], "{b:?}");
     }
 
     #[test]
@@ -5465,6 +5841,33 @@ mod tests {
         number.bbox.x1 = 56.0;
         let item = l("Check the seal before each use", 62.0, 80.0, 7.0);
         assert!(is_marker(&number, None, Some(&item), 50.0));
+    }
+
+    #[test]
+    fn a_large_number_over_its_panels_text_is_no_list_number() {
+        // A poster's numbered panel: the number at under twice the text's
+        // size, standing over the text, its foot reaching into the text's
+        // first line.
+        let mut number = l("8", 934.0, 1517.7, 37.7);
+        number.bbox.x1 = 973.6;
+        number.bbox.y1 = 1557.3;
+        number.ocr = Some(crate::glyph::OcrSource::Page);
+        let item = l(
+            "When you re-use portions of someone else's work",
+            1061.7,
+            1547.4,
+            19.8,
+        );
+        assert!(!is_marker(&number, None, Some(&item), 924.0));
+        // Drawn by the file, its box is its font's line: the rule does not
+        // apply, and it marks its item as before.
+        number.ocr = None;
+        assert!(is_marker(&number, None, Some(&item), 924.0));
+        number.ocr = Some(crate::glyph::OcrSource::Page);
+        // The same number on its item's baseline still marks it.
+        let mut number = l("8", 1020.0, item.bbox.y1 - 37.7, 37.7);
+        number.bbox.x1 = 1050.0;
+        assert!(is_marker(&number, None, Some(&item), 1020.0));
     }
 
     #[test]

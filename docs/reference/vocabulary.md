@@ -32,6 +32,7 @@ those dates, so a store compares them as times.
 |---|---|
 | `foaf:Document` | the root |
 | `doco:Title` | the document's own title, held as the root's header |
+| `doco:Subtitle` | the title's subtitle, the element after the title; contained, not a header |
 | `doco:BodyMatter` | the body partition |
 | `doco:Section` | a minted node per heading, containing its subtree |
 | `doco:SectionTitle` | the heading itself, held as its section's header |
@@ -86,11 +87,59 @@ A consumer should therefore not branch on either type expecting to see it.
 | `doc:sourceName` | `foaf:Document` | what the caller calls the input: its file name, or `--source-name` |
 | `doc:pages` | `foaf:Document` | JSON literal: `[{pageIndex, width, height, folio?}]`, PDF units as displayed; `folio` is the printed page number where there is one |
 | `doc:unreadPages` | `foaf:Document` | JSON literal: `[{pageIndex, reason}]` — content nothing transcribed |
+| `doc:unreadRegions` | `foaf:Document` | JSON literal: `[{pageIndex, bbox, reason}]` — raster regions of otherwise read pages nothing transcribed; `bbox` as `doc:bbox`; `reason` `Region` (routed), `Small` or `NotTexty` (declined by the router), `Unprobed` (not examined: the run decoded no image, or none that small). Written by `fdoc convert` only with `--unread-regions` |
+| `doc:parseWarnings` | `foaf:Document` | JSON literal: `[{pageIndex, kind, count}]` — what the PDF interpreter reported, once per page and kind: `ImageDecodeFailure` |
+| `doc:unreadImages` | `foaf:Document` | JSON literal: `[{figure, image, part, reason}]` — images placed in the flow whose text nothing read |
+| `doc:ocrReadings` | `foaf:Document` | JSON literal: `[{pageIndex or image, crop, engine?, words, meanConfidence?, minConfidence?, setAside?}]` — the [OCR readings taken](../formats/doco.md#ocr-readings), with the engine's own confidence: information, not a routing signal |
 | `doc:runningText` | `foaf:Document` | JSON literal: the header/footer text stripped from the body |
 | `doc:attachments` | `foaf:Document` | JSON literal: `[{filename?, contentType, size, sha256, inline?}]`, the files the document carries |
 | `dcterms:title` | `foaf:Document` | the title the file declares: a PDF's `/Title`, an Office file's `dc:title`, an HTML `<title>`, an email's subject |
 | `dcterms:creator` | `foaf:Document` | who made it, as the file names them: `/Author`, `dc:creator`, `<meta name="author">`, an email's sender |
 | `dcterms:created` / `dcterms:modified` | `foaf:Document` | `xsd:dateTime` (or `xsd:date`): when it was made and last saved, or an email sent |
+
+The `reason` of an image in `doc:unreadImages` is one of those
+[the document node describes](../formats/doco.md#images-nothing-read):
+`NotRead`, `Missing`, `UnsupportedFormat`, `Failed`, `PastAllowance` for
+one past what one document may have read (256 images, 2 GiB of their parts, 512 million pixels),
+`PastMemoryLimit` for one whose reading is past what the document left of
+the memory it may take (`--max-memory`),
+`Small` for one the model was not sent, under its floor of pixels, or
+`NotTexty` for one the model was not sent as the pixel probe does not take
+it for text, or whose OCR reading was noise. `Small`
+and `NotTexty` are listed, and not counted on stderr, as the regions of
+`doc:unreadRegions` that carry them are not.
+
+The two lists share these two reasons, and neither is measured the same way
+in each. `Small` says in both that no model was sent the image and that an
+OCR engine reads it. In `doc:unreadRegions` it is a share of the page: a
+region of a PDF page whose pixels look like text, under a tenth of the
+page. In `doc:unreadImages` it is a count of pixels: a picture under 400 on
+its longer side or 48 on its shorter, wherever it is placed, since an
+e-mail has no page to measure it against (a PNG logo is under the floor on
+nearly every signed message; `--verbose` names each). So the same capture
+can be `Small` in a DOCX and not in a PDF, or the other way round.
+`NotTexty` says in both that nothing read it and that no model was sent
+it, as the pixel probe does not take its pixels for text. In
+`doc:unreadRegions` that is all it says: a region of a tenth of the page or
+more, which no reader is offered (an OCR reading of a routed or small
+region that is noise leaves it listed under its own reason). In
+`doc:unreadImages` the probe gates the model alone: an OCR engine
+(`--ocr`) reads a placed picture whatever the probe makes of it, and a
+reading supplied for it is taken, so `NotTexty` is also a picture in which
+OCR read only noise.
+
+A reading that found no text does not clear the three lists alike, and one
+rule says which. `doc:unreadPages` and `doc:unreadRegions` list what the
+router took for content (a scan, a raster region the text layer does not
+cover) that the output does not hold: a reading, by OCR or by a model, that
+came back with no text leaves it listed, since nothing in the output stands
+for it. A bare image is read as such a page, so a photograph with no text in
+it stays listed (`Scanned`), and warned of. `doc:unreadImages` lists the
+pictures a document places that nothing read: no router sends a reader to
+them as content (the pixel probe only keeps any reader from those it does
+not take for text), and most are logos and screenshots, so any reading
+clears the entry, an empty one too, except an OCR reading set aside
+(`NotTexty` for noise, `Failed` for words that could not be placed on it).
 
 **Transcript turns**
 

@@ -45,6 +45,27 @@ dropped however far apart the two draws are: a document printed with its
 highlighting draws each line once under the highlight and once over it, and
 read twice, every line came out with each letter doubled: `RReeccoorrdd`.
 
+**Text the page doesn't show.** A PDF can hold text that no viewer shows:
+the lines of a note that run past the box its clip cuts it to, a copy of a
+figure's labels drawn under the clip of the copy that shows, a word under an
+opaque box painted over it, or a template's markers set white on a white
+page. Read, such text ran into the words that do show. Each glyph is judged
+by what the page paints over and under it, and text that shows nowhere is
+left out:
+
+- a glyph drawn wholly outside its clip;
+- a glyph whose visible part lies wholly under an opaque box painted after
+  it;
+- a glyph filled in the colour of the box it stands on, with nothing painted
+  between the two.
+
+A glyph that shows even in part keeps its word, and a bar under half the
+type's size, an underline or a rule over a dash, hides nothing. Outlined or
+stroked text shows on any ground. Text set invisible on purpose, the text
+layer of a scanned page, is the document's text and stays. So does clipped
+text where its own lettering is drawn as shapes in the same place, a badge's
+words for instance: the text is what the page shows.
+
 **Underlines struck over text.** A line printer underlines by printing the
 line, then printing `_` under the letters it stresses. Read by position, the
 two interleave: `_D_O_ _N_O_T`. A run of underscores struck over another
@@ -290,6 +311,17 @@ all of these hold:
 Anything else is left out of the item's text, as before. That covers a year
 over a table's rows, a fraction, a dimension, a chart's tick labels set
 beside a column, and a word spelled down the margin a letter a line.
+
+A roman numeral of two letters or more marks an item only when it is a
+small one, up to `xx`, is punctuated as a list's number (`xxi.`, `xl)`), or
+another item's number is one more or one less in the same scheme (`xl`
+beside `xli`). Past those, the letters are as often a word or an
+abbreviation set apart beside the text: `CC` read off a Creative Commons
+logo, `CD`, `MD`, `MIX`. Such a word is no marker. Set in the text's size,
+it opens the line it stands beside, as printed; taller than the line, a
+logo's lettering set across the paragraph, it opens the paragraph. Beside
+turned text, where there is no telling which line it stands beside, it is
+a line of its own.
 
 **Dashes and arrows.** A line opening with a dash, a minus sign or an
 arrow and a space (`—`, `–`, `-`, `−`, `→`, `>`) is a list item when
@@ -615,6 +647,13 @@ it at its left, such as a product's name beside a row of its ratings, is
 read first. A table's cells drawn one box each touch across the row or down
 the column, and are left as rows.
 
+Bulleted lists set side by side, each under its own head with their items
+level, are read the same way, as undrawn boxes: each list whole, left to
+right. Where the page's text runs on below the lists in one column across
+their gutter, nothing else parts them, and their items took turns. A list
+is two items or more opening on a bullet, its other lines its head or an
+item's wrapped lines.
+
 **Tables and boxes in the reading order.** A table is read where it stands
 in its column, under the heading it sits under: one above it in its column,
 or one beside it at the left, either just above its top or level with its
@@ -925,6 +964,18 @@ these is a figure:
 - a signature under the line and the name it signs;
 - a photo with only a credit in its corner.
 
+Two kinds of label pass whatever their size or length:
+- marks with no letter or figure in them (`..`, `•·`), a chart's data points
+  read as text where the picture carries a text layer of its own;
+- an axis's scale, a line most of whose words (three in four) hold a figure,
+  however many ticks it carries, a misread one among them (`2t50`).
+
+On a page of pictures and a caption, nine-tenths of its text lying on its
+pictures (a figure of charts set as images, each lettered by a text layer of
+its own), the labels are measured against the text off the pictures, the
+caption or the title. Measured against themselves, the larger of them read
+as display type.
+
 A picture's labels still count toward the body size. A picture holds only
 a few, and setting them aside could tip a slide deck's body to another
 size.
@@ -950,13 +1001,24 @@ into one grid (`240 | 240` down to `0 | 0`, each panel's title over its
 scale): every column of numbers steps evenly and stands beside a chart's
 plot. A table whose figures step so (a rank, a conversion) stands beside
 no chart, and a grid holding a line of the page's prose is no chart's
-axes. So is a dimension drawing's grid: its lines end in
+axes. So is a grid lying across charts set side by side, each holding part
+of it, as much of it on their drawings together as a grid inside one would
+have: one chart's ticks read with the next one's. The chart holding most of
+it takes its text. So is a dimension drawing's grid: its lines end in
 arrowheads, two or more of them, and its cells hold callouts alone, such as
 figures with their units (`83⁵/16"`, `(2117 mm)`), counts (`2X`) and datum
 letters, with no words but units and a dimension's notes (`TYP`, `MAX`).
 The drawing is a figure, and the callouts and view names around it are its
 labels. A table drawn over a drawing, ruled at its rows and columns and
 mostly filled, stays a table.
+
+**A displayed equation is no table.** An equation whose fractions are set
+over bars lines up its numerators in one row and its terms in the next, and
+reads as a grid. A grid of three rows or fewer, with a relation (`=`) in a
+cell and two cells or more opening or closing on an operator (`×`, `÷`,
+`·`, `+`), its terms run on across the cuts (`× Cs ×`, `× 10`,
+`+ 1000]`), is read as text. A table's cell may hold an equality
+(`R² = 0.9976`) or a product (`2 × 10⁶`) whole within it, and stays a table.
 
 **A chart's scale beside prose.** Where a chart stands in one column and
 the page's prose in the next, the prose's lines and the chart's scale can
@@ -997,7 +1059,9 @@ caption beside it "larger than body".
 
 Two failure modes, both detected rather than guessed:
 
-- **The text is pixels.** A scanned page has no glyphs to analyze.
+- **The text is pixels.** A scanned page has no glyphs to analyze; an OCR
+  engine reads it, the built-in one also when the sheet was fed upside down
+  or sideways (see [OCR](../cli/convert.md#ocr)).
 - **The text is garbage.** Broken CID fonts yield glyphs whose Unicode is
   unknown or wrong — the layout can be perfect and the text worthless.
 
@@ -1009,8 +1073,71 @@ Two failure modes, both detected rather than guessed:
 A panic on real input is treated as a release blocker rather than a bug
 report, so malformed files fail as errors you can catch.
 
+A PDF is read within [limits](../reference/limits.md): its pages to the
+10,000th (those past it listed unread, `PastPageLimit`), what they draw
+within the document's memory and work budget (past it, read to the last
+whole page, the rest listed unread, `PastMemoryLimit` or `PastWorkLimit`;
+then, for DoCO, the copies it writes of the tables' cells, read to the
+most pages whose glyphs and copies fit: [Copies of a table's
+cells](../reference/limits.md#copies-of-a-tables-cells)),
+its page tree at most 256 deep and 250,000 pages (or the page limit, where
+that is more), and a page rendered for a crop with at most 64 million
+pixels and 32,767 a side. Past the tree's bounds, or the budget on its
+first page, `extract_bytes` returns `ExtractError::TooLarge`, which says
+which limit; the notes on the pages not read are not read either.
+
 ## Performance
 
 ~8 ms per document for the deterministic tier, ~2.4 ms per page for parsing
 alone, ~420 pages/s. There is no model to load, so the first document costs
 what the thousandth does.
+
+## Annotations and embedded files
+
+A reviewer's sticky note, the comment on a highlight, a free-text box typed
+onto a form: none is drawn by the page's content, and each is text to a
+person reading the page in a viewer. They are read only when asked for
+(`fdoc convert --comments`), since they are not the document's own text:
+without it a PDF converts as it did before notes were read. Text (sticky note), `FreeText`,
+`Highlight`, `Underline`, `StrikeOut` and `Squiggly` annotations with
+something written in them (`/Contents`) are read, each a `doco:Paragraph`
+after its page's own text, with the annotation's rectangle as its `bbox`,
+`evidence` `annotation`, and its author (`/T`) opening its text as a
+transcript turn's speaker does: `Sam Example: Check this total`. An
+annotation is read once however many times or pages list it, a note keeps
+at most 65,536 characters, at most 20,000 notes are read, and each is
+counted, with its text, against what the document's pages and their
+tables left of the memory one document may take; past it, the notes are
+all left out with a warning, and the pages are still read whole, never
+read short for them.
+What a highlight covers is the page's text already, and is not repeated: a
+text markup (highlight, underline, strike-out, squiggly) whose note is the
+text under it, as viewers often copy it there, is left out, while one that
+says something of its own is kept (`fluree_doc_pdf::annot::drop_quoting_markups`). A note is
+not counted as the page's text when deciding whether a page was read, so a
+scan with a sticky note on it is still reported unread. Link annotations
+are read as the `links` of the text they cover, and form widgets by
+[`fdoc forms`](../cli/forms.md).
+
+**Embedded files** — the catalog's `/EmbeddedFiles` and the files
+`FileAttachment` annotations carry — are a document's attachments, as an
+e-mail's are: listed in DoCO's `doc:attachments` (filename, content type,
+size, SHA-256), each once by its bytes, and saved by `--attachments DIR`
+under `DIR/<input name>/`; without it, a note on stderr names what was left
+out. Each is decoded within bounds: at most 1,000 files, 64 MiB each and
+256 MiB in all, inflated here rather than by the parser, whose decoders take
+no bound. A file is decoded once however many entries name it, and what
+decoding inflates is counted whether the file is kept or refused, at most
+512 MiB for the document, so entries naming streams that inflate past
+their bound cannot make a small file costly; a stream that chains Flate
+filters inflates each pass within what is left of it. The files are found
+as the notes are: each node of the `/EmbeddedFiles` name tree read once
+however many nodes list it as a kid, at most 10,000 of them, and each page's
+annotation list once however many pages share it, at most 200,000 entries
+in all, links and form fields included. Past them, a warning says the
+pages were looked through for attached files only in part (`PastAnnotations`
+among the files skipped). A file encoded otherwise than
+with Flate (or not encoded), one past a bound, or one that does not inflate
+is named in a warning, once, and left out. In a library, `fluree_doc_pdf::annot::annotations` and
+`embedded_files` return both.
+

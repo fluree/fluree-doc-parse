@@ -21,21 +21,30 @@
 //! **Charts carry their data.** A chart in a deck is not ink: `c:cat` and
 //! `c:val` hold the categories and values outright, cached beside the
 //! formula that produced them. So a pie of employees by region yields
-//! `EMEA -> 28.0` as a fact, where the same chart printed to PDF is vector
+//! `EMEA -> 28` as a fact, where the same chart printed to PDF is vector
 //! strokes from which the pairing cannot be recovered. Each chart becomes a
 //! table — categories down, one column per series — so its numbers are
-//! queryable like any other table's.
+//! queryable like any other table's. A cache of numbers is read as a
+//! workbook's cells are, through its format code: each cell shows what the
+//! chart shows and keeps what the cache stores (`datums`), and a series
+//! whose cells were deleted since (`#REF!`) is no column.
 
-use fluree_doc_model::{DocumentInfo, Element};
-use fluree_doc_ooxml::{attr, local, Package};
+use fluree_doc_model::budget::{Budget, TooLarge};
+use fluree_doc_model::{Datum, DocumentInfo, Element};
+use fluree_doc_ooxml::{attr, local, Package, Relations};
+use fluree_doc_xlsx::{custom_fmt, NumFmt};
 use quick_xml::events::Event;
 use quick_xml::Reader;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum PptxError {
     Zip(String),
     Xml(String),
     NoSlides,
+    /// Past what one document may make ([`Budget`]), naming it.
+    TooLarge(TooLarge),
 }
 
 impl std::fmt::Display for PptxError {
@@ -44,11 +53,26 @@ impl std::fmt::Display for PptxError {
             Self::Zip(e) => write!(f, "not a readable .pptx: {e}"),
             Self::Xml(e) => write!(f, "malformed slide XML: {e}"),
             Self::NoSlides => write!(f, "package has no slides"),
+            Self::TooLarge(e) => write!(f, "PPTX deck too large: {e}"),
         }
     }
 }
 
-impl std::error::Error for PptxError {}
+/// A bound passed is the error's source: [`TooLarge::limit`] says which.
+impl std::error::Error for PptxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<TooLarge> for PptxError {
+    fn from(e: TooLarge) -> Self {
+        Self::TooLarge(e)
+    }
+}
 
 /// Parse a `.pptx` file's bytes into elements, in slide order.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, PptxError> {
@@ -59,26 +83,75 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, PptxError> {
 /// properties, read from the one opening of the package.
 pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), PptxError> {
     let mut pkg = Package::open(bytes).map_err(PptxError::Zip)?;
-    let slides = slide_parts(&mut pkg);
+    // What the deck makes, slide by slide, is spent from one budget as it
+    // is made, and each part it is read from, inflated whole, before: a
+    // slide listed a thousand times is read a thousand times, and its
+    // relationships once.
+    let mut budget = Budget::default();
+    let slides = slide_parts(&mut pkg, &mut budget)?;
     if slides.is_empty() {
         return Err(PptxError::NoSlides);
     }
 
     let mut out = Vec::new();
+    // Each chart part read once, by its name, however many slides or
+    // frames name it: `None` where it holds no series.
+    let mut parsed: HashMap<String, Option<Chart>> = HashMap::new();
+    // Each slide's charts by relationship id, the first of an id that
+    // names a chart with series, resolved once for its part however many
+    // times the deck lists it, and spent once: read again for each
+    // listing, a slide of 300,000 chart relationships listed 100 times
+    // took 17 s, and the budget allows a million listings.
+    let mut slide_charts: HashMap<String, HashMap<String, String>> = HashMap::new();
+    // Each slide's notes part, by the slide's own relationship to it
+    // (`notesSlide3` can be slide 4's), found with its charts.
+    let mut slide_notes: HashMap<String, Option<String>> = HashMap::new();
+    let mut notes = Vec::new();
     for (idx, name) in slides.iter().enumerate() {
-        let Some(xml) = pkg.read(name) else {
+        let Some(xml) = pkg.read_within(name, &mut budget)? else {
             continue;
         };
-        // Charts live in their own parts; the slide only names a
-        // relationship id, so resolve those before walking it.
-        let charts: Vec<(String, String)> = pkg
-            .relationships(name)
-            .into_iter()
-            .filter(|r| r.is("chart") && !r.external)
-            .filter_map(|r| Some((r.id, pkg.read(&r.target)?)))
-            .collect();
-        out.extend(parse_slide_with_charts(&xml, idx, &charts)?);
+        if !slide_charts.contains_key(name) {
+            // Charts live in their own parts; the slide only names a
+            // relationship id, so resolve those before walking it.
+            let mut by_id: HashMap<String, String> = HashMap::new();
+            let mut notes_part = None;
+            for r in pkg.relationships(name).map_err(PptxError::Zip)? {
+                if notes_part.is_none() && r.is("notesSlide") && !r.external {
+                    notes_part = Some(r.target.clone());
+                }
+                if !r.is("chart") || r.external || by_id.contains_key(&r.id) {
+                    continue;
+                }
+                if !parsed.contains_key(&r.target) {
+                    let chart = match pkg.read_within(&r.target, &mut budget)? {
+                        Some(cx) => parse_chart(&cx, &mut budget)?,
+                        None => None,
+                    };
+                    parsed.insert(r.target.clone(), chart);
+                }
+                if parsed[&r.target].is_some() {
+                    budget.spend_text(&r.id)?;
+                    budget.spend_text(&r.target)?;
+                    by_id.insert(r.id, r.target);
+                }
+            }
+            slide_charts.insert(name.clone(), by_id);
+            slide_notes.insert(name.clone(), notes_part);
+        }
+        // The slide's speaker notes, read within the deck's budget as the
+        // slide is, and spent as the slide's text is.
+        if let Some(part) = &slide_notes[name] {
+            if let Some(nx) = pkg.read_within(part, &mut budget)? {
+                notes.extend(parse_notes(&nx, idx, &mut budget)?);
+            }
+        }
+        let by_id = &slide_charts[name];
+        let chart = |id: &str| parsed.get(by_id.get(id)?)?.as_ref();
+        out.extend(parse_slide(&xml, idx, &chart, &mut budget)?);
     }
+    // After the last slide, in slide order: see `Element::notes_for`.
+    out.extend(notes);
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
     }
@@ -92,28 +165,33 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
 /// A package without that list, or whose list names no part it holds, is
 /// read in the numeric order of its slide parts' names, where `slide10`
 /// comes after `slide2`.
-fn slide_parts(pkg: &mut Package<'_>) -> Vec<String> {
+fn slide_parts(pkg: &mut Package<'_>, budget: &mut Budget) -> Result<Vec<String>, PptxError> {
     let presentation = pkg.main_part("ppt/presentation.xml");
-    let rels = pkg.relationships(&presentation);
+    let rels = pkg.relationships(&presentation).map_err(PptxError::Zip)?;
     let names = pkg.part_names();
+    // Each slide listed found in one lookup among the relationships, and
+    // its part in one among the package's: a scan of each for every
+    // listing made the listing's cost their product.
+    let relations = Relations::new(&rels);
+    let held: HashSet<&str> = names.iter().map(String::as_str).collect();
     let listed: Vec<String> = pkg
-        .read(&presentation)
+        .read_within(&presentation, budget)?
         .map(|xml| slide_ids(&xml))
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|id| rels.iter().find(|r| r.id == id && !r.external))
-        .map(|r| r.target.clone())
-        .filter(|p| names.contains(p))
+        .filter_map(|id| relations.part(&id))
+        .filter(|p| held.contains(p))
+        .map(str::to_string)
         .collect();
     if !listed.is_empty() {
-        return listed;
+        return Ok(listed);
     }
     let mut numbered: Vec<(usize, String)> = names
         .into_iter()
         .filter_map(|n| slide_number(&n).map(|k| (k, n)))
         .collect();
     numbered.sort();
-    numbered.into_iter().map(|(_, n)| n).collect()
+    Ok(numbered.into_iter().map(|(_, n)| n).collect())
 }
 
 /// The relationship ids of `presentation.xml`'s slide list, in order.
@@ -129,7 +207,7 @@ fn slide_ids(xml: &str) -> Vec<String> {
         match ev {
             Event::Eof => break,
             Event::Start(e) | Event::Empty(e) if local(e.name().as_ref()) == "sldId" => {
-                let rel = e.attributes().flatten().find(|a| {
+                let rel = fluree_doc_ooxml::attributes(&e).find(|a| {
                     let key = a.key.as_ref();
                     key.contains(&b':') && local(key) == "id"
                 });
@@ -158,6 +236,32 @@ struct Chart {
     title: String,
     categories: Vec<String>,
     series: Vec<Series>,
+    /// What each category and each series' point stores, typed, beside
+    /// what it shows: see `Element::datums`.
+    category_datums: Vec<Option<Datum>>,
+    series_datums: Vec<Vec<Option<Datum>>>,
+}
+
+/// A cached number as the chart shows it, and what it stores, through the
+/// cache's format code, as a workbook's cell is read: `0.062432` for
+/// `6.2432000000000015E-2` under `General`, `2000-01-01` for the serial
+/// `36526` under `mmm-yy` (see `fluree_doc_xlsx::format_general` for the
+/// fifteen figures General shows). `format` is the code read, once for
+/// its cache; `None` is General.
+fn cached_number(
+    raw: &str,
+    format: Option<Arc<NumFmt>>,
+    date1904: bool,
+) -> (String, Option<Datum>) {
+    use fluree_doc_xlsx::{cell_datum, format_number, CellStyle};
+    let style = CellStyle {
+        format: format.unwrap_or_else(|| Arc::new(NumFmt::General)),
+        ..CellStyle::default()
+    };
+    (
+        format_number(raw, &style, date1904),
+        cell_datum("n", raw, &style, date1904),
+    )
 }
 
 /// What the file declares about itself in its core properties: title,
@@ -171,7 +275,7 @@ pub fn info(bytes: &[u8]) -> DocumentInfo {
 /// it is a malformed part, not a chart anyone plotted.
 const MAX_POINTS: usize = 100_000;
 
-/// Read a chart part. Values come from the cached `c:strCache`/`c:numCache`
+/// Read a chart part, within a budget of its own. Values come from the cached `c:strCache`/`c:numCache`
 /// blocks, which hold what the chart actually plots — the `c:f` formula
 /// beside them points into a workbook that may not travel with the deck.
 ///
@@ -181,7 +285,19 @@ const MAX_POINTS: usize = 100_000;
 /// series' gaps stay gaps instead of moving its later values onto earlier
 /// categories. Of a multi-level category axis, the first level is read: the
 /// labels next to the plot, one per point.
-pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
+pub fn parse_chart_xml(xml: &str) -> Result<Option<ChartData>, PptxError> {
+    let chart = parse_chart(xml, &mut Budget::default())?;
+    Ok(chart.map(|c| (c.title, c.categories, c.series)))
+}
+
+/// [`parse_chart_xml`], with each point's stored value beside what it
+/// shows, what it makes spent from the deck's `budget` before it is made:
+/// each point read, and each series' or category list's values laid out
+/// by index, as many as its cache declares. A cache of numbers is read
+/// through its format code (see `cached_number`). A series whose values
+/// formula names cells deleted since (`Sheet1!#REF!`) plots nothing and is
+/// left out; one whose name alone does has no name.
+fn parse_chart(xml: &str, budget: &mut Budget) -> Result<Option<Chart>, TooLarge> {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut chart = Chart::default();
@@ -202,10 +318,22 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
     let mut count = 0usize;
     let mut point: Option<usize> = None;
     let mut level = 0usize;
-    let mut pending: Vec<(usize, String)> = Vec::new();
+    let mut pending: Vec<(usize, String, Option<Datum>)> = Vec::new();
     let mut series_name = String::new();
     let mut text = String::new();
     let mut depth_title = 0usize;
+    // The cache being read holds numbers, and the format code it shows
+    // them through, read once for the cache, not again for each point; a
+    // point can name its own.
+    let mut numeric = false;
+    let mut cache_code: Option<Arc<NumFmt>> = None;
+    let mut point_code: Option<String> = None;
+    let mut in_code = false;
+    // Reading the formula the current part of a series reads its cells by.
+    let mut in_formula = false;
+    let mut name_broken = false;
+    let mut values_broken = false;
+    let mut date1904 = false;
 
     while let Ok(ev) = r.read_event_into(&mut buf) {
         match ev {
@@ -218,6 +346,22 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
                 "ser" => {
                     pending.clear();
                     series_name.clear();
+                    name_broken = false;
+                    values_broken = false;
+                }
+                "date1904" => date1904 = attr(&e, "val").is_some_and(|v| v == "1" || v == "true"),
+                "numCache" | "numLit" => {
+                    numeric = true;
+                    cache_code = None;
+                }
+                "strCache" | "strLit" | "multiLvlStrCache" => {
+                    numeric = false;
+                    cache_code = None;
+                }
+                "formatCode" => in_code = true,
+                "f" => {
+                    in_formula = true;
+                    text.clear();
                 }
                 "ptCount" => {
                     count = attr(&e, "val")
@@ -225,7 +369,10 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
                         .unwrap_or(0)
                         .min(MAX_POINTS);
                 }
-                "pt" => point = attr(&e, "idx").and_then(|v| v.parse().ok()),
+                "pt" => {
+                    point = attr(&e, "idx").and_then(|v| v.parse().ok());
+                    point_code = attr(&e, "formatCode");
+                }
                 "lvl" => level += 1,
                 "tx" => slot = Slot::Name,
                 "cat" | "xVal" => slot = Slot::Cat,
@@ -235,11 +382,26 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
                 _ => {}
             },
             Event::Text(t) => {
-                if in_v {
+                if in_v || in_code || in_formula {
                     text.push_str(&t.unescape().unwrap_or_default());
                 }
             }
             Event::End(e) => match local(e.name().as_ref()) {
+                "formatCode" => {
+                    cache_code = Some(Arc::new(custom_fmt(&std::mem::take(&mut text))));
+                    in_code = false;
+                }
+                "f" if in_formula => {
+                    let formula = std::mem::take(&mut text);
+                    in_formula = false;
+                    if formula.contains("#REF!") {
+                        match slot {
+                            Slot::Name => name_broken = true,
+                            Slot::Val => values_broken = true,
+                            _ => {}
+                        }
+                    }
+                }
                 "v" | "t" => {
                     if in_v {
                         let val = std::mem::take(&mut text);
@@ -255,10 +417,26 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
                                     // A point with no index follows the
                                     // one before it.
                                     let at = point.take().unwrap_or_else(|| {
-                                        pending.last().map_or(0, |(i, _)| i + 1)
+                                        pending.last().map_or(0, |(i, ..)| i + 1)
                                     });
                                     if at < MAX_POINTS {
-                                        pending.push((at, val.trim().to_string()));
+                                        budget.spend_cells(1)?;
+                                        let (shown, datum) = if numeric {
+                                            let format = (point_code.take())
+                                                .map(|c| Arc::new(custom_fmt(&c)))
+                                                .or_else(|| cache_code.clone());
+                                            cached_number(&val, format, date1904)
+                                        } else {
+                                            (val.trim().to_string(), None)
+                                        };
+                                        // Spent as soon as made: a format
+                                        // code's text is shown in each
+                                        // point it formats.
+                                        budget.spend_text(&shown)?;
+                                        if let Some(d) = &datum {
+                                            budget.spend_text(&d.value)?;
+                                        }
+                                        pending.push((at, shown, datum));
                                     }
                                 }
                                 Slot::Cat | Slot::Val | Slot::None => {}
@@ -270,18 +448,22 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
                 "title" => in_title = false,
                 "pt" => point = None,
                 "cat" | "xVal" => {
-                    let points = by_index(&mut pending, &mut count);
+                    let (points, datums) = by_index(&mut pending, &mut count, budget)?;
                     if chart.categories.is_empty() {
                         chart.categories = points;
+                        chart.category_datums = datums;
                     }
                     slot = Slot::None;
                     level = 0;
                 }
                 "val" | "yVal" => {
-                    let points = by_index(&mut pending, &mut count);
-                    chart
-                        .series
-                        .push((std::mem::take(&mut series_name), points));
+                    let (points, datums) = by_index(&mut pending, &mut count, budget)?;
+                    let name = std::mem::take(&mut series_name);
+                    if !values_broken {
+                        let name = if name_broken { String::new() } else { name };
+                        chart.series.push((name, points));
+                        chart.series_datums.push(datums);
+                    }
                     slot = Slot::None;
                 }
                 "tx" => {
@@ -295,50 +477,97 @@ pub fn parse_chart_xml(xml: &str) -> Option<ChartData> {
         }
         buf.clear();
     }
-    (!chart.series.is_empty()).then_some((chart.title, chart.categories, chart.series))
+    Ok((!chart.series.is_empty()).then_some(chart))
 }
 
 /// A cache's values laid out by index: as many as it declares or holds,
-/// blank where it wrote no point. Leaves the cache state empty for the next.
-fn by_index(points: &mut Vec<(usize, String)>, count: &mut usize) -> Vec<String> {
+/// blank where it wrote no point, and what each stores, spent from
+/// `budget` before they are made (a series with none still one slot).
+/// Leaves the cache state empty for the next.
+fn by_index(
+    points: &mut Vec<(usize, String, Option<Datum>)>,
+    count: &mut usize,
+    budget: &mut Budget,
+) -> Result<(Vec<String>, Vec<Option<Datum>>), TooLarge> {
     let n = points
         .iter()
-        .map(|(i, _)| i + 1)
+        .map(|(i, ..)| i + 1)
         .max()
         .unwrap_or(0)
         .max(*count);
+    budget.spend_cells(2 * n.max(1) as u64)?;
     let mut out = vec![String::new(); n];
-    for (i, v) in points.drain(..) {
+    let mut datums = vec![None; n];
+    for (i, v, d) in points.drain(..) {
         out[i] = v;
+        datums[i] = d;
     }
     *count = 0;
-    out
+    Ok((out, datums))
 }
 
 /// A chart as a table: categories down the first column, one column per
 /// series. The numbers become cells, so a consumer can ask what EMEA's share
 /// was without looking at a picture.
+///
+/// Its grid, a row for each category or value of the longest series and a
+/// column for each series, is spent from `budget` before it is made, and
+/// its cells that hold text and their text after: a chart its frames name
+/// many times is read once and made once for each.
+#[cfg(test)]
 fn chart_element(
-    title: String,
-    categories: Vec<String>,
-    series: Vec<Series>,
+    (title, categories, series): &ChartData,
     page: usize,
-) -> Vec<Element> {
+    budget: &mut Budget,
+) -> Result<Vec<Element>, TooLarge> {
+    let chart = Chart {
+        title: title.clone(),
+        categories: categories.clone(),
+        series: series.clone(),
+        ..Default::default()
+    };
+    chart_table(&chart, page, budget)
+}
+
+/// As [`chart_element`], with what each cell stores beside what it shows,
+/// spent with the grid when the chart stores any.
+fn chart_table(chart: &Chart, page: usize, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
+    let Chart {
+        title,
+        categories,
+        series,
+        category_datums,
+        series_datums,
+    } = chart;
     let mut out = Vec::new();
     if !title.is_empty() {
-        out.push(element("doco:SectionTitle", title, Some(2), page));
-    }
-    let mut header = vec![String::new()];
-    for (name, _) in &series {
-        header.push(name.clone());
+        keep(
+            &mut out,
+            element("doco:SectionTitle", title.clone(), Some(2), page),
+            budget,
+        )?;
     }
     let n = categories
         .len()
         .max(series.iter().map(|(_, v)| v.len()).max().unwrap_or(0));
+    let width = 1 + series.len();
+    let stores = (category_datums.iter())
+        .chain(series_datums.iter().flatten())
+        .any(Option::is_some);
+    let grids = if stores { 2 } else { 1 };
+    budget.spend_cells(
+        (n as u64 + 1)
+            .saturating_mul(width as u64)
+            .saturating_mul(grids),
+    )?;
+    let mut header = vec![String::new()];
+    for (name, _) in series {
+        header.push(name.clone());
+    }
     let mut rows = vec![header];
     for i in 0..n {
         let mut row = vec![categories.get(i).cloned().unwrap_or_default()];
-        for (_, vals) in &series {
+        for (_, vals) in series {
             row.push(vals.get(i).cloned().unwrap_or_default());
         }
         rows.push(row);
@@ -350,10 +579,26 @@ fn chart_element(
         .join("\n");
     let mut e = element("doco:Table", text, None, page);
     e.header_rows = Some(1);
+    if stores {
+        let mut datums = vec![vec![None; width]];
+        for i in 0..rows.len() - 1 {
+            let mut row = vec![category_datums.get(i).cloned().flatten()];
+            for d in series_datums {
+                row.push(d.get(i).cloned().flatten());
+            }
+            row.resize(width, None);
+            datums.push(row);
+        }
+        for d in datums.iter().flatten().flatten() {
+            budget.spend_text(&d.value)?;
+        }
+        e.datums = Some(datums);
+    }
     e.cells = Some(rows);
     e.evidence = "pptx-chart";
+    spend_table(&e, budget)?;
     out.push(e);
-    out
+    Ok(out)
 }
 
 /// `ppt/slides/slide12.xml` → 12. Notes and layouts are not slides.
@@ -382,6 +627,33 @@ pub fn parse_slide_with_charts(
     page: usize,
     charts: &[(String, String)],
 ) -> Result<Vec<Element>, PptxError> {
+    let mut budget = Budget::default();
+    let mut parsed = Vec::new();
+    for (id, cx) in charts {
+        if let Some(chart) = parse_chart(cx, &mut budget)? {
+            parsed.push((id.clone(), chart));
+        }
+    }
+    // The first of an id, as a scan finds it.
+    let mut by_id: HashMap<&str, &Chart> = HashMap::new();
+    for (id, chart) in &parsed {
+        by_id.entry(id.as_str()).or_insert(chart);
+    }
+    parse_slide(xml, page, &|id| by_id.get(id).copied(), &mut budget)
+}
+
+/// [`parse_slide_with_charts`], what the slide makes spent from the deck's
+/// `budget` as it is made.
+///
+/// `chart` finds the chart a frame names by relationship id in one lookup:
+/// a scan of the slide's charts for each frame made the slide's cost their
+/// product.
+fn parse_slide<'c>(
+    xml: &str,
+    page: usize,
+    chart: &dyn Fn(&str) -> Option<&'c Chart>,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, PptxError> {
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -398,6 +670,13 @@ pub fn parse_slide_with_charts(
     let mut row: Vec<Cell> = Vec::new();
     let mut cell = Cell::default();
     let mut in_cell = false;
+    // The cell slots the table's cells and rows were spent at as they were
+    // read, which its grid's spending counts as its own.
+    let mut held = 0u64;
+    // Whether the deck's subtitle is read, kept rather than looked for in
+    // `out` at each paragraph of its shape: a subtitle of many paragraphs
+    // made that a scan of the slide for each.
+    let mut subtitled = false;
 
     loop {
         match r.read_event_into(&mut buf) {
@@ -411,6 +690,7 @@ pub fn parse_slide_with_charts(
                         shape = match t.as_str() {
                             // The title slide's title is the deck's.
                             "ctrTitle" if page == 0 => Shape::DeckTitle,
+                            "subTitle" if page == 0 => Shape::DeckSubtitle,
                             "title" | "ctrTitle" => Shape::SlideTitle,
                             _ => Shape::Body,
                         };
@@ -430,10 +710,8 @@ pub fn parse_slide_with_charts(
                 "chart" => {
                     // The frame names its part by relationship id.
                     if let Some(id) = attr(&e, "id") {
-                        if let Some((_, cx)) = charts.iter().find(|(rid, _)| *rid == id) {
-                            if let Some((title, cats, series)) = parse_chart_xml(cx) {
-                                out.extend(chart_element(title, cats, series, page));
-                            }
+                        if let Some(chart) = chart(&id) {
+                            out.extend(chart_table(chart, page, budget)?);
                         }
                     }
                 }
@@ -467,28 +745,48 @@ pub fn parse_slide_with_charts(
                         flush(
                             &mut out,
                             &mut text,
-                            page,
-                            shape,
-                            (para_bullet || para_level > 0).then_some(para_level),
-                        );
+                            (
+                                page,
+                                shape,
+                                (para_bullet || para_level > 0).then_some(para_level),
+                            ),
+                            &mut subtitled,
+                            budget,
+                        )?;
                         para_bullet = false;
                         para_level = 0;
                     }
                 }
+                // Each cell and row is spent as it is kept, not when the
+                // table ends: a megabyte zipped of `<a:tc></a:tc>` held
+                // gigabytes of cells before its grid was spent.
                 "tc" => {
                     in_cell = false;
+                    budget.spend_cells(1)?;
+                    held += 1;
                     row.push(std::mem::take(&mut cell));
                 }
-                "tr" => rows.push(std::mem::take(&mut row)),
+                "tr" => {
+                    budget.spend_cells(1)?;
+                    held += 1;
+                    rows.push(std::mem::take(&mut row));
+                }
                 "tbl" => {
                     in_table = in_table.saturating_sub(1);
                     if in_table == 0 {
-                        emit_table(&mut out, std::mem::take(&mut rows), page);
+                        let rows = std::mem::take(&mut rows);
+                        emit_table(&mut out, rows, page, std::mem::take(&mut held), budget)?;
                     }
                 }
                 "sp" => {
                     // A shape's title-ness does not leak into the next shape.
-                    flush(&mut out, &mut text, page, shape, None);
+                    flush(
+                        &mut out,
+                        &mut text,
+                        (page, shape, None),
+                        &mut subtitled,
+                        budget,
+                    )?;
                     shape = Shape::Body;
                 }
                 _ => {}
@@ -497,7 +795,104 @@ pub fn parse_slide_with_charts(
         }
         buf.clear();
     }
-    flush(&mut out, &mut text, page, Shape::Body, None);
+    flush(
+        &mut out,
+        &mut text,
+        (page, Shape::Body, None),
+        &mut subtitled,
+        budget,
+    )?;
+    // A subtitle follows its title, whichever shape the slide lists first:
+    // the subtitle and what the slide lists after it, up to the title, go
+    // after the title. With no title it subtitles nothing, and is text.
+    match (
+        out.iter().position(|e| e.kind == "doco:Subtitle"),
+        out.iter().position(|e| e.kind == "doco:Title"),
+    ) {
+        (Some(s), Some(t)) if s < t => {
+            let run: Vec<Element> = out.drain(s..t).collect();
+            out.splice(s + 1..s + 1, run);
+        }
+        (Some(s), None) => out[s].kind = "doco:Paragraph".into(),
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// Parse a slide's notes part into the elements of its speaker notes,
+/// tagged with the slide's index as `page` and `notes_for`.
+///
+/// The notes are the page's `body` placeholder: paragraphs, and list items
+/// where a paragraph carries a bullet or an outline level, as on a slide.
+/// The rest of a notes page is the slide's picture, its number, and the
+/// header, footer and date the notes master repeats on every page.
+pub fn parse_notes_xml(xml: &str, page: usize) -> Result<Vec<Element>, PptxError> {
+    parse_notes(xml, page, &mut Budget::default())
+}
+
+/// [`parse_notes_xml`], what the notes make spent from the deck's `budget`
+/// as it is made, as a slide's text is.
+fn parse_notes(xml: &str, page: usize, budget: &mut Budget) -> Result<Vec<Element>, PptxError> {
+    let mut r = Reader::from_str(xml);
+    r.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut out: Vec<Element> = Vec::new();
+    let mut text = String::new();
+    let mut in_text = false;
+    let mut in_body = false;
+    let mut para_level = 0usize;
+    let mut para_bullet = false;
+    loop {
+        match r.read_event_into(&mut buf) {
+            Err(e) => return Err(PptxError::Xml(e.to_string())),
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
+                "sp" => in_body = false,
+                "ph" => in_body = attr(&e, "type").as_deref() == Some("body"),
+                "t" => in_text = in_body,
+                "br" if in_body => text.push(' '),
+                "pPr" => {
+                    para_level = attr(&e, "lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
+                }
+                "buChar" | "buAutoNum" => para_bullet = true,
+                "buNone" => para_bullet = false,
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                if in_text {
+                    text.push_str(&t.unescape().unwrap_or_default());
+                }
+            }
+            Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                "t" => in_text = false,
+                "p" => {
+                    if in_body {
+                        let item = (para_bullet || para_level > 0).then_some(para_level);
+                        flush(
+                            &mut out,
+                            &mut text,
+                            (page, Shape::Body, item),
+                            &mut false,
+                            budget,
+                        )?;
+                    }
+                    text.clear();
+                    para_bullet = false;
+                    para_level = 0;
+                }
+                "sp" => {
+                    text.clear();
+                    in_body = false;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        buf.clear();
+    }
+    for e in &mut out {
+        e.notes_for = Some(page);
+    }
     Ok(out)
 }
 
@@ -525,42 +920,84 @@ enum Shape {
     SlideTitle,
     /// The title on the deck's title slide: the deck's own.
     DeckTitle,
+    /// The subtitle on the deck's title slide: the deck's subtitle, its
+    /// first paragraph. The ones after it (a presenter, a date under the
+    /// subtitle) are text.
+    DeckSubtitle,
 }
 
-/// `item` is a list item's depth, its paragraph's outline level `lvl`, for
-/// a paragraph read as one.
-fn flush(out: &mut Vec<Element>, buf: &mut String, page: usize, shape: Shape, item: Option<usize>) {
+/// `e` kept, it and its text spent from `budget` first.
+fn keep(out: &mut Vec<Element>, e: Element, budget: &mut Budget) -> Result<(), TooLarge> {
+    budget.spend_elements(1)?;
+    budget.spend_text(&e.text)?;
+    out.push(e);
+    Ok(())
+}
+
+/// A table's element, its cells that hold text and their text spent from
+/// `budget` (its grid was, before it was made), and what DoCO copies of
+/// its cells.
+fn spend_table(e: &Element, budget: &mut Budget) -> Result<(), TooLarge> {
+    budget.spend_elements(1)?;
+    budget.spend_cell_texts(e.cells.iter().flatten().flatten().map(String::as_str))?;
+    budget.spend_copies(e)
+}
+
+/// The text gathered in `buf` as an element of the slide `page`, by the
+/// shape it is in. `item` is a list item's depth, its paragraph's outline
+/// level `lvl`, for a paragraph read as one.
+fn flush(
+    out: &mut Vec<Element>,
+    buf: &mut String,
+    (page, shape, item): (usize, Shape, Option<usize>),
+    subtitled: &mut bool,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let t = std::mem::take(buf)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     if t.is_empty() {
-        return;
+        return Ok(());
     }
-    if shape == Shape::DeckTitle {
-        out.push(element("doco:Title", t, None, page));
+    let e = if shape == Shape::DeckTitle {
+        element("doco:Title", t, None, page)
+    } else if shape == Shape::DeckSubtitle && !*subtitled {
+        *subtitled = true;
+        element("doco:Subtitle", t, None, page)
     } else if shape == Shape::SlideTitle {
-        out.push(element("doco:SectionTitle", t, Some(1), page));
+        element("doco:SectionTitle", t, Some(1), page)
     } else if let Some(depth) = item {
-        out.push(Element {
+        Element {
             depth,
             ..element("doc:ListItem", t, None, page)
-        });
+        }
     } else {
-        out.push(element("doco:Paragraph", t, None, page));
-    }
+        element("doco:Paragraph", t, None, page)
+    };
+    keep(out, e, budget)
 }
 
-fn emit_table(out: &mut Vec<Element>, rows: Vec<Vec<Cell>>, page: usize) {
+/// A table's rows as a `doco:Table`, its grid (its rows padded to its
+/// widest) spent from `budget` before it is made, but for the cells and
+/// rows `held` as they were read, spent already.
+fn emit_table(
+    out: &mut Vec<Element>,
+    rows: Vec<Vec<Cell>>,
+    page: usize,
+    held: u64,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
     let rows: Vec<Vec<Cell>> = rows.into_iter().filter(|r| !r.is_empty()).collect();
     if rows.is_empty() {
-        return;
+        return Ok(());
     }
     let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     if width == 0 {
-        return;
+        return Ok(());
     }
     let n = rows.len();
+    budget.spend_cells((n as u64).saturating_mul(width as u64).saturating_sub(held))?;
     let mut grid = vec![String::new(); n * width];
     let mut m_left = vec![false; n * width];
     let mut m_down = vec![false; n * width];
@@ -575,10 +1012,9 @@ fn emit_table(out: &mut Vec<Element>, rows: Vec<Vec<Cell>>, page: usize) {
             if cell.v_continue && r > 0 {
                 m_down[r * width + c] = true;
             }
-            for k in 1..cell.span.max(1) {
-                if c + k < width {
-                    m_left[r * width + c + k] = true;
-                }
+            // A span is cut at the grid's edge.
+            for k in 1..cell.span.max(1).min(width - c) {
+                m_left[r * width + c + k] = true;
             }
         }
     }
@@ -595,12 +1031,15 @@ fn emit_table(out: &mut Vec<Element>, rows: Vec<Vec<Cell>>, page: usize) {
     e.cells = Some(cells);
     e.merged_left = m_left.iter().any(|x| *x).then_some(m_left);
     e.merged_down = m_down.iter().any(|x| *x).then_some(m_down);
+    spend_table(&e, budget)?;
     out.push(e);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::scaling::assert_linear;
 
     const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
 
@@ -620,6 +1059,24 @@ mod tests {
     }
 
     #[test]
+    fn a_subtitle_of_many_paragraphs_is_read_in_linear_time() {
+        // Each paragraph after the first looked for a subtitle among the
+        // slide's elements so far, past a title of `n` paragraphs.
+        fluree_doc_model::scaling::assert_linear(
+            "a subtitle's paragraphs",
+            5_000,
+            |n| {
+                slide(&format!(
+                    "{}{}",
+                    shape(Some("ctrTitle"), &para("Quarterly Review").repeat(n)),
+                    shape(Some("subTitle"), &para("Q3 2026").repeat(n))
+                ))
+            },
+            |x| assert!(parse_slide_xml(x, 0).is_ok()),
+        );
+    }
+
+    #[test]
     fn the_title_slides_title_is_the_decks() {
         let first = slide(&format!(
             "{}{}",
@@ -628,7 +1085,30 @@ mod tests {
         ));
         let els = parse_slide_xml(&first, 0).unwrap();
         assert_eq!(els[0].kind, "doco:Title");
-        assert_eq!(els[1].kind, "doco:Paragraph");
+        assert_eq!(els[1].kind, "doco:Subtitle");
+        // Listed before the title, the subtitle still follows it, and the
+        // subtitle's next paragraph is text.
+        let first = slide(&format!(
+            "{}{}",
+            shape(
+                Some("subTitle"),
+                &format!("{}{}", para("Q3 2026"), para("Ada Park"))
+            ),
+            shape(Some("ctrTitle"), &para("Quarterly Review")),
+        ));
+        let kinds: Vec<(String, String)> = parse_slide_xml(&first, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.kind, e.text))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("doco:Title".to_string(), "Quarterly Review".to_string()),
+                ("doco:Subtitle".to_string(), "Q3 2026".to_string()),
+                ("doco:Paragraph".to_string(), "Ada Park".to_string()),
+            ]
+        );
         // A later title slide, a section divider, is a heading like any
         // slide's title.
         let later = slide(&shape(Some("ctrTitle"), &para("Appendix")));
@@ -731,18 +1211,21 @@ mod tests {
             &["North America", "EMEA", "Asia Pacific"],
             &["34.5", "28.0", "17.5"],
         ));
-        let (title, cats, series) = parse_chart_xml(&x).expect("series found");
+        let chart = parse_chart_xml(&x).unwrap().expect("series found");
+        let (title, cats, series) = &chart;
         assert_eq!(title, "Employees by region");
-        assert_eq!(cats, ["North America", "EMEA", "Asia Pacific"]);
+        assert_eq!(*cats, ["North America", "EMEA", "Asia Pacific"]);
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].0, "Share");
-        assert_eq!(series[0].1, ["34.5", "28.0", "17.5"]);
+        // A cache with no format code shows its numbers in General, as the
+        // chart does: `28.0` is `28`.
+        assert_eq!(series[0].1, ["34.5", "28", "17.5"]);
 
-        let els = chart_element(title, cats, series, 0);
+        let els = chart_element(&chart, 0, &mut Budget::default()).unwrap();
         let t = els.iter().find(|e| e.kind == "doco:Table").unwrap();
         let cells = t.cells.as_ref().unwrap();
         assert_eq!(cells[0], vec!["", "Share"]);
-        assert_eq!(cells[2], vec!["EMEA", "28.0"], "EMEA keeps its own value");
+        assert_eq!(cells[2], vec!["EMEA", "28"], "EMEA keeps its own value");
         assert_eq!(t.evidence, "pptx-chart");
     }
 
@@ -753,18 +1236,20 @@ mod tests {
             ser("Americas", &["2023", "2024"], &["31.2", "34.5"]),
             ser("EMEA", &["2023", "2024"], &["24.1", "28.0"])
         ));
-        let (_, cats, series) = parse_chart_xml(&x).unwrap();
-        assert_eq!(cats, ["2023", "2024"], "categories are read once");
+        let chart = parse_chart_xml(&x).unwrap().unwrap();
+        let (_, cats, series) = &chart;
+        assert_eq!(cats, &["2023", "2024"], "categories are read once");
         assert_eq!(series.len(), 2);
-        let els = chart_element(String::new(), cats, series, 0);
-        let cells = els[0].cells.as_ref().unwrap();
+        let els = chart_element(&chart, 0, &mut Budget::default()).unwrap();
+        let t = els.iter().find(|e| e.kind == "doco:Table").unwrap();
+        let cells = t.cells.as_ref().unwrap();
         assert_eq!(cells[0], vec!["", "Americas", "EMEA"]);
-        assert_eq!(cells[2], vec!["2024", "34.5", "28.0"]);
+        assert_eq!(cells[2], vec!["2024", "34.5", "28"]);
     }
 
     #[test]
     fn a_part_with_no_series_is_not_a_chart() {
-        assert!(parse_chart_xml("<c:chartSpace/>").is_none());
+        assert!(parse_chart_xml("<c:chartSpace/>").unwrap().is_none());
     }
 
     #[test]
@@ -778,7 +1263,7 @@ mod tests {
              <c:val><c:numLit><c:ptCount val=\"3\"/><c:pt idx=\"0\"><c:v>10</c:v></c:pt>\
              <c:pt idx=\"2\"><c:v>30</c:v></c:pt></c:numLit></c:val></c:ser>",
         );
-        let (_, cats, series) = parse_chart_xml(&x).unwrap();
+        let (_, cats, series) = parse_chart_xml(&x).unwrap().unwrap();
         assert_eq!(cats, ["A", "B", "C"]);
         assert_eq!(series[0].1, ["10", "", "30"]);
         // A trailing point left out still has its row.
@@ -787,7 +1272,60 @@ mod tests {
              <c:pt idx=\"1\"><c:v>B</c:v></c:pt></c:strLit></c:cat>\
              <c:val><c:numLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser>",
         );
-        assert_eq!(parse_chart_xml(&x).unwrap().2[0].1, ["5", ""]);
+        assert_eq!(parse_chart_xml(&x).unwrap().unwrap().2[0].1, ["5", ""]);
+    }
+
+    #[test]
+    fn a_charts_cache_reads_as_the_chart_shows_it() {
+        // Monthly categories stored as serial days under a date format, one
+        // point naming its own; values under General, one with a computed
+        // value's last binary digits.
+        let x = chart_xml(
+            "<c:ser><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:pt idx=\"0\"><c:v>Share</c:v></c:pt></c:strCache></c:strRef></c:tx>\
+             <c:cat><c:numRef><c:f>Sheet1!$A$2:$A$3</c:f><c:numCache><c:formatCode>d\\-mmm\\-yy</c:formatCode><c:ptCount val=\"2\"/>\
+             <c:pt idx=\"0\" formatCode=\"mmm\\-yy\"><c:v>36526</c:v></c:pt><c:pt idx=\"1\"><c:v>36557</c:v></c:pt></c:numCache></c:numRef></c:cat>\
+             <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"2\"/>\
+             <c:pt idx=\"0\"><c:v>6.2432000000000015E-2</c:v></c:pt><c:pt idx=\"1\"><c:v>9.3014240000000008</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>",
+        );
+        let chart = parse_chart(&x, &mut Budget::default()).unwrap().unwrap();
+        assert_eq!(chart.categories, ["2000-01-01", "2000-02-01"]);
+        assert_eq!(chart.series[0].1, ["0.062432", "9.301424"]);
+        // What it stores is kept, at full precision, typed.
+        let d = chart.series_datums[0][0].as_ref().unwrap();
+        assert_eq!(
+            (d.datatype, d.value.as_str()),
+            ("xsd:decimal", "0.062432000000000015")
+        );
+        assert_eq!(
+            chart.category_datums[0].as_ref().unwrap().datatype,
+            "xsd:date"
+        );
+        let table = chart_table(&chart, 0, &mut Budget::default()).unwrap();
+        let t = table.iter().find(|e| e.kind == "doco:Table").unwrap();
+        assert_eq!(t.cells.as_ref().unwrap()[1], ["2000-01-01", "0.062432"]);
+        assert!(t.datums.as_ref().unwrap()[0].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_series_whose_cells_were_deleted_is_no_column() {
+        let series = |name_f: &str, val_f: &str, name: &str| {
+            format!(
+                "<c:ser><c:tx><c:strRef><c:f>{name_f}</c:f><c:strCache><c:pt idx=\"0\"><c:v>{name}</c:v></c:pt></c:strCache></c:strRef></c:tx>\
+                 <c:cat><c:strLit><c:pt idx=\"0\"><c:v>2025</c:v></c:pt></c:strLit></c:cat>\
+                 <c:val><c:numRef><c:f>{val_f}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>"
+            )
+        };
+        let x = chart_xml(&format!(
+            "{}{}{}",
+            series("Sheet1!$A$2", "Sheet1!$B$2", "Reference"),
+            // Name and values both point at deleted cells: it plots nothing.
+            series("Sheet1!#REF!", "Sheet1!#REF!", "#REF!"),
+            // Its name alone does: a column without a name.
+            series("Sheet1!#REF!", "Sheet1!$B$4", "#REF!"),
+        ));
+        let (_, _, series) = parse_chart_xml(&x).unwrap().unwrap();
+        let names: Vec<&str> = series.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Reference", ""]);
     }
 
     #[test]
@@ -799,7 +1337,253 @@ mod tests {
              </c:multiLvlStrCache></c:multiLvlStrRef></c:cat>\
              <c:val><c:numLit><c:pt idx=\"0\"><c:v>1</c:v></c:pt><c:pt idx=\"1\"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>",
         );
-        assert_eq!(parse_chart_xml(&x).unwrap().1, ["Q1", "Q2"]);
+        assert_eq!(parse_chart_xml(&x).unwrap().unwrap().1, ["Q1", "Q2"]);
+    }
+
+    #[test]
+    fn a_charts_declared_points_are_spent_before_they_are_made() {
+        // One series declaring 100,000 points it does not write: refused
+        // by a budget of 8,192 cells before its values are laid out.
+        let x = chart_xml(
+            "<c:ser><c:val><c:numCache><c:ptCount val=\"100000\"/></c:numCache></c:val></c:ser>",
+        );
+        let mut small = Budget::new(8_192 * fluree_doc_model::budget::CELL_BYTES, 0);
+        assert!(parse_chart(&x, &mut small).is_err());
+        assert!(parse_chart(&x, &mut Budget::default()).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_tables_cell_costs_what_a_sheets_does() {
+        use fluree_doc_model::budget::{Output, ELEMENT_BYTES, FLAT_CELL_BYTES, TEXT_BYTES};
+        let mut e = Element::new("doco:Table", String::new(), "pptx", "pptx");
+        e.cells = Some(vec![vec!["ab".into(), String::new()]]);
+        let spend =
+            |output, memory| spend_table(&e, &mut Budget::new(memory, 0).for_output(output));
+        // The table, and its cell that holds text written once in its row,
+        // or as a node of its own in DoCO, a node at a time, at the same
+        // cost; its grid was spent as it was made.
+        let need = ELEMENT_BYTES + FLAT_CELL_BYTES + 2 * TEXT_BYTES;
+        for output in [Output::Flat, Output::Doco] {
+            assert!(spend(output, need).is_ok());
+            assert!(spend(output, need - 1).is_err());
+        }
+    }
+
+    /// A stored package of `parts`.
+    fn package(parts: &[(String, String)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in parts {
+            z.start_file(name.as_str(), opts).unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn a_slide_listed_is_found_among_the_relationships_in_one_lookup() {
+        // 20,000 slides listed by an id none of 200,000 relationships has,
+        // then one that is: a scan of them all for each listing took 24 s
+        // in a release build.
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let bytes = |n: usize| {
+            let listed: String = (0..n)
+                .map(|i| format!("<p:sldId id=\"{}\" r:id=\"rIdXXXXXXX\"/>", 256 + i))
+                .collect();
+            let others: String = (0..10 * n)
+                .map(|i| format!("<Relationship Id=\"rId{i:07}\" Target=\"a\"/>"))
+                .collect();
+            let parts = vec![
+                (
+                    "ppt/presentation.xml".to_string(),
+                    format!(
+                        "<p:presentation {NS}><p:sldIdLst>{listed}\
+                     <p:sldId id=\"1\" r:id=\"rId1\"/></p:sldIdLst></p:presentation>"
+                    ),
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels".to_string(),
+                    format!(
+                        "<Relationships>{others}<Relationship Id=\"rId1\" Type=\"{rel}\" \
+                     Target=\"slides/slide1.xml\"/></Relationships>"
+                    ),
+                ),
+                (
+                    "ppt/slides/slide1.xml".to_string(),
+                    slide(&shape(None, &para("listed"))),
+                ),
+            ];
+            package(&parts)
+        };
+        assert_linear("slides listed among relationships", 1_000, bytes, |b| {
+            parse(b).unwrap();
+        });
+        let els = parse(&bytes(2_000)).unwrap();
+        let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["listed"]);
+    }
+
+    #[test]
+    fn a_slides_part_is_found_among_the_packages_in_one_lookup() {
+        // 200,000 slides listed by a relationship to a part the package
+        // does not hold, among 30,000 parts: a scan of the parts for each
+        // listing took 4.7 s in a release build. A deck that lists no part it
+        // holds is read in its parts' order.
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let bytes = |n: usize| {
+            let listed = "<p:sldId id=\"256\" r:id=\"rId1\"/>".repeat(20 * n);
+            let mut parts =
+                vec![
+            (
+                "ppt/presentation.xml".to_string(),
+                format!("<p:presentation {NS}><p:sldIdLst>{listed}</p:sldIdLst></p:presentation>"),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels".to_string(),
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}\" \
+                     Target=\"slides/gone.xml\"/></Relationships>"
+                ),
+            ),
+            (
+                "ppt/slides/slide1.xml".to_string(),
+                slide(&shape(None, &para("unlisted"))),
+            ),
+        ];
+            parts.extend((0..3 * n).map(|i| (format!("ppt/other/p{i}.xml"), String::new())));
+            package(&parts)
+        };
+        assert_linear("slides listed among parts", 500, bytes, |b| {
+            parse(b).unwrap();
+        });
+        let els = parse(&bytes(1_000)).unwrap();
+        let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["unlisted"]);
+    }
+
+    #[test]
+    fn a_frames_chart_is_found_among_the_slides_in_one_lookup() {
+        // 20,000 frames naming an id none of the slide's 200,000 chart
+        // relationships has: a scan of them all for each frame took 24 s in
+        // a release build.
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+        let frame = "<p:graphicFrame><a:graphic><a:graphicData>\
+                     <c:chart xmlns:c=\"c\" r:id=\"rIdXXXXXXX\"/></a:graphicData></a:graphic></p:graphicFrame>";
+        let bytes = |n: usize| {
+            let charts: String = (0..10 * n)
+            .map(|i| {
+                format!(
+                    "<Relationship Id=\"rId{i:07}\" Type=\"{rel}\" Target=\"../charts/chart1.xml\"/>"
+                )
+            })
+            .collect();
+            let parts = vec![
+                (
+                    "ppt/charts/chart1.xml".to_string(),
+                    chart_xml(&ser("Share", &["EMEA"], &["28.0"])),
+                ),
+                ("ppt/slides/slide1.xml".to_string(), slide(&frame.repeat(n))),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels".to_string(),
+                    format!("<Relationships>{charts}</Relationships>"),
+                ),
+            ];
+            package(&parts)
+        };
+        assert_linear("frames among chart relationships", 1_000, bytes, |b| {
+            parse(b).unwrap();
+        });
+        let els = parse(&bytes(2_000)).unwrap();
+        assert!(els.iter().all(|e| e.kind != "doco:Table"));
+    }
+
+    #[test]
+    fn a_slides_relationships_are_read_once_however_often_it_is_listed() {
+        // A slide of 200,000 chart relationships listed 200 times: its
+        // relationships read and resolved again for each listing, 300,000
+        // listed 100 times took 17 s in a release build.
+        let chart = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+        let slide_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let frame = "<p:graphicFrame><a:graphic><a:graphicData>\
+                     <c:chart xmlns:c=\"c\" r:id=\"rId0000007\"/></a:graphicData></a:graphic></p:graphicFrame>";
+        let bytes = |n: usize| {
+            let charts: String = (0..1_000 * n)
+            .map(|i| {
+                format!(
+                    "<Relationship Id=\"rId{i:07}\" Type=\"{chart}\" Target=\"../charts/chart1.xml\"/>"
+                )
+            })
+            .collect();
+            let listed = "<p:sldId id=\"256\" r:id=\"rIdS\"/>".repeat(n);
+            let parts =
+                vec![
+            (
+                "ppt/presentation.xml".to_string(),
+                format!("<p:presentation {NS}><p:sldIdLst>{listed}</p:sldIdLst></p:presentation>"),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels".to_string(),
+                format!(
+                    "<Relationships><Relationship Id=\"rIdS\" Type=\"{slide_rel}\" \
+                     Target=\"slides/slide1.xml\"/></Relationships>"
+                ),
+            ),
+            (
+                "ppt/charts/chart1.xml".to_string(),
+                chart_xml(&ser("Share", &["EMEA"], &["28.0"])),
+            ),
+            ("ppt/slides/slide1.xml".to_string(), slide(frame)),
+            (
+                "ppt/slides/_rels/slide1.xml.rels".to_string(),
+                format!("<Relationships>{charts}</Relationships>"),
+            ),
+        ];
+            package(&parts)
+        };
+        assert_linear("a slide listed many times", 10, bytes, |b| {
+            parse(b).unwrap();
+        });
+        let els = parse(&bytes(20)).unwrap();
+        let tables = els.iter().filter(|e| e.kind == "doco:Table").count();
+        assert_eq!(tables, 20, "the chart, at each listing");
+    }
+
+    #[test]
+    fn a_chart_named_by_many_frames_is_read_once() {
+        // A chart part of 1 MiB, named by each of 1,300 slides and twice by
+        // the first: read once, it spends 2 MiB of the budget; read for
+        // each slide, 2.6 GB, past it.
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+        let frame = "<p:graphicFrame><a:graphic><a:graphicData>\
+                     <c:chart xmlns:c=\"c\" r:id=\"rId1\"/></a:graphicData></a:graphic></p:graphicFrame>";
+        let padded = format!(
+            "{}{}",
+            ser("Share", &["EMEA"], &["28.0"]),
+            " ".repeat(1 << 20)
+        );
+        let mut parts = vec![("ppt/charts/chart1.xml".to_string(), chart_xml(&padded))];
+        let slides = 1_300;
+        for k in 1..=slides {
+            let frames = if k == 1 { 2 } else { 1 };
+            parts.push((
+                format!("ppt/slides/slide{k}.xml"),
+                slide(&frame.repeat(frames)),
+            ));
+            parts.push((
+                format!("ppt/slides/_rels/slide{k}.xml.rels"),
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}\" \
+                     Target=\"../charts/chart1.xml\"/></Relationships>"
+                ),
+            ));
+        }
+        let els = parse(&package(&parts)).unwrap();
+        let tables = els.iter().filter(|e| e.kind == "doco:Table").count();
+        assert_eq!(tables, slides + 1, "one table for each frame");
     }
 
     #[test]
@@ -837,6 +1621,96 @@ mod tests {
         assert_eq!(read, [(0, "moved to first"), (1, "moved to second")]);
     }
 
+    fn notes_page(body: &str) -> String {
+        format!("<p:notes {NS}><p:cSld><p:spTree>{body}</p:spTree></p:cSld></p:notes>")
+    }
+
+    #[test]
+    fn a_notes_page_is_read_from_its_body_placeholder() {
+        let x = notes_page(&format!(
+            "{}{}{}{}{}",
+            shape(Some("sldImg"), ""),
+            shape(
+                Some("body"),
+                &format!(
+                    "{}<a:p><a:pPr><a:buChar char=\"•\"/></a:pPr><a:r><a:t>A point</a:t></a:r></a:p>",
+                    para("What the presenter says.")
+                )
+            ),
+            shape(Some("sldNum"), &para("4")),
+            shape(Some("ftr"), &para("Footer")),
+            shape(None, &para("4")),
+        ));
+        let els = parse_notes_xml(&x, 3).unwrap();
+        let read: Vec<(&str, &str)> = els
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("doco:Paragraph", "What the presenter says."),
+                ("doc:ListItem", "A point")
+            ]
+        );
+        assert!(els.iter().all(|e| e.notes_for == Some(3) && e.page == 3));
+    }
+
+    #[test]
+    fn a_slides_notes_follow_the_last_slide_by_its_own_relationship() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let notes_rel = |target: &str| {
+            format!(
+                "<Relationships><Relationship Id=\"rId9\" Type=\"{base}/notesSlide\" \
+                 Target=\"../notesSlides/{target}\"/></Relationships>"
+            )
+        };
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    "<p:presentation {NS}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/>\
+                     <p:sldId id=\"257\" r:id=\"rId2\"/></p:sldIdLst></p:presentation>"
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"{base}/slide\" Target=\"slides/slide1.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{base}/slide\" Target=\"slides/slide2.xml\"/></Relationships>"
+                ),
+            ),
+            ("ppt/slides/slide1.xml", slide(&shape(None, &para("Slide one")))),
+            ("ppt/slides/slide2.xml", slide(&shape(None, &para("Slide two")))),
+            // Named the other way round: the relationship says whose they are.
+            ("ppt/slides/_rels/slide1.xml.rels", notes_rel("notesSlide2.xml")),
+            ("ppt/slides/_rels/slide2.xml.rels", notes_rel("notesSlide1.xml")),
+            ("ppt/notesSlides/notesSlide2.xml", notes_page(&shape(Some("body"), &para("About one")))),
+            ("ppt/notesSlides/notesSlide1.xml", notes_page(&shape(Some("body"), &para("About two")))),
+        ] {
+            z.start_file(name, opts).unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let els = parse(buf.get_ref()).unwrap();
+        let read: Vec<(&str, Option<usize>)> =
+            els.iter().map(|e| (e.text.as_str(), e.notes_for)).collect();
+        assert_eq!(
+            read,
+            [
+                ("Slide one", None),
+                ("Slide two", None),
+                ("About one", Some(0)),
+                ("About two", Some(1))
+            ]
+        );
+    }
+
     #[test]
     fn nothing_claims_geometry() {
         let x = slide(&shape(Some("title"), &para("T")));
@@ -848,5 +1722,93 @@ mod tests {
     #[test]
     fn a_non_archive_is_an_error_not_a_panic() {
         assert!(parse(b"not a zip").is_err());
+    }
+
+    /// A slide with a table of one column: `first`, then `rows - 1` cells
+    /// continuing it (`vMerge`).
+    fn merged_down(first: &str, rows: usize) -> String {
+        let row = |attr: &str, text: &str| {
+            format!(
+                "<a:tr><a:tc{attr}><a:txBody>{}</a:txBody></a:tc></a:tr>",
+                para(text)
+            )
+        };
+        slide(&format!(
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{}{}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
+            row("", first),
+            row(" vMerge=\"1\"", "").repeat(rows - 1)
+        ))
+    }
+
+    #[test]
+    fn a_long_value_merged_down_is_refused_rather_than_copied_into_each_row() {
+        let long = "y".repeat(200_000);
+        assert!(parse_slide_xml(&merged_down(&long, 3), 0).is_ok());
+        let err = parse_slide_xml(&merged_down(&long, 3_000), 0).unwrap_err();
+        assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn a_span_past_the_grid_is_cut_at_its_edge() {
+        // A span of 2^63 columns over a table two wide marks one.
+        let x = slide(&format!(
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>\
+               <a:tr><a:tc gridSpan=\"9223372036854775807\"><a:txBody>{}</a:txBody></a:tc>\
+                     <a:tc hMerge=\"1\"><a:txBody>{}</a:txBody></a:tc></a:tr>\
+             </a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
+            para("Banner"),
+            para("")
+        ));
+        let els = parse_slide_xml(&x, 0).unwrap();
+        let t = els.iter().find(|e| e.kind == "doco:Table").unwrap();
+        assert_eq!(*t.merged_left.as_ref().unwrap(), [false, true]);
+    }
+
+    #[test]
+    fn a_tables_grid_is_spent_before_it_is_made() {
+        // One row of 4,000 cells over 4,000 rows of one: sixteen million
+        // cells of padding.
+        let wide = format!("<a:tr>{}</a:tr>", "<a:tc></a:tc>".repeat(4_000));
+        let tall = "<a:tr><a:tc></a:tc></a:tr>".repeat(4_000);
+        let x = slide(&format!(
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{wide}{tall}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        ));
+        let mut small = Budget::new(1 << 30, 0);
+        let err = parse_slide(&x, 0, &|_| None, &mut small).unwrap_err();
+        assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
+    }
+
+    #[test]
+    fn a_tables_cells_are_spent_as_they_are_read() {
+        // 100,000 empty cells in a table that never ends: held until it did,
+        // and never spent, they are refused by a budget of 10,000 as they
+        // are read. A megabyte zipped of them held gigabytes.
+        let cells = "<a:tc></a:tc>".repeat(100_000);
+        let open = slide(&format!(
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>{cells}"
+        ));
+        let cell = fluree_doc_model::budget::CELL_BYTES;
+        let mut small = Budget::new(10_000 * cell, 0);
+        let err = parse_slide(&open, 0, &|_| None, &mut small).unwrap_err();
+        assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
+        // A table that ends is spent at its grid, what it was spent at as
+        // it was read part of it, not on top: 3,000 cells and 1,000 rows
+        // read, a grid of 3,000, the table's element, and the 2,997 empty
+        // cells under its header DoCO writes as nodes all the same, each
+        // written once made, at a cell's cost.
+        let rows = "<a:tr><a:tc></a:tc><a:tc></a:tc><a:tc></a:tc></a:tr>".repeat(1_000);
+        let x = slide(&format!(
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        ));
+        let (node, element) = (
+            fluree_doc_model::budget::FLAT_CELL_BYTES,
+            fluree_doc_model::budget::ELEMENT_BYTES,
+        );
+        let mut fits = Budget::new(4_100 * cell + element + 3_000 * node, 0);
+        parse_slide(&x, 0, &|_| None, &mut fits).unwrap();
+        // Those nodes are spent: a budget short of them refuses it.
+        let mut short = Budget::new(4_100 * cell + element + 2_000 * node, 0);
+        let err = parse_slide(&x, 0, &|_| None, &mut short).unwrap_err();
+        assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
     }
 }

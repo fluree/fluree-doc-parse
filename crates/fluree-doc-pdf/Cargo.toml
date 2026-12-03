@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 fluree-doc-model.workspace = true
+fluree-doc-markdown.workspace = true
 fluree-doc-vision.workspace = true
 hayro-syntax.workspace = true
 hayro-interpret.workspace = true
@@ -15,8 +16,16 @@ rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true
+# Embedded files are inflated here, against a bound the parser's own
+# decoders do not take.
+flate2 = "1"
+# Finding every `obj` a file holds, for the page tree's measure.
+memchr = "2"
 hayro = { version = "0.7", optional = true }
 png = { version = "0.17", optional = true }
+
+[dev-dependencies]
+fluree-doc-model = { workspace = true, features = ["test-util"] }
 
 [features]
 # Rasterising a page. Off by default so a consumer that only parses does not

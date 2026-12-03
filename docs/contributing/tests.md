@@ -67,6 +67,55 @@ failure without failing the run, and the run says when it starts passing.
 [`eval/tough/README.md`](https://github.com/fluree/fluree-doc-parse/blob/main/eval/tough/README.md)
 has the case format.
 
+## Scanned PDFs
+
+```bash
+uv run eval/scanned/make_scans.py               # generate the set (not tracked)
+eval/scanned/check.py --models <ocr-assets>     # recall of gold facts, with and without OCR
+eval/scanned/check.py --no-ocr                  # routing only, no assets
+```
+
+Synthetic image-only pages under nine scan profiles, and born-digital pages
+with a pasted screenshot, each with the facts drawn on it. The run without OCR
+fails if an image-only page is not in `doc:unreadPages` as `Scanned`, a
+born-digital page is, a pasted screenshot is not in `doc:unreadRegions`, a
+pasted page's headings are not its gold's word for word, or a fact only pixels
+hold reaches the text; `--baseline eval/scanned/baseline.json` fails on a
+fact the OCR run used to find, a heading of the gold a page used to read as
+one, a heading other than the gold's a page did not read, a page it does not
+list or one it lists that the set does not hold, or a list it lacks.
+[`eval/scanned/README.md`](https://github.com/fluree/fluree-doc-parse/blob/main/eval/scanned/README.md)
+has the details, and [Scanned PDFs](../benchmarks/scanned.md) the numbers.
+
+`eval/twins/` holds OCR to the born-digital page: `uv run
+eval/twins/make_twins.py` writes born-digital pages whose headings differ
+from the body by size or by weight alone, and their images, plain, recoloured and
+degraded; `eval/twins/check.py --models DIR` reads the PDFs by their text
+layer and the images by OCR and counts the headings each reads, and
+`--baseline eval/twins/baseline.json` fails on a set whose images read fewer
+headings, or more short lines or other lines as headings, than they did, and
+on a set the baseline does not hold.
+[`eval/twins/README.md`](https://github.com/fluree/fluree-doc-parse/blob/main/eval/twins/README.md)
+has the details, and [Twins](../benchmarks/twins.md) the numbers.
+
+## Fuzzing
+
+Every reader that takes a file's bytes, but the transcript reader, has a
+cargo-fuzz target under `fuzz/`, a workspace of its own that needs a nightly toolchain. A target
+fails when a reader panics, hangs, runs out of memory or makes more than
+one document's budget allows (see [Limits](../reference/limits.md)).
+
+```bash
+cd fuzz
+cargo +nightly fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
+    -rss_limit_mb=320 -timeout=10 -max_len=262144 -max_total_time=600
+```
+
+[`fuzz/README.md`](https://github.com/fluree/fluree-doc-parse/blob/main/fuzz/README.md)
+lists the targets, how their seeds are made, and how a crash becomes a
+regression test. CI runs every target for 15 seconds over its seeds (the
+`fuzz` job), a smoke test rather than a campaign.
+
 ## Adding tests
 
 - **A bug fix** gets a test reproducing the geometry that caused it, not the

@@ -7,7 +7,9 @@ fdoc ocr <DIR|IMAGE>... --models <DIR> --out <DIR> [options]
 ```
 
 Writes one [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words)
-file per image, `<image stem>.json`, which `fdoc convert --ocr-words` reads. It
+file per image, `<image stem>.json`, which `fdoc convert --ocr-words` reads. A
+region's crop (`<doc>_p{N}_r{i}`) also gets the rules its picture draws, by
+which a table set as a picture is read as a table. It
 is the middle step of the three-step path, for when the crops, the reading and
 the conversion run in different places or at different times:
 
@@ -23,22 +25,33 @@ about its structure, `render-routed --ocr-regions` gives the page its doubt's
 reason and crops its raster regions apart, so `fdoc ocr` reads the regions,
 as `convert` does in mode `ocr`, and not the page.
 
-An image is read only if its own pixels can hold a line of text: 10 px on its
-short side, whatever size it is drawn at (measured: the engine reads a line
-exactly from 10 px tall, and misreads it below). A form's checkboxes drawn
-from 8 × 8 masks and rules stretched from a 1 × 1 mask are not read, and an
-image drawn twice in one place is read once. A document's crops are capped
+An image a document draws or places (a PDF's raster region, a DOCX's or a
+workbook's picture, an e-mail's inline image) is read only if its own pixels
+can hold a line of text: 10 px on its short side, whatever size it is drawn
+at (measured: the engine reads a line exactly from 10 px tall, and misreads
+it below); an image given on its own is read whatever its size. A form's
+checkboxes drawn from 8 × 8 masks and rules stretched from a 1 × 1 mask are
+not read, and an image drawn twice in one place is read once. So is an image
+drawn again elsewhere, on its page or another, at the same size and the same
+way up: a form's checkbox drawn two hundred times is read once, its reading
+laid on every box, and counts once against the cap. A document's crops are capped
 by [`ocr.max_crops`](config.md#ocr) (default 1000): past it, pages read whole
 come first, then routed regions, then small ones, and a note on stderr says
 how many were left. `render-routed --ocr-regions` adds the crops `convert`
 reads in mode `ocr`, from the same selection and under the same cap; the model's own
 crops (pages, routed regions) are written whatever the cap, so past it the
-three-step path also reads those.
+three-step path also reads those. A copy is not cropped for the engine (a
+routed one still is, for the model): `convert --ocr-words` lays the words of
+the first drawing on it, unless it has a word file of its own. A drawing whose
+box shows more than the image (a glyph, a path or another image across it: a
+field's frame with a value typed in it, a tick over a box) or less (a clip
+cutting it, as one part of a sprite sheet) is no copy: it is read on its own
+and lends its reading to none.
 
 Given a crops directory, `fdoc ocr` reads its `manifest.jsonl` and only the crops
 whose words a document takes, by their `reason`: `scanned`, `near_blank`,
-`broken_text`, `region`, `small_region` and `embedded_image` (a DOCX's
-picture). A page asked for on a doubt about its
+`broken_text`, `region`, `small_region`, `embedded_image` (a DOCX's or an
+XLSX's picture, an e-mail's inline image), `small_image` (one under a model's floor) and `untexty_image` (one the pixel probe does not take for text). A page asked for on a doubt about its
 structure already has its text, and a table crop asks about structure; both are
 left for a model. Given image files (PNG, JPEG, TIFF), it reads them all,
 decoded upright by their EXIF orientation; of a multi-page TIFF, the first page.
@@ -89,10 +102,13 @@ all its pipelines and is shrunk after each pass, so a process that has read
 large images holds under 1 GB between them, not the largest image's peak.
 
 The passes read at once share one budget, [`ocr.max_memory`](config.md#ocr),
-8 GiB by default (four pages at 300 dpi, or three 12 Mpx photos): a pass that
-does not fit beside those being read waits, in turn; one larger than the whole
-budget is read alone. So `-j` and the cap set how fast a batch reads, and the
-budget bounds what it holds. Measured with `-j4`, four images at once:
+by default a third of the memory free when the engine opens, at most 8 GiB (four
+pages at 300 dpi, or three 12 Mpx photos): a
+pass that does not fit beside those being read waits, in turn; one larger than
+the whole budget is read alone. So `-j` and the cap set how fast a batch reads, and the
+budget bounds what it holds. A batch sets the budget aside, with 0.3 GB a pipeline,
+before it counts how many documents the memory free holds
+([Batches](../reference/limits.md#batches)). Measured with `-j4`, four images at once:
 
 | images | 8 GiB budget | no bound |
 |---|---|---|

@@ -12,15 +12,17 @@ PNG, JPEG and TIFF (classic and BigTIFF), read as **one page of pixels**.
 
 Every other source this library takes has a text layer or declared structure,
 so there is always something to fall back on. An image has neither. It is read
-by an OCR engine, or by the deep reader, and without either the honest output
-is nothing:
+by an OCR engine (mode `ocr`, or the words one wrote, `--ocr-words`), by a
+model's reading supplied (`--tier-results`) or by the configured model (mode `vlm`), and
+without any of them the honest output is nothing. It is warned about as a
+PDF's page nothing read is, and listed in `doc:unreadPages`:
 
 ```
-note: image/png carries no text layer, so only OCR or a model can read it
-      give --mode ocr --models DIR to read it on this machine, or --mode vlm with a model reader (`fdoc config gemini`)
+warning: scan: fluree-doc-parse: page 1 carries content no reader transcribed (Scanned). This output is missing it.
+note: scan: read it with --mode ocr --models DIR on this machine, --mode vlm with a model reader (`fdoc config gemini`), or readings from --ocr-words or --tier-results
 ```
 
-That message matters more here than anywhere else, because an empty document
+That warning matters more here than anywhere else, because an empty document
 is otherwise indistinguishable from a blank image. See
 [`fdoc config`](../cli/config.md).
 
@@ -30,23 +32,47 @@ With the built-in engine (mode `ocr`, see [`fdoc convert`](../cli/convert.md#ocr
 or the words an engine wrote (`--ocr-words`, the file `<stem>_p0_full.json`, or
 `<stem>.json` as `fdoc ocr` names the words of an image file), the image's page
 is **upright** — a phone photo's EXIF orientation applied — and the engine's
-words are laid on it as glyphs, exactly as on a scanned PDF page. The same layout pass then gives paragraphs, tables and headings, each
+words are laid on it as glyphs, exactly as on a scanned PDF page; an image
+whose text is upside down or sideways is read in the frame where it runs
+upright (see
+[OCR](../cli/convert.md#ocr)). The same layout pass then gives paragraphs, tables and headings, each
 element with its `doc:bbox`, marked `provenance: "ocr"`.
 
 For an outside engine, [`fdoc dev render-routed`](../cli/dev.md) writes the
 image's crop, `<stem>_p0_full.png`: the image upright, at its own resolution
 (`scale` 1), drawn over white where it is transparent, with the reason
-`near_blank`. [`fdoc ocr`](../cli/ocr.md) reads it, or the image file itself.
+`scanned`. [`fdoc ocr`](../cli/ocr.md) reads it, or the image file itself.
 Either way the words land where `convert` reads them.
+
+An image given on its own is given to be read, and is read as a scanned
+page is: the pixel probe that keeps a document's photographs and charts from
+the configured model does not judge it, nor does the noise rule an OCR reading of a
+picture or of a PDF region is held to. What an engine reads in it is in the
+output, however unsure, as the words of a scan read poorly are. However few
+they are, the image is read: a stamp's `PAID` may be all it holds. The floor
+a scanned PDF's page is held to (`OcrSparse`, a page read whole under 40
+characters) judges a page among pages of text, and is not applied to an
+image given alone; only an image OCR took no word in is listed unread. OCR's confidence in
+the words it took is reported in [`doc:ocrReadings`](../formats/doco.md), and
+routes nothing: a photograph's one "word" at 0.21 is in the output as a
+stamp's `PAID` at 0.97 is, and the image is not sent to a configured model
+for it. Whether a model reads an image OCR read is the run's mode
+to say, not OCR's confidence.
 
 Where OCR reads nothing, in mode `vlm`, the model reads the image
 as it would without OCR: words for other files only, a reading with no word,
 or an image too large to decode. Not with `--tier-results`: the readings
-given there are the model's, spliced over what OCR made of the image.
+given there are the model's, spliced over what OCR made of the image. Should
+the model fail (a key it cannot sign in with, the network), what OCR made of
+the image is kept, with a warning, and its reading, which took no word, is
+listed in `doc:ocrReadings`: the conversion fails only where no OCR reading
+of the image was there to keep (no words written for it).
 
 Only the first page of a multi-page TIFF is read, with a warning, and the
 others are listed in [`doc:unreadPages`](../formats/doco.md) with the reason
-`LaterPage`. Some TIFF codings are not decoded and stop the image with the
+`LaterPage`. Its pages are counted to the page limit (10,000,
+`--max-pages`); a file going on past it lists the first page past it
+`PastPageLimit`, and counts no further. Some TIFF codings are not decoded and stop the image with the
 decoder's error: CCITT Group 3 fax (Group 4 is read), YCbCr and CIELab colour.
 A JPEG that ends before its image does is read as far as it goes, with a
 warning: the decoder fills in the rest, so part of the page may be blank.
@@ -59,7 +85,7 @@ In a library, `fluree_doc_image::elements(bytes, &engine)` does all of it, and
 Without OCR words, an image becomes a single page carrying itself and no glyphs,
 which is what makes [the router](../design/router.md) send it to a reader, as
 it sends a scanned PDF page (an image with no glyphs at all is the router's
-`NearBlank`, the reason an unread image is listed with). It then takes the
+`Scanned`, the reason an unread image is listed with). It then takes the
 same page-tier path, with the same arbitration and the same output shape. No
 rule anywhere downstream knows an image is different.
 
@@ -67,6 +93,16 @@ The bytes are sent as they arrived, with their real media type. A file named
 `.png` holding a JPEG is common enough that the format is read from the
 content; re-encoding to fit one code path would spend a decode and could only
 lose detail the reader might have used.
+
+## Images inside a document
+
+The images a document places in its flow — the pictures of a DOCX, the
+pictures anchored to an XLSX's cells, the images an e-mail shows in its
+body — are read by these same rules, each as a one-page image named
+`<stem>_m<n>` (its crop `<stem>_m<n>.png`, its words and its reading
+`<stem>_m<n>.json`), and what is read in it is placed after its figure. See
+[Office files](office-and-web.md#docx) and
+[E-mail](email.md#images-in-the-body).
 
 ## Size and coordinates
 

@@ -8,15 +8,28 @@ email in; Markdown, XHTML, JSON, plain text or a DoCO JSON-LD graph out.
 A run reads in one of three [modes](docs/getting-started/modes.md), each
 building on the one before:
 
-| mode | adds | needs | nothing leaves the machine |
-|---|---|---|---|
-| `deterministic` (default) | the document's own text, layout, tables and headings, in milliseconds | nothing | yes |
-| `ocr` | the built-in OCR engine, on pages and regions whose text is pixels | the OCR assets | yes |
-| `vlm` | a model reader, for what OCR cannot do | the OCR assets and a model reader | no |
+| mode | adds | needs | overall¹ | s/doc² |
+|---|---|---|---|---|
+| `deterministic` (default) | the document's own text, layout, tables and headings | nothing | 0.923475 | **0.0069** (CPU) |
+| `ocr` | the built-in OCR engine, for text set as pixels | the OCR assets | 0.948890 | 0.356 (CPU) |
+| `vlm` | a model reader, for the pages and regions OCR cannot settle | the OCR assets and a model reader | **0.953445** | 1.086 |
 
-How each mode scores on a public 200-document corpus, against the other
-engines, is on [the benchmarks page](docs/benchmarks/README.md). Every score
-reproduces from committed model-output caches with no GPU and no API key.
+In `deterministic` and `ocr`, nothing leaves the machine.
+
+¹ 200-document public evaluation corpus, measured 2026-12-01: the standings
+[below](#where-it-stands). The `deterministic` and `ocr` scores reproduce with
+no GPU and no API key. The `vlm` score needs a model provider, and a run is
+billed per call.
+
+² One `fdoc convert` process over all 200 documents with `-j 1`, its wall
+time divided by 200, on an Apple M4 Max. No process is started per document.
+The median of five runs (`deterministic`) or three (`ocr`) after a warm-up
+run, and one run (`vlm`). With `-j 8` the same machine reads 824, 9.3 and
+5.5 documents a second. In `vlm`, 35 of the 200 documents call the model;
+the others read as they do in `ocr`. The deterministic engine and OCR are
+CPU-only, so the model reader is the sole reason to think about an API key.
+The full timing accounting is on [the benchmarks
+page](docs/benchmarks/README.md).
 
 Two principles shape every mode:
 
@@ -43,6 +56,7 @@ fdoc convert deck.pptx  -f doco              # PPTX in, slides become pages
                                              #   (charts become tables)
 fdoc convert book.xlsx  -f doco              # XLSX in, sheets become pages
                                              #   (blocks of cells become tables)
+fdoc convert orders.csv -f doco              # CSV or TSV in, one table
 fdoc convert call.vtt   -f doco              # WebVTT or SubRip in, one paragraph
                                              #   per speaker turn, with who and when
 fdoc convert reply.eml  -f doco              # .eml or .msg in, the thread split
@@ -72,7 +86,7 @@ config`](docs/cli/config.md).
 
 ## Where it stands
 
-Measured 2026-11-23 on
+Measured 2026-12-01 on
 [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench):
 200 public PDFs with hand-checked ground truth, scored by a harness neither
 written nor tuned by this project. NID scores reading order and text, TEDS
@@ -80,34 +94,42 @@ table structure, MHS heading structure; `overall` is their per-document mean.
 The reference writes a link as its words alone, so our scores are taken with
 [`--md-links text`](docs/formats/markdown.md#links-as-plain-text), which does the same.
 
-![Overall score against seconds per page for 17 engines on opendataloader-bench: fluree-doc-parse tier 1 scores 0.901 at 11 ms per page, tier 2 scores 0.909 at 0.2 s and tier 3 scores 0.941 at about 1.5 s; markitdown and liteparse, below 0.65, are listed in a note](docs/assets/accuracy-vs-speed.svg)
+![Overall score against seconds per page for 16 engines on opendataloader-bench: fluree-doc-parse scores 0.923 deterministic at 6.9 ms per page, 0.949 with OCR at 0.36 s and 0.953 with a vision-language model at 1.09 s; markitdown and liteparse, below 0.65, are listed in a note](docs/assets/accuracy-vs-speed.svg)
 
-All 17 engines scored:
+All 16 engines scored, fluree-doc-parse in each of its three modes:
 
-| # | engine | overall | NID | TEDS | MHS | s/doc |
+| # | engine | overall | NID | TEDS | MHS | s/doc³ |
 |---|---|---|---|---|---|---|
-| 1 | **fluree-doc-parse** (cascade) | **0.940703** | 0.9512 | 0.9420 | 0.9012 | ~1.5 |
-| 2 | opendataloader-hybrid | 0.906572 | 0.9337 | 0.9276 | 0.8208 | 0.463 |
-| 3 | **fluree-doc-parse** (deterministic) | **0.901319** | 0.9264 | 0.8616 | 0.8402 | **~0.011** |
-| 4 | nutrient | 0.885067 | 0.9250 | 0.7081 | 0.8190 | 0.008 |
-| 5 | docling | 0.881679 | 0.8984 | 0.8871 | 0.8240 | 0.762 |
-| 6 | opendataloader-hybrid-hydrogen | 0.876816 | 0.9260 | 0.7958 | 0.7685 | 5.068 |
-| 7 | pdf-inspector | 0.875348 | 0.9147 | 0.8141 | 0.7879 | 0.006 |
-| 8 | marker | 0.860836 | 0.8897 | 0.8076 | 0.7956 | 53.932 |
-| 9 | opendataloader-hybrid-helium | 0.845058 | 0.8789 | 0.8068 | 0.7549 | 8.620 |
-| 10 | unstructured-hires | 0.841377 | 0.9038 | 0.5883 | 0.7486 | 3.008 |
-| 11 | edgeparse | 0.836959 | 0.8938 | 0.7174 | 0.7061 | 0.036 |
-| 12 | opendataloader | 0.831209 | 0.9023 | 0.4887 | 0.7395 | 0.015 |
-| 13 | mineru | 0.831135 | 0.8574 | 0.8730 | 0.7430 | 5.962 |
-| 14 | pymupdf4llm | 0.731621 | 0.8851 | 0.4010 | 0.4122 | 0.091 |
-| 15 | unstructured | 0.685777 | 0.8818 | 0.0000 | 0.3877 | 0.077 |
-| 16 | markitdown | 0.588504 | 0.8437 | 0.2729 | 0.0000 | 0.114 |
-| 17 | liteparse | 0.575604 | 0.8660 | 0.0000 | 0.0000 | 1.061 |
+| 1 | **fluree-doc-parse** (+ VLM) | **0.953445** | 0.9584 | 0.9701 | 0.9278 | 1.086 |
+| 2 | **fluree-doc-parse** (+ OCR) | **0.948890** | 0.9583 | 0.9638 | 0.9105 | 0.356 |
+| 3 | **fluree-doc-parse** (deterministic) | **0.923475** | 0.9345 | 0.9185 | 0.8911 | **0.0069** |
+| 4 | opendataloader-hybrid | 0.906572 | 0.9337 | 0.9276 | 0.8208 | 0.463 |
+| 5 | nutrient | 0.885067 | 0.9250 | 0.7081 | 0.8190 | 0.008 |
+| 6 | docling | 0.881679 | 0.8984 | 0.8871 | 0.8240 | 0.762 |
+| 7 | opendataloader-hybrid-hydrogen | 0.876816 | 0.9260 | 0.7958 | 0.7685 | 5.068 |
+| 8 | pdf-inspector | 0.875348 | 0.9147 | 0.8141 | 0.7879 | 0.006 |
+| 9 | marker | 0.860836 | 0.8897 | 0.8076 | 0.7956 | 53.932 |
+| 10 | opendataloader-hybrid-helium | 0.845058 | 0.8789 | 0.8068 | 0.7549 | 8.620 |
+| 11 | unstructured-hires | 0.841377 | 0.9038 | 0.5883 | 0.7486 | 3.008 |
+| 12 | edgeparse | 0.836959 | 0.8938 | 0.7174 | 0.7061 | 0.036 |
+| 13 | opendataloader | 0.831209 | 0.9023 | 0.4887 | 0.7395 | 0.015 |
+| 14 | mineru | 0.831135 | 0.8574 | 0.8730 | 0.7430 | 5.962 |
+| 15 | pymupdf4llm | 0.731621 | 0.8851 | 0.4010 | 0.4122 | 0.091 |
+| 16 | unstructured | 0.685777 | 0.8818 | 0.0000 | 0.3877 | 0.077 |
+| 17 | markitdown | 0.588504 | 0.8437 | 0.2729 | 0.0000 | 0.114 |
+| 18 | liteparse | 0.575604 | 0.8660 | 0.0000 | 0.0000 | 1.061 |
 
-The deterministic engine, which uses no model, GPU or API key, places third
-on its own. The full cascade places first, 0.034 ahead of the next engine.
+³ Ours: one `fdoc convert` process over all 200 documents, its wall time
+divided by 200, as in the table at the top. The other engines' times are the
+harness's own: one process per document, each process's start-up included.
 
-Notes on how both `s/doc` figures were timed, and the caveats that apply to
+All three modes place above every other engine. The deterministic engine,
+which uses no model, GPU or API key, is 0.017 ahead of the next engine on its
+own. The built-in OCR engine, still on CPU with no key, adds 0.025. A
+vision-language model, called only for what OCR cannot settle, adds
+0.005 more.
+
+Notes on how our `s/doc` figures were timed, and the caveats that apply to
 these scores, are on [the benchmarks page](docs/benchmarks/README.md). That
 page also lists [where our output differs from the
 reference](docs/benchmarks/where-we-differ.md) and is scored lower as a
@@ -152,6 +174,13 @@ Full documentation is in [`docs/`](docs/README.md) — an mdBook, so
 - `crates/fluree-doc-html` — HTML reader
 - `crates/fluree-doc-pptx` — PPTX (OOXML) reader
 - `crates/fluree-doc-xlsx` — XLSX (OOXML) reader
+- `crates/fluree-doc-ppt` — PowerPoint 97-2003 (`.ppt`) reader
+- `crates/fluree-doc-doc` — Word 97-2003 (`.doc`) reader
+- `crates/fluree-doc-xls` — Excel 97-2003 (`.xls`) and binary (`.xlsb`) reader
+- `crates/fluree-doc-xps` — XPS and OpenXPS reader (pages for the PDF layout)
+- `crates/fluree-doc-odf` — OpenDocument reader (`.odt`, `.ods`, `.odp`)
+- `crates/fluree-doc-rtf` — RTF reader
+- `crates/fluree-doc-csv` — CSV and TSV reader
 - `crates/fluree-doc-transcript` — WebVTT and SubRip transcript reader
 - `crates/fluree-doc-vision` — reading pixels: the OCR word format shared by the readers of images
 - `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF) read by OCR as one-page documents

@@ -64,6 +64,37 @@ const MIN_COLUMN_FRACTION: f64 = 0.15;
 /// Row height for the occupancy grid, as a multiple of median font size.
 const ROW_FACTOR: f64 = 1.0;
 
+/// The most cells the occupancy grid may have. A page is a few hundred
+/// bins by a few hundred rows; glyphs boxed across millions of units (a
+/// font size or a transform no page has) would otherwise ask for a grid no
+/// memory holds, and such a page is not a page of columns.
+const MAX_GRID_CELLS: f64 = 16_777_216.0;
+
+/// Most rows of the occupancy grid one glyph of a page read whole by OCR
+/// fills: the height of type twice the body's size. A glyph taller than
+/// that fills this much about its middle, so a display line across a
+/// gutter counts as the heading [`MIN_EMPTY_ROW_FRACTION`] lets straddle
+/// it, not as ten of them. The body, and headings up to twice its size,
+/// fill the rows they always did.
+///
+/// Only OCR's glyphs: sized by their letters, an engine's boxes lay a word
+/// set huge as tall as its box, where a file's glyphs report their font's
+/// line. On drawn text, the rows a tall glyph fills keep a display line
+/// set across a page (a catalogue's slogan, a report's large figure) from
+/// being split at a gutter the page does not have.
+const MAX_GLYPH_ROWS: f64 = 2.0;
+
+/// The vertical extent `y0..y1` a glyph fills in the occupancy grid of rows
+/// `row_h` tall: its own, or [`MAX_GLYPH_ROWS`] of them about its middle.
+fn tall_held(y0: f64, y1: f64, row_h: f64) -> (f64, f64) {
+    let most = MAX_GLYPH_ROWS * row_h;
+    if y1 - y0 <= most {
+        return (y0, y1);
+    }
+    let mid = (y0 + y1) * 0.5;
+    (mid - most * 0.5, mid + most * 0.5)
+}
+
 /// An x-range holding one column's content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Column {
@@ -106,17 +137,36 @@ impl Projection {
         let mut sizes: Vec<f64> = boxed.iter().map(|g| g.font_size as f64).collect();
         sizes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let row_h = (sizes[sizes.len() / 2] * ROW_FACTOR).max(1.0);
-        let n_rows = (((max_y - min_y) / row_h).ceil() as usize).max(1);
+        // Sized as floats and checked before any is allocated: a cast of a
+        // size past `usize` saturates, and a grid of it cannot be made.
+        let (rows_f, bins_f) = (((max_y - min_y) / row_h).ceil(), (width / BIN).ceil());
+        let cells = rows_f.max(1.0) * bins_f.max(1.0);
+        if cells.is_nan() || cells > MAX_GRID_CELLS {
+            return None;
+        }
+        let n_rows = (rows_f as usize).max(1);
         if n_rows < MIN_ROWS {
             return None;
         }
 
-        let n_bins = ((width / BIN).ceil() as usize).max(1);
+        let n_bins = (bins_f as usize).max(1);
         let mut occupied = vec![vec![false; n_rows]; n_bins];
         for g in boxed {
             let b = g.bbox.unwrap();
-            let r0 = (((b.y0 - min_y) / row_h).floor().max(0.0)) as usize;
-            let r1 = (((b.y1 - min_y) / row_h).floor().max(0.0) as usize).min(n_rows - 1);
+            // A line set large is one line of the page, however many of the
+            // body's rows its height would fill. Counted by its height, a
+            // poster's title and the word set huge under it, both across
+            // the gutter, filled 21 of the page's 78 rows there: the gutter
+            // was clear down neither nine tenths of the rows nor an unbroken
+            // three quarters of them, and the two columns of panels below
+            // read as one, line across line.
+            let (y0, y1) = if g.ocr == Some(crate::glyph::OcrSource::Page) {
+                tall_held(b.y0, b.y1, row_h)
+            } else {
+                (b.y0, b.y1)
+            };
+            let r0 = (((y0 - min_y) / row_h).floor().max(0.0)) as usize;
+            let r1 = (((y1 - min_y) / row_h).floor().max(0.0) as usize).min(n_rows - 1);
             let c0 = (((b.x0 - min_x) / BIN).floor().max(0.0)) as usize;
             let c1 = (((b.x1 - min_x) / BIN).ceil().max(0.0) as usize).min(n_bins);
             for c in c0..c1.max(c0 + 1) {
@@ -613,6 +663,10 @@ pub fn detect_with_rules(
 /// line (bridged by its spaces, or with ink inside the stripe), or when
 /// most are and at least one is bridged.
 ///
+/// And a gutter that would cut a word, a letter running on into the next
+/// with no space or jump of the pen across it, is crossed, whatever the
+/// other rows say.
+///
 /// Both sides are judged by vertical overlap with a row's ink, not by a
 /// shared baseline: a sidebar's baselines sit a few points off the body's,
 /// and by baseline alone each side of it looked one-sided.
@@ -703,6 +757,30 @@ fn bridged(glyphs: &[Glyph], x0: f64, x1: f64) -> bool {
         {
             walked.push(a.origin.1);
         }
+    }
+    // A word the stripe would cut: a letter or figure before it, the next
+    // glyph drawn a letter or figure past it, on its baseline, the pen
+    // running on into it with no space between (`R-WBT FOR CONCRET` |
+    // `E (cont.)`). A column's line ends and the next column's starts with
+    // a jump of the pen; a word does not. Cut there, the text is garbled,
+    // so one such row is enough.
+    let word_cut = order.windows(2).any(|w| {
+        let (a, b) = (w[0], w[1]);
+        let (Some(ab), Some(bb)) = (a.bbox, b.bbox) else {
+            return false;
+        };
+        let alnum = |g: &Glyph| g.text.chars().all(char::is_alphanumeric) && !g.text.is_empty();
+        let fs = (a.font_size.max(b.font_size) as f64).max(1.0);
+        let pen = a.origin.0 + a.advance.unwrap_or(ab.x1 - a.origin.0);
+        alnum(a)
+            && alnum(b)
+            && ab.x1 <= x0 + 0.5
+            && bb.x0 >= x1 - 0.5
+            && (b.origin.1 - a.origin.1).abs() < fs * 0.3
+            && (b.origin.0 - pen).abs() <= fs * 0.15
+    });
+    if word_cut {
+        return true;
     }
     let crossing = two_sided
         .iter()
@@ -820,6 +898,60 @@ mod tests {
     }
 
     #[test]
+    fn a_glyph_boxed_past_any_page_asks_for_no_grid() {
+        // A page of text and one glyph a million million units across, as a
+        // giant font size or transform draws it: no grid that wide is made,
+        // and the page reads as one column.
+        let mut page = two_column_page();
+        let mut huge = g(50.0, 0.0, 9.0);
+        huge.bbox = Some(BBox {
+            x0: 50.0,
+            y0: -1e12,
+            x1: 1e12,
+            y1: 500.0,
+        });
+        page.push(huge);
+        assert_eq!(detect(&page).len(), 1);
+        let mut nan = g(50.0, 0.0, 9.0);
+        nan.bbox = Some(BBox {
+            x0: f64::NAN,
+            y0: 0.0,
+            x1: f64::NAN,
+            y1: 10.0,
+        });
+        page.push(nan);
+        assert_eq!(detect(&page).len(), 1);
+    }
+
+    #[test]
+    fn a_stripe_that_cuts_a_word_is_no_gutter() {
+        // A stripe between x=200 and x=201 with ink both sides on every row,
+        // the rows' lines jumping across it (each glyph drawn on its own,
+        // no pen run between the two sides): a gutter.
+        let mut page: Vec<Glyph> = Vec::new();
+        for row in 0..10 {
+            let y = row as f64 * 12.0;
+            let mut a = g(190.0, y, 9.0);
+            a.draw_index = row * 10;
+            let mut b = g(230.0, y, 9.0);
+            b.draw_index = row * 10 + 5;
+            page.push(a);
+            page.push(b);
+        }
+        assert!(!bridged(&page, 200.0, 201.0));
+        // A title's word across it, the pen running from a letter on one
+        // side into a letter on the other: no gutter.
+        let mut t = g(191.0, 200.0, 9.0);
+        t.advance = Some(10.0);
+        t.draw_index = 1000;
+        let mut e = g(201.0, 200.0, 9.0);
+        e.draw_index = 1001;
+        page.push(t);
+        page.push(e);
+        assert!(bridged(&page, 200.0, 201.0));
+    }
+
+    #[test]
     fn partitions_glyphs_into_the_right_columns() {
         let page = two_column_page();
         let cols = detect(&page);
@@ -881,6 +1013,40 @@ mod tests {
         }
         let cols = detect(&v);
         assert_eq!(cols.len(), 2, "a header must not mask the gutter: {cols:?}");
+    }
+
+    #[test]
+    fn a_word_set_huge_across_the_columns_is_one_row() {
+        // A poster's word set twenty times the body's size across the top:
+        // one line of the page, not the twenty rows its height would fill.
+        let mut v = two_column_page();
+        for i in 0..8 {
+            let x = 50.0 + i as f64 * 50.0;
+            v.push(Glyph {
+                bbox: Some(BBox {
+                    x0: x,
+                    y0: -230.0,
+                    x1: x + 50.0,
+                    y1: -30.0,
+                }),
+                origin: (x, -70.0),
+                font_size: 190.0,
+                ocr: Some(crate::glyph::OcrSource::Page),
+                ..g(x, 0.0, 50.0)
+            });
+        }
+        let cols = detect(&v);
+        assert_eq!(
+            cols.len(),
+            2,
+            "a huge word must not mask the gutter: {cols:?}"
+        );
+        // Drawn by the file, its glyphs report their line: it fills the
+        // rows its height does, as before.
+        for g in v.iter_mut().filter(|g| g.font_size > 100.0) {
+            g.ocr = None;
+        }
+        assert_eq!(detect(&v).len(), 1, "drawn display type keeps its rows");
     }
 
     #[test]

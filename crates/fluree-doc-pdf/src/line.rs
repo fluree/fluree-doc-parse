@@ -31,7 +31,9 @@ use fluree_doc_model::marks;
 /// the threshold is adaptive and this constant is only the fallback.
 const SPACE_GAP_RATIO: f64 = 0.20;
 
-/// Space threshold for digit-to-digit pairs, which need their own value.
+/// Space threshold for digit-to-digit pairs measured between inks, which
+/// need their own value. Measured from where the last figure's pen stopped
+/// (its advance known), figures need none: see `build_line_parted`.
 ///
 /// Fonts commonly use *tabular figures*: every digit occupies the same advance
 /// regardless of glyph width, so a narrow `1` leaves a wide edge-to-edge gap.
@@ -172,6 +174,10 @@ pub struct Line {
     /// the whole document once its lines are read
     /// ([`mark_compounds`]).
     pub compounds: Vec<String>,
+    /// Where the line's text starts past a drop cap at its head, the cap
+    /// reaching down beside the lines under it ([`drop_caps`]): those lines
+    /// line up with the text, not with the cap. `None` without one.
+    pub text_x0: Option<f64>,
 }
 
 /// Lowercase letters that rise to the x-height and no further.
@@ -509,12 +515,29 @@ fn rejoin_spanning_lines(
             if (r.bbox.x0 - cut).abs() > fs * FLUSH {
                 return None;
             }
+            // The glyph at the cut, the rest of the word it fell inside, on
+            // the line's baseline: a title whose last letters and a note
+            // after it (`E (cont.)`) are set smaller than the rest of it
+            // has its two halves' tops apart, and their feet level.
+            let first = r
+                .glyphs
+                .iter()
+                .filter_map(|&g| glyphs.get(g))
+                .filter(|g| g.bbox.is_some() && !g.text.trim().is_empty())
+                .min_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
+            let level_first = |b: &BBox| {
+                first.is_some_and(|g| {
+                    let gb = g.bbox.unwrap();
+                    g.text.chars().all(char::is_alphanumeric)
+                        && (b.y1 - gb.y1).abs() < g.font_size.max(1.0) as f64 * 0.25
+                })
+            };
             left_edges
                 .iter()
                 .filter(|(_, x1, b, rot)| {
                     (x1 - cut).abs() < fs * FLUSH
                         && r.bbox.x0 - x1 <= fs * MAX_JOIN_GAP
-                        && one_row(b, r, fs)
+                        && (one_row(b, r, fs) || level_first(b))
                         && *rot == r.rotation_bucket
                 })
                 .min_by(|a, b| {
@@ -662,6 +685,9 @@ pub fn assemble(glyphs: &[Glyph]) -> Vec<Line> {
 /// As [`assemble`], parting a row where a rule drawn up between two of its
 /// words stands: see [`part_at_walls`].
 fn assemble_walled(glyphs: &[Glyph], walls: &[BBox]) -> Vec<Line> {
+    // The first glyph of each run `reading_order` read after the run it was
+    // set over: a word of its own.
+    let mut run_starts: rustc_hash::FxHashSet<usize> = Default::default();
     let mut buckets: std::collections::BTreeMap<i32, Vec<usize>> = Default::default();
     for (i, g) in glyphs.iter().enumerate() {
         // Keep outline-less glyphs when they carry text. A space character has
@@ -719,10 +745,7 @@ fn assemble_walled(glyphs: &[Glyph], walls: &[BBox]) -> Vec<Line> {
         let (mut clusters, caps) = drop_caps(clusters, glyphs, adv);
         attach_scripts(&mut clusters, glyphs, vertical, adv);
         for c in &mut clusters {
-            c.sort_by(|&a, &b| {
-                let (oa, ob) = (glyphs[a].origin, glyphs[b].origin);
-                cmp(adv.at(oa), adv.at(ob))
-            });
+            run_starts.extend(reading_order(c, glyphs, adv));
         }
         // Each glyph's cluster, and each cluster's reach along the line.
         let mut cluster_of: rustc_hash::FxHashMap<usize, usize> = Default::default();
@@ -853,7 +876,7 @@ fn assemble_walled(glyphs: &[Glyph], walls: &[BBox]) -> Vec<Line> {
     // is derived from the whole column's gap distribution, not fixed.
     let ratio = adaptive_space_ratio(glyphs, &groups);
     for (idxs, bucket, _) in &groups {
-        if let Some(l) = build_line(glyphs, idxs, *bucket, ratio) {
+        if let Some(l) = build_line_parted(glyphs, idxs, *bucket, ratio, &run_starts) {
             lines.push(l);
         }
     }
@@ -1092,6 +1115,136 @@ fn joins_line(a: &Glyph, b: &Glyph, vertical: bool, adv: Advance) -> bool {
         || (script_attached(a, b, vertical) && script_adjacent(a, b, adv))
 }
 
+/// How far into the run drawn before it a run may start and still be read
+/// after it, in its ems: a label's last word and its colon, a value set a
+/// little too far left.
+const OVERLAP_EMS: f64 = 1.5;
+
+/// How far at least: half an em, more than any kern pulls a letter back.
+const MIN_OVERLAP_EMS: f64 = 0.5;
+
+/// A line's glyphs in reading order: along the line, except where a run the
+/// page drew whole starts over the end of the run drawn just before it and
+/// goes on past it. Read by position, the two interleave a letter at a time:
+/// an invoice's `Montant du prélèvement :` with its `29.99 €` set a few
+/// points into it read `prélèvemen2t 9:.99 €`. The later run is read after
+/// the earlier one, whole. A run is glyphs drawn one after another, the pen
+/// never going back; a run starting inside the other (an accent drawn after
+/// its letter) or with it (a copy drawn twice for weight) is no such case,
+/// and runs apart are where position puts them anyway.
+///
+/// Returns the first glyph of each run so read.
+fn reading_order(c: &mut Vec<usize>, glyphs: &[Glyph], adv: Advance) -> Vec<usize> {
+    c.sort_by(|&a, &b| cmp(adv.at(glyphs[a].origin), adv.at(glyphs[b].origin)));
+    let mut starts = Vec::new();
+    if c.len() < 5 {
+        return starts;
+    }
+    let mut drawn = c.clone();
+    drawn.sort_unstable();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut lo = 0;
+    for k in 1..drawn.len() {
+        let (p, q) = (&glyphs[drawn[k - 1]], &glyphs[drawn[k]]);
+        if drawn[k] != drawn[k - 1] + 1 || adv.at(q.origin) < adv.at(p.origin) {
+            runs.push((lo, k));
+            lo = k;
+        }
+    }
+    runs.push((lo, drawn.len()));
+    if runs.len() < 2 {
+        return starts;
+    }
+    let inked = |r: &[usize]| r.iter().filter(|&&i| glyphs[i].bbox.is_some()).count();
+    // The size most of the line is set at.
+    let body = {
+        let mut sizes: Vec<f32> = c
+            .iter()
+            .filter(|&&i| glyphs[i].bbox.is_some())
+            .map(|&i| glyphs[i].font_size)
+            .collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied().unwrap_or(0.0)
+    };
+    let pen_end = |i: usize| adv.at(glyphs[i].origin) + glyphs[i].advance.unwrap_or(0.0);
+    for w in runs.windows(2) {
+        let (a, b) = (&drawn[w[0].0..w[0].1], &drawn[w[1].0..w[1].1]);
+        if inked(a) < 3 || inked(b) < 2 {
+            continue;
+        }
+        // Type of one size: a run of scripts set over its base (`Rᵢⱼ`, a
+        // sum's limits) is mathematics' own placing, not a value set into
+        // a label.
+        let size_of = |i: usize| glyphs[i].font_size;
+        let tail: Vec<usize> = a
+            .iter()
+            .rev()
+            .filter(|&&i| glyphs[i].bbox.is_some())
+            .take(3)
+            .copied()
+            .collect();
+        // At the line's own size, too: two scripts' runs over one base
+        // (`N` with `inf` over `BN`) are of one size, the scripts'.
+        let one_size = b
+            .iter()
+            .chain(&tail)
+            .filter(|&&i| glyphs[i].bbox.is_some())
+            .all(|&i| same_size(size_of(i), size_of(b[0])))
+            && same_size(size_of(b[0]), body);
+        if !one_size {
+            continue;
+        }
+        let (a_start, a_end) = (adv.at(glyphs[a[0]].origin), pen_end(a[a.len() - 1]));
+        let (b_start, b_end) = (adv.at(glyphs[b[0]].origin), pen_end(b[b.len() - 1]));
+        let size = glyphs[b[0]].font_size.max(1.0) as f64;
+        // Set over the other's end by half an em at least: a kern, or a
+        // word set flush against the one before, is no overlap.
+        let over = a_end - b_start;
+        // And starting before the earlier run's last letter, so that
+        // position alone would interleave them: a run that only abuts the
+        // other is read right already.
+        let last = *a
+            .iter()
+            .rev()
+            .find(|&&i| glyphs[i].bbox.is_some())
+            .unwrap_or(&a[a.len() - 1]);
+        let first = *b
+            .iter()
+            .find(|&&i| glyphs[i].bbox.is_some())
+            .unwrap_or(&b[0]);
+        // Words and values meeting: the later run opens with a letter or a
+        // figure and the earlier one closes with one, or a label's colon or
+        // full stop. A mark set over a letter (`x̂`, `∉`), a bar or a bracket
+        // (`|k|`, `s⁽³⁾`), a sign kerned under its number (`3,0 %`) is the
+        // typesetting's own overlap.
+        // A spacing modifier letter (`ˆ`, `ˇ`) is a mark, letter or not.
+        let word = |i: usize, closing: bool| {
+            glyphs[i].text.chars().next().is_some_and(|ch| {
+                (ch.is_alphanumeric() && !('\u{2B0}'..='\u{2FF}').contains(&ch))
+                    || (closing && matches!(ch, ':' | '.'))
+            })
+        };
+        if !(b_start > a_start
+            && b_start < adv.at(glyphs[last].origin)
+            && over >= MIN_OVERLAP_EMS * size
+            && over <= OVERLAP_EMS * size
+            && b_end > a_end
+            && word(first, false)
+            && word(last, true))
+        {
+            continue;
+        }
+        c.retain(|i| !b.contains(i));
+        let at = c
+            .iter()
+            .position(|&i| i == a[a.len() - 1])
+            .map_or(c.len(), |p| p + 1);
+        c.splice(at..at, b.iter().copied());
+        starts.push(b[0]);
+    }
+    starts
+}
+
 /// Gap along the advance axis from the end of `a` to the start of `b`, in
 /// pen space where a glyph has no ink.
 fn forward_gap(a: &Glyph, b: &Glyph, adv: Advance) -> f64 {
@@ -1167,6 +1320,10 @@ fn loose_signs(clusters: Vec<Vec<usize>>, glyphs: &[Glyph], adv: Advance) -> Vec
 /// Smallest size, against the text beside it, of a drop cap.
 const DROP_CAP_RATIO: f64 = 2.5;
 
+/// Most lines a numeral set as a drop cap stands beside: a title's two to
+/// four, as a drop cap's foot sits on the second, third or fourth baseline.
+const DROP_CAP_LINES: usize = 4;
+
 /// Put each drop cap at the head of the first line it stands beside.
 ///
 /// A drop cap is a paragraph's first letter set large, its top at the top
@@ -1177,7 +1334,8 @@ const DROP_CAP_RATIO: f64 = 2.5;
 /// lines down. Reading order then broke too, as the line carrying the cap
 /// took its top and sorted first.
 ///
-/// A single letter at [`DROP_CAP_RATIO`] times the size of the text beside
+/// A single letter or digit at [`DROP_CAP_RATIO`] times the size of the
+/// text beside
 /// it or more, with two or more lines starting just right of it whose
 /// baselines fall between its top and its foot, is moved into the cluster
 /// of the topmost. Returns the clusters and the caps moved.
@@ -1207,7 +1365,12 @@ fn drop_caps(
             let cap = &glyphs[g];
             let Some(cb) = cap.bbox else { continue };
             let mut chars = cap.text.chars();
-            if !(chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()) {
+            let Some(first) = chars.next().filter(|_| chars.next().is_none()) else {
+                continue;
+            };
+            // A letter, or a numeral set as one: a section's number beside
+            // its title's two lines (`3` beside `3-YEAR` over `GUARANTEE`).
+            if !first.is_alphabetic() && !first.is_ascii_digit() {
                 continue;
             }
             let size = cap.font_size as f64;
@@ -1257,7 +1420,10 @@ fn drop_caps(
                         .then_some((cj, y))
                 })
                 .collect();
-            if beside.len() < 2 {
+            // A numeral heads a title of two to four lines, as a drop cap
+            // spans them: one beside a whole paragraph is a badge's or a
+            // figure's (`2` of a `PRIORITY 2` panel beside seven lines).
+            if beside.len() < 2 || (!first.is_alphabetic() && beside.len() > DROP_CAP_LINES) {
                 continue;
             }
             let (top, _) = beside.iter().copied().min_by(|a, b| cmp(a.1, b.1)).unwrap();
@@ -1339,17 +1505,36 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
                 (min_ratio..=SCRIPT_SIZE_RATIO).contains(&(small / big.max(1.0)))
             })
             .collect();
-        if bases.is_empty() {
-            continue;
-        }
+        // No base the whole cluster is a script of: it holds text at full
+        // size as well. A raised figure or mark standing in it on its own is
+        // still a note's mark, judged by its own size (`its class` and a
+        // raised `3`, another column's line on the mark's baseline). Only
+        // those: a run of letters is read with its cluster.
+        let whole = !bases.is_empty();
+        let mark_run = |run: &[usize]| {
+            let ink = inked(run);
+            ink.iter().all(|&i| {
+                glyphs[i]
+                    .text
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '*' | '†' | '‡' | '§'))
+            }) && !ink.iter().all(|&i| glyphs[i].text.trim().is_empty())
+        };
         let mut members = std::mem::take(&mut clusters[s]);
         members.sort_by(|&a, &b| cmp(adv.at(glyphs[a].origin), adv.at(glyphs[b].origin)));
         let mut runs: Vec<Vec<usize>> = Vec::new();
         for g in members {
+            let reach = if whole {
+                small
+            } else {
+                glyphs[*runs.last().and_then(|r| r.last()).unwrap_or(&g)]
+                    .font_size
+                    .max(glyphs[g].font_size) as f64
+            };
             match runs.last_mut() {
                 Some(r)
                     if forward_gap(&glyphs[*r.last().unwrap()], &glyphs[g], adv)
-                        <= small * SCRIPT_RUN_GAP =>
+                        <= reach * SCRIPT_RUN_GAP =>
                 {
                     r.push(g)
                 }
@@ -1359,6 +1544,75 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
         let mut kept: Vec<usize> = Vec::new();
         for run in runs {
             let first = &glyphs[run[0]];
+            let bases: Vec<usize> = if whole {
+                bases.clone()
+            } else if mark_run(&run) {
+                let small = size_of(&inked(&run)) as f64;
+                (lo..=hi)
+                    .filter(|&b| b != s && !clusters[b].is_empty())
+                    .filter(|&b| {
+                        clusters[b]
+                            .iter()
+                            .any(|&i| !glyphs[i].text.trim().is_empty())
+                    })
+                    .filter(|&b| {
+                        let big = size_of(&clusters[b]) as f64;
+                        (SCRIPT_MIN_RATIO..=SCRIPT_SIZE_RATIO).contains(&(small / big.max(1.0)))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if bases.is_empty() {
+                kept.extend(run);
+                continue;
+            }
+            // A run that puts no ink down, set wholly within one letter's
+            // advance of the text it would join and half that text's size or
+            // more off its baseline, past any script's raise, is an empty
+            // line's spaces, no space of that text: set beside display type a
+            // line off the title's, they fell inside the title's letters and
+            // parted it (`C` from `ar Wash Chain`, `Compa` from `ny`). A word
+            // space, on whatever baseline, starts where a letter's advance
+            // ends.
+            if run.iter().all(|&i| glyphs[i].text.trim().is_empty()) {
+                let end = &glyphs[*run.last().unwrap()];
+                let (from, to) = (
+                    adv.at(first.origin),
+                    adv.at(end.origin) + end.advance.unwrap_or(0.0),
+                );
+                let across = |g: &Glyph| {
+                    if vertical {
+                        (g.origin.0 - first.origin.0).abs()
+                    } else {
+                        (g.origin.1 - first.origin.1).abs()
+                    }
+                };
+                // The text it would join: the nearest base by baseline.
+                let inked = |b: usize| {
+                    clusters[b]
+                        .iter()
+                        .filter(|&&i| !glyphs[i].text.trim().is_empty())
+                        .map(|&i| &glyphs[i])
+                };
+                let near = bases.iter().copied().min_by(|&x, &y| {
+                    let d = |b: usize| inked(b).map(&across).fold(f64::MAX, f64::min);
+                    cmp(d(x), d(y))
+                });
+                let on_letter = near.is_some_and(|b| {
+                    inked(b).any(|g| {
+                        let size = g.font_size.max(1.0) as f64;
+                        let start = adv.at(g.origin);
+                        g.advance.is_some_and(|a| {
+                            from > start + size * 0.05 && to < start + a - size * 0.05
+                        }) && across(g) >= size * 0.5
+                    })
+                });
+                if on_letter {
+                    kept.extend(run);
+                    continue;
+                }
+            }
             let last = &glyphs[*run.last().unwrap()];
             // A raised sign is a word's: a base whose ink it stands beside
             // comes before one it reaches only through a space, which the
@@ -1372,8 +1626,13 @@ fn attach_scripts(clusters: &mut [Vec<usize>], glyphs: &[Glyph], vertical: bool,
                     if inked_only && g.text.trim().is_empty() {
                         return false;
                     }
+                    // A mark judged on its own closes the words it follows
+                    // (`its class³`); one opening a line is a note's or an
+                    // affiliation's number, read where it stands.
                     (script_attached(g, first, vertical) && script_adjacent(g, first, adv))
-                        || (script_attached(last, g, vertical) && script_adjacent(last, g, adv))
+                        || (whole
+                            && script_attached(last, g, vertical)
+                            && script_adjacent(last, g, adv))
                 })
             };
             let base = bases
@@ -1657,10 +1916,34 @@ fn part_at_gutters(lines: Vec<Line>, glyphs: &[Glyph], ratio: f64) -> Vec<Line> 
             let gutter = b.x0 - a.x1 > size * GUTTER_GAP_RATIO
                 && column_starts_in(a.x1 + size, b.x0 - size)
                 && column_starts_in(b.x0 - 1.0, b.x0 + 1.0);
+            // Text past the gap set in another size and on another baseline
+            // is another block's, whatever runs across the gap: a picture's
+            // caption level with a paragraph's line beside it, the text
+            // under the picture running on across. A paragraph's line keeps
+            // one size and baseline across its widest space.
+            // Each side's text, not a note's mark raised at the end of the
+            // last word (`MACL-153M-XX²,³`): the largest glyph of the word
+            // either side of the gap.
+            let word = |run: &mut dyn Iterator<Item = &usize>| {
+                run.map(|&j| &glyphs[j])
+                    .skip_while(|g| g.bbox.is_none())
+                    .take_while(|g| g.bbox.is_some())
+                    .max_by(|a, b| a.font_size.total_cmp(&b.font_size))
+            };
+            let other_block = match (
+                word(&mut idxs[from..k].iter().rev()),
+                word(&mut idxs[k..].iter()),
+            ) {
+                (Some(last), Some(first)) => {
+                    (last.font_size - first.font_size).abs() as f64 > RESTYLED * size
+                        && (last.origin.1 - first.origin.1).abs() > RESTYLED * size
+                }
+                _ => false,
+            };
             if b.x0 - a.x1 > size * BLOCK_GAP_RATIO
                 && (!lone_label(glyphs, &idxs[from..k])
                     || heads_a_column(me, &idxs[from..k], &glyphs[*inked], next, size))
-                && (gutter || !crossed(me, a.x1, b.x0, size))
+                && (gutter || other_block || !crossed(me, a.x1, b.x0, size))
             {
                 cuts.push(k);
             }
@@ -2379,6 +2662,37 @@ fn stray_space(glyphs: &[Glyph], idxs: &[usize], k: usize, adv: Advance) -> bool
     if between || follows {
         return false;
     }
+    // Out of turn, between two marks that close up: the mark after begins
+    // where the one before stops, its ink no further from the other's than
+    // a word space, and the page leaves no room for a space there. A
+    // producer lays a row of blank spaces across a cell, a space's width
+    // apart, before it sets the cell's text over them; read where they
+    // fell, they parted words between their letters (`wi t h`, `0 4/
+    // 30/20 2 4`). A space drawn out of turn in a real gap stays: the words
+    // stand a space's width apart. So does one after a bullet whose advance
+    // runs on past its ink to the text: the page shows the room.
+    if let (Some(b), Some(a)) = (before, after) {
+        let stop = adv.at(b.origin) + width(b);
+        let ink_gap = match (b.bbox, a.bbox) {
+            (Some(bb), Some(ab)) => adv.start(&ab) - adv.end(&bb),
+            _ => f64::INFINITY,
+        };
+        // A word space as the line pass measures one: wider between two
+        // figures, whose tabular advances leave a narrow `1` room either
+        // side.
+        let digits = b.text.chars().last().is_some_and(|c| c.is_ascii_digit())
+            && a.text.chars().next().is_some_and(|c| c.is_ascii_digit());
+        let word_space = if digits {
+            DIGIT_SPACE_GAP_RATIO
+        } else {
+            SPACE_GAP_RATIO
+        };
+        if (adv.at(a.origin) - stop).abs() <= SPACE_INSIDE * em
+            && ink_gap < word_space * a.font_size.max(1.0) as f64
+        {
+            return true;
+        }
+    }
     let same = SPACE_SAME_PLACE * em;
     before.is_some_and(|b| {
         let start = adv.at(b.origin);
@@ -2483,7 +2797,62 @@ impl Word {
     }
 }
 
+/// Each level line of `lines` (built on `glyphs`) that crosses a cut,
+/// parted there: a cut is `(x, y0, y1)`, standing at `x` between `y0` and
+/// `y1`. Each part is built again from the glyphs whose centres fall
+/// between two cuts. A row of icons' labels set close (`FISHERY AND` under
+/// one icon, `ECOSYSTEM` under the next) was assembled as one line across
+/// them; the caller cuts it at the edges of the icons' slots.
+pub(crate) fn part_at(lines: Vec<Line>, glyphs: &[Glyph], cuts: &[(f64, f64, f64)]) -> Vec<Line> {
+    if cuts.is_empty() {
+        return lines;
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        let mid = (l.bbox.y0 + l.bbox.y1) * 0.5;
+        let mut xs: Vec<f64> = cuts
+            .iter()
+            .filter(|(x, y0, y1)| mid > *y0 && mid < *y1 && *x > l.bbox.x0 && *x < l.bbox.x1)
+            .map(|(x, _, _)| *x)
+            .collect();
+        if xs.is_empty() || !l.is_horizontal() {
+            out.push(l);
+            continue;
+        }
+        xs.sort_by(f64::total_cmp);
+        let mut parts: Vec<Vec<usize>> = vec![Vec::new(); xs.len() + 1];
+        for &i in &l.glyphs {
+            let g = &glyphs[i];
+            let cx = g.bbox.map_or(g.origin.0, |b| (b.x0 + b.x1) * 0.5);
+            parts[xs.partition_point(|x| *x < cx)].push(i);
+        }
+        let built: Vec<Line> = parts
+            .iter()
+            .filter(|p| p.iter().any(|&i| !glyphs[i].text.trim().is_empty()))
+            .filter_map(|p| build_line(glyphs, p, l.rotation_bucket, SPACE_GAP_RATIO))
+            .collect();
+        if built.is_empty() {
+            out.push(l);
+        } else {
+            out.extend(built);
+        }
+    }
+    out
+}
+
 fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -> Option<Line> {
+    build_line_parted(glyphs, idxs, bucket, space_ratio, &Default::default())
+}
+
+/// As [`build_line`], with the glyphs that start a run read after the run
+/// set before it (see `reading_order`): each opens a word.
+fn build_line_parted(
+    glyphs: &[Glyph],
+    idxs: &[usize],
+    bucket: i32,
+    space_ratio: f64,
+    run_starts: &rustc_hash::FxHashSet<usize>,
+) -> Option<Line> {
     if idxs.is_empty() {
         return None;
     }
@@ -2542,6 +2911,11 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
     let mut bbox: Option<BBox> = None;
     let mut text = String::new();
     let mut prev_end: Option<f64> = None;
+    // Whether that end is where the glyph's pen stopped (its advance known),
+    // not where its ink does.
+    let mut prev_by_pen = false;
+    // Where the last inked glyph's pen stood along the line.
+    let mut prev_at: Option<f64> = None;
     let mut sizes: Vec<f32> = Vec::new();
     // A power being read: its size and baseline, and whether it is set in
     // superior figures, at the text's own size and baseline.
@@ -2616,7 +2990,42 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
                         || next_c.is_some_and(|c| ".,;:!?)]}”’".contains(c))
                         || prev_c.is_some_and(|c| "([{“‘".contains(c));
                     let one_size = !held && prev_size.is_some_and(|ps| same_size(ps, g.font_size));
-                    let ratio = if both_digit {
+                    // Tabular figures leave a wide gap between their inks,
+                    // not between their pens: measured from where the last
+                    // figure's pen stopped, figures in one number stand
+                    // against each other, and a word's space between two
+                    // numbers (`4 10GbE`, `Jul 22, 2025`) is a space as
+                    // between words.
+                    //
+                    // Inside one number the wide gap stands where the pen
+                    // measure does not see it: before a decimal point or a
+                    // unit sign, after a decimal point (`4.8`, its `8` set
+                    // apart), and after a thousands comma (`170,755`, three
+                    // figures and no more following it). So does a leader's
+                    // last dot before its page number (`.......1`).
+                    let within_number = || {
+                        let mut back = text.chars().rev();
+                        let (last, before) = (back.next(), back.next());
+                        let after_point = last == Some('.')
+                            && before.is_some_and(|c| c.is_ascii_digit() || c == '.');
+                        let thousands =
+                            last == Some(',') && before.is_some_and(|c| c.is_ascii_digit()) && {
+                                let run: String = idxs[k..]
+                                    .iter()
+                                    .flat_map(|&j| glyphs[j].text.chars())
+                                    .take(4)
+                                    .collect();
+                                let digits = run.chars().take_while(char::is_ascii_digit).count();
+                                digits == 3
+                            };
+                        let before_mark = next_c.is_some_and(|c| matches!(c, '.' | ',' | '%'));
+                        after_point || thousands || before_mark
+                    };
+                    // A raised figure after a number (`10⁵`, `derniers.¹`) is
+                    // set smaller: its place is read by the marks below, not
+                    // by a word's space.
+                    let raised_next = !prev_size.is_some_and(|ps| same_size(ps, g.font_size));
+                    let ratio = if both_digit && (!prev_by_pen || raised_next || within_number()) {
                         DIGIT_SPACE_GAP_RATIO
                     } else {
                         match line_ratio {
@@ -2624,10 +3033,18 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
                             _ => space_ratio,
                         }
                     };
-                    let after_cap = cap_head && text.chars().count() == 1;
+                    // A letter's: a numeral set as a cap is a word of its own.
+                    let one = cap_head && text.chars().count() == 1;
+                    let after_cap = one && text.chars().all(char::is_alphabetic);
+                    let after_numeral = one && text.chars().all(|c| c.is_ascii_digit());
+                    // The pen gone back more than half an em: a run read
+                    // after the one it was set over (see `reading_order`),
+                    // a word of its own.
+                    let back = run_starts.contains(&i)
+                        && prev_at.is_some_and(|p: f64| p > adv.at(g.origin));
                     if !both_cjk
                         && !after_cap
-                        && start - pe > g.font_size as f64 * ratio
+                        && (start - pe > g.font_size as f64 * ratio || back || after_numeral)
                         && !text.ends_with(' ')
                     {
                         text.push(' ');
@@ -2701,7 +3118,11 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
                     exponent = raised
                         .as_deref()
                         .filter(|m| {
-                            let power = text.ends_with(|c: char| c.is_ascii_digit())
+                            // After a figure, or a bracket a formula's term
+                            // closes (`(CFᵢ − C̄F)²`): a power, or a note's
+                            // number, raised either way.
+                            let power = text
+                                .ends_with(|c: char| c.is_ascii_digit() || c == ')' || c == ']')
                                 && m.chars().any(|c| c.is_ascii_digit())
                                 && m.chars()
                                     .all(|c| c.is_ascii_digit() || POWER_SIGNS.contains(&c));
@@ -2719,6 +3140,8 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
                     Some(a) => adv.at(g.origin) + a,
                     None => adv.end(&b),
                 });
+                prev_by_pen = g.advance.is_some();
+                prev_at = Some(adv.at(g.origin));
                 prev_size = Some(g.font_size);
                 prev_italic = g.italic;
                 bbox = Some(match bbox {
@@ -2792,15 +3215,19 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
             .filter_map(|g| g.bbox)
             .reduce(|a, b| a.union(&b));
         match own {
-            Some(o) if adv == Advance::Right && o != bbox => BBox {
-                x0: bbox.x0,
-                x1: bbox.x1,
-                y0: o.y0,
-                y1: o.y1,
-            },
-            _ => bbox,
+            Some(o) if adv == Advance::Right && o != bbox => (
+                BBox {
+                    x0: bbox.x0,
+                    x1: bbox.x1,
+                    y0: o.y0,
+                    y1: o.y1,
+                },
+                (o.x0 > bbox.x0).then_some(o.x0),
+            ),
+            _ => (bbox, None),
         }
     };
+    let (bbox, text_x0) = bbox;
 
     // Bold throughout, not in part: a bold word inside a sentence, or a
     // bold label opening a paragraph, does not make the line a heading.
@@ -2895,6 +3322,7 @@ fn build_line(glyphs: &[Glyph], idxs: &[usize], bucket: i32, space_ratio: f64) -
         ocr,
         x_height,
         compounds: Vec::new(),
+        text_x0,
     })
 }
 
@@ -2919,42 +3347,75 @@ pub(crate) fn opening_letters(text: &str) -> String {
     letters(text.split_whitespace().next().unwrap_or(""), false)
 }
 
-/// Marks each line that ends on a word and a hyphen with the words the
-/// document sets after that word and a hyphen whole on one line, and never
-/// closed up (`treatment-emergent`, never `treatmentemergent`). A break
-/// inside a word and a break at a compound's own hyphen look alike at a
-/// line's end, both between two lowercase letters; the document's own
+/// The words a document sets after a word and a hyphen whole on one line,
+/// and never closed up (`treatment-emergent`, never `treatmentemergent`).
+/// A break inside a word and a break at a compound's own hyphen look alike
+/// at a line's end, both between two lowercase letters; the document's own
 /// text tells them apart.
-pub fn mark_compounds(lines: &mut [&mut Line]) {
-    use std::collections::{HashMap, HashSet};
-    let mut whole: HashMap<String, Vec<String>> = HashMap::new();
-    let mut closed: HashSet<String> = HashSet::new();
-    for l in lines.iter() {
-        let words: Vec<&str> = l.text.split_whitespace().collect();
-        for (i, w) in words.iter().enumerate() {
-            // A line's closing hyphen is no evidence: it may be the break.
-            let last = i + 1 == words.len() && w.ends_with('-');
-            let parts: Vec<&str> = w.split('-').collect();
-            if parts.len() == 1 {
-                closed.insert(w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase());
-                continue;
-            }
-            if last {
-                continue;
-            }
-            for p in parts.windows(2) {
-                let (a, b) = (letters(p[0], true), letters(p[1], false));
-                if a.chars().count() >= 2 && b.chars().count() >= 2 {
-                    let v = whole.entry(a).or_default();
-                    if !v.contains(&b) {
-                        v.push(b);
+#[derive(Debug, Default)]
+pub struct Compounds {
+    whole: std::collections::HashMap<String, Vec<String>>,
+    closed: std::collections::HashSet<String>,
+}
+
+impl Compounds {
+    /// Read from the document's lines.
+    pub fn of<'a>(lines: impl Iterator<Item = &'a str>) -> Compounds {
+        let mut c = Compounds::default();
+        for text in lines {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            for (i, w) in words.iter().enumerate() {
+                // A line's closing hyphen is no evidence: it may be the break.
+                let last = i + 1 == words.len() && w.ends_with('-');
+                let parts: Vec<&str> = w.split('-').collect();
+                if parts.len() == 1 {
+                    c.closed
+                        .insert(w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase());
+                    continue;
+                }
+                if last {
+                    continue;
+                }
+                for p in parts.windows(2) {
+                    let (a, b) = (letters(p[0], true), letters(p[1], false));
+                    if a.chars().count() >= 2 && b.chars().count() >= 2 {
+                        let v = c.whole.entry(a).or_default();
+                        if !v.contains(&b) {
+                            v.push(b);
+                        }
                     }
                 }
             }
         }
+        c
     }
-    if whole.is_empty() {
-        return;
+
+    /// The words the document sets whole after `stem`'s last word and a
+    /// hyphen, and never closed up with it.
+    pub fn after(&self, stem: &str) -> Vec<String> {
+        let a = letters(stem.split_whitespace().next_back().unwrap_or(""), true);
+        self.whole.get(&a).map_or_else(Vec::new, |v| {
+            v.iter()
+                .filter(|b| !self.closed.contains(&format!("{a}{b}")))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Whether a hyphen ending `stem`, with `next` after it, is a compound's
+    /// own: the document sets the two halves whole elsewhere.
+    pub fn keeps(&self, stem: &str, next: &str) -> bool {
+        self.after(stem).contains(&opening_letters(next))
+    }
+}
+
+/// Marks each line that ends on a word and a hyphen with the words the
+/// document sets after that word and a hyphen whole on one line, and never
+/// closed up ([`Compounds`]).
+pub fn mark_compounds(lines: &mut [&mut Line]) -> Compounds {
+    let c = Compounds::of(lines.iter().map(|l| l.text.as_str()));
+    if c.whole.is_empty() {
+        return c;
     }
     for l in lines.iter_mut() {
         let Some(stem) = l
@@ -2965,15 +3426,12 @@ pub fn mark_compounds(lines: &mut [&mut Line]) {
         else {
             continue;
         };
-        let a = letters(stem, true);
-        if let Some(v) = whole.get(&a) {
-            l.compounds = v
-                .iter()
-                .filter(|b| !closed.contains(&format!("{a}{b}")))
-                .cloned()
-                .collect();
+        let after = c.after(stem);
+        if c.whole.contains_key(&letters(stem, true)) {
+            l.compounds = after;
         }
     }
+    c
 }
 
 #[cfg(test)]
@@ -3381,6 +3839,71 @@ mod tests {
     }
 
     #[test]
+    fn a_value_set_over_its_labels_end_is_read_after_it() {
+        // `Amount:` at 8pt, 4pt a letter, its pen ending at 78; `29.99`
+        // drawn after it from 72, three-quarters of an em into it.
+        let mut v = sized_word("Amount:", 50.0, 100.0, 8.0);
+        v.extend(sized_word("29.99", 72.0, 100.0, 8.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["Amount: 29.99"]);
+    }
+
+    #[test]
+    fn overlaps_that_are_the_typesettings_own_keep_position_order() {
+        let moved = |v: &[Glyph]| {
+            let mut c: Vec<usize> = (0..v.len()).collect();
+            reading_order(&mut c, v, Advance::Right)
+        };
+        // Runs that only abut: position reads them right.
+        let mut v = sized_word("Amount:", 50.0, 100.0, 8.0);
+        v.extend(sized_word("29.99", 78.5, 100.0, 8.0));
+        assert!(moved(&v).is_empty());
+        // Two scripts' runs over one base, of one size, the scripts', the
+        // second set into the first.
+        let mut v = sized_word("Learning rate", 0.0, 100.0, 10.0);
+        v.extend(sized_word("inf", 68.0, 100.0, 6.0));
+        v.extend(sized_word("BNN", 70.0, 100.0, 6.0));
+        assert!(moved(&v).is_empty());
+        // A modifier letter over a figure, drawn after the word before it
+        // and set into its last letter.
+        let mut v = sized_word("vector", 50.0, 100.0, 8.0);
+        v.extend(sized_word("ˆ0", 68.0, 100.0, 8.0));
+        assert!(moved(&v).is_empty());
+        // A bar set over the end of the word before it.
+        let mut v = sized_word("value", 50.0, 100.0, 8.0);
+        v.extend(sized_word("|k|", 64.0, 100.0, 8.0));
+        assert!(moved(&v).is_empty());
+    }
+
+    #[test]
+    fn an_empty_lines_spaces_beside_display_type_part_nothing() {
+        // A 22pt title, the spaces of empty 11pt lines set at its first
+        // letter on baselines a line above and below its own, and a 16pt
+        // space of the line above set between two of its letters.
+        // A space's advance is about a quarter of its size.
+        let space = |x: f64, baseline: f64, size: f32| Glyph {
+            bbox: None,
+            advance: Some(size as f64 * 0.28),
+            ..sized(" ", x, baseline, size)
+        };
+        let mut v = sized_word("Car", 52.0, 94.7, 22.0);
+        v.extend(sized_word("Wash", 96.0, 94.7, 22.0));
+        for baseline in [82.2, 94.8, 107.5] {
+            v.push(space(54.0, baseline, 11.0));
+        }
+        v.push(space(109.0, 82.6, 16.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(texts.iter().any(|t| t == "Car Wash"), "{texts:?}");
+        // A word space raised off the baseline, set where a letter's advance
+        // ends, is the line's own.
+        let mut v = sized_word("70", 52.0, 94.7, 12.0);
+        v.push(space(64.0, 90.2, 8.0));
+        v.extend(sized_word("percent", 66.2, 94.7, 12.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(texts.iter().any(|t| t == "70 percent"), "{texts:?}");
+    }
+
+    #[test]
     fn a_drop_cap_heads_the_first_line_beside_it() {
         // A 53pt `T` whose foot sits on the third line's baseline.
         let mut v = vec![sized("T", 66.0, 224.1, 53.0)];
@@ -3399,6 +3922,70 @@ mod tests {
         v.extend(sized_word("grade", 99.0, 197.1, 10.5));
         let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
         assert!(!texts.iter().any(|t| t.starts_with("Agrade")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_numeral_beside_a_two_line_title_heads_its_first_line() {
+        // A 68pt `3` beside `3-YEAR` over `GUARANTEE` at 25pt, its foot on
+        // the second line's baseline: read with the top line, a word apart.
+        let mut v = vec![sized("3", 97.6, 172.7, 68.0)];
+        v.extend(sized_word("3-YEAR", 147.1, 147.2, 25.0));
+        v.extend(sized_word("GUARANTEE", 146.7, 170.2, 25.0));
+        let lines = assemble(&v);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["3 3-YEAR", "GUARANTEE"]);
+        // Its text starts past the numeral, where the line under it does.
+        let at = lines[0].text_x0.expect("text past the numeral");
+        assert!(
+            (at - lines[1].bbox.x0).abs() < 2.0,
+            "{at} {:?}",
+            lines[1].bbox
+        );
+        // One of a number's digits is not moved without the rest: the next
+        // digit, not the title, is what stands right of it.
+        let mut v = vec![
+            sized("1", 90.0, 172.7, 68.0),
+            sized("0", 125.0, 172.7, 68.0),
+        ];
+        v.extend(sized_word("YEARS", 165.0, 147.2, 25.0));
+        v.extend(sized_word("SERVICE", 165.0, 170.2, 25.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(!texts.iter().any(|t| t.starts_with("1 YEARS")), "{texts:?}");
+        // Beside a paragraph's seven lines, a numeral is a panel's, not a
+        // title's.
+        let mut v = vec![sized("2", 60.0, 190.0, 90.0)];
+        for k in 0..7 {
+            v.extend(sized_word("words", 108.0, 120.0 + 11.0 * k as f64, 9.0));
+        }
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(!texts.iter().any(|t| t.starts_with("2 words")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_power_after_a_formulas_bracket_stays_raised() {
+        // `(a−b)` at 11pt and a 7pt `2` raised 4pt after it: a square, not
+        // the figure two (`(a−b)2`).
+        let mut v = sized_word("(a−b)", 100.0, 200.0, 11.0);
+        v.push(sized("2", 128.0, 196.0, 7.0));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["(a−b)²"]);
+    }
+
+    #[test]
+    fn a_raised_mark_joins_its_line_beside_another_columns_text_on_its_baseline() {
+        // `its class` at 8.5pt, a space, then a 5pt `3` raised 2.8pt; the
+        // column beside sets a line at full size on the mark's baseline.
+        let mut v = sized_word("its class", 286.5, 379.3, 8.5);
+        v.push(sized("3", 322.4, 376.4, 5.0));
+        v.extend(sized_word("Max torque", 420.0, 376.4, 8.5));
+        let texts: Vec<String> = assemble(&v).into_iter().map(|l| l.text).collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("its class") && t.ends_with(['3', '³'])),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "3"), "{texts:?}");
     }
 
     #[test]
@@ -3769,6 +4356,74 @@ mod tests {
         assert_eq!(assemble(&v)[0].text, "13");
     }
 
+    /// Glyphs set one after another by their pens: each `(text, gap)` set
+    /// `gap` points after the last one's advance of 5 (2.5 for `.`, `,`).
+    fn by_pen(run: &[(&str, f64)]) -> Vec<Glyph> {
+        let mut x = 0.0;
+        run.iter()
+            .map(|&(t, gap)| {
+                x += gap;
+                let adv = if t == "." || t == "," { 2.5 } else { 5.0 };
+                let mut gl = g(t, x, 0.0, adv * 0.8, 0.0);
+                gl.advance = Some(adv);
+                x += adv;
+                gl
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_a_word_space_apart_by_pen_split() {
+        // `4 10GbE`: a word's space, a quarter em, between a count and a
+        // speed, figures inside each number pen against pen.
+        let v = by_pen(&[("4", 0.0), ("1", 2.5), ("0", 0.0), ("G", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "4 10G");
+        // `Jul 22, 2025` and `Max. 0.38`: a space after the punctuation.
+        let v = by_pen(&[("2", 0.0), ("2", 0.0), (",", 0.0), ("2", 2.5), ("0", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "22, 20");
+        let v = by_pen(&[("x", 0.0), (".", 0.0), ("0", 2.5), (".", 0.0), ("3", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "x. 0.3");
+    }
+
+    #[test]
+    fn a_number_keeps_its_figures_by_pen() {
+        // After a decimal point, set apart by its font (`4.8`).
+        let v = by_pen(&[("4", 0.0), (".", 0.0), ("8", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "4.8");
+        // After a thousands comma: three figures and no more follow.
+        let v = by_pen(&[
+            ("1", 0.0),
+            ("7", 0.0),
+            ("0", 0.0),
+            (",", 0.0),
+            ("7", 3.0),
+            ("5", 0.0),
+            ("5", 0.0),
+        ]);
+        assert_eq!(assemble(&v)[0].text, "170,755");
+        // Before a percent sign or a decimal point.
+        let v = by_pen(&[("4", 0.0), ("4", 0.0), ("%", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "44%");
+        let v = by_pen(&[("0", 0.0), (".", 3.0), ("6", 0.0)]);
+        assert_eq!(assemble(&v)[0].text, "0.6");
+        // A leader's dots run up to the page number.
+        let v = by_pen(&[("e", 0.0), (".", 0.0), (".", 0.0), (".", 0.0), ("1", 3.0)]);
+        assert_eq!(assemble(&v)[0].text, "e...1");
+        // A raised figure after a number, smaller: a power, not a word.
+        let mut v = by_pen(&[("1", 0.0), ("0", 0.0), ("5", 1.5)]);
+        v[2].font_size = 6.0;
+        v[2].origin.1 -= 4.0;
+        if let Some(b) = v[2].bbox.as_mut() {
+            b.y0 -= 4.0;
+            b.y1 -= 8.0;
+        }
+        assert!(
+            !assemble(&v)[0].text.contains("10 5"),
+            "{}",
+            assemble(&v)[0].text
+        );
+    }
+
     #[test]
     fn genuinely_separated_numbers_still_split() {
         let v = vec![g("1", 0.0, 0.0, 5.0, 0.0), g("3", 9.0, 0.0, 5.0, 0.0)];
@@ -4015,6 +4670,34 @@ mod tests {
     }
 
     #[test]
+    fn a_caption_set_smaller_past_a_gap_parts_from_the_line() {
+        // As above, but the text past the gap is a caption beside the line:
+        // set a size down, on a baseline of its own. The paragraph's lines
+        // running across say nothing of it.
+        let mut v = run_at("cccccccccccccccccccccccccccccccccccccccc", 0.0, -14.0, 0);
+        v.extend(run_at("aaaaaaaaaa", 0.0, 0.0, 50));
+        v.push(space(50.0, 60));
+        let mut caption = run_at("bbbbbbbbbbbbbbbbbbbbbbbbb", 75.0, 0.0, 61);
+        for gl in &mut caption {
+            gl.font_size *= 0.8;
+            gl.origin.1 += 2.5;
+            if let Some(b) = gl.bbox.as_mut() {
+                b.y0 += 2.5;
+                b.y1 += 2.5;
+            }
+        }
+        v.extend(caption);
+        v.extend(run_at(
+            "dddddddddddddddddddddddddddddddddddddddd",
+            0.0,
+            14.0,
+            90,
+        ));
+        let lines = assemble(&v);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+    }
+
+    #[test]
     fn a_number_set_off_by_a_tab_keeps_its_text() {
         // `3.1 ⇥ Results`: a heading's number, a space glyph, and the
         // heading's text at the tab stop.
@@ -4169,6 +4852,59 @@ mod tests {
         small.draw_index = 3;
         v.push(small);
         assert_eq!(assemble(&v)[0].text, "As x");
+    }
+
+    #[test]
+    fn a_layer_of_spaces_laid_under_a_cell_parts_no_word() {
+        // A row of blank spaces laid across a cell, 2.8 apart, drawn before
+        // the words set over them: those between two letters that close up
+        // part nothing.
+        let layer =
+            |n: usize| -> Vec<Glyph> { (0..n).map(|k| space(98.0 + 2.8 * k as f64, k)).collect() };
+        let mut v = layer(10);
+        v.extend(run("with", 100.0, 20));
+        assert_eq!(assemble(&v)[0].text.trim(), "with");
+        // Two words a space's width apart keep a space between them.
+        let mut v = layer(14);
+        v.extend(run("of", 100.0, 20));
+        v.extend(run("it", 113.0, 22));
+        let text = assemble(&v)[0].text.clone();
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["of", "it"],
+            "{text:?}"
+        );
+        // A bullet whose advance runs on past its ink to the text, and its
+        // space drawn before it: the page shows the room, and it stays.
+        let mut bullet = g("•", 90.0, 0.0, 3.0, 0.0);
+        bullet.advance = Some(10.0);
+        bullet.draw_index = 1;
+        let mut v = vec![space(100.0, 0), bullet];
+        v.extend(run("Shelves", 101.0, 2));
+        assert_eq!(assemble(&v)[0].text.trim(), "• Shelves");
+        // Two figures in tabular advances, a narrow `1` well inside its
+        // own: they close up as figures do, and the layer's space between
+        // them parts nothing.
+        let mut one = g("1", 100.0, 0.0, 1.0, 0.0);
+        one.bbox = Some(BBox {
+            x0: 102.0,
+            y0: -7.0,
+            x1: 103.0,
+            y1: 0.0,
+        });
+        one.advance = Some(5.0);
+        one.draw_index = 10;
+        let mut six = g("6", 105.0, 0.0, 4.5, 0.0);
+        six.bbox = Some(BBox {
+            x0: 105.2,
+            y0: -7.0,
+            x1: 109.7,
+            y1: 0.0,
+        });
+        six.advance = Some(5.0);
+        six.draw_index = 11;
+        let v = vec![space(103.6, 0), one, six];
+        assert_eq!(assemble(&v)[0].text.trim(), "16");
     }
 
     #[test]
@@ -4538,6 +5274,7 @@ mod tests {
             x_height: None,
             compounds: Vec::new(),
             opens_bold: false,
+            text_x0: None,
         }
     }
 
@@ -4615,6 +5352,49 @@ mod tests {
         rejoin_spanning_lines(&mut split, &[], &cols);
         assert!(split[1].is_empty(), "{:?}", split[1]);
         assert!(split[0][0].text.ends_with("lists."), "{}", split[0][0].text);
+    }
+
+    #[test]
+    fn a_title_whose_last_letters_are_set_smaller_rejoins_on_its_baseline() {
+        // `R-WBT FOR CONCRET` at 17pt, then past the cut `E (cont.)` at 8pt:
+        // the halves' tops 10pt apart, their feet on one baseline.
+        let cols = vec![
+            crate::column::Column {
+                x0: 576.0,
+                x1: 804.0,
+            },
+            crate::column::Column {
+                x0: 804.0,
+                x1: 1133.0,
+            },
+        ];
+        let e = Glyph {
+            text: "E".into(),
+            bbox: Some(BBox {
+                x0: 806.7,
+                y0: 71.3,
+                x1: 811.0,
+                y1: 78.9,
+            }),
+            page: 0,
+            origin: (806.7, 78.9),
+            rotation_deg: 0.0,
+            font_size: 8.0,
+            weight: None,
+            italic: false,
+            advance: Some(4.5),
+            draw_index: 0,
+            ocr: None,
+        };
+        let mut title = ln("R-WBT FOR CONCRET", 668.0, 803.5, 61.4, 17.4);
+        title.bbox.y1 = 78.8;
+        let mut rest = ln("E (cont.)", 806.7, 836.7, 71.3, 8.0);
+        rest.bbox.y1 = 79.1;
+        rest.glyphs = vec![0];
+        let mut split = vec![vec![title], vec![rest]];
+        rejoin_spanning_lines(&mut split, &[e], &cols);
+        assert!(split[1].is_empty(), "{:?}", split[1]);
+        assert!(split[0][0].text.contains("CONCRET"), "{}", split[0][0].text);
     }
 
     #[test]
@@ -4710,16 +5490,13 @@ mod tests {
             col(265.0, 343.0),
         ];
         let mut v = vec![
-            vec![ln("ACT-2025-000040", 53.0, 116.2, 48.2, 8.1)],
+            vec![ln("CASE-040", 53.0, 116.2, 48.2, 8.1)],
             vec![ln("4 — supporting scre", 116.2, 196.1, 48.2, 8.1)],
             vec![ln("enshots — page 2", 196.1, 263.5, 48.2, 8.1)],
             vec![],
         ];
         rejoin_spanning_lines(&mut v, &[], &cols);
-        assert_eq!(
-            v[0][0].text,
-            "ACT-2025-0000404 — supporting screenshots — page 2"
-        );
+        assert_eq!(v[0][0].text, "CASE-0404 — supporting screenshots — page 2");
         assert!(v[1].is_empty() && v[2].is_empty());
     }
 
@@ -4904,7 +5681,7 @@ mod tests {
         let mut e = mk("A break in a long word as well as in a dis-");
         {
             let mut lines: Vec<&mut Line> = vec![&mut a, &mut b, &mut c, &mut d, &mut e];
-            mark_compounds(&mut lines);
+            let _ = mark_compounds(&mut lines);
         }
         assert_eq!(b.compounds, vec!["emergent".to_string()]);
         // A closing hyphen is no evidence, and `micro` is set closed up.
