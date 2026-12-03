@@ -303,10 +303,27 @@ pub(crate) struct Read {
     pub provenance: &'static str,
 }
 
-pub(crate) enum Body {
+/// A message's body, decoded: what [`parse`] makes into elements.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Body {
+    /// Its plain text, read a line at a time.
     Plain(String),
+    /// Its HTML, read by the HTML reader.
     Html(String),
+    /// No body.
     None,
+}
+
+/// The body of a message, `.eml` or `.msg`, by its content: what [`parse`]
+/// would make into elements, decoded, without making it into them. For a
+/// caller that sizes what reading the message takes before reading it.
+pub fn body_of(bytes: &[u8]) -> Result<Body, EmailError> {
+    let read = if msg::is_compound(bytes) {
+        msg::read(bytes)?
+    } else {
+        eml::read(bytes)?
+    };
+    Ok(read.body)
 }
 
 fn assemble(mut read: Read) -> Result<Email, EmailError> {
