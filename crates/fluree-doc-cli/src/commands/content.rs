@@ -164,8 +164,9 @@ fn look_at(
         | SourceKind::Csv
         | SourceKind::Html
         | SourceKind::Transcript => {
-            content.nodes = text_nodes(src, kind).map_or(0, |(elements, cells)| {
+            content.nodes = text_nodes(src, kind).map_or(0, |(elements, cells, rows)| {
                 nodes_cost(look.output, kind, elements, cells)
+                    .saturating_add(rows.saturating_mul(look.output.csv_row_bytes()))
             });
         }
         SourceKind::Email => {
@@ -188,8 +189,7 @@ fn look_at(
 /// `output`, as a document's budget charges them, their text aside: an
 /// element at [`Output::element_bytes`], a cell at its cost and its slot's
 /// ([`CELL_BYTES`]), a CSV record's at [`Output::csv_cell_bytes`]. These
-/// were measured as the most one takes in each output (as DoCO, a node of
-/// its own, about 4 KiB), so a file of a million one-letter paragraphs is
+/// were measured as the most one takes in each output, so a file of a million one-letter paragraphs is
 /// counted at what its paragraphs take, not its bytes.
 fn nodes_cost(output: Output, kind: SourceKind, elements: u64, cells: u64) -> u64 {
     let cell = if kind == SourceKind::Csv {
@@ -203,14 +203,15 @@ fn nodes_cost(output: Output, kind: SourceKind, elements: u64, cells: u64) -> u6
 }
 
 /// The elements and table cells a text or markup file of `kind` makes at
-/// the most, counted in one pass over `src`, `(elements, cells)`: a
+/// the most, and a delimited file's records, counted in one pass over
+/// `src`, `(elements, cells, records)`: a
 /// paragraph or a line, by its lines that hold anything; a delimited
 /// file's cells, by the separators of each record that holds anything
 /// ([`Records`]); a Markdown table's,
 /// by its pipes; an HTML page's, by its start tags, a `<td>` or `<th>` a
 /// cell and any other an element. Each counts at least what its reader
 /// makes: a line is one element at the most, a start tag one node.
-fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u64)> {
+fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u64, u64)> {
     src.seek(SeekFrom::Start(0)).ok()?;
     let mut lines = Lines::default();
     let mut tags = Tags::default();
@@ -238,9 +239,12 @@ fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u6
         }
     }
     Some(match kind {
-        SourceKind::Html => (tags.elements, tags.cells),
-        SourceKind::Csv => (0, records.end()),
-        _ => (lines.end(), cells),
+        SourceKind::Html => (tags.elements, tags.cells, 0),
+        SourceKind::Csv => {
+            let cells = records.end();
+            (0, cells, records.rows)
+        }
+        _ => (lines.end(), cells, 0),
     })
 }
 
@@ -281,6 +285,8 @@ impl Lines {
 #[derive(Default)]
 struct Records {
     cells: u64,
+    /// The records that hold anything, each a row ([`Output::csv_row_bytes`]).
+    rows: u64,
     /// The current record's separators, and whether it holds anything else.
     separators: u64,
     filled: bool,
@@ -299,6 +305,7 @@ impl Records {
     fn close(&mut self) {
         if self.filled {
             self.cells = self.cells.saturating_add(self.separators + 1);
+            self.rows = self.rows.saturating_add(1);
         }
         self.separators = 0;
         self.filled = false;
@@ -545,7 +552,7 @@ fn unzipped(file: &mut (impl Read + Seek)) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fluree_doc_model::budget::{CSV_CELL_BYTES, ELEMENT_BYTES, FLAT_ELEMENT_BYTES};
+    use fluree_doc_model::budget::{CSV_ROW_BYTES, ELEMENT_BYTES};
     use std::io::Write;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -635,30 +642,35 @@ mod tests {
         let cells = 20 * 1000;
         assert_eq!(
             content_of(&csv, &look(Output::Doco)).nodes,
-            cells * (ELEMENT_BYTES + CELL_BYTES)
+            cells * (Output::Doco.csv_cell_bytes() + CELL_BYTES) + 1000 * CSV_ROW_BYTES
         );
         assert_eq!(
             content_of(&csv, &look(Output::Flat)).nodes,
-            cells * (CSV_CELL_BYTES + CELL_BYTES)
+            cells * (Output::Flat.csv_cell_bytes() + CELL_BYTES)
         );
-        // As DoCO, 16 times what its bytes count: 4 KiB a cell of 2 bytes,
-        // not 256 B.
+        // As the text, each record a row of the projection too.
+        assert_eq!(
+            content_of(&csv, &look(Output::Text)).nodes,
+            cells * (Output::Text.csv_cell_bytes() + CELL_BYTES) + 1000 * CSV_ROW_BYTES
+        );
+        // As DoCO, more than its bytes count: 384 B a cell of 2 bytes, not
+        // 256 B.
         let len = std::fs::metadata(&csv).unwrap().len();
         let content = content_of(&csv, &look(Output::Doco));
-        assert!(need(len, &content).unwrap() > len * ESTIMATE_PER_FILE_BYTE * 16);
+        assert!(need(len, &content).unwrap() > len * ESTIMATE_PER_FILE_BYTE);
         // Records of separators alone are blank, and make nothing.
         let blank = scratch("blank.csv");
         std::fs::write(&blank, ",,,,\n".repeat(1000) + "1,,2\n").unwrap();
         assert_eq!(
             content_of(&blank, &look(Output::Doco)).nodes,
-            3 * (ELEMENT_BYTES + CELL_BYTES)
+            3 * (Output::Doco.csv_cell_bytes() + CELL_BYTES) + CSV_ROW_BYTES
         );
         // Paragraphs of one letter, blank lines between them not counted.
         let text = scratch("short.txt");
         std::fs::write(&text, "a\n\n".repeat(500)).unwrap();
         assert_eq!(
             content_of(&text, &look(Output::Flat)).nodes,
-            500 * FLAT_ELEMENT_BYTES
+            500 * ELEMENT_BYTES
         );
         // HTML that leaves out `</td>`: each `<td>` a cell, each other
         // start tag an element; closing tags, comments and the doctype
@@ -672,7 +684,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             content_of(&html, &look(Output::Doco)).nodes,
-            101 * ELEMENT_BYTES + 300 * (ELEMENT_BYTES + CELL_BYTES)
+            101 * ELEMENT_BYTES + 300 * (Output::Doco.text_cell_bytes() + CELL_BYTES)
         );
     }
 
@@ -701,7 +713,7 @@ mod tests {
         let content = content_of(&path, &look(Output::Doco));
         assert_eq!(
             content.nodes,
-            31 * ELEMENT_BYTES + 101 * (ELEMENT_BYTES + CELL_BYTES)
+            31 * ELEMENT_BYTES + 101 * (Output::Doco.text_cell_bytes() + CELL_BYTES)
         );
     }
 
@@ -758,7 +770,7 @@ mod tests {
         std::fs::write(&cr, "a\r".repeat(500)).unwrap();
         std::fs::write(&crlf, "a\r\n".repeat(500)).unwrap();
         let counted = |p: &Path| content_of(p, &look(Output::Flat)).nodes;
-        assert_eq!(counted(&lf), 500 * FLAT_ELEMENT_BYTES);
+        assert_eq!(counted(&lf), 500 * ELEMENT_BYTES);
         assert_eq!(counted(&cr), counted(&lf));
         assert_eq!(counted(&crlf), counted(&lf));
         // A delimited file's records likewise.
@@ -766,7 +778,7 @@ mod tests {
         std::fs::write(&csv, "1,2\r".repeat(500)).unwrap();
         assert_eq!(
             content_of(&csv, &look(Output::Doco)).nodes,
-            1000 * (ELEMENT_BYTES + CELL_BYTES)
+            1000 * (Output::Doco.csv_cell_bytes() + CELL_BYTES) + 500 * CSV_ROW_BYTES
         );
     }
 
@@ -787,7 +799,7 @@ mod tests {
         assert_eq!(
             content_of(&path, &look(Output::Doco)).nodes,
             // The header, the table, its rows; then its cells.
-            1002 * ELEMENT_BYTES + 2000 * (ELEMENT_BYTES + CELL_BYTES)
+            1002 * ELEMENT_BYTES + 2000 * (Output::Doco.text_cell_bytes() + CELL_BYTES)
         );
         // Plain text by its lines, the header one more.
         let plain = "From: Alex Sample <alex@example.com>\r\nSubject: short\r\n\r\n".to_string()
@@ -796,7 +808,7 @@ mod tests {
         std::fs::write(&path, &plain).unwrap();
         assert_eq!(
             content_of(&path, &look(Output::Flat)).nodes,
-            301 * FLAT_ELEMENT_BYTES
+            301 * ELEMENT_BYTES
         );
     }
 
@@ -823,7 +835,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             content_of(&path, &look(Output::Doco)).nodes,
-            30 * ELEMENT_BYTES + 100 * (ELEMENT_BYTES + CELL_BYTES)
+            30 * ELEMENT_BYTES + 100 * (Output::Doco.text_cell_bytes() + CELL_BYTES)
         );
     }
 

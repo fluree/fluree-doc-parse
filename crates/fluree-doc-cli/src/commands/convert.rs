@@ -322,7 +322,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                     match converted {
                         Ok(out) => {
                             let dst = &out_dir.join(format!("{}.{}", slots[i], ext(args.format)));
-                            if let Err(e) = std::fs::write(dst, out) {
+                            if let Err(e) = out.write_file(dst) {
                                 eprintln!("error: writing {}: {e}", dst.display());
                                 failures.fetch_add(1, Ordering::Relaxed);
                                 continue;
@@ -782,7 +782,7 @@ fn convert_path(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     // What the OCR engine says about an image it reads names this file.
     let _doc = super::ocr::Reading::of(path);
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -805,7 +805,7 @@ fn convert_source(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     fluree_doc_model::budget::converting_to(output_of(args.format), || {
         read_source(path, data, src, cfg, args, pages, quiet)
     })
@@ -832,7 +832,7 @@ fn read_source(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     use common::SourceKind;
     // By its content where that says, else by its name (`input_kind`).
     let kind = common::input_kind(path, &data);
@@ -1072,7 +1072,7 @@ fn read_source(
     if !args.comments {
         elements.retain(|e| e.evidence != "comment");
     }
-    Ok(render(&elements, src, args, Vec::new(), &notes))
+    Ok(render(elements, src, args, Vec::new(), &notes))
 }
 
 /// A meeting transcript or a caption file: one paragraph per speaker turn.
@@ -1084,14 +1084,14 @@ fn convert_transcript(
     src: &Source,
     args: &ConvertArgs,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     let stem = src.stem;
     let elements = fluree_doc_transcript::parse(data).map_err(|e| common::refused(&e))?;
     if elements.is_empty() && !quiet {
         eprintln!("note: {stem}: the transcript holds no cues, so the output is empty");
     }
     Ok(render(
-        &elements,
+        elements,
         src,
         args,
         Vec::new(),
@@ -1111,7 +1111,7 @@ fn convert_email(
     cfg: &TierConfig,
     args: &ConvertArgs,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     // The images the body shows: a pasted screenshot's text follows its
@@ -1157,7 +1157,7 @@ fn convert_email(
     };
     let mut elements = email.elements;
     fluree_doc_image::place_after_figures(&mut elements, media.read);
-    Ok(render(&elements, src, args, Vec::new(), &notes))
+    Ok(render(elements, src, args, Vec::new(), &notes))
 }
 
 /// Save the files a document carries (an e-mail's attachments, a PDF's
@@ -1289,7 +1289,7 @@ fn convert_attachments(
         let out = convert_carried(f, cfg, &child_args, None, quiet)?;
         Some(out.and_then(|out| {
             let path = dir.join(format!("{}.{}", f.info.sha256, ext(args.format)));
-            std::fs::write(&path, out).map_err(|e| {
+            out.write_file(&path).map_err(|e| {
                 let e = format!("writing {}: {e}", path.display());
                 unwritten = Some(e.clone());
                 e
@@ -1378,7 +1378,7 @@ pub(crate) fn convert_carried(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Option<Result<String, String>> {
+) -> Option<Result<Rendered, String>> {
     let readable_images =
         cfg.ocr.is_some() || cfg.ocr_words.is_some() || cfg.tier_results.is_some() || cfg.escalate;
     let name = f
@@ -1508,7 +1508,7 @@ fn convert_image(
     cfg: &TierConfig,
     args: &ConvertArgs,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     let stem = src.stem;
     let format = fluree_doc_pdf::image::Format::sniff(&data).ok_or("not a recognised image")?;
     // Upright: a phone photo's page is the size the reader sees it at, as
@@ -1635,7 +1635,7 @@ fn convert_image(
         }
     }
     past_limits(stem, &notes, args.format, quiet);
-    Ok(render(&elements, src, args, sizes, &notes))
+    Ok(render(elements, src, args, sizes, &notes))
 }
 
 /// The model readings of an image read whole, as a page: a reading someone
@@ -2508,13 +2508,13 @@ fn warn_listed_scores(
 
 /// The output of a bare image as OCR read it ([`ocr_image`]), warned about
 /// as a PDF's page nothing read is.
-fn render_image_ocr(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> String {
+fn render_image_ocr(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> Rendered {
     warn_listed_scores(read.scores, &read.notes.ocr, quiet);
     if let (Some(note), false) = (read.notes.summary(), quiet) {
         eprintln!("warning: {}: {note}", src.stem);
     }
     past_limits(src.stem, &read.notes, args.format, quiet);
-    render(&read.elements, src, args, read.sizes, &read.notes)
+    render(read.elements, src, args, read.sizes, &read.notes)
 }
 
 /// What OCR made of a bare image.
@@ -2755,19 +2755,127 @@ fn image_words(
     }
 }
 
+/// A document converted, to be written: as its text, or, for DoCO, as
+/// the elements and options [`fluree_doc_model::doco::write_doco`] writes
+/// straight to the output. A DoCO graph is never held whole: a table's
+/// cells are each a node of it, and a table of half a million made 200 MB.
+pub(crate) enum Rendered {
+    Text(String),
+    Doco {
+        elements: Vec<Element>,
+        opts: Box<fluree_doc_pdf::doco::DocoOptions>,
+    },
+}
+
+impl Rendered {
+    /// Write it to `out`, buffered.
+    fn write_to(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        match self {
+            Rendered::Text(text) => {
+                let mut out = out;
+                out.write_all(text.as_bytes())?;
+                out.flush()
+            }
+            Rendered::Doco { elements, opts } => {
+                fluree_doc_pdf::doco::write_doco(elements, opts, out)
+            }
+        }
+    }
+
+    /// Write it to the file `path`, whole or not at all: into a file of its
+    /// own beside `path`, then renamed over it. A DoCO graph is written as
+    /// it is made, so a write that fails partway (a full disk) would leave
+    /// half a graph where the previous output was; it leaves that output.
+    ///
+    /// Only a path with nothing there yet, or a regular file that is not a
+    /// link and has no other name, is replaced that way: renaming over
+    /// anything else would change what it is. Everything else is opened and
+    /// written into, as a plain `-o` does, so a write that fails partway can
+    /// leave part of an output there, and the exit code says so:
+    /// - a symbolic link, written through, so the link stays a link and the
+    ///   file it names, wherever that is, gets the output;
+    /// - a file with several names (hard links), which all keep sharing it;
+    /// - a device or a FIFO (`/dev/null`), where nothing can be made beside.
+    ///
+    /// The process's own standard output named by a path (`/dev/stdout`,
+    /// `/dev/fd/1`) is written to as standard output: opening it again
+    /// would, on Linux, start the file it is redirected to over from the
+    /// start, and lose what `>>` appends to.
+    fn write_file(&self, path: &Path) -> std::io::Result<()> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if names_stdout(path) {
+            return self.write_to(std::io::stdout().lock());
+        }
+        let existing = match std::fs::symlink_metadata(path) {
+            Ok(m) if is_replaceable(&m) => Some(m.permissions()),
+            Ok(_) => return self.write_to(std::fs::File::create(path)?),
+            Err(_) => None,
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
+        let written = std::fs::File::create(&tmp).and_then(|f| {
+            // The file replaced keeps its mode, as a write into it would.
+            if let Some(perms) = existing {
+                f.set_permissions(perms)?;
+            }
+            self.write_to(&f)?;
+            f.sync_all()
+        });
+        match written.and_then(|()| std::fs::rename(&tmp, path)) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    /// It as one string, for a caller that holds the output.
+    pub(crate) fn into_string(self) -> String {
+        match self {
+            Rendered::Text(text) => text,
+            Rendered::Doco { elements, opts } => fluree_doc_pdf::doco::to_doco(&elements, &opts),
+        }
+    }
+}
+
+/// Whether `path` names this process's standard output.
+fn names_stdout(path: &Path) -> bool {
+    ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]
+        .iter()
+        .any(|p| path == Path::new(p))
+}
+
+/// Whether an output found at a path, not followed if a link, can be
+/// replaced by a file renamed over it and stay what it was: a regular file
+/// with no other name.
+fn is_replaceable(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let one_name = {
+        use std::os::unix::fs::MetadataExt;
+        m.nlink() == 1
+    };
+    #[cfg(not(unix))]
+    let one_name = true;
+    m.file_type().is_file() && one_name
+}
+
 /// Emit an element stream in the requested format. Shared by every source.
 fn render(
-    elements: &[Element],
+    mut elements: Vec<Element>,
     src: &Source,
     args: &ConvertArgs,
     pages: Vec<fluree_doc_model::PageSize>,
     notes: &fluree_doc_model::Notes,
-) -> String {
+) -> Rendered {
     // No source writes a stray control character into what it emits: a
     // model's reading or another format's text can carry one as surely as a
     // PDF's font.
-    let scrubbed: Vec<Element>;
-    let elements = if elements.iter().any(|e| {
+    if elements.iter().any(|e| {
         e.text.chars().any(fluree_doc_model::is_stray_control)
             || e.cells
                 .iter()
@@ -2775,29 +2883,20 @@ fn render(
                 .flatten()
                 .any(|c| c.chars().any(fluree_doc_model::is_stray_control))
     }) {
-        scrubbed = elements
-            .iter()
-            .cloned()
-            .map(|mut e| {
-                e.scrub_controls();
-                e
-            })
-            .collect();
-        &scrubbed[..]
-    } else {
-        elements
-    };
+        elements.iter_mut().for_each(Element::scrub_controls);
+    }
+    let text = Rendered::Text;
     match args.format {
-        Format::Md => fluree_doc_model::to_markdown_with_options(
-            elements,
+        Format::Md => text(fluree_doc_model::to_markdown_with_options(
+            &elements,
             notes,
             &fluree_doc_model::MarkdownOptions {
                 links: args.md_links.into(),
                 ..Default::default()
             },
-        ),
-        Format::Xhtml => fluree_doc_model::to_xhtml_with(elements, notes),
-        Format::Json => serde_json::to_string_pretty(elements).unwrap(),
+        )),
+        Format::Xhtml => text(fluree_doc_model::to_xhtml_with(&elements, notes)),
+        Format::Json => text(serde_json::to_string_pretty(&elements).unwrap()),
         Format::Doco => {
             // A caller naming the document names its nodes too: they are
             // minted under its IRI, so they cost the store no namespace the
@@ -2827,11 +2926,14 @@ fn render(
                 sha256: Some(src.sha256.clone()),
                 source_name: src.name.clone(),
             };
-            fluree_doc_pdf::doco::to_doco(elements, &opts)
+            Rendered::Doco {
+                elements,
+                opts: Box::new(opts),
+            }
         }
-        Format::Text => fluree_doc_pdf::doco::to_text(elements),
+        Format::Text => text(fluree_doc_pdf::doco::to_text(&elements)),
         Format::Conform => {
-            serde_json::to_string(&fluree_doc_conform::conform(elements, notes)).unwrap()
+            text(serde_json::to_string(&fluree_doc_conform::conform(&elements, notes)).unwrap())
         }
     }
 }
@@ -2844,7 +2946,7 @@ pub(crate) fn conform_report(path: &Path) -> Result<String, String> {
     let mut cfg = TierConfig::from_env_with(None, None, None, None, false);
     cfg.resolve_escalation(false, true, true);
     let slot = slots(std::slice::from_ref(&args.inputs[0])).remove(0);
-    convert_path(path, &slot, &cfg, &args, None, true)
+    convert_path(path, &slot, &cfg, &args, None, true).map(Rendered::into_string)
 }
 
 /// The note when a document has more OCR crops than `ocr.max_crops`.
@@ -2912,7 +3014,7 @@ fn convert_bytes(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     let stem = src.stem;
     // Opened once, for the outline, the links and the renders as well as
     // the extraction.
@@ -3226,7 +3328,7 @@ fn convert_bytes(
     if !args.unread_regions {
         notes.unread_regions.clear();
     }
-    Ok(render(&a.elements, src, args, sizes, &notes))
+    Ok(render(a.elements, src, args, sizes, &notes))
 }
 
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF
@@ -3245,7 +3347,7 @@ fn convert_xps(
     args: &ConvertArgs,
     pages: Option<&[usize]>,
     quiet: bool,
-) -> Result<String, String> {
+) -> Result<Rendered, String> {
     use fluree_doc_pdf::ocr::{Crop, WordReading};
     let stem = src.stem;
     let xps = fluree_doc_xps::parse(data).map_err(|e| common::refused(&e))?;
@@ -3497,7 +3599,7 @@ fn convert_xps(
     if !args.unread_regions {
         notes.unread_regions.clear();
     }
-    Ok(render(&a.elements, src, args, sizes, &notes))
+    Ok(render(a.elements, src, args, sizes, &notes))
 }
 
 /// How many pages a parser warning names on stderr; `doc:parseWarnings`
@@ -3678,18 +3780,16 @@ fn slots(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-fn write_out(out: &str, dst: Option<&Path>) -> i32 {
-    match dst {
-        Some(p) => {
-            if let Err(e) = std::fs::write(p, out) {
-                eprintln!("error: writing {}: {e}", p.display());
-                return 1;
-            }
-            0
-        }
-        None => {
-            print!("{out}");
-            0
+fn write_out(out: &Rendered, dst: Option<&Path>) -> i32 {
+    let (written, to) = match dst {
+        Some(p) => (out.write_file(p), p.display().to_string()),
+        None => (out.write_to(std::io::stdout().lock()), "stdout".into()),
+    };
+    match written {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: writing {to}: {e}");
+            1
         }
     }
 }
@@ -4334,6 +4434,99 @@ mod tests {
         );
         assert!(placed[0].read.as_ref().is_some_and(Vec::is_empty));
         assert!(placed[0].failure.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_file_is_written_whole_or_left_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fdoc-write-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.md");
+        std::fs::write(&path, "previous").unwrap();
+        // Written whole, over the previous output, nothing left beside it.
+        Rendered::Text("new".into()).write_file(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // The file replaced keeps its mode.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        Rendered::Text("newer".into()).write_file(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Rendered::Text("new".into()).write_file(&path).unwrap();
+        // A write that cannot be made leaves the previous output. Root
+        // writes into a read-only directory, so there it is not tried.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.join(".probe");
+        let root = std::fs::write(&probe, "").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        let failed = (!root).then(|| Rendered::Text("lost".into()).write_file(&path));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if let Some(failed) = failed {
+            assert!(failed.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_is_not_a_regular_file_is_written_where_it_points() {
+        use std::os::unix::fs::FileTypeExt;
+        let dir = std::env::temp_dir().join(format!("fdoc-write-through-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A device: nothing can be made beside it, so it is written to.
+        Rendered::Text("gone".into())
+            .write_file(Path::new("/dev/null"))
+            .unwrap();
+        // A link stays a link; the file it names gets the output.
+        let target = dir.join("target.md");
+        std::fs::write(&target, "previous").unwrap();
+        let link = dir.join("link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        Rendered::Text("new".into()).write_file(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        // A link to nothing yet creates its target, as a plain write does.
+        let ahead = dir.join("ahead.md");
+        let dangling = dir.join("dangling.md");
+        std::os::unix::fs::symlink(&ahead, &dangling).unwrap();
+        Rendered::Text("made".into()).write_file(&dangling).unwrap();
+        assert_eq!(std::fs::read_to_string(&ahead).unwrap(), "made");
+        assert!(std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        // A file of two names: both still name it, and both read the output.
+        let first = dir.join("first.md");
+        let second = dir.join("second.md");
+        std::fs::write(&first, "previous").unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        Rendered::Text("shared".into()).write_file(&first).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "shared");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "shared");
+        // A FIFO is written into, for whatever reads it.
+        let fifo = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let reader = {
+                let fifo = fifo.clone();
+                std::thread::spawn(move || std::fs::read_to_string(fifo).unwrap())
+            };
+            Rendered::Text("piped".into()).write_file(&fifo).unwrap();
+            assert_eq!(reader.join().unwrap(), "piped");
+            assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

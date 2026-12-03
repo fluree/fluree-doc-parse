@@ -282,6 +282,16 @@ where inputs share a stem, the source extension joins it (`report.pdf.md`,
 compared without case, as a case-insensitive file system would.
 `--attachments` names each input's directory the same way.
 
+An output file (`-o` or `--out-dir`) is written whole or not at all where
+it is a regular file or nothing is there yet: it is written beside and
+renamed over the path, so a conversion or a write that fails leaves the
+previous output. Any other path is written into, as by a shell's `>`: a
+symbolic link (it stays a link, and the file it names gets the output), a
+file with other hard links, a device or a FIFO. There, a write that fails
+partway can leave part of an output, and the exit code says it failed.
+`-o /dev/stdout` writes to standard output, so `>` and `>>` redirect it as
+they would `fdoc convert` without `-o`.
+
 ## Batch and parallelism
 
 ```bash

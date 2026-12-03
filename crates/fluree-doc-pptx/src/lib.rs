@@ -1354,21 +1354,19 @@ mod tests {
 
     #[test]
     fn a_tables_cell_costs_what_a_sheets_does() {
-        use fluree_doc_model::budget::{
-            Output, ELEMENT_BYTES, FLAT_CELL_BYTES, FLAT_ELEMENT_BYTES, TEXT_BYTES,
-        };
+        use fluree_doc_model::budget::{Output, ELEMENT_BYTES, FLAT_CELL_BYTES, TEXT_BYTES};
         let mut e = Element::new("doco:Table", String::new(), "pptx", "pptx");
         e.cells = Some(vec![vec!["ab".into(), String::new()]]);
         let spend =
             |output, memory| spend_table(&e, &mut Budget::new(memory, 0).for_output(output));
         // The table, and its cell that holds text written once in its row,
-        // or a node of its own in DoCO; its grid was spent as it was made.
-        let flat = FLAT_ELEMENT_BYTES + FLAT_CELL_BYTES + 2 * TEXT_BYTES;
-        assert!(spend(Output::Flat, flat).is_ok());
-        assert!(spend(Output::Flat, flat - 1).is_err());
-        let doco = 2 * ELEMENT_BYTES + 2 * TEXT_BYTES;
-        assert!(spend(Output::Doco, doco).is_ok());
-        assert!(spend(Output::Doco, doco - 1).is_err());
+        // or as a node of its own in DoCO, a node at a time, at the same
+        // cost; its grid was spent as it was made.
+        let need = ELEMENT_BYTES + FLAT_CELL_BYTES + 2 * TEXT_BYTES;
+        for output in [Output::Flat, Output::Doco] {
+            assert!(spend(output, need).is_ok());
+            assert!(spend(output, need - 1).is_err());
+        }
     }
 
     /// A stored package of `parts`.
@@ -1796,16 +1794,20 @@ mod tests {
         // A table that ends is spent at its grid, what it was spent at as
         // it was read part of it, not on top: 3,000 cells and 1,000 rows
         // read, a grid of 3,000, the table's element, and the 2,997 empty
-        // cells under its header DoCO writes as nodes all the same.
+        // cells under its header DoCO writes as nodes all the same, each
+        // written once made, at a cell's cost.
         let rows = "<a:tr><a:tc></a:tc><a:tc></a:tc><a:tc></a:tc></a:tr>".repeat(1_000);
         let x = slide(&format!(
             "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
         ));
-        let node = fluree_doc_model::budget::ELEMENT_BYTES;
-        let mut fits = Budget::new(4_100 * cell + 3_000 * node, 0);
+        let (node, element) = (
+            fluree_doc_model::budget::FLAT_CELL_BYTES,
+            fluree_doc_model::budget::ELEMENT_BYTES,
+        );
+        let mut fits = Budget::new(4_100 * cell + element + 3_000 * node, 0);
         parse_slide(&x, 0, &|_| None, &mut fits).unwrap();
         // Those nodes are spent: a budget short of them refuses it.
-        let mut short = Budget::new(4_100 * cell + 2_000 * node, 0);
+        let mut short = Budget::new(4_100 * cell + element + 2_000 * node, 0);
         let err = parse_slide(&x, 0, &|_| None, &mut short).unwrap_err();
         assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
     }

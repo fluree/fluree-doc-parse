@@ -3357,13 +3357,25 @@ mod tests {
         // A table that ends is spent at its grid, what it was spent at as
         // it was read part of it, not on top: 3,000 cells and 1,000 rows
         // read, a grid of 3,000, the table's element, and the 2,997 empty
-        // cells under its header DoCO writes as nodes all the same.
+        // cells under its header DoCO writes as nodes all the same, each
+        // written once made, at a cell's cost.
         let rows = "<w:tr><w:tc></w:tc><w:tc></w:tc><w:tc></w:tc></w:tr>".repeat(1_000);
         let closed = format!("<w:tbl>{rows}</w:tbl>");
-        let node = fluree_doc_model::budget::ELEMENT_BYTES;
-        read(&closed, &mut Budget::new(4_100 * cell + 3_000 * node, 0)).unwrap();
+        let (node, element) = (
+            fluree_doc_model::budget::FLAT_CELL_BYTES,
+            fluree_doc_model::budget::ELEMENT_BYTES,
+        );
+        read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 3_000 * node, 0),
+        )
+        .unwrap();
         // Those nodes are spent: a budget short of them refuses it.
-        let err = read(&closed, &mut Budget::new(4_100 * cell + 2_000 * node, 0)).unwrap_err();
+        let err = read(
+            &closed,
+            &mut Budget::new(4_100 * cell + element + 2_000 * node, 0),
+        )
+        .unwrap_err();
         assert!(matches!(err, DocxError::TooLarge(_)), "{err}");
     }
 
@@ -4844,7 +4856,7 @@ mod tests {
     #[test]
     fn a_tables_cell_costs_what_a_sheets_does() {
         use fluree_doc_model::budget::{
-            Output, CELL_BYTES, FLAT_CELL_BYTES, FLAT_ELEMENT_BYTES, TEXT_BYTES,
+            Output, CELL_BYTES, ELEMENT_BYTES, FLAT_CELL_BYTES, TEXT_BYTES,
         };
         let cell = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
         let xml = doc(&format!(
@@ -4867,7 +4879,7 @@ mod tests {
         // Its four cells and two rows as they are read, which its grid of
         // four is made within, the table, and its three cells that hold
         // text, each written once in its row.
-        let need = 6 * CELL_BYTES + FLAT_ELEMENT_BYTES + 3 * FLAT_CELL_BYTES + 4 * TEXT_BYTES;
+        let need = 6 * CELL_BYTES + ELEMENT_BYTES + 3 * FLAT_CELL_BYTES + 4 * TEXT_BYTES;
         assert_eq!(read(need).unwrap()[0].kind, "doco:Table");
         assert!(matches!(read(need - 1), Err(DocxError::TooLarge(_))));
     }
