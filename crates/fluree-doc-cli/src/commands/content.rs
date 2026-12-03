@@ -7,9 +7,10 @@
 //! A document is counted by its file's bytes, then by what it holds where
 //! that counts more: a zip container's parts as they inflate, an image's
 //! pixels, the elements and cells a text or markup file and an office
-//! package's XML make (each costs its output a fixed amount however short
-//! its text: a CSV cell of one digit, a paragraph of one letter), and an
-//! e-mail's files where its attachments are converted with it.
+//! package's XML or an e-mail's body make (each costs its output a fixed
+//! amount however short its text: a CSV cell of one digit, a paragraph of
+//! one letter), and an e-mail's files where its attachments are converted
+//! with it.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -67,8 +68,8 @@ pub(crate) struct Content {
     pub pixels: u64,
     /// What the elements and cells it makes cost its output, by its own
     /// count of them ([`nodes_cost`]): a text or markup file's lines, cells
-    /// and tags, an office package's paragraphs and cells. 0 where not
-    /// counted.
+    /// and tags, an office package's paragraphs and cells, an e-mail's
+    /// body's lines or tags. 0 where not counted.
     pub nodes: u64,
     /// The most one file an e-mail carries is counted to take ([`need`]),
     /// where its attachments are converted with it: one at a time, while
@@ -167,8 +168,16 @@ fn look_at(
                 nodes_cost(look.output, kind, elements, cells)
             });
         }
-        SourceKind::Email if look.attachments => {
-            content.carried = carried(src, len, look).unwrap_or(0);
+        SourceKind::Email => {
+            let Some(bytes) = whole(src, len) else {
+                return content;
+            };
+            content.nodes = body_nodes(&bytes).map_or(0, |(elements, cells)| {
+                nodes_cost(look.output, kind, elements, cells)
+            });
+            if look.attachments {
+                content.carried = carried(&bytes, look).unwrap_or(0);
+            }
         }
         _ => {}
     }
@@ -235,7 +244,9 @@ fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u6
     })
 }
 
-/// Lines that hold anything, counted a byte at a time.
+/// Lines that hold anything, counted a byte at a time. A line ends at LF,
+/// CR LF or a CR alone, as the readers split them: the classic Mac OS ends
+/// a line with CR, and a file of them is as many lines as a file of LF.
 #[derive(Default)]
 struct Lines {
     count: u64,
@@ -245,11 +256,12 @@ struct Lines {
 impl Lines {
     fn feed(&mut self, b: u8) {
         match b {
-            b'\n' => {
+            // CR LF closes the line at CR, then a blank one at LF.
+            b'\n' | b'\r' => {
                 self.count += u64::from(self.filled);
                 self.filled = false;
             }
-            b'\r' | b' ' | b'\t' => {}
+            b' ' | b'\t' => {}
             _ => self.filled = true,
         }
     }
@@ -263,6 +275,9 @@ impl Lines {
 /// A delimited file's cells, counted a byte at a time: each record's
 /// separators and one more, where the record holds anything past them. A
 /// record of separators alone (`,,,`) is a blank one, which makes nothing.
+/// A record ends where a line does ([`Lines`]). Quotes are not followed: a
+/// separator or a line's end inside a quoted field counts as one, which
+/// only counts more.
 #[derive(Default)]
 struct Records {
     cells: u64,
@@ -274,9 +289,9 @@ struct Records {
 impl Records {
     fn feed(&mut self, b: u8) {
         match b {
-            b'\n' => self.close(),
+            b'\n' | b'\r' => self.close(),
             b',' | b';' | b'\t' | b'|' => self.separators += 1,
-            b'\r' | b' ' => {}
+            b' ' => {}
             _ => self.filled = true,
         }
     }
@@ -312,23 +327,27 @@ fn html_node(name: &[u8]) -> Option<Node> {
     })
 }
 
-/// An office package's start tag, by its qualified name: a paragraph or a
-/// heading (`w:p` in Word, `a:p` in PowerPoint, `text:p` and `text:h` in
+/// An office package's start tag, by its local name, as the readers match
+/// them whatever the prefix a writer chose: a paragraph or a heading
+/// (`w:p` in Word, `a:p` in PowerPoint, `text:p` and `text:h` in
 /// OpenDocument) an element; a table cell (`w:tc`, `a:tc`,
-/// `table:table-cell`) or a sheet's cell (`c`) a cell. An OpenDocument
-/// cell repeated by `table:number-columns-repeated` counts once.
+/// `table:table-cell`) or a sheet's cell (`c`, or `x:c` as some writers
+/// prefix SpreadsheetML) a cell. An OpenDocument cell repeated by
+/// `table:number-columns-repeated` counts once.
 fn package_node(name: &[u8]) -> Option<Node> {
     match name {
-        b"w:p" | b"a:p" | b"text:p" | b"text:h" => Some(Node::Element),
-        b"w:tc" | b"a:tc" | b"table:table-cell" | b"c" => Some(Node::Cell),
+        b"p" | b"h" => Some(Node::Element),
+        b"tc" | b"table-cell" | b"c" => Some(Node::Cell),
         _ => None,
     }
 }
 
-/// The longest tag name [`Tags`] tells apart: `table:table-cell`.
+/// The longest local name [`Tags`] tells apart: `table-cell`'s and HTML's
+/// are shorter.
 const TAG_NAME: usize = 16;
 
-/// Start tags counted a byte at a time, by their names, lowercased.
+/// Start tags counted a byte at a time, by their local names (a prefix,
+/// up to its colon, is dropped), lowercased.
 #[derive(Default)]
 struct Tags {
     elements: u64,
@@ -343,8 +362,12 @@ struct Tags {
 impl Tags {
     fn feed(&mut self, b: u8, node: fn(&[u8]) -> Option<Node>) {
         if self.open {
-            if b.is_ascii_alphanumeric() || (self.len > 0 && matches!(b, b':' | b'-' | b'_' | b'.'))
-            {
+            // A prefix ends: the local name starts after it.
+            if b == b':' && self.len > 0 {
+                self.len = 0;
+                return;
+            }
+            if b.is_ascii_alphanumeric() || (self.len > 0 && matches!(b, b'-' | b'_' | b'.')) {
                 if self.len < TAG_NAME {
                     self.name[self.len] = b.to_ascii_lowercase();
                 }
@@ -404,18 +427,46 @@ fn package_nodes(src: &mut (impl Read + Seek)) -> Option<(u64, u64)> {
     Some((tags.elements, tags.cells))
 }
 
-/// The most one file an e-mail of `len` bytes carries is counted to take,
-/// each by its own content ([`need`]), down through attached messages
-/// within the bounds `--parse-attachments` follows them by
-/// (`fluree_doc_email::parse_attachments_of`): converted one at a time,
-/// the largest is what the message is counted to hold beside its own.
-/// `None` where it is not a message. The look holds the message and its
-/// files decoded, bytes [`ESTIMATE_PER_FILE_BYTE`] times fewer than the
-/// whole budget at the most.
-fn carried(src: &mut (impl Read + Seek), len: u64, look: &Look) -> Option<u64> {
+/// The `len` bytes of `src`, read whole: an e-mail is looked at decoded.
+/// The look holds the message, its body and its files decoded, bytes
+/// [`ESTIMATE_PER_FILE_BYTE`] times fewer than the whole budget at the
+/// most.
+fn whole(src: &mut (impl Read + Seek), len: u64) -> Option<Vec<u8>> {
     src.seek(SeekFrom::Start(0)).ok()?;
     let mut bytes = Vec::with_capacity(usize::try_from(len).ok()?);
     src.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// The elements and cells an e-mail's own body makes, `(elements, cells)`,
+/// counted as a file of its kind is ([`text_nodes`]): its plain text by its
+/// lines, its HTML by its start tags. Its bytes alone count a body sent
+/// base64 or quoted-printable, or a dense HTML table, short. `None` where
+/// it is not a message or has no body.
+fn body_nodes(bytes: &[u8]) -> Option<(u64, u64)> {
+    match fluree_doc_email::body_of(bytes).ok()? {
+        fluree_doc_email::Body::Plain(text) => {
+            let mut lines = Lines::default();
+            text.bytes().for_each(|b| lines.feed(b));
+            // The message's header, an element of its own.
+            Some((lines.end() + 1, 0))
+        }
+        fluree_doc_email::Body::Html(html) => {
+            let mut tags = Tags::default();
+            html.bytes().for_each(|b| tags.feed(b, html_node));
+            Some((tags.elements + 1, tags.cells))
+        }
+        fluree_doc_email::Body::None => None,
+    }
+}
+
+/// The most one file an e-mail carries is counted to take, each by its
+/// own content ([`need`]), down through attached messages within the
+/// bounds `--parse-attachments` follows them by
+/// (`fluree_doc_email::parse_attachments_of`): converted one at a time,
+/// the largest is what the message is counted to hold beside its own.
+/// `None` where it is not a message.
+fn carried(bytes: &[u8], look: &Look) -> Option<u64> {
     // A file it carries is converted as a document of its own: its own
     // files are followed here, not by its conversion.
     let inner = Look {
@@ -423,7 +474,7 @@ fn carried(src: &mut (impl Read + Seek), len: u64, look: &Look) -> Option<u64> {
         ..*look
     };
     let children = fluree_doc_email::parse_attachments_of(
-        &bytes,
+        bytes,
         &fluree_doc_email::AttachmentLimits::default(),
         &mut |f: &fluree_doc_email::AttachedFile, _| {
             let len = f.bytes.len() as u64;
@@ -695,6 +746,85 @@ mod tests {
         assert!(docx_need > mail.len() as u64 * ESTIMATE_PER_FILE_BYTE * 10);
         // Attachments not converted: the message alone.
         assert_eq!(content_of(&path, &look(Output::Doco)).carried, 0);
+    }
+
+    #[test]
+    fn a_line_or_record_ends_at_a_carriage_return_alone() {
+        // The classic Mac OS's line ends: as many lines as LF makes.
+        let lf = scratch("lf.txt");
+        let cr = scratch("cr.txt");
+        let crlf = scratch("crlf.txt");
+        std::fs::write(&lf, "a\n".repeat(500)).unwrap();
+        std::fs::write(&cr, "a\r".repeat(500)).unwrap();
+        std::fs::write(&crlf, "a\r\n".repeat(500)).unwrap();
+        let counted = |p: &Path| content_of(p, &look(Output::Flat)).nodes;
+        assert_eq!(counted(&lf), 500 * FLAT_ELEMENT_BYTES);
+        assert_eq!(counted(&cr), counted(&lf));
+        assert_eq!(counted(&crlf), counted(&lf));
+        // A delimited file's records likewise.
+        let csv = scratch("cr.csv");
+        std::fs::write(&csv, "1,2\r".repeat(500)).unwrap();
+        assert_eq!(
+            content_of(&csv, &look(Output::Doco)).nodes,
+            1000 * (ELEMENT_BYTES + CELL_BYTES)
+        );
+    }
+
+    #[test]
+    fn an_email_is_counted_by_what_its_body_makes() {
+        use base64::Engine;
+        // An HTML table of 2,000 one-digit cells, sent base64: its bytes
+        // show no tag.
+        let table = format!("<table>{}</table>", "<tr><td>1<td>2</tr>".repeat(1000));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&table);
+        let mail = format!(
+            "From: Alex Sample <alex@example.com>\r\nSubject: figures\r\n\
+             MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{b64}\r\n"
+        );
+        let path = scratch("figures.eml");
+        std::fs::write(&path, &mail).unwrap();
+        assert_eq!(
+            content_of(&path, &look(Output::Doco)).nodes,
+            // The header, the table, its rows; then its cells.
+            1002 * ELEMENT_BYTES + 2000 * (ELEMENT_BYTES + CELL_BYTES)
+        );
+        // Plain text by its lines, the header one more.
+        let plain = "From: Alex Sample <alex@example.com>\r\nSubject: short\r\n\r\n".to_string()
+            + &"a\r\n".repeat(300);
+        let path = scratch("short.eml");
+        std::fs::write(&path, &plain).unwrap();
+        assert_eq!(
+            content_of(&path, &look(Output::Flat)).nodes,
+            301 * FLAT_ELEMENT_BYTES
+        );
+    }
+
+    #[test]
+    fn a_prefixed_office_part_is_counted_by_its_local_names() {
+        // SpreadsheetML as some writers prefix it, and WordprocessingML
+        // under a prefix of its own.
+        let sheet = format!(
+            "<x:worksheet xmlns:x=\"s\"><x:sheetData>{}</x:sheetData></x:worksheet>",
+            "<x:row><x:c r=\"A1\"><x:v>1</x:v></x:c><x:c><x:v>2</x:v></x:c></x:row>".repeat(50)
+        );
+        let doc = format!(
+            "<ns0:document><ns0:body>{}</ns0:body></ns0:document>",
+            "<ns0:p><ns0:pPr/><ns0:r><ns0:t>a</ns0:t></ns0:r></ns0:p>".repeat(30)
+        );
+        let path = scratch("prefixed.xlsx");
+        std::fs::write(
+            &path,
+            zip_of(&[
+                ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+                ("word/document.xml", doc.as_bytes()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            content_of(&path, &look(Output::Doco)).nodes,
+            30 * ELEMENT_BYTES + 100 * (ELEMENT_BYTES + CELL_BYTES)
+        );
     }
 
     #[test]

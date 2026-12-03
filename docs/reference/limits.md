@@ -535,19 +535,24 @@ from a look at its file before it is read:
 |---|---|
 | any | 128 MiB, and 128 bytes for each of its bytes |
 | a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
-| text, Markdown, CSV or TSV, HTML, a subtitle file, and an office package's XML | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
+| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, and an e-mail's body | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
 | an image | 8 bytes more for each pixel its header states |
 | an e-mail, with `--parse-attachments` | the largest file it carries more, each counted by this table: they are converted one at a time, while the message is held |
 
-Elements and cells are counted in one pass over the file, or over a
-package's XML parts as they inflate, at what a document's budget charges
-each ([The output converted to](#the-output-converted-to)):
+Elements and cells are counted in one pass over the file, over a
+package's XML parts as they inflate, or over an e-mail's body as its
+reader decodes it (its plain text as a text file, its HTML as a page,
+and its header one element more), at what a document's budget charges
+each ([The output converted to](#the-output-converted-to)). A line or a
+record ends at LF, CR LF or a CR alone, as the readers split them; a
+package's tags are matched by their local names, whatever the prefix
+(`x:c` as `c`), as the readers match them:
 
 | counted | as | DoCO | other outputs |
 |---|---|---|---|
-| a line that holds anything (text, Markdown, a subtitle file) | an element | 4 KiB | 2 KiB |
-| a start tag (HTML): `<td>` and `<th>` | a cell | 4.1 KiB | 640 B |
-| any other start tag (HTML) | an element | 4 KiB | 2 KiB |
+| a line that holds anything (text, Markdown, a subtitle file, a plain-text e-mail body) | an element | 4 KiB | 2 KiB |
+| a start tag (HTML, an e-mail's HTML body): `<td>` and `<th>` | a cell | 4.1 KiB | 640 B |
+| any other start tag (HTML, an e-mail's HTML body) | an element | 4 KiB | 2 KiB |
 | a separator (`,` `;` tab `\|`) or a record (CSV, TSV) | a cell | 4.1 KiB | 256 B |
 | a pipe (Markdown) | a cell | 4.1 KiB | 640 B |
 | a paragraph or heading (`w:p`, `a:p`, `text:p`, `text:h`) | an element | 4 KiB | 2 KiB |
@@ -557,7 +562,7 @@ A count that could only come to more than a whole budget is not made: a
 file whose bytes already count that much is not read past its head, and a
 package's parts are not inflated where they count that much by their size.
 
-and never more than a whole budget and what goes with it: its input, held
+A document is counted at no more than a whole budget and what goes with it: its input, held
 whole, and 1.25 GiB for what the readers' own bounds let a library take
 beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
 by default, which do not shrink with `--max-memory`. A page limit past
