@@ -795,9 +795,32 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
         out.push_str("</section>\n</section>\n");
     }
     if let Some(note) = notes.summary() {
-        out.push_str(&format!("<!-- {} -->\n", note.replace("--", "—")));
+        out.push_str(&format!("<!-- {} -->\n", comment_safe(&note)));
     }
     out.push_str("</body></html>\n");
+    out
+}
+
+/// `text` made safe to sit in an HTML or XML comment, which may not hold
+/// `--`: each `-` of such a run becomes a hyphen (U+2010), so a flag the
+/// text names (`--probe-images`) still reads as itself, where a dash in its
+/// place (`—probe-images`) read as punctuation.
+fn comment_safe(text: &str) -> String {
+    if !text.contains("--") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_run = false;
+    while let Some(c) = chars.next() {
+        if c == '-' && (in_run || chars.peek() == Some(&'-')) {
+            out.push('\u{2010}');
+            in_run = chars.peek() == Some(&'-');
+        } else {
+            out.push(c);
+            in_run = false;
+        }
+    }
     out
 }
 
@@ -1032,7 +1055,7 @@ pub fn to_markdown_with_options(
         }
     }
     if let Some(note) = notes.summary() {
-        out.push_str(&format!("\n<!-- {} -->\n", note.replace("--", "—")));
+        out.push_str(&format!("\n<!-- {} -->\n", comment_safe(&note)));
     }
     out
 }
@@ -1615,6 +1638,15 @@ mod tests {
             }],
             ..Default::default()
         };
+        // An unread page is missing from the output, and says so as it did
+        // before regions were reported.
+        assert_eq!(
+            notes.summary().as_deref(),
+            Some(
+                "fluree-doc-parse: page 1 carries content no reader transcribed \
+                 (NearBlank). This output is missing it."
+            )
+        );
         let e = para("MASTER DRAWING", vec![]);
         let x = to_xhtml_with(std::slice::from_ref(&e), &notes);
         assert!(
@@ -1688,6 +1720,110 @@ mod tests {
         let s = n.summary().unwrap();
         assert!(s.contains("pages 1, 5, 7"), "{s}");
         assert!(s.contains("NearBlank, Scanned"), "{s}");
+    }
+
+    #[test]
+    fn a_comment_holds_no_double_hyphen_and_a_flag_still_reads() {
+        assert_eq!(
+            comment_safe("probe (--probe-images), a well-known one---or not"),
+            "probe (\u{2010}\u{2010}probe-images), a well-known one\u{2010}\u{2010}\u{2010}or not"
+        );
+        assert!(!comment_safe("a --- b -- c -").contains("--"));
+        assert_eq!(comment_safe("page 3 at 56,582"), "page 3 at 56,582");
+    }
+
+    #[test]
+    fn an_unread_region_is_declared_with_its_page_and_box() {
+        use crate::element::{Notes, UnreadPage, UnreadRegion};
+        use crate::geom::BBox;
+        let region = |page, y0| UnreadRegion {
+            page,
+            bbox: BBox {
+                x0: 56.0,
+                y0,
+                x1: 556.4,
+                y1: y0 + 150.0,
+            },
+            reason: "Region".into(),
+        };
+        let one = Notes {
+            unread_regions: vec![region(2, 582.0)],
+            ..Default::default()
+        };
+        assert!(!one.is_empty());
+        assert_eq!(
+            one.summary().as_deref(),
+            Some(
+                "fluree-doc-parse: 1 raster region may hold content no reader \
+                 transcribed: page 3 at 56,582,556,732."
+            )
+        );
+        let e = para("Review memo", vec![]);
+        let x = to_xhtml_with(std::slice::from_ref(&e), &one);
+        assert!(x.contains("<!-- fluree-doc-parse: 1 raster region"), "{x}");
+        assert!(to_markdown_with(&[e], &one).contains("page 3 at 56,582,556,732"));
+
+        // A region the router declined is listed, not warned about.
+        let declined = Notes {
+            unread_regions: vec![UnreadRegion {
+                reason: "Small".into(),
+                ..region(0, 40.0)
+            }],
+            ..Default::default()
+        };
+        assert_eq!(declined.summary(), None);
+        let mixed = Notes {
+            unread_regions: vec![
+                UnreadRegion {
+                    reason: "NotTexty".into(),
+                    ..region(0, 40.0)
+                },
+                region(2, 582.0),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(mixed.summary(), one.summary());
+
+        // Images not examined are listed, not warned about: a plain run
+        // examines none, and the Markdown and XHTML carry no comment for
+        // them, alone or beside what is missing.
+        let unprobed = |page| UnreadRegion {
+            reason: "Unprobed".into(),
+            ..region(page, 40.0)
+        };
+        let alone = Notes {
+            unread_regions: vec![unprobed(4), unprobed(0), unprobed(1)],
+            ..Default::default()
+        };
+        assert_eq!(alone.summary(), None);
+        let e = para("Review memo", vec![]);
+        assert!(!to_markdown_with(std::slice::from_ref(&e), &alone).contains("<!--"));
+        assert!(!to_xhtml_with(std::slice::from_ref(&e), &alone).contains("<!--"));
+        let after = Notes {
+            unread_regions: vec![unprobed(0), region(2, 582.0)],
+            ..Default::default()
+        };
+        assert_eq!(after.summary(), one.summary());
+
+        // Listed in page order, then down the page; after unread pages.
+        let both = Notes {
+            unread: vec![UnreadPage {
+                index: 0,
+                reason: "Scanned".into(),
+            }],
+            unread_regions: vec![region(4, 300.0), region(2, 582.0), region(2, 100.0)],
+            ..Default::default()
+        };
+        let s = both.summary().unwrap();
+        assert!(
+            s.contains(
+                "page 1 carries content no reader transcribed (Scanned). \
+                 This output is missing it. 3 raster regions may hold content \
+                 no reader transcribed: page 3 at 56,100,556,250; \
+                 page 3 at 56,582,556,732; page 5 at 56,300,556,450."
+            ),
+            "{s}"
+        );
     }
 
     fn turn(text: &str, speaker: Option<&str>, start_ms: u64) -> Element {

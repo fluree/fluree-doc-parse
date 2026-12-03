@@ -542,6 +542,7 @@ mod tests {
             glyphs,
             images: Vec::new(),
             rules: Vec::new(),
+            routing: None,
             fills: Vec::new(),
             dots: Vec::new(),
             traces: Vec::new(),
@@ -550,6 +551,7 @@ mod tests {
             height: 800.0,
             rotation: 0,
             ocr: None,
+            warnings: Vec::new(),
         }
     }
 
