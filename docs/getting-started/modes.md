@@ -72,7 +72,8 @@ In `vlm`, a page sent to the model costs a call, seconds each, and only what
 OCR cannot read well is sent.
 
 Your rate depends entirely on your document mix. Measure it with [`fdoc
-triage`](../cli/triage.md) before sizing anything.
+triage --mode vlm`](../cli/triage.md) before sizing anything: its `CROPS`
+count is taken before OCR reads, so it is the most a run sends to the model.
 
 ## Where drawings point the other way
 

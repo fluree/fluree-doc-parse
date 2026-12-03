@@ -827,13 +827,12 @@ impl TierConfig {
         quiet: bool,
     ) -> Result<crate::mode::Resolved, String> {
         use crate::mode::{Given, Inputs, Mode};
-        match crate::config::load() {
-            Ok(l) => {
-                self.config_path = l.exists.then_some(l.path);
-                self.config = l.config;
-            }
-            Err(e) => eprintln!("warning: {e}"),
-        }
+        // A config that does not load stops the run, as a mode whose needs
+        // are not met does: read without it, a run would quietly drop the
+        // mode and the readers it names.
+        let l = crate::config::load()?;
+        self.config_path = l.exists.then_some(l.path);
+        self.config = l.config;
         let given = |flag: bool, env: bool| match (flag, env) {
             (true, _) => Given::Flag,
             (false, true) => Given::Env,
@@ -854,7 +853,9 @@ impl TierConfig {
                 || crate::commands::ocr::models_dir(flags.models, &self.config.ocr).is_some(),
             provider: flags.plans_only || self.config.reader_is_configured(),
             legacy_ocr: self.config.ocr.engine.is_some(),
-            legacy_vlm: self.config.escalation.enabled,
+            // From the config itself, not `provider` above: a command that
+            // only plans stands that in, and has no reader to have lost.
+            legacy_vlm: self.config.escalation.enabled && self.config.reader_is_configured(),
         };
         let r = crate::mode::resolve(&inputs)?;
         // Readings from files a variable named, under a flag's lower mode,
@@ -875,6 +876,16 @@ impl TierConfig {
         if !quiet {
             for note in &r.notes {
                 eprintln!("{note}");
+            }
+            // The layout detector's path is gone, and its variables with it:
+            // said once, so a pipeline that still sets them learns they do
+            // nothing.
+            for var in ["FDOC_TITLE_BOXES", "FDOC_INSERT_TABLES"] {
+                if set(var) {
+                    eprintln!(
+                        "note: {var} is no longer read: the layout detector's path was removed"
+                    );
+                }
             }
             if r.mode == Mode::Vlm && self.tier_results.is_some() && inputs.provider {
                 eprintln!("note: --tier-results supplies the readings; not calling the model");

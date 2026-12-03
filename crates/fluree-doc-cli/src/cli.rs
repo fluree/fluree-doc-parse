@@ -120,9 +120,10 @@ pub enum Commands {
     Triage {
         /// PDF file or directory of PDFs
         path: PathBuf,
-        /// The mode whose crops to count, as `convert --mode` decides it
-        /// [env: FDOC_MODE]
-        #[arg(long, value_enum, value_name = "MODE")]
+        /// The mode to count crops for, as `convert --mode` decides it: only
+        /// `vlm` sends crops to a model, and `CROPS` counts them before OCR
+        /// reads, so a run sends that many or fewer [env: FDOC_MODE]
+        #[arg(long, value_name = "MODE")]
         mode: Option<crate::mode::Mode>,
     },
 
@@ -268,7 +269,7 @@ pub struct ConvertArgs {
     /// the configured model reader, for what OCR cannot do; needs the assets
     /// and a reader (`fdoc config gemini`). Overrides `mode` in the config.
     /// A mode whose needs are not met is an error.
-    #[arg(long, value_enum, value_name = "MODE")]
+    #[arg(long, value_name = "MODE")]
     pub mode: Option<crate::mode::Mode>,
 
     /// Directory of model-tier readings (`<stem>_<crop>.json`; `<stem>_m<n>.json`
@@ -447,7 +448,7 @@ pub enum ConfigCommands {
         #[arg(long)]
         global: bool,
     },
-    /// Set one dotted key, e.g. `escalation.enabled false`
+    /// Set one dotted key, e.g. `mode ocr`
     Set {
         /// Dotted key, e.g. `escalation.model`
         key: String,
@@ -539,7 +540,7 @@ pub enum DevCommands {
         stored_resolution: bool,
         /// The mode whose crops to render, as `convert --mode` decides it;
         /// `ocr` and over crop the small regions too [env: FDOC_MODE]
-        #[arg(long, value_enum, value_name = "MODE")]
+        #[arg(long, value_name = "MODE")]
         mode: Option<crate::mode::Mode>,
     },
     /// Render a region manifest's crops via the pipeline's own crop path

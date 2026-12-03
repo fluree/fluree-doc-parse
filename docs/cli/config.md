@@ -230,14 +230,26 @@ as `--ocr` asks for, and says once what it leaves out:
 note: the config sets up a model reader but no mode; reading deterministic. Set mode = "vlm" in the config, or give --mode vlm
 ```
 
+`escalation.enabled`, which once turned a configured reader on by itself, no
+longer switches anything: the mode is the one switch. Set to `false`, it only
+keeps that note from being said.
+
+The mode's name is read alike wherever it is given (`--mode`, `FDOC_MODE`,
+`mode`), in any case. A name that is none of the three stops the run with
+the three listed; in the config it stops every run that reads the file, as
+any malformed value does, and `fdoc config set` refuses it, leaving the file
+as it was.
+
 `fdoc config show` prints the mode a run with no flags would read in, and
 where it came from.
 
 Two paths never call a model: `--tier-results` supplies readings someone
 already has, so paying to produce them again would be surprising; and the
-hidden `fdoc md` / `json` / `xhtml` forms, which scripts shell, so a
-configured key on the machine that runs one cannot change its output. The
-benchmark adapter passes `--no-escalate` for the same reason.
+hidden `fdoc md` / `json` / `xhtml` forms, which scripts shell, read in mode
+`deterministic` whatever the config or `FDOC_MODE` names, so what is set up
+on the machine that runs one cannot change its output. The benchmark adapter
+reads deterministic for the same reason, unless `FDOC_MODE` asks for another
+mode.
 
 ## What it costs
 

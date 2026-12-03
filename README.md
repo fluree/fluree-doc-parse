@@ -74,6 +74,7 @@ fdoc triage  document.pdf                    # what OCR or a model would read, a
 
 fdoc convert scan.pdf --mode ocr --models ~/assets/ocr   # OCR, on the machine
 fdoc config gemini --credentials key.json    # set a model reader up (mode = "vlm")
+fdoc config set ocr.models ~/assets/ocr      # vlm builds on ocr
 fdoc convert scan.pdf -f doco                # …and OCR and the model read what they must
 fdoc convert scan.pdf --no-escalate          # no model call for this run
 ```

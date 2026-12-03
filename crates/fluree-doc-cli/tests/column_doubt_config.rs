@@ -92,7 +92,12 @@ fn render_routed_writes_the_crops_the_config_file_asks_for_and_says_so() {
 fn triage_counts_the_crops_the_config_file_asks_for_and_says_so() {
     let triage = |name: &str, configured: bool, columns: Option<&str>| {
         let dir = workdir(name, configured);
-        let out = fdoc(&dir, &["triage", document().to_str().unwrap()], columns);
+        // Crops are counted in the mode that sends them.
+        let out = fdoc(
+            &dir,
+            &["triage", document().to_str().unwrap(), "--mode", "vlm"],
+            columns,
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         (
             String::from_utf8_lossy(&out.stdout).into_owned(),

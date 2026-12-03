@@ -57,7 +57,7 @@ fn stderr(out: &Output) -> String {
 /// `fdoc convert <document> args…` to stdout as Markdown.
 fn convert(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let doc = document();
-    let mut all = vec!["convert", doc.to_str().unwrap(), "-f", "md", "-o", "-"];
+    let mut all = vec!["convert", doc.to_str().unwrap(), "-f", "md"];
     all.extend_from_slice(args);
     fdoc(dir, &all, env)
 }
@@ -67,6 +67,7 @@ fn deterministic_is_the_default_and_reads_as_the_flags_that_asked_for_it() {
     let dir = workdir("default", None);
     let none = convert(&dir, &["-v"], &[]);
     assert!(none.status.success(), "{}", stderr(&none));
+    assert!(!none.stdout.is_empty(), "no output on stdout");
     assert!(
         stderr(&none).contains("mode: deterministic (from the default)"),
         "{}",
@@ -124,7 +125,7 @@ fn a_mode_whose_needs_are_not_met_stops_the_run_and_names_what_to_set() {
         (
             &[],
             &[("FDOC_MODE", "fast")],
-            "FDOC_MODE=\"fast\" is not a mode",
+            "FDOC_MODE: \"fast\" is not a mode: deterministic, ocr or vlm",
         ),
         (
             &["--mode", "vlm", "--no-escalate"],
@@ -218,6 +219,7 @@ fn a_config_written_before_modes_reads_deterministic_and_says_so_once() {
         std::fs::write(dir.join(".fdoc/config.toml"), config).unwrap();
         let plain = workdir(&format!("{name}-plain"), None);
         let want = convert(&plain, &[], &[]);
+        assert!(!want.stdout.is_empty(), "{name}: no output on stdout");
 
         let out = convert(&dir, &[], &[]);
         assert!(out.status.success(), "{name}: {}", stderr(&out));
@@ -255,6 +257,28 @@ fn config_show_and_triage_say_the_mode_and_where_it_came_from() {
         "{}",
         stderr(&triage)
     );
+    // No config at all: nothing was set up, so no legacy note.
+    assert!(
+        !stderr(&triage).contains("the config sets up"),
+        "{}",
+        stderr(&triage)
+    );
+    let crops = dir.join("crops");
+    let routed = fdoc(
+        &dir,
+        &[
+            "dev",
+            "render-routed",
+            doc.to_str().unwrap(),
+            crops.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(
+        !stderr(&routed).contains("the config sets up"),
+        "{}",
+        stderr(&routed)
+    );
     let triage = fdoc(
         &dir,
         &["triage", doc.to_str().unwrap(), "--mode", "vlm"],
@@ -265,6 +289,163 @@ fn config_show_and_triage_say_the_mode_and_where_it_came_from() {
         stderr(&triage).contains("mode: vlm (from --mode)"),
         "{}",
         stderr(&triage)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_mode_name_is_read_alike_from_the_flag_the_variable_and_the_config() {
+    // Any case, from any of the three.
+    let dir = workdir("names", None);
+    let flag = convert(&dir, &["--mode", "OCR", "--ocr-words", "empty", "-v"], &[]);
+    assert!(flag.status.success(), "{}", stderr(&flag));
+    assert!(
+        stderr(&flag).contains("mode: ocr (from --mode)"),
+        "{}",
+        stderr(&flag)
+    );
+    let env = convert(
+        &dir,
+        &["--ocr-words", "empty", "-v"],
+        &[("FDOC_MODE", " Ocr ")],
+    );
+    assert!(env.status.success(), "{}", stderr(&env));
+    assert!(
+        stderr(&env).contains("mode: ocr (from FDOC_MODE)"),
+        "{}",
+        stderr(&env)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    let dir = workdir("names-config", Some("mode = \"OCR\"\n"));
+    let config = convert(&dir, &["--ocr-words", "empty", "-v"], &[]);
+    assert!(config.status.success(), "{}", stderr(&config));
+    assert!(
+        stderr(&config).contains("mode: ocr (from the config's `mode`)"),
+        "{}",
+        stderr(&config)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // A name none of them knows stops the run, naming the three, wherever
+    // it was given: never a quieter run in the default mode.
+    let refused = "\"fast\" is not a mode: deterministic, ocr or vlm";
+    let dir = workdir("bad-flag", None);
+    let out = convert(&dir, &["--mode", "fast"], &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains(refused), "{}", stderr(&out));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let dir = workdir("bad-config", Some("mode = \"fast\"\n"));
+    let doc = document();
+    for args in [
+        &["convert", doc.to_str().unwrap(), "-f", "md"][..],
+        &["triage", doc.to_str().unwrap()][..],
+        &["md", doc.to_str().unwrap()][..],
+    ] {
+        let out = fdoc(&dir, args, &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{args:?} wrote output");
+        assert!(stderr(&out).contains(refused), "{args:?}: {}", stderr(&out));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn config_set_refuses_a_value_the_config_would_not_load_with() {
+    let dir = workdir("set", None);
+    let file = dir.join("home/config.toml");
+    let set = fdoc(&dir, &["config", "set", "mode", "ocr"], &[]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    let before = std::fs::read_to_string(&file).unwrap();
+    assert!(before.contains("mode = \"ocr\""), "{before}");
+    let set = fdoc(&dir, &["config", "set", "mode", "fast"], &[]);
+    assert_eq!(set.status.code(), Some(1), "{}", stderr(&set));
+    assert!(stderr(&set).contains("is not a mode"), "{}", stderr(&set));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_compatibility_forms_read_deterministically_whatever_the_config_says() {
+    let plain = workdir("compat-plain", None);
+    let doc = document();
+    let want = fdoc(&plain, &["md", doc.to_str().unwrap()], &[]);
+    assert!(want.status.success(), "{}", stderr(&want));
+    assert!(!want.stdout.is_empty());
+    // `ocr` with no assets would stop the run; `fdoc md` reads as it does
+    // with no config at all, and from `FDOC_MODE` too.
+    let dir = workdir("compat", Some("mode = \"ocr\"\n"));
+    for env in [&[][..], &[("FDOC_MODE", "vlm")][..]] {
+        let out = fdoc(&dir, &["md", doc.to_str().unwrap()], env);
+        assert!(out.status.success(), "{env:?}: {}", stderr(&out));
+        assert_eq!(out.stdout, want.stdout, "{env:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&plain).unwrap();
+}
+
+#[test]
+fn triage_counts_crops_only_in_the_mode_that_sends_them() {
+    let dir = workdir("triage-crops", None);
+    // A page with a raster region the model would read.
+    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpus/ti_ne555.pdf");
+    let doc = doc.to_str().unwrap();
+    let vlm = fdoc(&dir, &["triage", doc, "--mode", "vlm"], &[]);
+    assert!(vlm.status.success(), "{}", stderr(&vlm));
+    let out = String::from_utf8_lossy(&vlm.stdout);
+    assert!(out.contains("\tCROPS\t"), "{out}");
+    assert!(out.contains("at most"), "{out}");
+    for mode in ["deterministic", "ocr"] {
+        let below = fdoc(&dir, &["triage", doc, "--mode", mode], &[]);
+        assert!(below.status.success(), "{mode}: {}", stderr(&below));
+        let out = String::from_utf8_lossy(&below.stdout);
+        assert!(!out.contains("CROPS"), "{mode}: {out}");
+        assert!(
+            stderr(&below).contains(&format!("mode {mode} sends nothing to a model")),
+            "{mode}: {}",
+            stderr(&below)
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_engine_asked_for_on_the_command_line_beats_words_from_the_environment() {
+    let dir = workdir("engine-flag", None);
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    // `--mode ocr --models` asks for the engine as `--ocr` does: the words
+    // `FDOC_OCR_WORDS` names are not read. Whether the engine then opens is
+    // the build's affair; the words are set aside first.
+    let out = convert(
+        &dir,
+        &["--mode", "ocr", "--models", "assets", "-v"],
+        &[("FDOC_OCR_WORDS", "empty")],
+    );
+    assert!(
+        stderr(&out).contains("note: --models given, FDOC_OCR_WORDS ignored"),
+        "{}",
+        stderr(&out)
+    );
+    // Words from files given on the command line are read, and the warning
+    // says why no engine ran rather than asking for the mode the run is in.
+    let out = convert(
+        &dir,
+        &[
+            "--mode",
+            "ocr",
+            "--ocr-words",
+            "empty",
+            "--models",
+            "assets",
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "words read from files (--ocr-words or FDOC_OCR_WORDS) supply the text: no engine runs"
+        ),
+        "{}",
+        stderr(&out)
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

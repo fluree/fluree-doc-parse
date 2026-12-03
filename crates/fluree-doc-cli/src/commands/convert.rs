@@ -139,11 +139,19 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     };
     cfg.verbose = verbose;
-    // A flag beats the environment: `--ocr` given on the command line reads
-    // the pixels, whatever `FDOC_OCR_WORDS` holds (the two flags together are
-    // refused by the parser).
-    if args.ocr.is_some() && args.ocr_words.is_none() && cfg.ocr_words.take().is_some() && verbose {
-        eprintln!("note: --ocr given, FDOC_OCR_WORDS ignored");
+    // A flag beats the environment: an engine asked for on the command line
+    // (`--ocr`, or `--mode ocr` or `vlm` with `--models`) reads the pixels,
+    // whatever `FDOC_OCR_WORDS` holds (`--ocr` with `--ocr-words` is refused
+    // by the parser).
+    let engine_flag = args.ocr.is_some()
+        || (args.models.is_some() && args.mode.is_some_and(|m| m >= crate::mode::Mode::Ocr));
+    if engine_flag && args.ocr_words.is_none() && cfg.ocr_words.take().is_some() && verbose {
+        let flag = if args.ocr.is_some() {
+            "--ocr"
+        } else {
+            "--models"
+        };
+        eprintln!("note: {flag} given, FDOC_OCR_WORDS ignored");
     }
     // A word directory that is not there is a mistake in the command, not
     // a batch with nothing read yet.
@@ -169,9 +177,15 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     }
     if args.models.is_some() && cfg.ocr.is_none() && !quiet {
-        eprintln!(
-            "warning: --models names the OCR engine's assets, but the mode is {mode}: give --mode ocr to read with them"
-        );
+        if cfg.ocr_words.is_some() {
+            eprintln!(
+                "warning: --models names the OCR engine's assets, but words read from files (--ocr-words or FDOC_OCR_WORDS) supply the text: no engine runs"
+            );
+        } else {
+            eprintln!(
+                "warning: --models names the OCR engine's assets, but the mode is {mode}: give --mode ocr to read with them"
+            );
+        }
     }
     let cfg = &cfg;
 

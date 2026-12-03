@@ -91,7 +91,10 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         out_dir: None,
         pages: None,
         jobs: 1,
-        mode: None,
+        // The compatibility forms read deterministically, whatever mode the
+        // machine's config or environment names. Scripts shell these, and
+        // their output has to be reproducible offline by whoever reads it.
+        mode: Some(crate::mode::Mode::Deterministic),
         tier_results: None,
         structure_results: None,
         ocr_words: None,
@@ -105,11 +108,7 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         doc_iri: None,
         source_name: None,
         escalate: false,
-        // The compatibility forms never escalate. Scripts shell these, and
-        // their output has to be reproducible offline by whoever reads it —
-        // a configured key on the machine that ran one must not be able to
-        // change it.
-        no_escalate: true,
+        no_escalate: false,
         strict: false,
         comments: false,
         attachments: None,

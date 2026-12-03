@@ -258,7 +258,10 @@ def align(expect, text, graph):
 def run_fdoc(fdoc, path, fmt):
     out = []
     for f in ("text", "doco"):
-        r = subprocess.run([fdoc, "convert", str(path), "-f", f, "--no-escalate"], capture_output=True, text=True)
+        # Deterministic whatever mode the machine's config names; a variable
+        # rather than `--mode`, so a binary from before modes takes it too.
+        r = subprocess.run([fdoc, "convert", str(path), "-f", f, "--no-escalate"], capture_output=True, text=True,
+                           env={**os.environ, "FDOC_MODE": "deterministic"})
         # 3: converted, but read short past a limit; what was read is written.
         if r.returncode not in (0, READ_SHORT):
             return None

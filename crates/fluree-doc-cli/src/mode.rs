@@ -15,10 +15,11 @@
 use std::fmt;
 
 /// What a run may use beyond the document.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
+///
+/// One parser reads its name wherever it is given ([`std::str::FromStr`]):
+/// `--mode`, `FDOC_MODE` and the config's `mode` take the same names, in any
+/// case, and refuse the same others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
     /// The document alone: no OCR, no model; nothing leaves the machine.
     Deterministic,
@@ -35,15 +36,8 @@ impl Default for Mode {
 }
 
 impl Mode {
-    /// The mode a name gives: `deterministic`, `ocr` or `vlm`.
-    pub fn parse(s: &str) -> Option<Mode> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "deterministic" => Some(Mode::Deterministic),
-            "ocr" => Some(Mode::Ocr),
-            "vlm" => Some(Mode::Vlm),
-            _ => None,
-        }
-    }
+    /// Every mode, the lowest first.
+    pub const ALL: [Mode; 3] = [Mode::Deterministic, Mode::Ocr, Mode::Vlm];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -51,6 +45,83 @@ impl Mode {
             Mode::Ocr => "ocr",
             Mode::Vlm => "vlm",
         }
+    }
+
+    /// What the mode adds, for `--help`.
+    fn help(self) -> &'static str {
+        match self {
+            Mode::Deterministic => {
+                "The document alone: no OCR, no model; nothing leaves the machine"
+            }
+            Mode::Ocr => "And the built-in OCR engine on pages and regions whose text is pixels",
+            Mode::Vlm => "And a model reader, for what OCR cannot do",
+        }
+    }
+}
+
+/// The mode a name gives: `deterministic`, `ocr` or `vlm`, in any case and
+/// with spaces around it. Anything else is refused, naming the three.
+impl std::str::FromStr for Mode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Mode, String> {
+        let name = s.trim();
+        Mode::ALL
+            .into_iter()
+            .find(|m| m.name().eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("{name:?} is not a mode: deterministic, ocr or vlm"))
+    }
+}
+
+/// The config's `mode`, read by [`Mode::from_str`](std::str::FromStr): a
+/// name it refuses fails the config's load, as any malformed value does.
+impl<'de> serde::Deserialize<'de> for Mode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Mode, D::Error> {
+        let name = String::deserialize(d)?;
+        name.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// `--mode`, read by [`Mode::from_str`](std::str::FromStr), its three names
+/// listed in `--help` and the shell completions.
+#[derive(Clone)]
+pub struct ModeParser;
+
+impl clap::builder::TypedValueParser for ModeParser {
+    type Value = Mode;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Mode, clap::Error> {
+        let flag = arg.map_or_else(|| "--mode".to_string(), ToString::to_string);
+        let refused = |why: String| {
+            clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                format!("invalid value for '{flag}': {why}\n"),
+            )
+            .with_cmd(cmd)
+        };
+        let name = value.to_str().ok_or_else(|| refused("not UTF-8".into()))?;
+        name.parse().map_err(refused)
+    }
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        Some(Box::new(Mode::ALL.into_iter().map(|m| {
+            clap::builder::PossibleValue::new(m.name()).help(m.help())
+        })))
+    }
+}
+
+impl clap::builder::ValueParserFactory for Mode {
+    type Parser = ModeParser;
+
+    fn value_parser() -> ModeParser {
+        ModeParser
     }
 }
 
@@ -137,8 +208,8 @@ pub struct Inputs {
     /// The config names an OCR engine (`ocr.engine`), which once turned OCR
     /// on by itself.
     pub legacy_ocr: bool,
-    /// The config's model reader is enabled (`escalation.enabled`), which
-    /// once turned it on by itself.
+    /// The config sets up a model reader, enabled (`escalation.enabled`),
+    /// which once turned it on by itself.
     pub legacy_vlm: bool,
 }
 
@@ -156,13 +227,10 @@ pub struct Resolved {
 
 /// Decide the mode from `i`, or say why it cannot be had.
 pub fn resolve(i: &Inputs) -> Result<Resolved, String> {
-    let env =
-        match i.env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => Some(Mode::parse(s).ok_or_else(|| {
-                format!("FDOC_MODE={s:?} is not a mode: deterministic, ocr or vlm")
-            })?),
-            None => None,
-        };
+    let env = match i.env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.parse::<Mode>().map_err(|e| format!("FDOC_MODE: {e}"))?),
+        None => None,
+    };
     if i.escalate && i.no_escalate {
         return Err("--escalate and --no-escalate contradict each other".into());
     }

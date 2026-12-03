@@ -59,14 +59,18 @@ Four line kinds, and they answer different questions:
 | `HEADING` | a page whose hierarchy rests on nothing but typography — and not on a style the document repeats as a heading across its pages |
 | `FIGURE` | a page whose text sits mostly inside its drawings |
 | `COLUMN` | a page whose prose — its text outside every table — is laid out in panels a page-wide projection cannot see |
-| `CROPS` | how many crops a configured reader would be handed for the document |
+| `CROPS` | in mode `vlm`, how many crops the model would be handed for the document at most |
 
 `ROUTE`, `TABLE`, `HEADING` and `FIGURE` escalate on their own evidence once a
 reader is configured. `CROPS` is what they and the table anchors would send
-— the crops `convert` in mode `vlm` pays for, those `dev render-routed` writes
-less the tables the structure readings (`FDOC_STRUCTURE_RESULTS`) veto, the
-number a consumer's cap is measured against, printed before anything is
-paid for. It is taken from the [anchors](../integration/anchors.md) of the
+— those `dev render-routed` writes less the tables the structure readings
+(`FDOC_STRUCTURE_RESULTS`) veto, the number a consumer's cap is measured
+against, printed before anything is paid for. It is counted before OCR reads,
+and in mode `vlm` OCR reads first and settles some of them without the
+model, so `convert` pays for that many crops or fewer: `CROPS` is an upper
+bound. Only mode `vlm` sends crops to a model, so `CROPS` is counted only
+there: `triage` in mode `deterministic` or `ocr` prints none, and says so on
+stderr. Give `--mode vlm` (or set `FDOC_MODE`) to count them. It is taken from the [anchors](../integration/anchors.md) of the
 analysed page, where `ROUTE` routes the page as extracted: a label in faux
 bold over an image can make the two disagree on how many regions a page
 has, and `CROPS` is the count that is read. It is capped in `fdoc convert` by
@@ -137,7 +141,7 @@ the text still worthless.
 It does not run any model and opens no network connection, whatever is
 configured. `triage` reports what *would* escalate, which is what makes it the
 cheap look before you spend — `fdoc convert` is where the reading happens, in
-the same command, once a provider is set up. The crops it counts are the ones
-`fdoc convert` would read, chosen by the same selection. See
+the same command, once a provider is set up. The crops it counts are the most
+`fdoc convert` in mode `vlm` would send, chosen by the same selection. See
 [`fdoc config`](config.md) and [Model
 readings](../integration/escalation-tiers.md).
