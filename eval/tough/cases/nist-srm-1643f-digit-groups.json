@@ -1,0 +1,35 @@
+{
+  "document": {
+    "file": "nist-srm-1643f.pdf",
+    "url": "https://tsapps.nist.gov/srmext/certificates/1643f.pdf",
+    "sha256": "00e2916aed91e1c1e3b37527dff07f6df78c0331afca79b4a6c196f1d18cad27",
+    "about": "NIST SRM 1643f certificate, Trace Elements in Water. Table 1 (page 2) gives each element's mass fraction and mass concentration, each with its uncertainty and coverage factor. Values of five digits and more are set in groups of three parted by a space (SI digit grouping: `29 140`, `1 913.3`)."
+  },
+  "notes": [],
+  "checks": [
+    {
+      "id": "grouped-value-is-one-cell",
+      "found": "2026-12-02",
+      "issue": "#685: `29 140` was read as two values, `29` and `140`, in two columns, an extra column inferred for the first groups.",
+      "row": {"Element": "Calcium (Ca)", "Mass Fraction(a)": "29 140", "Mass Concentration(a)": "29 430"}
+    },
+    {
+      "id": "grouped-value-with-decimals-is-one-cell",
+      "found": "2026-12-02",
+      "issue": "#685: as above, `1 913.3`.",
+      "row": {"Element": "Potassium (K)", "Mass Fraction(a)": "1 913.3", "Mass Concentration(a)": "1 932.6"}
+    },
+    {
+      "id": "grouped-value-four-digits",
+      "found": "2026-12-02",
+      "issue": "#685: as above, `7 380`.",
+      "row": {"Element": "Magnesium (Mg)", "Mass Fraction(a)": "7 380", "Mass Concentration(a)": "7 454"}
+    },
+    {
+      "id": "no-column-of-first-groups",
+      "found": "2026-12-02",
+      "issue": "#685: the first groups (`29`, `7`, `1`, `18`) made two columns of their own; the table has its element, two values, two uncertainties, two `±` and two coverage factors.",
+      "columns": {"with": "29 140", "count": 9}
+    }
+  ]
+}
