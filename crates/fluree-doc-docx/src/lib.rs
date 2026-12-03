@@ -2550,6 +2550,7 @@ mod tests {
         let (reads, read, unread) = run(Allowance {
             pictures: 3,
             pixels: u64::MAX,
+            bytes: u64::MAX,
         });
         assert_eq!(reads, 3);
         assert_eq!(read, ["m1", "m3", "m4"]);
@@ -2564,6 +2565,7 @@ mod tests {
         let (reads, read, unread) = run(Allowance {
             pictures: usize::MAX,
             pixels: 80,
+            bytes: u64::MAX,
         });
         assert_eq!(reads, 3);
         assert_eq!(read, ["m1", "m3", "m5"]);
