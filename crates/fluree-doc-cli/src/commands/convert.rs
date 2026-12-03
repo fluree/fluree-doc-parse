@@ -2785,36 +2785,36 @@ impl Rendered {
     /// it is made, so a write that fails partway (a full disk) would leave
     /// half a graph where the previous output was; it leaves that output.
     ///
-    /// Only a regular file, or a path with nothing there yet, is replaced
-    /// that way. A symbolic link is followed and its target replaced, so the
-    /// link stays a link. Anything else (`/dev/stdout`, `/dev/null`, a FIFO)
-    /// is written to directly, as it always was: there is no file to keep,
-    /// and nothing can be created beside it in `/dev`.
+    /// Only a path with nothing there yet, or a regular file that is not a
+    /// link and has no other name, is replaced that way: renaming over
+    /// anything else would change what it is. Everything else is opened and
+    /// written into, as a plain `-o` does, so a write that fails partway can
+    /// leave part of an output there, and the exit code says so:
+    /// - a symbolic link, written through, so the link stays a link and the
+    ///   file it names, wherever that is, gets the output;
+    /// - a file with several names (hard links), which all keep sharing it;
+    /// - a device or a FIFO (`/dev/null`), where nothing can be made beside.
+    ///
+    /// The process's own standard output named by a path (`/dev/stdout`,
+    /// `/dev/fd/1`) is written to as standard output: opening it again
+    /// would, on Linux, start the file it is redirected to over from the
+    /// start, and lose what `>>` appends to.
     fn write_file(&self, path: &Path) -> std::io::Result<()> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-        let target = if is_link {
-            match std::fs::canonicalize(path) {
-                Ok(t) => t,
-                // A link to nothing yet: written through, which creates its
-                // target, as a plain write would.
-                Err(_) => return self.write_to(std::fs::File::create(path)?),
-            }
-        } else {
-            path.to_path_buf()
-        };
-        let existing = match std::fs::metadata(&target) {
-            Ok(m) if m.is_file() => Some(m.permissions()),
-            Ok(_) => return self.write_to(std::fs::File::create(&target)?),
+        if names_stdout(path) {
+            return self.write_to(std::io::stdout().lock());
+        }
+        let existing = match std::fs::symlink_metadata(path) {
+            Ok(m) if is_replaceable(&m) => Some(m.permissions()),
+            Ok(_) => return self.write_to(std::fs::File::create(path)?),
             Err(_) => None,
         };
-        let name = target
+        let name = path
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = target.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
-        let path = target.as_path();
+        let tmp = path.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
         let written = std::fs::File::create(&tmp).and_then(|f| {
             // The file replaced keeps its mode, as a write into it would.
             if let Some(perms) = existing {
@@ -2839,6 +2839,27 @@ impl Rendered {
             Rendered::Doco { elements, opts } => fluree_doc_pdf::doco::to_doco(&elements, &opts),
         }
     }
+}
+
+/// Whether `path` names this process's standard output.
+fn names_stdout(path: &Path) -> bool {
+    ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]
+        .iter()
+        .any(|p| path == Path::new(p))
+}
+
+/// Whether an output found at a path, not followed if a link, can be
+/// replaced by a file renamed over it and stay what it was: a regular file
+/// with no other name.
+fn is_replaceable(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let one_name = {
+        use std::os::unix::fs::MetadataExt;
+        m.nlink() == 1
+    };
+    #[cfg(not(unix))]
+    let one_name = true;
+    m.file_type().is_file() && one_name
 }
 
 /// Emit an element stream in the requested format. Shared by every source.
@@ -4458,7 +4479,7 @@ mod tests {
         Rendered::Text("gone".into())
             .write_file(Path::new("/dev/null"))
             .unwrap();
-        // A link stays a link; its target gets the output, whole.
+        // A link stays a link; the file it names gets the output.
         let target = dir.join("target.md");
         std::fs::write(&target, "previous").unwrap();
         let link = dir.join("link.md");
@@ -4480,6 +4501,14 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+        // A file of two names: both still name it, and both read the output.
+        let first = dir.join("first.md");
+        let second = dir.join("second.md");
+        std::fs::write(&first, "previous").unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        Rendered::Text("shared".into()).write_file(&first).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "shared");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "shared");
         // A FIFO is written into, for whatever reads it.
         let fifo = dir.join("pipe");
         let made = std::process::Command::new("mkfifo")
