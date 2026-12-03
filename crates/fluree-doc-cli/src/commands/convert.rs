@@ -2786,6 +2786,11 @@ impl Rendered {
     /// own beside `path`, then renamed over it. A DoCO graph is written as
     /// it is made, so a write that fails partway (a full disk) would leave
     /// half a graph where the previous output was; it leaves that output.
+    /// The file is not forced to disk before the rename: the rename is what
+    /// keeps a failed write from replacing the output, and a flush to disk
+    /// for every file (`F_FULLFSYNC` on macOS) made a batch of small
+    /// documents about 70% slower. As for any write, a crash of the system
+    /// itself can still lose what was written last.
     ///
     /// Only a path with nothing there yet, or a regular file that is not a
     /// link and has no other name, is replaced that way: renaming over
@@ -2822,8 +2827,7 @@ impl Rendered {
             if let Some(perms) = existing {
                 f.set_permissions(perms)?;
             }
-            self.write_to(&f)?;
-            f.sync_all()
+            self.write_to(&f)
         });
         match written.and_then(|()| std::fs::rename(&tmp, path)) {
             Ok(()) => Ok(()),
