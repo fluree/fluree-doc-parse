@@ -1562,8 +1562,9 @@ fn read_media_with(
             let a = fluree_doc_model::Allowance::DOCUMENT;
             eprintln!(
                 "note: {stem}: {past} image(s) past what one document may have read \
-                 ({} images, {} million pixels)",
+                 ({} images, {} GiB of their parts, {} million pixels)",
                 a.pictures,
+                a.bytes >> 30,
                 a.pixels / 1_000_000
             );
         }
@@ -1698,8 +1699,9 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         // PNG's signature, then zeros) is bounded by its bytes, as one of
         // many images is by their pixels. It is not refused here: a reading
         // supplied for it, or OCR's words, may still read it; no model is
-        // sent it ([`declined_by_model`]). What a model is sent is bounded
-        // apart, by its bytes ([`MOST_BYTES_SENT_TO_MODEL`]).
+        // sent it ([`declined_by_model`]). What its parts inflate is bounded
+        // apart, by their bytes (`Allowance::bytes`), and so is what a model
+        // is sent ([`MOST_BYTES_SENT_TO_MODEL`]).
         let bytes = image.len() as u64;
         Ok(fluree_doc_image::header(image)
             .map_or(bytes, |h| u64::from(h.width) * u64::from(h.height)))
