@@ -3,6 +3,7 @@
 
 use crate::mime::{self, Headers, Params};
 use crate::{address, date, markup, text, AttachedFile, Body, EmailError, Read};
+use fluree_doc_model::budget::Budget;
 use fluree_doc_model::Message;
 
 /// Deep enough for any real message; a bound so a hostile one cannot
@@ -29,7 +30,11 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         return Err(EmailError::NotAnEmail);
     }
     let mut found = Found::default();
-    walk(&headers, body, &mut found, 0);
+    // One budget for every HTML version of the message, each read once or
+    // twice: twenty alternatives of 150 KB, each with a budget of its own,
+    // took 12 s.
+    let mut budget = Budget::default();
+    walk(&headers, body, &mut found, 0, &mut budget);
     let own = message(&headers);
     let header = crate::header_text(&own, headers.get("date"));
     let body = match (found.plain, found.html) {
@@ -40,21 +45,18 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         (None, Some(h)) => Body::Html(h),
         (None, None) => Body::None,
     };
-    // The images an HTML version the body is not shows: shown in the
-    // message all the same (see `assemble`). Each version is parsed once,
-    // here or as the body.
-    let (mut shown, mut around) = (Vec::new(), Vec::new());
-    for ids in found.set_aside.iter().map(|h| fluree_doc_html::cid_ids(h)) {
-        shown.extend(ids.shown);
-        around.extend(ids.around);
-    }
+    // The HTML versions the body is not are read for the images they
+    // show once the body is read (`read_set_aside`), from what it leaves.
     Ok(Read {
         own,
         header,
         body,
         attachments: found.attachments,
-        shown,
-        around,
+        set_aside: found.set_aside,
+        shown: Vec::new(),
+        shown_unread: false,
+        budget,
+        around: Vec::new(),
         provenance: "eml",
     })
 }
@@ -144,7 +146,7 @@ fn append(slot: &mut Option<String>, text: String) {
 
 /// Walk a part: a multipart's parts in turn, a text part into the body, and
 /// anything else into the attachments.
-fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize) {
+fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize, budget: &mut Budget) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -183,7 +185,7 @@ fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize) {
                 .iter()
                 .map(|(ph, pb)| {
                     let mut f = Found::default();
-                    walk(ph, pb, &mut f, depth + 1);
+                    walk(ph, pb, &mut f, depth + 1, budget);
                     f
                 })
                 .collect();
@@ -193,7 +195,8 @@ fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize) {
             let use_html = match (plain, html) {
                 (Some(p), Some(h)) => {
                     let (p, h) = (&alts[p].plain, &alts[h].html);
-                    markup::unrendered(p.as_deref().unwrap_or(""), h.as_deref().unwrap_or(""))
+                    let (p, h) = (p.as_deref().unwrap_or(""), h.as_deref().unwrap_or(""));
+                    markup::unrendered(p, h, budget)
                 }
                 (p, _) => p.is_none(),
             };
@@ -213,7 +216,7 @@ fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize) {
             return;
         }
         for (ph, pb) in &parts {
-            walk(ph, pb, found, depth + 1);
+            walk(ph, pb, found, depth + 1, budget);
         }
         return;
     }

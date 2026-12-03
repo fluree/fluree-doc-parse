@@ -646,10 +646,11 @@ fn page_reading(page: usize, bbox: Option<crate::geom::BBox>, text: String) -> V
 /// A model reading, Markdown, as the elements it stands for in place of
 /// `base`: each block its own text-bearing leaf on `base`'s page, the first
 /// with `base`'s box. A reading of prose alone is `base` as one paragraph
-/// holding it, as every reading was before.
+/// holding it, as every reading was before. So is a reading too large for
+/// the Markdown reader's budget: its text is kept whole, unparsed.
 fn reading_elements(base: Element, text: String, evidence: &'static str) -> Vec<Element> {
-    let mut read = fluree_doc_markdown::parse(&text);
-    if read.iter().all(|e| e.kind == "doco:Paragraph") {
+    let mut read = fluree_doc_markdown::parse(&text).unwrap_or_default();
+    if read.is_empty() || read.iter().all(|e| e.kind == "doco:Paragraph") {
         return vec![Element {
             kind: "doco:Paragraph".into(),
             text,
