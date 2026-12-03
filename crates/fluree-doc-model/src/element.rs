@@ -552,7 +552,7 @@ pub struct UnreadImage {
     ///   relationship it does not define);
     /// - `UnsupportedFormat`: not a PNG, JPEG or TIFF (a vector drawing kept
     ///   as EMF or WMF, a GIF);
-    /// - `PastAllowance`: past the pictures or pixels one document may have
+    /// - `PastAllowance`: past the pictures, bytes or pixels one document may have
     ///   read ([`crate::Allowance::DOCUMENT`]);
     /// - `Small`: nothing else read it, and it is under the pixels the
     ///   configured model is sent;

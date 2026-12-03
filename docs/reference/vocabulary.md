@@ -100,7 +100,7 @@ A consumer should therefore not branch on either type expecting to see it.
 The `reason` of an image in `doc:unreadImages` is one of those
 [the document node describes](../formats/doco.md#images-nothing-read):
 `NotRead`, `Missing`, `UnsupportedFormat`, `Failed`, `PastAllowance` for
-one past what one document may have read (256 images, 512 million pixels),
+one past what one document may have read (256 images, 2 GiB of their parts, 512 million pixels),
 `Small` for one the model was not sent, under its floor of pixels, or
 `NotTexty` for one the model was not sent as the pixel probe does not take
 it for text, or whose OCR reading was noise. `Small`

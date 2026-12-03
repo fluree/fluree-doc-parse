@@ -168,7 +168,7 @@ let read = fluree_doc_docx::parse_with_ocr(&bytes, &engine)?;
 ```
 
 Each image is read once however many figures draw it, and a document has at
-most `Allowance::DOCUMENT` read (256 images, 512 million pixels). Without the
+most `Allowance::DOCUMENT` read (256 images, 2 GiB of their parts, 512 million pixels). Without the
 feature, `parse_with_media` lists each figure's images (figure, and a
 `MediaSource`: a package part, a file outside the package, or a missing
 relationship), `fluree_doc_docx::read_pictures` reads each image once with
