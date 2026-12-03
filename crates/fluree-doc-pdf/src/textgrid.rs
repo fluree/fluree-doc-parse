@@ -42,6 +42,11 @@ const SIGN_SPACE: f64 = 0.6;
 /// Baseline agreement, in font sizes, for two glyphs to be on one line.
 const BASELINE_TOLERANCE: f64 = 0.5;
 
+/// Widest space, in font sizes, between two groups of one number's digits:
+/// a word space is a quarter to a third of the size, a thin space a sixth.
+/// Two figures set further apart than half the size are two values.
+const GROUP_SPACE: f64 = 0.5;
+
 /// Baseline distance, in font sizes, up to which a line continues the one
 /// above it: a wrapped label, set at its paragraph's leading. A table's own
 /// rows are set further apart, or the row beside it carries values.
@@ -396,6 +401,16 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
             !g.text.is_empty() && g.text.trim().is_empty() && g.is_horizontal()
         })
         .collect();
+    // Whether the page draws a space glyph between two glyphs, on their line.
+    let spaced = |a: &Glyph, b: &Glyph| {
+        let fs = b.font_size.max(1.0) as f64;
+        spaces.iter().any(|&i| {
+            let s = &glyphs[i];
+            s.origin.0 > a.origin.0
+                && s.origin.0 < b.origin.0
+                && (s.origin.1 - b.origin.1).abs() < fs * 0.3
+        })
+    };
     let mut out = Vec::new();
     for mut row in rows {
         row.sort_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
@@ -410,10 +425,10 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
             }
         }
         // Two figures a word space apart are two values: no figure holds a
-        // space, save a currency sign's.
+        // space, save a currency sign's, or one between groups of its digits.
         let groups: Vec<Vec<&Glyph>> = groups
             .into_iter()
-            .flat_map(|g| split_figures(g, fs))
+            .flat_map(|g| split_figures(g, fs, &spaced))
             .collect();
         let mut chunks: Vec<Chunk> = Vec::new();
         for mut group in groups {
@@ -586,7 +601,20 @@ fn lines_where(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> Vec<Line> {
 
 /// A run of glyphs cut at each word gap that parts two figures, or a figure
 /// from the currency sign of the next.
-fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
+///
+/// A number set in groups of three digits parted by spaces (`29 140`,
+/// `1 913.3`), as the SI Brochure (§5.4.4), ISO 80000-1 (§7.3.1) and NIST
+/// SP 811 (§10.5.3) set one, stays one figure where all of these hold:
+/// - the run holds the number alone: a code read in groups among words
+///   (`AMY 100 LED DL 800 830`, its lumens and its colour) is no number;
+/// - the page draws a space glyph in each gap: values in two columns stand
+///   apart by where they are set, with no space between;
+/// - each gap is no wider than [`GROUP_SPACE`].
+fn split_figures<'a>(
+    group: Vec<&'a Glyph>,
+    fs: f64,
+    spaced: &dyn Fn(&Glyph, &Glyph) -> bool,
+) -> Vec<Vec<&'a Glyph>> {
     let mut words: Vec<Vec<&Glyph>> = Vec::new();
     for g in group {
         match words.last_mut() {
@@ -595,10 +623,18 @@ fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
         }
     }
     let text = |w: &Vec<&Glyph>| w.iter().map(|g| g.text.trim()).collect::<String>();
+    let texts: Vec<String> = words.iter().map(text).collect();
+    let grouped = space_grouped(&texts)
+        && words.windows(2).all(|w| {
+            let (a, b) = (w[0][w[0].len() - 1], w[1][0]);
+            gap(a, b) <= fs * GROUP_SPACE && spaced(a, b)
+        });
+    if grouped {
+        return vec![words.concat()];
+    }
     let mut out: Vec<Vec<&Glyph>> = Vec::new();
     let mut prev: Option<String> = None;
-    for w in words {
-        let t = text(&w);
+    for (w, t) in words.into_iter().zip(texts) {
         let cut = prev.as_deref().is_some_and(|p| {
             is_figure(p)
                 && !is_currency(p)
@@ -617,6 +653,31 @@ fn split_figures(group: Vec<&Glyph>, fs: f64) -> Vec<Vec<&Glyph>> {
         prev = Some(t);
     }
     out
+}
+
+/// Whether `words` read as one number set in groups of three digits parted
+/// by spaces: a first group of one to three digits, signed or not and not
+/// opening on a zero, then groups of three exactly, the last of which may
+/// carry a decimal part (`29 140`, `1 913.3`, `−12 500`).
+fn space_grouped(words: &[String]) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let [first, rest @ ..] = words else {
+        return false;
+    };
+    let Some((last, mid)) = rest.split_last() else {
+        return false;
+    };
+    let first = first
+        .strip_prefix(['-', '−', '+'])
+        .unwrap_or(first.as_str());
+    let (int, frac) = last.split_once('.').unwrap_or((last.as_str(), "0"));
+    digits(first)
+        && first.len() <= 3
+        && !first.starts_with('0')
+        && mid.iter().all(|w| w.len() == 3 && digits(w))
+        && int.len() == 3
+        && digits(int)
+        && digits(frac)
 }
 
 fn row_base(chunks: &[Chunk]) -> f64 {
@@ -3518,7 +3579,8 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             let xs: Vec<f64> = ls
                 .iter()
                 .flat_map(|l| l.chunks.iter())
-                .filter_map(|c| c.text.trim().replace(',', "").parse::<f64>().ok())
+                // A figure's grouping, by commas or by spaces, read away.
+                .filter_map(|c| c.text.trim().replace([',', ' '], "").parse::<f64>().ok())
                 .collect();
             xs.len() >= 3
                 && !xs
@@ -7495,6 +7557,108 @@ mod tests {
         gl.extend(set("19,40", 240.0, 50.0));
         gl.extend(set("€", 270.5, 50.0));
         assert_eq!(chunks(&gl), ["4,85 €", "4", "19,40 €"]);
+    }
+
+    /// `text` from `x` on baseline `y` at 10pt: figures 5pt a character, a
+    /// word space a quarter of the size, spaces drawn as outline-less glyphs.
+    fn set_figures(text: &str, x: f64, y: f64) -> Vec<Glyph> {
+        let mut cx = x;
+        text.chars()
+            .map(|ch| {
+                let w = if ch == ' ' { 2.5 } else { 5.0 };
+                let g = Glyph {
+                    text: ch.to_string(),
+                    bbox: (ch != ' ').then_some(BBox {
+                        x0: cx + 0.3,
+                        y0: y - 7.0,
+                        x1: cx + 4.7,
+                        y1: y,
+                    }),
+                    page: 0,
+                    origin: (cx, y),
+                    rotation_deg: 0.0,
+                    font_size: 10.0,
+                    weight: None,
+                    italic: false,
+                    advance: Some(w),
+                    draw_index: 0,
+                    ocr: None,
+                };
+                cx += w;
+                g
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_number_grouped_in_threes_by_spaces_is_one_figure() {
+        // Digits in groups of three parted by a space (SI Brochure §5.4.4,
+        // ISO 80000-1 §7.3.1), beside a figure set a column apart.
+        let mut gl = set_figures("29 140", 100.0, 50.0);
+        gl.extend(set_figures("320", 160.0, 50.0));
+        assert_eq!(chunks(&gl), ["29 140", "320"]);
+        let mut gl = set_figures("1 913.3", 100.0, 50.0);
+        gl.extend(set_figures("9.0", 160.0, 50.0));
+        assert_eq!(chunks(&gl), ["1 913.3", "9.0"]);
+        assert_eq!(
+            chunks(&set_figures("−12 500 000", 100.0, 50.0)),
+            ["−12 500 000"]
+        );
+    }
+
+    #[test]
+    fn figures_a_space_apart_stay_apart_unless_grouped() {
+        // Set apart by position alone, no space drawn between: two values.
+        let mut gl = set_figures("29", 100.0, 50.0);
+        gl.extend(set_figures("140", 112.5, 50.0));
+        assert_eq!(chunks(&gl), ["29", "140"]);
+        // Groups read among words: a code, no number.
+        assert_eq!(
+            chunks(&set_figures("DL 800 830", 100.0, 50.0)),
+            ["DL 800", "830"]
+        );
+        // Groups not of three, a first group with a decimal part or opening
+        // on a zero: no grouping.
+        assert_eq!(chunks(&set_figures("29 1400", 100.0, 50.0)), ["29", "1400"]);
+        assert_eq!(
+            chunks(&set_figures("12.5 345", 100.0, 50.0)),
+            ["12.5", "345"]
+        );
+        assert_eq!(chunks(&set_figures("0 345", 100.0, 50.0)), ["0", "345"]);
+        // A space wider than half the size: two values.
+        let mut gl = set_figures("29 ", 100.0, 50.0);
+        gl.extend(set_figures("140", 118.0, 50.0));
+        assert_eq!(chunks(&gl), ["29", "140"]);
+    }
+
+    #[test]
+    fn a_grouped_number_keeps_its_row_from_reading_as_an_axis() {
+        // `5 647` is one figure: the row's other figures, in even steps
+        // (`-7 27 61`), make no chart's scale.
+        let mut gl = Vec::new();
+        for (i, (label, values)) in [
+            ("Exports", ["43", "-6", "34", "-24"]),
+            ("Imports", ["5 647", "-7", "27", "61"]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let base = 50.0 + 13.0 * i as f64;
+            gl.extend(set(label, 20.0, base));
+            for (k, v) in values.iter().enumerate() {
+                let w: f64 = v.chars().map(|c| if c == ' ' { 2.5 } else { 5.0 }).sum();
+                gl.extend(set_figures(v, 150.0 + 50.0 * k as f64 - w, base));
+            }
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 36.0,
+            x1: 320.0,
+            y1: 70.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].cols(), 5, "{grids:?}");
     }
 
     #[test]
