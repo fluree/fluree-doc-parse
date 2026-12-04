@@ -4,6 +4,8 @@
 //! deterministic and says so. The resolution table itself is tested in
 //! `mode.rs`; these check the commands reach it and act on its answer.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -383,11 +385,36 @@ fn the_compatibility_forms_read_deterministically_whatever_the_config_says() {
     std::fs::remove_dir_all(&plain).unwrap();
 }
 
+/// A Letter page of prose with, under it, a capture of two lines of text
+/// and no glyph over it: a raster region the model would read.
+fn page_with_capture() -> Vec<u8> {
+    let (w, h, gray) = common::capture();
+    let body = "This memo summarises the account review and the record shown below";
+    let mut ops: Vec<String> = (0..30)
+        .map(|i| format!("BT /F1 10 Tf 56 {} Td ({body}) Tj ET", 760 - i * 14))
+        .collect();
+    ops.push("q 500 0 0 150 56 60 cm /I0 Do Q".to_string());
+    let image = (
+        "I0".to_string(),
+        format!(
+            "/Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {}",
+            gray.len()
+        ),
+        gray,
+    );
+    common::pdf(
+        &[(612.0, 792.0)],
+        &ops.join("\n"),
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        &[image],
+    )
+}
+
 #[test]
 fn triage_counts_crops_only_in_the_mode_that_sends_them() {
     let dir = workdir("triage-crops", None);
-    // A page with a raster region the model would read.
-    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpus/ti_ne555.pdf");
+    let doc = dir.join("memo.pdf");
+    std::fs::write(&doc, page_with_capture()).unwrap();
     let doc = doc.to_str().unwrap();
     let vlm = fdoc(&dir, &["triage", doc, "--mode", "vlm"], &[]);
     assert!(vlm.status.success(), "{}", stderr(&vlm));
