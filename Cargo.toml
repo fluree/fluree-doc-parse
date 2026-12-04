@@ -84,6 +84,11 @@ opt-level = 3
 # more for a sevenfold rebuild (88 s), neither faster at run time.
 strip = true
 
+# The profile `dist` builds the release binaries with (dist-workspace.toml):
+# the release profile as it is.
+[profile.dist]
+inherits = "release"
+
 # A crate patched until its change is upstream: see vendor/README.md.
 [patch.crates-io]
 oar-ocr-core = { path = "vendor/oar-ocr-core" }
