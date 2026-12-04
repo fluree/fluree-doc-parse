@@ -3,6 +3,8 @@ name = "fluree-doc-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "fdoc: PDF, Office, HTML, e-mail, images and more to Markdown, DoCO, JSON, XHTML or text"
 
 # Library + binary, so the command surface can be mounted as a subcommand of a
 # larger Fluree CLI without duplicating the definitions here.

@@ -3,6 +3,7 @@ name = "fluree-doc-text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Plain text to Fluree document elements (DoCO-typed)"
 
 [dependencies]

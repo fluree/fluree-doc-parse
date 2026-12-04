@@ -1,0 +1,32 @@
+# Changelog
+
+## 1.0.0 - 2026-12-04
+
+The first tagged release of `fdoc` and the `fluree-doc-*` crates.
+
+**Inputs:** PDF and XPS; DOCX, PPTX and XLSX; DOC, PPT and XLS (97–2003);
+ODT, ODP and ODS; RTF; HTML; Markdown and plain text; CSV and TSV; WebVTT
+and SubRip transcripts; e-mail (`.eml`, `.msg`); and images (PNG, JPEG,
+TIFF).
+
+**Outputs:** Markdown, XHTML, JSON, plain text, and a DoCO JSON-LD graph that
+carries sections, table cells, character offsets, and each element's page
+and bounding box.
+
+**Three modes**, each building on the one before
+([modes](https://github.com/fluree/fluree-doc-parse/blob/main/docs/getting-started/modes.md)):
+
+- `deterministic`, the default, reads only the document itself. Nothing
+  leaves the machine.
+- `ocr` adds the built-in OCR engine for text set as pixels. It runs on the
+  machine and needs the OCR assets
+  ([the assets directory](https://github.com/fluree/fluree-doc-parse/blob/main/docs/cli/ocr.md#the-assets-directory)).
+- `vlm` adds a model reader (Gemini on Vertex AI) for the pages and regions
+  OCR cannot settle.
+
+**Prebuilt binaries** for macOS on Apple silicon, Linux on x86-64 and ARM64
+(glibc), and Windows on x86-64 are attached to the release, each with a
+SHA-256 checksum. The OCR assets are not included in them.
+
+The library crates are versioned 1.0.0 and are used as git dependencies.
+They are not published to crates.io.

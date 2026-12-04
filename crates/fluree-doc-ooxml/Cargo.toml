@@ -3,6 +3,7 @@ name = "fluree-doc-ooxml"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "The Office Open XML package layer shared by the DOCX, PPTX and XLSX readers: parts, relationships and core properties"
 
 [dependencies]

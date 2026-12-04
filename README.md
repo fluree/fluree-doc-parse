@@ -47,7 +47,7 @@ Two principles shape every mode:
 ## Quick start
 
 ```
-cargo build --release
+cargo build --release                        # or a prebuilt binary: see Releases
 fdoc convert document.pdf                    # markdown (default)
 fdoc convert notes.md   -f doco              # Markdown in, DoCO graph out
 fdoc convert report.docx -f doco              # DOCX in, same graph out

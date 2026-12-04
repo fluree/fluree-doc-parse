@@ -63,8 +63,8 @@ PDF layout.
 ## Changes for library callers
 
 The per-document budget ([Limits](limits.md), issue #6) changed these
-public items; the workspace is still at 0.1.0, with no changelog of its
-own, so they are listed here.
+public items before 1.0.0. Changes since are in the
+[changelog](https://github.com/fluree/fluree-doc-parse/blob/main/CHANGELOG.md).
 
 - `fluree_doc_markdown::parse` and `fluree_doc_text::parse` return
   `Result<Vec<Element>, TooLarge>`: a document past its budget is refused

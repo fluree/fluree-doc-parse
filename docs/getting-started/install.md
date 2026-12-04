@@ -1,5 +1,19 @@
 # Install
 
+## Prebuilt binaries
+
+Each [release](https://github.com/fluree/fluree-doc-parse/releases) carries
+`fdoc` for macOS on Apple silicon, Linux on x86-64 and ARM64 (glibc), and
+Windows on x86-64, one archive each with its SHA-256 checksum:
+
+```bash
+curl -LO https://github.com/fluree/fluree-doc-parse/releases/latest/download/fluree-doc-cli-aarch64-apple-darwin.tar.xz
+tar xf fluree-doc-cli-aarch64-apple-darwin.tar.xz
+fluree-doc-cli-aarch64-apple-darwin/fdoc --version
+```
+
+The OCR assets are not in the archive; see [Requirements](#requirements).
+
 ## Build from source
 
 ```bash
@@ -10,7 +24,8 @@ cargo build --release
 
 The binary lands at `target/release/fdoc`. There is nothing else to install:
 no models to download, no Python, no system PDF library. The dependency tree
-is pure Rust and entirely permissively licensed (run `cargo tree` to confirm).
+is Rust but for one C library, Oniguruma, which the OCR engine's tokenizer
+builds, and is entirely permissively licensed (run `cargo tree` to confirm).
 
 ```bash
 target/release/fdoc --version
@@ -32,8 +47,9 @@ nearly a third larger than that.)
 
 ## Requirements
 
-A Rust toolchain (2021 edition). That is the whole list for mode
-`deterministic`, the default.
+To build: a Rust toolchain (2021 edition) and a C compiler (Xcode's command
+line tools, `build-essential`, or Visual Studio's C++ build tools). To run
+mode `deterministic`, the default, nothing more.
 
 Mode `ocr` also needs the OCR assets, a directory of models and ONNX Runtime
 built by a script in this repository ([the assets

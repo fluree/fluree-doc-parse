@@ -3,6 +3,7 @@ name = "fluree-doc-xls"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Excel 97-2003 (.xls, BIFF8) and binary (.xlsb) workbooks to Fluree document elements (DoCO-typed), laid out as the XLSX reader lays out a sheet"
 
 [dependencies]
