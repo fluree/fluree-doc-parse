@@ -118,7 +118,7 @@ ocr::mark_provenance(&mut analysis.elements, &injected);
 
 `inject` takes a reading only for a page or region the router sends a reader,
 and reports what it took and refused per reading. The reading format and the
-rules are under [OCR words](../integration/sidecar-formats.md#4-ocr-words----ocr-words).
+rules are under [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words).
 
 ## Read a scan with the built-in OCR engine
 
@@ -348,8 +348,8 @@ build them.
 - `document::routing_is_consulted(&opts)` is gone: the analysis now routes
   every page, to number its regions once, whatever reads the verdict. What
   it answered, whether anything downstream acts on the routing, is
-  `opts.emit_anchors || opts.layout_prefix.is_some()`, as `fdoc convert`
-  now asks it when it decides whether to probe the images.
+  `opts.emit_anchors`, as `fdoc convert` now asks it when it decides
+  whether to probe the images.
 - `ExtractOptions` gains `key_images` (on by default): each placement's
   `key`, which an OCR engine reads an image drawn again once by. A caller
   that reads with no engine turns it off, so no image stream is hashed and

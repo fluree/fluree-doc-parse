@@ -27,6 +27,7 @@ passing. See eval/tough/README.md.
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -110,10 +111,19 @@ def fetch(case, path):
         path.write_bytes(r.read())
 
 
+# Deterministic whatever mode the machine's config names (`--no-escalate`
+# only rules out a model, and a config's `mode = "vlm"` would read in `ocr`).
+# A variable rather than `--mode`, so a binary from before modes, run as an
+# A/B base, still takes the command; a case's own flags (`--ocr-words`) still
+# raise the mode they need.
+FDOC_ENV = {**os.environ, "FDOC_MODE": "deterministic"}
+
+
 def convert(fdoc, path, fmt, extra=()):
     run = subprocess.run(
         [fdoc, "convert", str(path), "--no-escalate", "-f", fmt, *extra],
         capture_output=True,
+        env=FDOC_ENV,
     )
     # 3: converted, but read short past a limit; what was read is written,
     # and the case's checks say whether it is enough.

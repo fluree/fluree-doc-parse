@@ -124,7 +124,7 @@ it, as the pixel probe does not take its pixels for text. In
 more, which no reader is offered (an OCR reading of a routed or small
 region that is noise leaves it listed under its own reason). In
 `doc:unreadImages` the probe gates the model alone: an OCR engine
-(`--ocr`) reads a placed picture whatever the probe makes of it, and a
+(mode `ocr`) reads a placed picture whatever the probe makes of it, and a
 reading supplied for it is taken, so `NotTexty` is also a picture in which
 OCR read only noise.
 

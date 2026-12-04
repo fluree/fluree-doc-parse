@@ -2,6 +2,8 @@
 //! the words read in it follow its figure, placed by its anchor. Words come
 //! from a sidecar (`--ocr-words`); no engine is run.
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,6 +101,7 @@ fn convert(dir: &Path, input: &Path, args: &[&std::ffi::OsStr]) -> std::process:
         .arg("convert")
         .arg(input)
         .args(args)
+        .args(common::ocr_for_vlm(&dir.join("home"), args))
         .env("FDOC_HOME", dir.join("home"))
         .env_remove("FDOC_OCR_WORDS")
         .env_remove("FDOC_TIER_RESULTS")
@@ -292,7 +295,7 @@ fn with_no_escalate_no_picture_is_sent_to_the_configured_model() {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
             key.to_str().unwrap()
         ),
     )

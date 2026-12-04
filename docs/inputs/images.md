@@ -1,9 +1,9 @@
 # Images
 
 ```bash
-fdoc convert scan.png  -f doco --ocr oar-ocr --models ~/assets/ocr
+fdoc convert scan.png  -f doco --mode ocr --models ~/assets/ocr
 fdoc convert page.jpg  -f md   --ocr-words words/
-fdoc convert fax.tiff  -f text                     # with a model configured
+fdoc convert fax.tiff  -f text                     # in mode vlm, set up in the config
 ```
 
 PNG, JPEG and TIFF (classic and BigTIFF), read as **one page of pixels**.
@@ -12,14 +12,14 @@ PNG, JPEG and TIFF (classic and BigTIFF), read as **one page of pixels**.
 
 Every other source this library takes has a text layer or declared structure,
 so there is always something to fall back on. An image has neither. It is read
-by an OCR engine (`--ocr`, or the words one wrote, `--ocr-words`), by a
-model's reading supplied (`--tier-results`) or by the configured model, and
+by an OCR engine (mode `ocr`, or the words one wrote, `--ocr-words`), by a
+model's reading supplied (`--tier-results`) or by the configured model (mode `vlm`), and
 without any of them the honest output is nothing. It is warned about as a
 PDF's page nothing read is, and listed in `doc:unreadPages`:
 
 ```
 warning: scan: fluree-doc-parse: page 1 carries content no reader transcribed (Scanned). This output is missing it.
-note: scan: read it with --ocr, --ocr-words, --tier-results or a configured model (`fdoc config gemini --credentials <key.json>`)
+note: scan: read it with --mode ocr --models DIR on this machine, --mode vlm with a model reader (`fdoc config gemini`), or readings from --ocr-words or --tier-results
 ```
 
 That warning matters more here than anywhere else, because an empty document
@@ -28,7 +28,7 @@ is otherwise indistinguishable from a blank image. See
 
 ## Read by OCR
 
-With the built-in engine (`--ocr`, see [`fdoc convert`](../cli/convert.md#ocr))
+With the built-in engine (mode `ocr`, see [`fdoc convert`](../cli/convert.md#ocr))
 or the words an engine wrote (`--ocr-words`, the file `<stem>_p0_full.json`, or
 `<stem>.json` as `fdoc ocr` names the words of an image file), the image's page
 is **upright** — a phone photo's EXIF orientation applied — and the engine's
@@ -56,10 +56,10 @@ image given alone; only an image OCR took no word in is listed unread. OCR's con
 the words it took is reported in [`doc:ocrReadings`](../formats/doco.md), and
 routes nothing: a photograph's one "word" at 0.21 is in the output as a
 stamp's `PAID` at 0.97 is, and the image is not sent to a configured model
-for it. Whether a model reads an image OCR read is the run's configuration
+for it. Whether a model reads an image OCR read is the run's mode
 to say, not OCR's confidence.
 
-Where OCR reads nothing, and a model is configured, the model reads the image
+Where OCR reads nothing, in mode `vlm`, the model reads the image
 as it would without OCR: words for other files only, a reading with no word,
 or an image too large to decode. Not with `--tier-results`: the readings
 given there are the model's, spliced over what OCR made of the image. Should
@@ -82,7 +82,7 @@ In a library, `fluree_doc_image::elements(bytes, &engine)` does all of it, and
 
 ## Read by a model
 
-Without OCR, an image becomes a single page carrying itself and no glyphs,
+Without OCR words, an image becomes a single page carrying itself and no glyphs,
 which is what makes [the router](../design/router.md) send it to a reader, as
 it sends a scanned PDF page (an image with no glyphs at all is the router's
 `Scanned`, the reason an unread image is listed with). It then takes the

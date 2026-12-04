@@ -126,14 +126,14 @@ copy of the box is not read a second time.
 the rules a [bare image](images.md) is read by. `fdoc dev render-routed`
 writes the image as `<stem>_m<n>.png`, reason `embedded_image` (`small_image`
 under the floor a model is sent, below; `untexty_image` where the pixel probe
-does not take it for text, for OCR only, as `convert --ocr` reads it), for the
+does not take it for text, for OCR only, as `convert` in mode `ocr` reads it), for the
 figure `figure-0-<n>`, and each reader takes it under that name.
 
 Each reader below is asked in turn. Only the last, the configured model,
 is held to the pixel probe:
 
-1. **OCR**, when `convert` has an engine (`--ocr`) or the words one wrote
-   (`--ocr-words`, `<stem>_m<n>.json`). The engine reads every picture it
+1. **OCR**, when `convert` runs the engine (mode `ocr` or `vlm`) or reads
+   the words one wrote (`--ocr-words`, `<stem>_m<n>.json`). The engine reads every picture it
    decodes, whatever it shows, and words written for a picture are read
    whatever the probe makes of it: OCR costs nothing per image and sends
    nothing off the machine. What it reads is held to a noise
@@ -153,9 +153,8 @@ is held to the pixel probe:
    lost most of OCR's letters (a truncated reply). It is taken whatever the
    picture shows. With `--tier-results`, no model is called for any
    picture, even one it holds no reading of.
-3. **The configured model** (`--escalate`, or a reader configured, unless
-   `--no-escalate`), for a picture OCR read no text in, or with no OCR at
-   all; at most `escalation.max_crops` pictures a document (0 for no
+3. **The configured model**, in mode `vlm` (not with `--no-escalate`), for a
+   picture OCR read no text in, or one no OCR words were given for; at most `escalation.max_crops` pictures a document (0 for no
    limit), and at most 512 MiB of their bytes, the others noted on stderr
    and left unread. A document's
    pictures go through one reader, up to `escalation.concurrency` at a
@@ -419,7 +418,7 @@ the cells' positions before any text is read, so a group is read once.
 the picture's alternative text where it has one, numbered across the deck
 (`figure-<slide>-<n>`). Their bytes are in the deck's picture store (the
 `Pictures` stream, or the store entry itself), and are read by the rules a
-[DOCX picture](#docx) is read by: OCR (`--ocr`, `--ocr-words`
+[DOCX picture](#docx) is read by: OCR (mode `ocr`, `--ocr-words`
 `<stem>_m<n>.json`), a reading supplied (`--tier-results`), or the
 configured model, the text placed after the figure; `render-routed` writes
 `<stem>_m<n>.png`; one nothing read is listed in `doc:unreadImages`. A
@@ -538,7 +537,7 @@ above it or on its row to its left, before what starts below. A picture
 placed by an absolute position, which names no cell, comes last on its
 sheet. Figures are numbered across the workbook, `figure-<sheet>-<n>`, and
 the picture's text is read and placed after its figure exactly as a DOCX
-picture's is (see [DOCX](#docx)): `--ocr`, `--ocr-words` (`<stem>_m<n>.json`),
+picture's is (see [DOCX](#docx)): mode `ocr`, `--ocr-words` (`<stem>_m<n>.json`),
 `render-routed` (`<stem>_m<n>.png`, with its package `part`), and
 [`doc:unreadImages`](../formats/doco.md#images-nothing-read) for one nothing
 read. Only pictures (`xdr:pic`) are read: a chart has its data in the sheet,
@@ -546,7 +545,7 @@ and a shape's image fill is a texture. A group of pictures is one figure
 holding several images. Pictures in a header or footer, comments' shapes,
 and Excel's pictures placed *in* a cell (`IMAGE()`, Place in Cell) are not
 read. A workbook without pictures converts as it did. One with pictures
-does not, with no reader configured either: each picture is a figure in
+does not, in mode `deterministic` either: each picture is a figure in
 every format, its alternative text in the text, Markdown and JSON, the
 elements after it numbered one further, and the graph lists it in
 `doc:unreadImages` (`NotRead`) when nothing read it. In a library,

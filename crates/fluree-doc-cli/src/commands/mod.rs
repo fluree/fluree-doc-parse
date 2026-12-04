@@ -56,7 +56,7 @@ fn dispatch(cli: Cli) -> i32 {
         Commands::Convert(args) => convert::run(&args, cli.verbose, cli.quiet),
         Commands::Ocr(args) => ocr::run(&args, cli.verbose, cli.quiet),
         Commands::Forms { pdf } => forms::run(&pdf),
-        Commands::Triage { path } => triage::run(&path),
+        Commands::Triage { path, mode } => triage::run(&path, mode),
         Commands::Config { command } => config_cmd::run(command),
         Commands::Render {
             path,
@@ -91,7 +91,10 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         out_dir: None,
         pages: None,
         jobs: 1,
-        layout_boxes: None,
+        // The compatibility forms read deterministically, whatever mode the
+        // machine's config or environment names. Scripts shell these, and
+        // their output has to be reproducible offline by whoever reads it.
+        mode: Some(crate::mode::Mode::Deterministic),
         tier_results: None,
         structure_results: None,
         ocr_words: None,
@@ -105,11 +108,7 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         doc_iri: None,
         source_name: None,
         escalate: false,
-        // The compatibility forms never escalate. Scripts shell these, and
-        // their output has to be reproducible offline by whoever reads it —
-        // a configured key on the machine that ran one must not be able to
-        // change it.
-        no_escalate: true,
+        no_escalate: false,
         strict: false,
         comments: false,
         attachments: None,
@@ -146,7 +145,8 @@ fn run_dev(cmd: DevCommands) {
             out,
             ocr_regions,
             stored_resolution,
-        } => dev::render_routed(&path, &out, ocr_regions, stored_resolution),
+            mode,
+        } => dev::render_routed(&path, &out, ocr_regions, stored_resolution, mode),
         DevCommands::RenderCrops {
             manifest,
             corpus,

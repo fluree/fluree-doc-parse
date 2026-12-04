@@ -31,6 +31,10 @@ pub const HOME_ENV: &str = "FDOC_HOME";
 /// missing, not handed a parse error.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Config {
+    /// What a run may use beyond the document: `deterministic`, `ocr` or
+    /// `vlm` ([`crate::mode`]). Unset is `deterministic`.
+    #[serde(default)]
+    pub mode: Option<crate::mode::Mode>,
     #[serde(default)]
     pub escalation: Escalation,
     #[serde(default)]
@@ -253,11 +257,9 @@ impl Ocr {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Escalation {
-    /// Whether a configured reader runs when no flag says otherwise.
-    ///
-    /// Defaults to true, because configuring a reader is itself the decision
-    /// to use one. `--no-escalate` overrides it per run, and setting this
-    /// false makes `--escalate` the opt-in.
+    /// Once whether a configured reader ran when no flag said otherwise. The
+    /// mode is the switch now ([`crate::mode`]); this only decides whether a
+    /// config with a reader and no `mode` is told what it no longer does.
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Which service reads the crops. Only `gemini` is implemented.
@@ -474,7 +476,11 @@ pub fn set(path: &Path, key: &str, value: Value) -> Result<(), String> {
         Value::Int(i) => toml_edit::value(i),
         Value::Float(f) => toml_edit::value(f),
     };
-    write(path, &doc.to_string())
+    // A value the config would not load with is refused, the file left as
+    // it was: written, it would stop every run that reads the config.
+    let text = doc.to_string();
+    toml::from_str::<Config>(&text).map_err(|e| format!("{key} not set: {e}"))?;
+    write(path, &text)
 }
 
 /// A value a config key may take, as the CLI can express it.
@@ -534,17 +540,18 @@ fn restrict(path: &Path, mode: u32) -> Result<(), String> {
 
 /// The commented starting point `fdoc config init` writes.
 pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
-#
-# Only the deep reader is configured here. Everything else about a parse is
-# deterministic and takes no settings.
-#
-# With no provider set, `fdoc convert` never leaves the deterministic tier and
-# never reaches the network. Setting one is what turns escalation on.
+
+# What a run may use beyond the document, each mode building on the one
+# before:
+#   deterministic  the document alone; nothing leaves the machine (default)
+#   ocr            and the built-in OCR engine, on pages and regions whose
+#                  text is pixels; needs [ocr] models
+#   vlm            and a model reader, for what OCR cannot do; needs [ocr]
+#                  models and a provider below
+# `--mode` and FDOC_MODE override it per run.
+# mode = "deterministic"
 
 [escalation]
-# Run the configured reader when no flag says otherwise. `--no-escalate`
-# overrides this per run; set it false to make `--escalate` the opt-in.
-enabled = true
 
 # The only provider this build implements.
 # provider = "gemini"

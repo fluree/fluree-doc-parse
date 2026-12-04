@@ -1,32 +1,37 @@
 # fluree-doc-parse
 
 Adaptive document parsing: a deterministic Rust engine first, with OCR and a
-vision-language model a document uses only as far as it needs. PDF, Markdown,
-plain text, HTML, DOCX, PPTX, XLSX, a raster image, a meeting transcript or an
+model reader a document uses only as far as it needs. PDF, Markdown, plain
+text, HTML, DOCX, PPTX, XLSX, a raster image, a meeting transcript or an
 email in; Markdown, XHTML, JSON, plain text or a DoCO JSON-LD graph out.
 
-| mode | adds | overall¹ | s/doc² |
-|---|---|---|---|
-| deterministic | the document's own text, layout, tables and headings | 0.923475 | **0.0069** (CPU) |
-| + OCR | the built-in OCR engine, for text set as pixels | 0.948890 | 0.356 (CPU) |
-| + VLM | a vision-language model, for the pages and regions OCR cannot settle | **0.953445** | 1.086 |
+A run reads in one of three [modes](docs/getting-started/modes.md), each
+building on the one before:
+
+| mode | adds | needs | overall¹ | s/doc² |
+|---|---|---|---|---|
+| `deterministic` (default) | the document's own text, layout, tables and headings | nothing | 0.923475 | **0.0069** (CPU) |
+| `ocr` | the built-in OCR engine, for text set as pixels | the OCR assets | 0.948890 | 0.356 (CPU) |
+| `vlm` | a model reader, for the pages and regions OCR cannot settle | the OCR assets and a model reader | **0.953445** | 1.086 |
+
+In `deterministic` and `ocr`, nothing leaves the machine.
 
 ¹ 200-document public evaluation corpus, measured 2026-12-01: the standings
-[below](#where-it-stands). The deterministic and OCR scores reproduce with no
-GPU and no API key. The VLM score needs a model provider, and a run is billed
-per call.
+[below](#where-it-stands). The `deterministic` and `ocr` scores reproduce with
+no GPU and no API key. The `vlm` score needs a model provider, and a run is
+billed per call.
 
 ² One `fdoc convert` process over all 200 documents with `-j 1`, its wall
 time divided by 200, on an Apple M4 Max. No process is started per document.
-The median of five runs (deterministic) or three (+ OCR) after a warm-up run,
-and one run (+ VLM). With `-j 8` the same machine reads 824, 9.3 and
-5.5 documents a second. With + VLM, 35 of the 200 documents call the
-model; the others read as they do with + OCR. The deterministic engine and
-OCR are CPU-only, so the vision-language model is the sole reason to think
-about an API key. The full timing accounting is on [the benchmarks
+The median of five runs (`deterministic`) or three (`ocr`) after a warm-up
+run, and one run (`vlm`). With `-j 8` the same machine reads 824, 9.3 and
+5.5 documents a second. In `vlm`, 35 of the 200 documents call the model;
+the others read as they do in `ocr`. The deterministic engine and OCR are
+CPU-only, so the model reader is the sole reason to think about an API key.
+The full timing accounting is on [the benchmarks
 page](docs/benchmarks/README.md).
 
-Two principles produced those numbers:
+Two principles shape every mode:
 
 - **Models arbitrate structure; the page tier owns its page.** Where the
   deterministic pass produced a reading, a model's replaces it only when their
@@ -34,9 +39,10 @@ Two principles produced those numbers:
   model win. Where the deterministic pass is what failed — no usable glyph
   layer, or a hierarchy resting on nothing — the reading owns the page
   outright, because there is no good text to prefer to it.
-- **Escalation is earned, not configured.** Each step's outputs are the
-  sensors that decide whether the next one runs, per document, per region,
-  per table.
+- **What is read is earned, not configured.** The mode says what a run may
+  use. Within it, each page's own output decides what is used: a page with
+  no glyphs earns OCR, a reading OCR is unsure of earns the model, per
+  document, per region, per table.
 
 ## Quick start
 
@@ -64,17 +70,20 @@ fdoc convert document.pdf -f text            # plain-text projection (the string
                                              #   doco char offsets index into)
 fdoc convert ./docs/ --out-dir out -j 8      # parallel batch
 fdoc forms   document.pdf                    # AcroForm fields + filled values
-fdoc triage  document.pdf                    # what would escalate, and why
+fdoc triage  document.pdf                    # what OCR or a model would read, and why
 
-fdoc config gemini --credentials key.json    # set a deep reader up, once
-fdoc convert document.pdf -f doco            # …and any format escalates
-fdoc convert document.pdf --no-escalate      # deterministic for this run
+fdoc convert scan.pdf --mode ocr --models ~/assets/ocr   # OCR, on the machine
+fdoc config gemini --credentials key.json    # set a model reader up (mode = "vlm")
+fdoc config set ocr.models ~/assets/ocr      # vlm builds on ocr
+fdoc convert scan.pdf -f doco                # …and OCR and the model read what they must
+fdoc convert scan.pdf --no-escalate          # no model call for this run
 ```
 
-Escalation is off until a provider is configured, and with none configured the
-binary opens no network connection. Readings can also be supplied as
-[JSON sidecars](docs/integration/escalation-tiers.md) from any model you run
-yourself — see [`fdoc config`](docs/cli/config.md).
+The default mode is `deterministic`, and in it the binary opens no network
+connection. Readings can also be supplied as [JSON
+sidecars](docs/integration/escalation-tiers.md) from any model you run
+yourself; see [modes](docs/getting-started/modes.md) and [`fdoc
+config`](docs/cli/config.md).
 
 ## Where it stands
 
@@ -132,8 +141,8 @@ measured and rejected are in [the scoreboard](docs/contributing/scoreboard.md).
 
 PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, transcripts, email and raster images all converge on one element
 model, so every source produces the same DoCO graph. PDF is the geometric
-path — structure inferred from glyph and rule positions, with escalation to
-model tiers where the inference is weak. The others declare their structure,
+path: structure inferred from glyph and rule positions, with OCR and a model
+reader where the page's text is pixels or the inference is weak. The others declare their structure,
 so those readers map rather than measure, and carry no geometry: their
 elements have no `bbox` rather than a zeroed one.
 
@@ -150,7 +159,7 @@ Full documentation is in [`docs/`](docs/README.md) — an mdBook, so
 
 - [Output formats](docs/formats/README.md) — what each of the five guarantees
 - [CLI reference](docs/cli/README.md) — every command, flag by flag
-- [Integration](docs/integration/README.md) — wiring the model tiers, ledger
+- [Integration](docs/integration/README.md) — model readings from files, ledger
   ingest, entity overlay
 - [Rust library](docs/getting-started/rust-library.md) — the supported API
 - [Design](docs/design/README.md) — how the deterministic engine works
@@ -197,8 +206,8 @@ and the OOXML readers use [quick-xml](https://github.com/tafia/quick-xml) and
 [zip](https://github.com/zip-rs/zip2) (both MIT).
 
 No weights ship here. Model readings enter through three doors: a deep
-reader configured over HTTPS, JSON sidecars from any layout detector or
-reader you run yourself, and the built-in OCR engine. That engine links
+reader configured over HTTPS, JSON sidecars from any reader you run
+yourself, and the built-in OCR engine. That engine links
 [oar-ocr](https://github.com/GreatV/oar-ocr) (Apache-2.0), with the
 [ort](https://github.com/pykeio/ort) bindings and
 [image](https://github.com/image-rs/image) (both MIT OR Apache-2.0); it can

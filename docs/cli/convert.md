@@ -29,24 +29,24 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `--out-dir <DIR>` | write one output file per input into this directory |
 | `--pages <RANGES>` | restrict to 1-based pages: `3`, `1-5`, `1,4,9-12` |
 | `-j`, `--jobs <N>` | parallel workers for batch (`0` = one per core), lowered, with a note on stderr, to as many documents as the memory free (on Linux available, left by the process's cgroup, or its address space, whichever is least; on macOS, what applications, the system and the compressor do not hold, and no more than the kernel counts free) holds, at least one. Each document waits for room for what it is counted to take from its file: 128 MiB and 128 bytes a byte of it, more for a zip container's inflated parts or an image's pixels, at most 3.75 GiB (a document's 2.5 GiB budget, its input, and 1.25 GiB that does not shrink with `--max-memory`). Where the memory free is not known (outside Linux and macOS), `-j N` runs N; see [Limits](../reference/limits.md#batches) |
+| `--mode <MODE>` | `deterministic` (the default), `ocr` or `vlm`: what the run may use beyond the document. See [Modes](../getting-started/modes.md). Env: `FDOC_MODE`; config: `mode` |
 | `--base-iri <IRI>` | what every node IRI minted by `-f doco` starts with (`<IRI>-element-3`). Default: `--doc-iri`, else `urn:fluree-doc-parse:<stem>-<first 12 hex digits of the SHA-256>`. One input only |
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`. See [Email](../inputs/email.md#reading-the-attachments-too) |
-| `--layout-boxes <DIR>` | layout-detector sidecars. Env: `FDOC_TITLE_BOXES` |
-| `--tier-results <DIR>` | model-tier readings to splice. Env: `FDOC_TIER_RESULTS` |
+| `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
 | `--structure-results <DIR>` | table-structure readings, for the [three-way veto](../concepts/escalation.md#the-three-way-veto) on a table reading from `--tier-results` or from a model called in the run; no table crop it vetoes is sent to the model. Env: `FDOC_STRUCTURE_RESULTS` |
-| `--ocr-words <DIR>` | OCR word readings, read as text on the pages and regions the router sends a reader. See [OCR words](../integration/sidecar-formats.md#4-ocr-words----ocr-words). Env: `FDOC_OCR_WORDS`, which an explicit `--ocr` overrides |
-| `--ocr <ENGINE>` | read those pages and regions with the built-in OCR engine, in this run: `oar-ocr`. Needs `--models`. Conflicts with `--ocr-words`. Env: `FDOC_OCR` |
+| `--ocr-words <DIR>` | OCR word readings, read as text on the pages and regions the router sends a reader, in place of the engine; asks for `ocr`. See [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words). Env: `FDOC_OCR_WORDS`, which an explicit `--ocr` overrides |
+| `--ocr <ENGINE>` | superseded by `--mode ocr`. Names the engine (`oar-ocr`) and asks for `ocr`. Conflicts with `--ocr-words`. Env: `FDOC_OCR` |
 | `--models <DIR>` | the OCR assets directory: the models and ONNX Runtime. Env: `FDOC_OCR_MODELS` |
 | `--ocr-max-megapixels <MPX>` | most megapixels the OCR engine reads in one pass (default 12.5); a larger image is read in overlapping strips ([how an image is sized](ocr.md#how-an-image-is-sized)). Env: `FDOC_OCR_MAX_MEGAPIXELS`; config: `ocr.max_megapixels` |
-| `--emit-anchors` | emit `[[VLM:…]]` tokens where escalated crops belong. With a reader (`--tier-results`, or a model called in the run), keep the ones it did not answer (a crop with no sidecar file, one `--pages` or `escalation.max_crops` left out), in every format, Markdown and text included; without it they are dropped. See [Anchors](../integration/anchors.md#interaction-with---tier-results). Env: `FDOC_VLM_ANCHORS` |
+| `--emit-anchors` | emit `[[VLM:…]]` tokens where escalated crops belong; asks for `vlm`. With a reader (`--tier-results`, or a model called in the run), keep the ones it did not answer (a crop with no sidecar file, one `--pages` or `escalation.max_crops` left out), in every format, Markdown and text included; without it they are dropped. See [Anchors](../integration/anchors.md#interaction-with---tier-results). Env: `FDOC_VLM_ANCHORS` |
 | `--probe-images` | decode the images to tell those holding text from pictures, without reading them: a region is then `Region`, `Small` or `NotTexty` where a plain run counts it `Unprobed`. Escalation, OCR and the anchors probe already |
 | `--unread-regions` | write the raster regions no reader transcribed into the output: [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) in DoCO, every region with its reason, and a comment in Markdown and XHTML for the `Region` ones. Without it, a `Region` is said on stderr only: it may hold content or be a photograph the probe took for text |
-| `--escalate` | read escalated pages with the configured model in this run |
-| `--no-escalate` | never call a model, whatever the config says |
+| `--escalate` | superseded by `--mode vlm`, which it asks for |
+| `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`. Contradicts `--mode vlm` |
 | `--strict` | fail a PDF that yields nothing: no text, and no page or region reported unread. A document read short of a limit is not one: its pages read are output. See [Exit codes](#exit-codes) |
 | `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
 | `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
@@ -57,24 +57,29 @@ The `--max-*` flags are taken by every command, over the `FDOC_MAX_*`
 variables, over the config's [`[limits]`](config.md#limits); see
 [Limits](../reference/limits.md#setting-the-limits).
 
-The flags from `--layout-boxes` down wire the [escalation
-tiers](../integration/escalation-tiers.md); without them you get tier 1.
+Readings from files (`--tier-results`, `--structure-results`, `--ocr-words`)
+stand in for the readers that produce them; see [Model
+readings](../integration/escalation-tiers.md).
 
-## Escalation
+## Modes
 
-With a provider configured, `convert` escalates the pages that ask for it and
-splices the readings back — the whole loop, in this command. See
-[`fdoc config`](config.md) for the setup and the on/off rules.
+`--mode` says what the run may use beyond the document; see
+[Modes](../getting-started/modes.md). In `vlm`, with a provider configured,
+`convert` sends the pages and regions OCR cannot read well and splices the
+readings back: the whole loop, in this command. See [`fdoc config`](config.md)
+for the setup.
 
 ```bash
-fdoc convert report.pdf -f doco          # escalates once a provider is set
-fdoc convert report.pdf --no-escalate    # deterministic for this run
-fdoc convert report.pdf --escalate       # force it; warns if nothing is set up
+fdoc convert report.pdf -f doco                        # deterministic
+fdoc convert scan.pdf --mode ocr --models ~/assets/ocr
+fdoc convert scan.pdf --mode vlm                       # with the config set up
+fdoc convert scan.pdf --no-escalate                    # never a model call
 ```
 
-With nothing configured this never happens and no connection is opened.
-`--tier-results` takes precedence: it supplies readings you already have, so
-producing them again would be surprising.
+A mode whose needs are not met stops the run and says what to set; `-v`
+prints the mode and where it came from. `--tier-results` takes precedence over
+calling a model: it supplies readings you already have, so producing them
+again would be surprising.
 
 `--pages` narrows what is *read*, not only what is printed, so inspecting one
 page of a long document costs one crop rather than all of them.
@@ -86,10 +91,10 @@ read by an OCR engine before analysis, and their words go through the same
 layout pass as the text layer: paragraphs, tables and headings, each word with
 its box. There are two ways to give `convert` those words.
 
-**The built-in engine**, in one command:
+**The built-in engine**, in mode `ocr` (or `vlm`):
 
 ```bash
-fdoc convert scan.pdf --ocr oar-ocr --models ~/assets/ocr
+fdoc convert scan.pdf --mode ocr --models ~/assets/ocr
 ```
 
 The engine is PP-OCRv6 small through oar-ocr. Its models and ONNX Runtime are
@@ -98,12 +103,12 @@ against the hash `fdoc` was built with before it is loaded. Build that directory
 with `tools/ocr-assets/build.py`. The engine is loaded once per run and shared by
 every input and worker, when the first page or region is sent to it: a run
 whose documents carry their own text never checks or loads it, and costs what
-it costs without `--ocr`. An assets directory missing a file is refused at the
+it costs in `deterministic`. An assets directory missing a file is refused at the
 start. One whose files are not the ones this build loads is refused at the
 first reading: the error is said once, a PDF's or DOCX's pages and pictures
 are converted without OCR, an image file is not converted, and the run ends
-with status 2. Name it in the [config](config.md#ocr)
-and `--ocr` is no longer needed.
+with status 2. Set `mode = "ocr"` and `ocr.models` in the
+[config](config.md#ocr) and the flags are no longer needed.
 
 PP-OCRv6 small has no page orientation model, and the pipeline turns every
 line at least 1.5 times as tall as wide a quarter counter-clockwise before
@@ -177,7 +182,7 @@ line upright, and a short heading's box no thicker, so a heading comes out
 nearer the size of its text and is read as text, and a line of text can
 come out larger than it and read as a heading.
 Only the built-in engine reads a page again turned: [`fdoc dev render-routed`](dev.md) writes the
-crops as the page shows them, an outside engine or a model (`--escalate`)
+crops as the page shows them, an outside engine or a model (mode `vlm`)
 reads them unturned, and the manifest says nothing of the page's
 orientation. Words an outside engine wrote with their `angle` are laid as
 [sidecar formats](../integration/sidecar-formats.md) describes.
@@ -211,7 +216,7 @@ text layer does not cover. A model is only asked for regions over a tenth of
 the page whose pixels the probe takes for text; an OCR engine reads the
 small ones too, and nothing reads one the probe does not take for text (a
 photograph, a chart). Born-digital text is never
-replaced. With a model reader configured as well, it reads what OCR does not:
+replaced. In mode `vlm`, a model reads what OCR does not:
 pages in doubt about their structure, and tables. It also reads what OCR read
 but cannot give whole, in place of OCR's reading:
 - a page whose text is all pixels;

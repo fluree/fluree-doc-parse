@@ -4,7 +4,8 @@ use crate::commands::common::{opts_for, sources_in};
 use fluree_doc_pdf::extract_file;
 use std::path::{Path, PathBuf};
 
-/// How many crops `convert --escalate` would pay for: the crop set
+/// How many crops `convert --mode vlm` would pay for at most, before OCR
+/// settles any of them: the crop set
 /// `render-routed` takes, the anchors of `analysis`, which comes with anchors
 /// on, less the tables the structure readings veto; with the reason each
 /// whole page among them was chosen for. `extracted` is the document before
@@ -15,7 +16,7 @@ pub(crate) fn priced(
     stem: &str,
     tiers: &crate::commands::common::TierConfig,
 ) -> (usize, fluree_doc_pdf::escalate::PageReasons) {
-    let hints = crate::escalate::jobs::hints(extracted, stem, tiers);
+    let hints = crate::escalate::jobs::hints(tiers);
     let structure = crate::commands::common::structure_backend(tiers.structure_results.as_deref());
     let (jobs, reasons) = crate::escalate::jobs::at_anchors(
         extracted,
@@ -40,7 +41,7 @@ pub(crate) fn priced(
 /// router's cost model is the whole point: a routed page costs seconds of GPU
 /// against milliseconds here, so the route *rate* is printed with the same
 /// prominence as the decisions.
-pub fn run(path: &Path) -> i32 {
+pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
     let files: Vec<PathBuf> = if path.is_dir() {
         // Routing is a property of a rendered page, so this is PDF-only.
         // Directory expansion now yields every readable format, and a deck
@@ -63,7 +64,30 @@ pub fn run(path: &Path) -> i32 {
     let mut heading_doubt = 0usize;
     // Once per run: what the config file says about escalation changes the
     // crops `CROPS` counts, as it changes the ones `convert` sends.
-    let tiers = crate::commands::common::TierConfig::configured();
+    // The mode decided as `convert` decides it, said so the counts are read
+    // against it.
+    let mut tiers = crate::commands::common::TierConfig::from_env();
+    let flags = crate::commands::common::ModeFlags {
+        mode,
+        plans_only: true,
+        ..Default::default()
+    };
+    let mode = match tiers.resolve_mode(&flags, false, false) {
+        Ok(r) => {
+            eprintln!("mode: {} (from {})", r.mode, r.source);
+            r.mode
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    // Only `vlm` sends a crop to a model. Below it there is nothing to
+    // price, and a count would read as a bill the run never pays.
+    let counts_crops = mode == crate::mode::Mode::Vlm;
+    if !counts_crops {
+        eprintln!("note: mode {mode} sends nothing to a model, so no crops are counted (--mode vlm counts them)");
+    }
     let mut whole_for_columns = 0usize;
     for f in &files {
         let t0 = std::time::Instant::now();
@@ -133,7 +157,7 @@ pub fn run(path: &Path) -> i32 {
                 let extracted = d.clone();
                 // Anchors on, so the crop count below is the one a reader
                 // would be handed. Heading doubt does not count them.
-                let mut ropts = opts_for(f);
+                let mut ropts = opts_for();
                 ropts.emit_anchors = true;
                 let a = fluree_doc_pdf::document::analyze_with(&mut d, &ol, &ropts);
                 doubt = a.suspect_headings.clone();
@@ -148,10 +172,12 @@ pub fn run(path: &Path) -> i32 {
                         fluree_doc_pdf::document::column_doubt(p, &a).map(|c| (p.index, c))
                     })
                     .collect();
-                let stem = crate::commands::common::stem_of(f);
-                let (n, reasons) = priced(&extracted, &a, stem, &tiers);
-                crops = n;
-                whole_for_columns += crate::escalate::jobs::whole_for_columns(&reasons);
+                if counts_crops {
+                    let stem = crate::commands::common::stem_of(f);
+                    let (n, reasons) = priced(&extracted, &a, stem, &tiers);
+                    crops = n;
+                    whole_for_columns += crate::escalate::jobs::whole_for_columns(&reasons);
+                }
                 tables_total += a.tables;
                 tables_suspect += a.suspect_tables.len();
                 for s in &a.suspect_tables {
@@ -197,10 +223,12 @@ pub fn run(path: &Path) -> i32 {
                 page + 1, c.found, c.missed, c.band * 100.0
             );
         }
-        // What a configured reader would be handed, before anything is
-        // sent: the number a consumer's cap is measured against.
+        // What the model would be handed at most, before anything is sent:
+        // the number a consumer's cap is measured against. Counted before
+        // OCR reads, which settles some of them without the model, so the
+        // run sends this many or fewer.
         if crops > 0 {
-            println!("{name}\tCROPS\t{crops} crop(s) would be read by a configured reader");
+            println!("{name}\tCROPS\t{crops} crop(s) at most would be read by the model (counted before OCR reads)");
         }
         // The report is only useful if it says what to do about it. These
         // pages are the ones that read across their panels, and they do not

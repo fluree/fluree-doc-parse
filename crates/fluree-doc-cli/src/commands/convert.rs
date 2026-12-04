@@ -114,20 +114,44 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         None => None,
     };
     let mut cfg = TierConfig::from_env_with(
-        args.layout_boxes.as_deref(),
         args.tier_results.as_deref(),
         args.structure_results.as_deref(),
         args.ocr_words.as_deref(),
         args.emit_anchors,
     );
     // Once per invocation, not once per document.
-    cfg.resolve_escalation(args.escalate, args.no_escalate, quiet);
+    let flags = common::ModeFlags {
+        mode: args.mode,
+        escalate: args.escalate,
+        no_escalate: args.no_escalate,
+        ocr: args.ocr.is_some(),
+        models: args.models.as_deref(),
+        ocr_words: args.ocr_words.is_some(),
+        tier_results: args.tier_results.is_some(),
+        emit_anchors: args.emit_anchors,
+        plans_only: false,
+    };
+    let mode = match cfg.resolve_mode(&flags, verbose, quiet) {
+        Ok(r) => r.mode,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
     cfg.verbose = verbose;
-    // A flag beats the environment: `--ocr` given on the command line reads
-    // the pixels, whatever `FDOC_OCR_WORDS` holds (the two flags together are
-    // refused by the parser).
-    if args.ocr.is_some() && args.ocr_words.is_none() && cfg.ocr_words.take().is_some() && verbose {
-        eprintln!("note: --ocr given, FDOC_OCR_WORDS ignored");
+    // A flag beats the environment: an engine asked for on the command line
+    // (`--ocr`, or `--mode ocr` or `vlm` with `--models`) reads the pixels,
+    // whatever `FDOC_OCR_WORDS` holds (`--ocr` with `--ocr-words` is refused
+    // by the parser).
+    let engine_flag = args.ocr.is_some()
+        || (args.models.is_some() && args.mode.is_some_and(|m| m >= crate::mode::Mode::Ocr));
+    if engine_flag && args.ocr_words.is_none() && cfg.ocr_words.take().is_some() && verbose {
+        let flag = if args.ocr.is_some() {
+            "--ocr"
+        } else {
+            "--models"
+        };
+        eprintln!("note: {flag} given, FDOC_OCR_WORDS ignored");
     }
     // A word directory that is not there is a mistake in the command, not
     // a batch with nothing read yet.
@@ -139,6 +163,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // config names, as `--tier-results` wins over a configured model.
     if cfg.ocr_words.is_none() {
         match crate::commands::ocr::engine_for_convert(
+            mode >= crate::mode::Mode::Ocr,
             args.ocr,
             args.models.as_deref(),
             args.ocr_max_megapixels,
@@ -152,9 +177,15 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     }
     if args.models.is_some() && cfg.ocr.is_none() && !quiet {
-        eprintln!(
-            "warning: --models names an OCR engine's assets, but no engine reads with them (--ocr)"
-        );
+        if cfg.ocr_words.is_some() {
+            eprintln!(
+                "warning: --models names the OCR engine's assets, but words read from files (--ocr-words or FDOC_OCR_WORDS) supply the text: no engine runs"
+            );
+        } else {
+            eprintln!(
+                "warning: --models names the OCR engine's assets, but the mode is {mode}: give --mode ocr to read with them"
+            );
+        }
     }
     let cfg = &cfg;
 
@@ -1628,8 +1659,8 @@ fn convert_image(
                 } else if cfg.escalate {
                     "the configured model returned nothing for it"
                 } else {
-                    "read it with --ocr, --ocr-words, --tier-results or a configured model \
-                     (`fdoc config gemini --credentials <key.json>`)"
+                    "read it with --mode ocr --models DIR on this machine, --mode vlm with a \
+                     model reader (`fdoc config gemini`), or readings from --ocr-words or --tier-results"
                 }
             );
         }
@@ -1918,7 +1949,7 @@ fn read_media_with(
     if unread.len() > quiet_unread && !quiet {
         let ocr = cfg.ocr.is_some() || cfg.ocr_words.is_some();
         let hint = if !ocr && cfg.tier_results.is_none() && !cfg.escalate {
-            " (read them with --ocr, --ocr-words, --tier-results or a configured model)"
+            " (read them with --mode ocr or vlm, --ocr-words or --tier-results)"
         } else {
             ""
         };
@@ -2208,7 +2239,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     let hint = if ocr || why != "Small" {
                         ""
                     } else {
-                        "; --ocr reads it"
+                        "; --mode ocr reads it"
                     };
                     eprintln!("model: {name}: not sent ({why}){hint}");
                 }
@@ -2610,7 +2641,7 @@ fn ocr_image(
         }
     };
     report_ocr(stem, flag, &injected, cfg.verbose, quiet);
-    let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for(stem));
+    let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
     // Readings someone already has (`--tier-results`, `--structure-results`)
     // replace what OCR made of the page, as on a PDF page.
     let page_text: Vec<Vec<String>> = doc
@@ -2947,8 +2978,12 @@ fn render(
 /// and read back.
 pub(crate) fn conform_report(path: &Path) -> Result<String, String> {
     let args = super::compat(path.to_path_buf(), Format::Conform);
-    let mut cfg = TierConfig::from_env_with(None, None, None, None, false);
-    cfg.resolve_escalation(false, true, true);
+    let mut cfg = TierConfig::from_env_with(None, None, None, false);
+    let deterministic = common::ModeFlags {
+        mode: Some(crate::mode::Mode::Deterministic),
+        ..Default::default()
+    };
+    cfg.resolve_mode(&deterministic, false, true)?;
     let slot = slots(std::slice::from_ref(&args.inputs[0])).remove(0);
     convert_path(path, &slot, &cfg, &args, None, true).map(Rendered::into_string)
 }
@@ -3024,7 +3059,7 @@ fn convert_bytes(
     // the extraction.
     let raw = fluree_doc_pdf::open(data).map_err(|e| common::refused(&e))?;
     let ol = outline::extract(&raw);
-    let opts = cfg.options_for(stem);
+    let opts = cfg.options_for();
     // Images are probed for whatever reads their pixels' verdict: the
     // router, when it runs for escalation or for the anchors and sidecars
     // analysis routes for; OCR words, which go only where it sends a reader;
@@ -3037,11 +3072,7 @@ fn convert_bytes(
     // ([`fluree_doc_pdf::route::Declined::Unprobed`]).
     let ocr = cfg.ocr_words.is_some() || cfg.ocr.is_some();
     let mut eopts = ExtractOptions::default();
-    eopts.probe_images = args.probe_images
-        || cfg.escalate
-        || ocr
-        || opts.emit_anchors
-        || opts.layout_prefix.is_some();
+    eopts.probe_images = args.probe_images || cfg.escalate || ocr || opts.emit_anchors;
     eopts.probe_small_images = ocr || args.probe_images;
     // What each image shows, so an engine reads an image drawn again once
     // (`ocr::copies`): read by OCR alone, and a hash of every image's
@@ -3128,7 +3159,6 @@ fn convert_bytes(
     let read_here = cfg.escalate && cfg.tier_results.is_none();
     let extracted = read_here.then(|| doc.clone());
     let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &ol, &opts);
-    common::arbitrate_layout_titles(cfg.layout_boxes.as_deref(), stem, &mut a.elements);
     // The page's own text, so the arbiter can ask whether an escalated
     // reading says anything the page does not.
     let page_text: Vec<Vec<String>> = doc
@@ -3445,7 +3475,7 @@ fn convert_xps(
     } else {
         Vec::new()
     };
-    let opts = cfg.options_for(stem);
+    let opts = cfg.options_for();
     let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &opts);
     let page_text: Vec<Vec<String>> = doc
         .pages
@@ -3722,7 +3752,7 @@ fn read_in_run(
         &fluree_doc_pdf::escalate::CropHints,
     ) -> Result<fluree_doc_pdf::escalate::Readings, String>,
 ) -> Result<(), String> {
-    let hints = crate::escalate::jobs::hints(extracted, stem, cfg);
+    let hints = crate::escalate::jobs::hints(cfg);
     // A table the structure readings veto keeps its grid whatever the model
     // reads, so reading it would be paid for and thrown away, and take the
     // place of a crop under `escalation.max_crops`. One backend for the
@@ -4905,7 +4935,7 @@ mod tests {
         };
         let extracted = page_with_a_raster_region();
         let mut doc = extracted.clone();
-        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
         let page_text = vec![fluree_doc_pdf::fidelity::page_lines(&doc.pages[0].glyphs)];
         read_in_run(
             &mut a,
@@ -5057,7 +5087,7 @@ mod tests {
         };
         let extracted = page_with_faux_bold_over_a_region();
         let mut doc = extracted.clone();
-        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
         let page_text = vec![fluree_doc_pdf::fidelity::page_lines(&doc.pages[0].glyphs)];
         read_in_run(
             &mut a,
@@ -5113,7 +5143,7 @@ mod tests {
         let rendered = {
             let options = fluree_doc_pdf::document::AnalyzeOptions {
                 emit_anchors: true,
-                ..TierConfig::default().options_for("doc")
+                ..TierConfig::default().options_for()
             };
             let a = fluree_doc_pdf::document::analyze_with(&mut extracted.clone(), &[], &options);
             let (jobs, _, vetoed) =
@@ -5121,10 +5151,9 @@ mod tests {
             assert!(vetoed.is_empty());
             jobs
         };
-        let planned =
-            fluree_doc_pdf::escalate::plan(&extracted, &[], &cfg.options_for("doc"), &hints);
+        let planned = fluree_doc_pdf::escalate::plan(&extracted, &[], &cfg.options_for(), &hints);
         let mut doc = extracted.clone();
-        let a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+        let a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
         let anchors: Vec<(String, f64)> = a
             .elements
             .iter()
@@ -5163,7 +5192,7 @@ mod tests {
         };
         let extracted = page_with_faux_bold_over_a_region();
         let mut doc = extracted.clone();
-        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
         let priced = crate::commands::triage::priced(&extracted, &a, "doc", &cfg).0;
         let mut read = 0;
         read_in_run(
@@ -5242,7 +5271,7 @@ mod tests {
         cfg.config.escalation.max_crops = 1;
         let extracted = a_scan_after_a_page_read_whole_for_its_region();
         let mut doc = extracted.clone();
-        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+        let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
         assert!(matches!(
             fluree_doc_pdf::route::decide(&extracted.pages[0]).0,
             fluree_doc_pdf::route::Route::VlmRegions(_)
@@ -5281,10 +5310,10 @@ mod tests {
             &[],
             &fluree_doc_pdf::document::AnalyzeOptions {
                 emit_anchors: true,
-                ..cfg.options_for("doc")
+                ..cfg.options_for()
             },
         );
-        let hints = crate::escalate::jobs::hints(&extracted, "doc", &cfg);
+        let hints = crate::escalate::jobs::hints(&cfg);
         let (jobs, reasons, _) =
             crate::escalate::jobs::to_render(&extracted, &a, "doc", &hints, None);
         assert_eq!(jobs, [(0, None), (1, None)]);
@@ -5357,8 +5386,7 @@ mod tests {
             cfg.config.escalation.on_column_doubt = on_column_doubt;
             let extracted = page_in_column_doubt();
             let mut doc = extracted.clone();
-            let mut a =
-                fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for("doc"));
+            let mut a = fluree_doc_pdf::document::analyze_with(&mut doc, &[], &cfg.options_for());
             assert!(
                 fluree_doc_pdf::document::column_doubt(&extracted.pages[0], &a).is_some(),
                 "the page is in column doubt"
@@ -5521,7 +5549,7 @@ mod tests {
             let mut a = fluree_doc_pdf::document::analyze_with(
                 &mut extracted.clone(),
                 &[],
-                &cfg.options_for("doc"),
+                &cfg.options_for(),
             );
             a.elements = an_anchored_grid();
             let mut asked = Vec::new();
@@ -5582,7 +5610,7 @@ mod tests {
             let mut a = fluree_doc_pdf::document::analyze_with(
                 &mut extracted.clone(),
                 &[],
-                &cfg.options_for("doc"),
+                &cfg.options_for(),
             );
             a.elements = an_anchored_grid();
             crate::commands::triage::priced(&extracted, &a, "doc", &cfg).0
@@ -5603,13 +5631,10 @@ mod tests {
             ..Default::default()
         };
         let extracted = page_of_prose();
-        let mut a = fluree_doc_pdf::document::analyze_with(
-            &mut extracted.clone(),
-            &[],
-            &cfg.options_for("doc"),
-        );
+        let mut a =
+            fluree_doc_pdf::document::analyze_with(&mut extracted.clone(), &[], &cfg.options_for());
         a.elements = an_anchored_grid();
-        let hints = crate::escalate::jobs::hints(&extracted, "doc", &cfg);
+        let hints = crate::escalate::jobs::hints(&cfg);
         let names = |jobs: &fluree_doc_pdf::escalate::CropJobs| -> Vec<String> {
             jobs.iter()
                 .flat_map(|(page, regions)| {

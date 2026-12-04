@@ -47,14 +47,22 @@ fn scratch(test: &str) -> PathBuf {
 }
 
 /// `fdoc convert <input> -f doco <args>`, with no reader configured: its
-/// JSON-LD output.
+/// JSON-LD output. Model readings from files (`--tier-results`) read in
+/// `vlm`, which builds on `ocr`: an empty words directory stands in for
+/// the engine where the test names none.
 fn convert(input: &Path, args: &[&str]) -> serde_json::Value {
     let home = input.parent().unwrap().join("home");
-    let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
-        .arg("convert")
+    let no_words = input.parent().unwrap().join("no-words");
+    std::fs::create_dir_all(&no_words).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fdoc"));
+    cmd.arg("convert")
         .arg(input)
         .args(["-f", "doco", "-q"])
-        .args(args)
+        .args(args);
+    if args.contains(&"--tier-results") && !args.contains(&"--ocr-words") {
+        cmd.arg("--ocr-words").arg(&no_words);
+    }
+    let out = cmd
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env_remove("FDOC_OCR_WORDS")
@@ -811,7 +819,7 @@ fn an_image_ocr_left_unread_goes_to_the_configured_model() {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
             key.to_str().unwrap()
         ),
     )
@@ -861,7 +869,7 @@ fn an_empty_reading_handed_to_the_model_is_not_warned_of_before_it_reads() {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
             key.to_str().unwrap()
         ),
     )
@@ -1080,7 +1088,7 @@ fn an_image_nothing_read_is_warned_about_as_a_pdf_page_is() {
     assert!(err.contains("warning: scan: fluree-doc-parse:"), "{err}");
     assert!(err.contains("This output is missing it"), "{err}");
     assert!(
-        err.contains("--ocr, --ocr-words, --tier-results or a configured model"),
+        err.contains("--mode ocr --models DIR on this machine, --mode vlm with a model reader"),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -1148,7 +1156,7 @@ fn unusable_model(home: &Path) {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
             key.to_str().unwrap()
         ),
     )

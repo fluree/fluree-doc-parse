@@ -8,6 +8,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub(crate) mod escalate;
+pub mod mode;
 
 /// The reader `convert` sends a file named `name` holding `data` to
 /// (`"Pdf"`, `"Xlsb"`, `"Unsupported"`, …), and why it refuses it where it

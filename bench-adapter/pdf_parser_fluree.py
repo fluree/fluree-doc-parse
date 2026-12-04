@@ -16,6 +16,10 @@ BINARY = os.environ.get("FLUREE_DOC_BINARY", "fdoc")
 MD_LINKS = os.environ.get("FLUREE_DOC_MD_LINKS", "text")
 KEEP_NOTES = os.environ.get("FLUREE_DOC_KEEP_NOTES") == "1"
 TIMEOUT_SECONDS = 120
+# Deterministic unless FDOC_MODE asks for another mode (`FDOC_MODE=ocr` for
+# the OCR run): a machine's config naming `mode = "vlm"` would otherwise read
+# in `ocr`, since `--no-escalate` only rules out a model.
+ENV = {**os.environ, "FDOC_MODE": os.environ.get("FDOC_MODE") or "deterministic"}
 # A note on a line of its own, with the line break that ends it.
 NOTE = re.compile(r"[ \t]*<!-- fluree-doc-parse:.*?-->[ \t]*\n?", re.S)
 
@@ -30,7 +34,7 @@ def to_markdown(doc_paths, _, output_dir):
         cmd = [BINARY, "convert", str(doc_path), "--format", "md",
                "--md-links", MD_LINKS, "--no-escalate", "--quiet"]
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+            r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_SECONDS, check=False, env=ENV)
             md = r.stdout.decode("utf-8", errors="replace")
             if not KEEP_NOTES:
                 md = without_notes(md)

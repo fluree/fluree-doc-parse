@@ -38,11 +38,9 @@ fn fdoc(dir: &Path, args: &[&str], columns: Option<&str>) -> Output {
     // from, so a developer's shell cannot change what is counted.
     for var in [
         "FDOC_ESCALATE_COLUMNS",
-        "FDOC_TITLE_BOXES",
         "FDOC_TIER_RESULTS",
         "FDOC_STRUCTURE_RESULTS",
         "FDOC_VLM_ANCHORS",
-        "FDOC_INSERT_TABLES",
         "FDOC_TABLE_CONF",
         "FDOC_NO_REJOIN",
     ] {
@@ -94,7 +92,12 @@ fn render_routed_writes_the_crops_the_config_file_asks_for_and_says_so() {
 fn triage_counts_the_crops_the_config_file_asks_for_and_says_so() {
     let triage = |name: &str, configured: bool, columns: Option<&str>| {
         let dir = workdir(name, configured);
-        let out = fdoc(&dir, &["triage", document().to_str().unwrap()], columns);
+        // Crops are counted in the mode that sends them.
+        let out = fdoc(
+            &dir,
+            &["triage", document().to_str().unwrap(), "--mode", "vlm"],
+            columns,
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         (
             String::from_utf8_lossy(&out.stdout).into_owned(),

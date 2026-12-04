@@ -1,21 +1,27 @@
-# Wiring the escalation tiers
+# Model readings
 
-There are two ways to run the tiers, and they produce the same output.
+In mode [`vlm`](../getting-started/modes.md), a model reads what OCR cannot
+read well. There are two ways to give it one, and they produce the same
+output.
 
 **Configure a provider and it is one command.** `fdoc config gemini
---credentials <key.json>` once, and `fdoc convert report.pdf -f doco`
-escalates the pages that ask for it — rendering the crops, reading them and
-splicing the results, in process. See [`fdoc config`](../cli/config.md).
+--credentials <key.json>` once (it sets `mode = "vlm"`), and `fdoc convert
+report.pdf -f doco` sends the pages and regions that need it, reads them and
+splices the results, in process. See [`fdoc config`](../cli/config.md).
 
-**Or supply the readings yourself.** Tiers 2–5 read model output from
-**directories of JSON files**, so any model you can run can feed them: your
-own GPU service, a provider this build has no client for, a batch that ran
-last week. `fdoc` tells you what to send and arbitrates what comes back.
+**Or supply the readings yourself.** Model readings and table-structure
+readings are read from **directories of JSON files**, so any model you can
+run can feed them: your own GPU service, a provider this build has no client
+for, a batch that ran last week. `fdoc` tells you what to send and arbitrates
+what comes back.
 
 Reach for the second when the reader is not Google's, when the readings have
-to be auditable, or when nothing may leave the machine — with no provider
+to be auditable, or when nothing may leave the machine: with no provider
 configured, `fdoc` opens no connection at all. The rest of this page is that
 path.
+
+`vlm` builds on `ocr`, readings from files included: give the OCR assets
+(`--models`) or OCR words from files (`--ocr-words`) too.
 
 ## The loop
 
@@ -30,7 +36,7 @@ fdoc dev render-routed report.pdf ./crops
 #    (your GPU service — see "The reading format" below)
 
 # 4. Convert, splicing the readings back in.
-fdoc convert report.pdf --tier-results ./readings -f doco
+fdoc convert report.pdf --tier-results ./readings --models ~/assets/ocr -f doco
 ```
 
 Step 4 applies the [arbitration
@@ -53,91 +59,41 @@ not). A large image the pixel probe does not take for text (a photograph, a
 chart) is cropped for no reader and listed with `NotTexty` (all three
 listed under `--unread-regions`). Neither is
 warned about, since each is a logo or a photograph as often as content. A
-run that neither escalates nor reads with OCR decodes no image: it lists
+run in mode `deterministic` decodes no image: it lists
 them all as `Unprobed`, without a warning either (`--probe-images` probes
 without reading).
 
 The probe takes a screen capture with a few lines on a wide, light ground
 for text (lines of text on a ground of one colour, besides ink on paper):
-such a capture a tenth of the page or more is a `region` crop, and with
-`--escalate` a request to the configured model, billed and sent off the
+such a capture a tenth of the page or more is a `region` crop, and in mode
+`vlm` a request to the configured model, billed and sent off the
 machine, where the probe used to leave it out. See
 [the router](../design/router.md#the-pixel-probe).
 
-## The three inputs
+## The inputs
 
-| flag | env | supplies |
-|---|---|---|
-| `--layout-boxes <DIR>` | `FDOC_TITLE_BOXES` | tier 2: layout-detector boxes |
-| `--tier-results <DIR>` | `FDOC_TIER_RESULTS` | tier 4: VLM readings of crops |
-| `--structure-results <DIR>` | `FDOC_STRUCTURE_RESULTS` | tier 3/5: table-structure readings |
-| `--ocr-words <DIR>` | `FDOC_OCR_WORDS` | OCR words, read as glyphs where the text is pixels |
+| flag | env | supplies | asks for |
+|---|---|---|---|
+| `--tier-results <DIR>` | `FDOC_TIER_RESULTS` | model readings of crops | `vlm` |
+| `--structure-results <DIR>` | `FDOC_STRUCTURE_RESULTS` | table-structure readings | |
+| `--ocr-words <DIR>` | `FDOC_OCR_WORDS` | OCR words, read as glyphs where the text is pixels | `ocr` |
 
-Supplying all three enables the [three-way
-veto](../concepts/escalation.md#the-three-way-veto) — tier 5, the
-first-place configuration. The VLM reading may also come from a model
-called in the run (`--escalate`) in place of `--tier-results`:
-`--structure-results` vetoes its table readings the same way, and no table
-crop it vetoes is sent to the model.
+Model readings and structure readings together enable the [three-way
+veto](../concepts/escalation.md#the-three-way-veto). The model reading may
+also come from a model called in the run (`--mode vlm` with a provider
+configured) in place of `--tier-results`: `--structure-results` vetoes its
+table readings the same way, and no table crop it vetoes is sent to the
+model.
 
 ```bash
-FDOC_TITLE_BOXES=./layout \
 FDOC_STRUCTURE_RESULTS=./structure \
 FDOC_TIER_RESULTS=./vlm \
+FDOC_OCR_MODELS=~/assets/ocr \
 fdoc convert report.pdf -f doco
 ```
 
-Each is independent: any subset works, and any missing sidecar simply means
-that tier does not run for that document.
-
-## Producing layout boxes
-
-Tier 2 reads boxes from a layout detector run over every page. `fdoc` does
-not run the detector itself and no provider supplies it: you run it, and
-pass its boxes in. The published scores use PaddleOCR's PP-DocLayoutV3, run
-alone, without OCR. Any detector that writes the [box
-format](sidecar-formats.md#1-layout-boxes----layout-boxes) with the same
-label names will do.
-
-```bash
-# 1. Every page to PNG at 2×, named {stem}_p{page}_page.png
-fdoc dev render-pages report.pdf ./pages
-
-# 2. Boxes for each page, as {stem}_p{page}_page.json
-python3 -m venv .venv          # tested with Python 3.12
-.venv/bin/pip install paddlepaddle==3.3.1 paddleocr==3.7.0
-.venv/bin/python layout_boxes.py ./pages ./layout
-
-# 3. Convert with them
-fdoc convert report.pdf -f doco --layout-boxes ./layout
-```
-
-`render-pages` takes a directory as well as a file, and names each image
-after its document and page, so one `./layout` serves a whole corpus.
-`layout_boxes.py`:
-
-```python
-"""Write fdoc layout-box sidecars: PP-DocLayoutV3 over each page PNG."""
-import json, pathlib, sys
-from paddleocr import LayoutDetection
-
-pages, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-out.mkdir(parents=True, exist_ok=True)
-model = LayoutDetection(model_name="PP-DocLayoutV3")
-for png in sorted(pages.glob("*_page.png")):
-    for res in model.predict(str(png), batch_size=1):
-        boxes = [{"label": b["label"], "score": round(float(b["score"]), 4),
-                  "box": [round(float(v), 1) for v in b["coordinate"]]}
-                 for b in res["boxes"]]
-    (out / f"{png.stem}.json").write_text(json.dumps(boxes))
-```
-
-The model downloads on first use. On a GPU it reads a page in about 0.2 s.
-`paddlepaddle` has no GPU support on a Mac, where it runs on CPU at about
-0.8 s a page. Write every box the detector returns: `fdoc` ignores those
-scored below 0.6 and the labels it has no use for. The boxes are in the
-render's pixels, which is why the pages must come from `render-pages`: `fdoc`
-halves the coordinates to reach PDF units.
+Each is independent: any subset works, and a missing sidecar means that
+reader adds nothing for that document.
 
 ## Producing the crops
 
@@ -149,8 +105,8 @@ Renders every routed page and region to PNG at **2×** (≈144 dpi) with a small
 margin, and writes `manifest.jsonl` alongside:
 
 ```jsonl
-{"bbox":[75.6,255.6,536.4,489.6],"doc":"datasheet-b","kind":"region","page":33,"png":"datasheet-b_p33_r0.png","reason":"region","scale":2.0,"table":true,"vetoed":false}
-{"bbox":[72.0,118.4,540.0,402.7],"doc":"datasheet-b","kind":"region","page":34,"png":"datasheet-b_p34_t0.png","reason":"table","scale":2.0,"table":true,"vetoed":true}
+{"bbox":[75.6,255.6,536.4,489.6],"doc":"datasheet-b","kind":"region","page":33,"png":"datasheet-b_p33_r0.png","reason":"region","scale":2.0,"vetoed":false}
+{"bbox":[72.0,118.4,540.0,402.7],"doc":"datasheet-b","kind":"region","page":34,"png":"datasheet-b_p34_t0.png","reason":"table","scale":2.0,"vetoed":true}
 {"doc":"form","kind":"page","page":0,"png":"form_p0_full.png","reason":"heading_doubt","scale":2.0}
 ```
 
@@ -186,7 +142,7 @@ On a synthetic corpus of 500 attachments this lifted the facts an OCR engine
 found only in pixels, counted as whole words, from 0.861 to 0.871;
 screenshots pasted into PDFs gained most. The finer crops cost time and
 memory in proportion to their pixels: on a page carrying a 288-ppi capture
-drawn 20 times, `convert --ocr` took 28.75 s, against 12.27 s at 2×, and a
+drawn 20 times, `convert` in mode `ocr` took 28.75 s, against 12.27 s at 2×, and a
 corpus of screenshots costs about that much more to read. One limit comes from the built-in
 engine's recogniser, not from the rendering: it decides a line brought to
 48 px high in steps of about 8 px, and the word space of a narrow UI font,
@@ -207,12 +163,11 @@ margin, gives the pixels.
 |---|---|---|
 | `scanned` (an image over half the page), `near_blank` (a smaller one: a logo, a signature), `broken_text` | whole page | has nothing usable there |
 | `region` | a raster region, or a whole page read for one, widened by a doubt | lacks what the pixels hold |
-| `small_region` | a raster region under a tenth of the page, cropped only with `--ocr-regions`: not worth a model's call, read by an OCR engine | lacks what the pixels hold |
+| `small_region` | a raster region under a tenth of the page, cropped with `--ocr-regions` or in mode `ocr` and over: not worth a model's call, read by an OCR engine | lacks what the pixels hold |
 | `embedded_image` | an image placed in a DOCX's flow, anchored to an XLSX's cells, or shown in an e-mail's body, once however many figures draw it (`kind: "media"`, with its first `figure`, every one of its `figures` and its `part`: a package part, or an e-mail's `cid:` URL or `attachment <n>`), `<stem>_m<n>.png`; read by OCR and by a model alike (see below) | has the text around it, not the image's |
 | `small_image` | such an image under the pixels a model is sent (400 on its longer side, 48 on its shorter: a logo, an icon, a one-line strip), as `embedded_image` otherwise; read by an OCR engine, not worth a model's call, as `convert` sends it none | has the text around it, not the image's |
 | `untexty_image` | such an image the pixel probe does not take for text (a photograph, a chart, a logo), as `embedded_image` otherwise; read by an OCR engine, as `convert --ocr` reads every placed image, and not sent to a model, as `convert` sends it none | has the text around it, not the image's |
 | `table` | a table the grid does not trust | has the text, not the structure |
-| `table_missing` | a table a layout detector boxed and no grid covered | usually has the text, not the structure; a raster table too small to route as a region has neither |
 | `heading_doubt`, `figure_doubt`, `column_doubt` | whole page | has all of it; the doubt is about structure |
 
 The names are stable: a producer may filter on them, and a release renames
@@ -221,36 +176,32 @@ or removes one only as a breaking change. A new reason may be added.
 An `embedded_image` crop is read by the rules a bare image is read by:
 `convert` takes its words (`--ocr-words`, `<stem>_m<n>.json`) or runs its
 engine on it, then a model's reading of it supplied under the same name
-(`--tier-results`, `<stem>_m<n>.json`) replaces what OCR read, and a
-configured model reads one OCR read no text in (see
+(`--tier-results`, `<stem>_m<n>.json`) replaces what OCR read, and in
+mode `vlm` the model reads one OCR read no text in (see
 [Office files](../inputs/office-and-web.md)). A pipeline may send these crops
 to its model as it sends a scanned page; a `small_image` or an
 `untexty_image` crop, read the same way, only to its OCR engine.
 
 A reader that sees only characters (an OCR engine) has nothing to add to a
-`table` crop, a `table_missing` crop or a doubt page and should skip them.
-Skipping `table_missing` has one known gap: a raster table too small for the
-router to send a reader is boxed by the layout detector alone, so its text
-stays unread until a reader that sees structure takes the crop. A table on
+`table` crop or a doubt page and should skip them. A table on
 a page read whole for a doubt has no crop of its own: it goes with its page,
 under the doubt's reason. A `full` reading replaces its page whatever the
 reason, so on a doubt page any character it gets wrong replaces text the PDF
 had right.
 
-The `table` field (not the reason) says the layout detector boxed a table
+The `table` field (not the reason) says a table detector boxed a table
 inside this crop, so a reader can be told what the image holds instead of
-deciding for itself. It needs `FDOC_TITLE_BOXES`, and is `false` without it.
-The distinction is worth passing on: a routing trigger knows a region is
-unreadable but not what it is, and a model left to judge transcribes some
-grids as one value per line — which reads as a plausible answer and scores
-zero for structure.
+deciding for itself; with no detector's boxes it is `false`. The distinction
+is worth passing on: a routing trigger knows a region is unreadable but not
+what it is, and a model left to judge transcribes some grids as one value per
+line, which reads as a plausible answer and scores zero for structure.
 
 `vetoed` says the [three-way veto](../concepts/escalation.md#the-three-way-veto)
 keeps this table's grid whatever a deep reader says: the structure readings
-in `FDOC_STRUCTURE_RESULTS` corroborate it. `convert --escalate` does not
+in `FDOC_STRUCTURE_RESULTS` corroborate it. `convert` in mode `vlm` does not
 send such a crop and `fdoc triage` does not count it, so a deep reader need
 not read it for runs that always pass these structure readings. A reading
-cache shared with runs that do not — tier 4 alone, say — still needs it:
+cache shared with runs that do not (model readings alone, say) still needs it:
 there the table is not vetoed and its reading is spliced. It is written all
 the same, because the structure reader reads it: a crop left out on the
 strength of a structure reading could never be read again to refresh that
@@ -285,8 +236,7 @@ The JSON is an array of pages, each with a `parsing_res_list` of blocks:
 
 Only `block_label`, `block_content` and `block_order` are required; blocks are
 sorted by `block_order` when present. See [Sidecar
-formats](sidecar-formats.md) for the full contract including the layout-box
-shape.
+formats](sidecar-formats.md) for the full contract.
 
 ## Implementing a different backend
 
@@ -305,10 +255,9 @@ impl TierBackend for MyBackend {
 }
 ```
 
-`FixtureBackend` is the file-reading implementation the CLI uses. Because the
-whole tier stack runs against files, **the complete cascade is testable with
-no model in reach** — which is how every score in `eval/` reproduces without a
-GPU.
+`FixtureBackend` is the file-reading implementation the CLI uses. Because
+every reader can run against files, **a whole `vlm` run is testable with no
+model in reach**.
 
 ## Operational notes
 
@@ -328,6 +277,7 @@ GPU.
 - **Per-crop timeouts are mandatory.** A VLM under load can fall into a
   repetition loop and run several times its normal latency. A crop that will
   not terminate must be abandoned, not waited on.
-- **Latency is ~6–11 s/page** for a VLM, against ~8 ms for the deterministic
-  tier. Table content is generated autoregressively, so dense pages cost most.
-  This is why escalation is per-region rather than per-document.
+- **Latency is ~6–11 s/page** for a model, against milliseconds for a
+  deterministic page. Table content is generated autoregressively, so dense
+  pages cost most. This is why what is sent is chosen per region rather than
+  per document.

@@ -2,6 +2,8 @@
 //! each reaches every output format alike (Markdown, JSON, DoCO, text), so
 //! a reader is only as wired as its weakest output.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -20,6 +22,7 @@ fn convert(dir: &Path, input: &Path, format: &str, args: &[&str]) -> Output {
         .arg(input)
         .args(["-f", format, "--no-escalate"])
         .args(args)
+        .args(common::ocr_for_vlm(&home, args))
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env("FDOC_HOME", &home)

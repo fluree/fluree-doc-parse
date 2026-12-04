@@ -627,7 +627,7 @@ system), `-j 0` runs one document per core and `-j N` runs N: a batch that
 waits on the network rather than the processor may ask for more than its
 cores, and is not lowered to them.
 
-A batch reading images with the OCR engine (`--ocr`) sets aside, before it
+A batch reading images with the OCR engine (mode `ocr`) sets aside, before it
 counts documents, the memory the engine may take: its own budget
 (`ocr.max_memory`; unset, a third of the memory free, at most 8 GiB; or one
 pass at `ocr.max_megapixels` where that is more, as it is read alone) and

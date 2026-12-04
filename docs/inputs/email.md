@@ -319,14 +319,14 @@ plain text a figure with no words prints nothing; in the graph, JSON and
 XHTML it still marks where the image is shown. In Rust,
 `fluree_doc_email::parse` reads them so too: `email.elements` holds no
 alternative text for such an icon, and `fluree_doc_model::under_model_floor`
-and `stored_size` are the rule, for a caller to judge an image by it. With
-no reader configured, each image the body shows is a figure all
+and `stored_size` are the rule, for a caller to judge an image by it. In
+mode `deterministic`, each image the body shows is a figure all
 the same, the elements after it numbered one further, and the graph lists
 it in [`doc:unreadImages`](../formats/doco.md#images-nothing-read)
 (`NotRead`).
 
 Its text is read as a DOCX picture's is (see
-[Office files](office-and-web.md#docx)): by OCR (`--ocr`, `--ocr-words`,
+[Office files](office-and-web.md#docx)): by OCR (mode `ocr`, `--ocr-words`,
 `<stem>_m<n>.json`), by a model's reading supplied (`--tier-results`,
 `<stem>_m<n>.json`) or by the configured model, and placed right after its
 figure, within what the message left of its memory budget
@@ -359,9 +359,9 @@ does not take for text is not sent, and listed as `NotTexty`, not counted on
 stderr either. A small dialog box can be under the floor (380 pixels wide):
 an image not sent is listed in `doc:unreadImages` as `Small`, and not
 counted in the note on stderr, since a PNG logo is under the floor on nearly
-every signed message; `--verbose` names each, and `--ocr` reads them.
+every signed message; `--verbose` names each, and mode `ocr` reads them.
 `escalation.max_crops` caps how many a message sends, and `--no-escalate`
-sends none. With `--ocr` or `--ocr-words`, only an image OCR read no text in
+sends none. OCR reads first in mode `vlm`, so only an image OCR read no text in
 is sent; with `--tier-results`, none is. OCR reads every image, whatever the
 probe makes of it, and words written for an image (`--ocr-words`) and a
 reading supplied (`--tier-results`) are taken whatever it shows: neither

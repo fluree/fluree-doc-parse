@@ -2,6 +2,8 @@
 //! in it are placed where it is shown. Words come from a sidecar
 //! (`--ocr-words`); no engine is run.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -72,6 +74,7 @@ fn convert(
         .arg("convert")
         .arg(input)
         .args(args)
+        .args(common::ocr_for_vlm(&dir.join("home"), args))
         .env("FDOC_HOME", dir.join("home"))
         .env_remove("FDOC_OCR_WORDS")
         .env_remove("FDOC_TIER_RESULTS")
@@ -369,7 +372,7 @@ fn with_model(dir: &std::path::Path) {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
             key.to_str().unwrap()
         ),
     )
