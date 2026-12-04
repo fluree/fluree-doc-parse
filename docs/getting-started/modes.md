@@ -19,6 +19,9 @@ page](../benchmarks/README.md).
 fdoc convert report.pdf                       # deterministic
 fdoc convert scan.pdf --mode ocr --models ~/assets/ocr
 fdoc convert scan.pdf --mode vlm              # with mode's needs in the config
+
+FDOC_MODE=ocr fdoc convert scan.pdf           # for a shell or a batch
+fdoc config set mode ocr                      # for every run
 ```
 
 The mode comes from the first of these that is set:
@@ -29,7 +32,13 @@ The mode comes from the first of these that is set:
 4. `deterministic`
 
 `fdoc config show` prints the mode a run with no flags would use and where it
-came from; `fdoc convert -v` prints the run's.
+came from; `fdoc convert -v` prints the run's. [`fdoc triage`](../cli/triage.md)
+and [`fdoc dev render-routed`](../cli/dev.md) read the mode the same way, to
+count and write the crops a run in it would read.
+
+A config with a model reader or an OCR engine set up but no `mode` reads
+`deterministic`, and says once what it leaves out: add `mode = "vlm"` (or
+`"ocr"`) to read with them. See [config](../cli/config.md#choosing-the-mode).
 
 A mode whose needs are not met is an error that says what to set. It never
 quietly runs in a lower mode, so a batch run under a wrong assumption cannot

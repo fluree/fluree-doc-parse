@@ -14,3 +14,7 @@ preferred-dark-theme = "navy"
 enable = true
 limit-results = 30
 use-boolean-and = true
+
+# Pages since moved, so links to them still land.
+[output.html.redirect]
+"/getting-started/tiers.html" = "modes.html"

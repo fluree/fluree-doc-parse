@@ -258,8 +258,8 @@ what the router made of it:
 | `NotTexty` | a tenth of the page or more, but the pixel probe does not take it for text: a photograph, a chart, an illustration | nothing | no |
 | `Unprobed` | not examined: a plain run decodes no image, and a run without OCR none under a tenth of the page, so nothing tells a capture of text from a photograph; half an inch or more on its longer side, at any share of the page | nothing in this run | no |
 
-The images are probed only by a run that acts on the verdict: escalation,
-OCR (`--ocr`, `--ocr-words`), the anchors or the layout sidecars, or
+The images are probed only by a run that acts on the verdict: mode `ocr`
+or `vlm` (which `--ocr-words` and `--tier-results` ask for), the anchors, or
 `--probe-images`. The decode is most of what an image costs, so a plain run
 skips it and lists each image the text layer does not cover as `Unprobed`;
 a run that probes lists the same images as `Region`, `Small` or `NotTexty`.
@@ -278,7 +278,7 @@ page 3 at 56,582,556,732.
 
 The router sends a model only to `Region`; it declines `Small` and
 `NotTexty`. An
-OCR engine (`--ocr`, `--ocr-words`) reads the `Small` ones, and one it read
+OCR engine (mode `ocr`, or `--ocr-words`) reads the `Small` ones, and one it read
 is not listed: it runs locally and bills nothing, where a model call is
 billed and sends the image off the machine. A `NotTexty` region is read by
 neither: the probe is what tells where text is, and what an engine reads in
@@ -366,8 +366,8 @@ reported: a clean document says nothing.
 The same statement for the images a document places in its flow: a picture
 in a DOCX, a picture anchored to an XLSX sheet's cells, an image an e-mail
 shows in its body. Their text is read as a bare image's is — by OCR
-(`--ocr`, `--ocr-words`), by a model's reading supplied (`--tier-results`)
-or by the configured model — and placed after the figure the image is drawn
+(mode `ocr`, `--ocr-words`), by a model's reading supplied (`--tier-results`)
+or by the configured model (mode `vlm`) — and placed after the figure the image is drawn
 as. An image nothing read is listed here, so a
 pasted screenshot whose text is missing is not taken for a picture with
 none.
@@ -395,7 +395,7 @@ one of eight:
 
 An image read that held no text was read, and is not listed. The pixel
 probe gates the model's call alone, which is billed and sends the image
-off the machine: an OCR engine (`--ocr`) reads a placed picture whatever
+off the machine: an OCR engine (mode `ocr`) reads a placed picture whatever
 the probe makes of it, and a reading supplied for it (`--ocr-words`,
 `--tier-results`) is taken whatever it shows.
 
@@ -407,7 +407,7 @@ documents carry a logo or a photo with no text in it, and a warning on each
 would be noise. The note on stderr counts them, except those the table marks
 as not counted: no engine decodes them (`UnsupportedFormat`, told by the
 image's first bytes whatever is configured, and never warned about), they
-are under the model's floor (`Small`, which `--verbose` names, with `--ocr`
+are under the model's floor (`Small`, which `--verbose` names, with mode `ocr`
 to read them) or they are not taken for text (`NotTexty`): nearly every
 signed e-mail carries a logo, a GIF or a small PNG, a vector drawing has no
 text to read anyway, and a photograph is what it is as often as not, so
@@ -426,7 +426,7 @@ these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
       "minConfidence": 0.1, "setAside": "noise" } ] } }
 ```
 
-Present only when an OCR reading (`--ocr`, `--ocr-words`) was taken into the
+Present only when an OCR reading (mode `ocr`, `--ocr-words`) was taken into the
 output: one entry per reading, in page then crop order. `crop` is the crop
 read, `full` or the region `r{i}`, as the crop files are named: the routed
 regions first, numbered as a model's crops are, then the small ones no model

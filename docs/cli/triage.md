@@ -4,6 +4,7 @@ Per-page routing verdicts: which pages need model escalation, and why.
 
 ```bash
 fdoc triage <FILE|DIR>
+fdoc triage <FILE|DIR> --mode vlm   # and count the crops a run sends the model
 fdoc route  <FILE|DIR>     # alias
 ```
 
@@ -61,8 +62,8 @@ Four line kinds, and they answer different questions:
 | `COLUMN` | a page whose prose — its text outside every table — is laid out in panels a page-wide projection cannot see |
 | `CROPS` | in mode `vlm`, how many crops the model would be handed for the document at most |
 
-`ROUTE`, `TABLE`, `HEADING` and `FIGURE` escalate on their own evidence once a
-reader is configured. `CROPS` is what they and the table anchors would send
+`ROUTE`, `TABLE`, `HEADING` and `FIGURE` escalate on their own evidence in
+mode `vlm`. `CROPS` is what they and the table anchors would send
 — those `dev render-routed` writes less the tables the structure readings
 (`FDOC_STRUCTURE_RESULTS`) veto, the number a consumer's cap is measured
 against, printed before anything is paid for. It is counted before OCR reads,
@@ -140,8 +141,8 @@ the text still worthless.
 
 It does not run any model and opens no network connection, whatever is
 configured. `triage` reports what *would* escalate, which is what makes it the
-cheap look before you spend — `fdoc convert` is where the reading happens, in
-the same command, once a provider is set up. The crops it counts are the most
-`fdoc convert` in mode `vlm` would send, chosen by the same selection. See
+cheap look before you spend — `fdoc convert` in mode `vlm` is where the reading
+happens. The crops it counts are the most that run would send, chosen by the
+same selection. See
 [`fdoc config`](config.md) and [Model
 readings](../integration/escalation-tiers.md).

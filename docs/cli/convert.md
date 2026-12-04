@@ -182,7 +182,7 @@ line upright, and a short heading's box no thicker, so a heading comes out
 nearer the size of its text and is read as text, and a line of text can
 come out larger than it and read as a heading.
 Only the built-in engine reads a page again turned: [`fdoc dev render-routed`](dev.md) writes the
-crops as the page shows them, an outside engine or a model (`--escalate`)
+crops as the page shows them, an outside engine or a model (mode `vlm`)
 reads them unturned, and the manifest says nothing of the page's
 orientation. Words an outside engine wrote with their `angle` are laid as
 [sidecar formats](../integration/sidecar-formats.md) describes.
@@ -216,7 +216,7 @@ text layer does not cover. A model is only asked for regions over a tenth of
 the page whose pixels the probe takes for text; an OCR engine reads the
 small ones too, and nothing reads one the probe does not take for text (a
 photograph, a chart). Born-digital text is never
-replaced. With a model reader configured as well, it reads what OCR does not:
+replaced. In mode `vlm`, a model reads what OCR does not:
 pages in doubt about their structure, and tables. It also reads what OCR read
 but cannot give whole, in place of OCR's reading:
 - a page whose text is all pixels;

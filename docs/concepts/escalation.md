@@ -127,9 +127,9 @@ for a table it had already read as one.
 
 ## How many readings a document asks for
 
-`fdoc triage` prints, per document, the crops a configured reader would be
-handed, as a `CROPS` line, and `fdoc convert` prints the same count before
-the first call. A consumer paying per reading needs a ceiling, and a ceiling
+`fdoc triage --mode vlm` prints, per document, the crops a model would be
+handed, as a `CROPS` line, and `fdoc convert` in mode `vlm` prints the same
+count before the first call. A consumer paying per reading needs a ceiling, and a ceiling
 that fails the document is the wrong kind: the deterministic reading is
 already complete, and every crop only improves on it.
 

@@ -41,7 +41,7 @@ pasted into a page of text (a screenshot under a paragraph) is a raster
 region of it, routed as a PDF page's is (`doc:unreadRegions` when nothing
 reads it). Both are read the same ways as a PDF's:
 
-1. **OCR**: `--ocr` reads the picture's own pixels, at their own resolution
+1. **OCR**: the engine (mode `ocr`) reads the picture's own pixels, at their own resolution
    (the whole picture for a page, the part of it under the region for a
    region), and lays its words out where they are drawn; `--ocr-words`
    takes the words an engine already wrote, as `<stem>_p<N>_full.json` or
@@ -54,7 +54,7 @@ reads it). Both are read the same ways as a PDF's:
    the rest are named in a warning and left unread.
 2. **A reading someone already has**: `--tier-results`, `<stem>_p<N>_full.json`
    for a page.
-3. **The configured model**, sent the picture's bytes as they are (PNG, JPEG
+3. **The configured model**, in mode `vlm`, sent the picture's bytes as they are (PNG, JPEG
    or TIFF), for a page OCR did not read, within `escalation.max_crops`. A
    region is read by OCR only.
 
