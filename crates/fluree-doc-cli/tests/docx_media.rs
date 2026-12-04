@@ -3,6 +3,8 @@
 //! `--tier-results`; no engine is run, and no model is called: the model
 //! configured has a key it cannot use.
 
+mod common;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
@@ -539,6 +541,7 @@ fn run(
         .arg(input)
         .args(["-f", format])
         .args(args)
+        .args(common::ocr_for_vlm(home, args))
         .env("FDOC_HOME", home)
         .env_remove("FDOC_OCR_WORDS")
         .env_remove("FDOC_TIER_RESULTS")
@@ -772,7 +775,8 @@ fn a_picture_of_few_pixels_is_not_sent_to_the_model() {
     // A screen of text 300 pixels wide: small, as an e-mail's image of that
     // size is, whatever size the document shows it at. It is listed, with
     // why; left out by choice, as a logo is, it is not counted on stderr,
-    // and `--verbose` names it, with what reads it.
+    // and `--verbose` names it. OCR runs wherever a model does, and reads
+    // it, so no other reader is named.
     let dir = scratch("small");
     let input = dir.join("report.docx");
     let small = docx_with(1, "media/image1.png", screen(300, 200));
@@ -784,7 +788,8 @@ fn a_picture_of_few_pixels_is_not_sent_to_the_model() {
     assert_eq!(reasons(&doco), ["Small"]);
     let (_, err) = run(&input, &home, "doco", &["--verbose".as_ref()]);
     assert!(
-        err.contains("model: report_m1: not sent (Small); --ocr reads it"),
+        err.lines()
+            .any(|l| l == "model: report_m1: not sent (Small)"),
         "{err}"
     );
     // OCR still reads it, whatever its size.

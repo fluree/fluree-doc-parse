@@ -136,6 +136,7 @@ fn convert_as_asked(dir: &Path, args: &[&str]) -> (serde_json::Value, String, St
         .arg(dir.join("memo.pdf"))
         .args(["-f", "doco", "--no-escalate"])
         .args(args)
+        .args(common::ocr_for_vlm(&home, args))
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env("FDOC_HOME", &home)

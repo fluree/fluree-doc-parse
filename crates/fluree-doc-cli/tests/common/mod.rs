@@ -92,3 +92,24 @@ pub fn objects_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     );
     out
 }
+
+/// The words `fdoc convert` is given, beside `args`, where the run reads in
+/// `vlm`: readings from files (`--tier-results`, `--emit-anchors`), or a
+/// model configured in `home`. `vlm` builds on `ocr`, and the tests run no
+/// OCR engine, so such a run is given an empty words folder: OCR that read
+/// nothing, leaving what is read to the model. A run given words of its own
+/// keeps them, and any other run is given nothing.
+pub fn ocr_for_vlm<A: AsRef<std::ffi::OsStr>>(
+    home: &std::path::Path,
+    args: &[A],
+) -> Vec<std::ffi::OsString> {
+    let given = |flag: &str| args.iter().any(|a| a.as_ref() == flag);
+    let configured = std::fs::read_to_string(home.join("config.toml"))
+        .is_ok_and(|c| c.contains("mode = \"vlm\""));
+    if given("--ocr-words") || !(configured || given("--tier-results") || given("--emit-anchors")) {
+        return Vec::new();
+    }
+    let words = home.join("no-ocr-words");
+    std::fs::create_dir_all(&words).unwrap();
+    vec!["--ocr-words".into(), words.into_os_string()]
+}
