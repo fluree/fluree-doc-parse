@@ -1,0 +1,29 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist' (https://axodotdev.github.io/cargo-dist), set up as
+# fluree/db's is: pushing a version tag such as `v1.0.0` builds `fdoc` for
+# the targets below and attaches the archives, with their checksums, to a
+# GitHub Release. Pull requests run only dist's plan, which builds nothing.
+# Unlike db, nothing is published elsewhere yet: no installers, Homebrew tap
+# or Docker image. `.github/workflows/release.yml` is generated from this
+# file: after editing it, run `dist generate` and commit both.
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.31.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app: none yet, the archives only
+installers = []
+# Target platforms to build apps for (Rust target-triple syntax), as db's
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Where to host releases
+hosting = "github"
+# Whether to install an updater program
+install-updater = false
+
+[dist.github-custom-runners]
+# The macOS image db uses. dist 0.31's default, macos-14, is one GitHub no
+# longer runs. The other targets keep dist's standard runners: db needs its
+# larger ones for a fat-LTO link, and this workspace builds without LTO.
+aarch64-apple-darwin = "macos-26"

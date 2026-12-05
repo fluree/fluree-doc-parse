@@ -3,6 +3,7 @@ name = "fluree-doc-conform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Projection conformance: each format's writer read back and held to the element model"
 publish = false
 

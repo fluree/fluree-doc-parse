@@ -3,6 +3,7 @@ name = "fluree-doc-html"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "HTML to Fluree document elements (DoCO-typed)"
 
 [dependencies]

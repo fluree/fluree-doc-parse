@@ -29,9 +29,10 @@ members = [
 exclude = ["spike/hayro-spike", "vendor/oar-ocr-core"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
+repository = "https://github.com/fluree/fluree-doc-parse"
 
 [workspace.dependencies]
 fluree-doc-model = { path = "crates/fluree-doc-model" }
@@ -82,6 +83,11 @@ opt-level = 3
 # and triples the rebuild after a one-line edit (12 -> 35 s), fat LTO 3 MB
 # more for a sevenfold rebuild (88 s), neither faster at run time.
 strip = true
+
+# The profile `dist` builds the release binaries with (dist-workspace.toml):
+# the release profile as it is.
+[profile.dist]
+inherits = "release"
 
 # A crate patched until its change is upstream: see vendor/README.md.
 [patch.crates-io]

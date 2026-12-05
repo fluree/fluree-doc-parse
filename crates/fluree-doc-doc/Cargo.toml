@@ -3,6 +3,7 @@ name = "fluree-doc-doc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Word 97-2003 (.doc) text to Fluree document elements (DoCO-typed), read through the piece table"
 
 [dependencies]

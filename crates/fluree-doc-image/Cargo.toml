@@ -3,6 +3,7 @@ name = "fluree-doc-image"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "A bare image (PNG, JPEG, TIFF) read as a one-page document: decoded upright, its words read by an OCR engine, laid out like a scanned page"
 
 [dependencies]

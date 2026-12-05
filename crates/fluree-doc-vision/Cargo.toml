@@ -3,6 +3,7 @@ name = "fluree-doc-vision"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Reading pixels: the OCR word format and the interfaces of the engines that read images"
 
 [dependencies]

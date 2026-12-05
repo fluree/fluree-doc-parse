@@ -3,6 +3,7 @@ name = "fluree-doc-csv"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "CSV and TSV to Fluree document elements (DoCO-typed): one table with a header row"
 
 [dependencies]

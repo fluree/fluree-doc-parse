@@ -3,6 +3,7 @@ name = "fluree-doc-xps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "XPS and OpenXPS documents as positioned glyphs and images, for the PDF layout pipeline"
 
 [dependencies]
