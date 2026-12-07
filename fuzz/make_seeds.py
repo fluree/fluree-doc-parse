@@ -50,7 +50,7 @@ DETECT_NAMES = [
     "f", "f.pdf", "f.csv", "f.tsv", "f.txt", "f.xls", "f.xlsx", "f.xlsb", "f.doc", "f.docx",
     "f.ppt", "f.pptx", "f.odt", "f.ods", "f.odp", "f.rtf", "f.xps", "f.oxps", "f.eml", "f.msg",
     "f.vtt", "f.srt", "f.html", "f.md", "f.png", "f.jpg", "f.tif", "f.pages", "f.key",
-    "f.numbers", "f.mht", "f.PDF",
+    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "-",
 ]
 
 # The target each extension's files seed.
@@ -60,6 +60,7 @@ TARGET_OF = {
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf", ".eml": "email",
     ".msg": "email", ".html": "html", ".htm": "html", ".md": "markdown", ".txt": "text", ".png": "image",
     ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image",
+    ".xml": "record", ".json": "record", ".axf": "record",
 }
 
 
@@ -732,6 +733,45 @@ def annotated_pdf(base: bytes) -> bytes:
     return out.getvalue()
 
 
+def records() -> list[tuple[str, bytes]]:
+    """Records: an XML article with attributes and repeated items, a JSON
+    record of nested lists and objects, one in Windows-1252 by its
+    declaration, and a media asset (AXF) with a title, dates, a caption
+    track of voices and a section track."""
+    article = (
+        "<?xml version='1.0'?><article id='a1' lang='en'><title>Title &amp; more</title>"
+        "<date>2024-01-31T10:00:00Z</date><body><p>One <b>bold</b> line.</p><p>Two.</p></body>"
+        "<tags><tag>a</tag><tag>b</tag></tags><authors><author><name>Ada</name></author>"
+        "<author><name>Bob</name></author></authors><![CDATA[raw <text>]]></article>"
+    )
+    record = (
+        '{"id": 7, "title": "T\\u00e9", "when": "20230101", "body": ["p1", "p2"],'
+        ' "people": [{"name": "Ada", "roles": ["x", "y"]}, {"name": "Bob", "roles": []}],'
+        ' "n": 1.5e3, "ok": true, "none": null}'
+    )
+    latin = "<?xml version='1.0' encoding='windows-1252'?><r><t>Caf\u00e9 \u201cquoted\u201d</t></r>"
+    cues = "".join(
+        f'<Segment contentid="c{i}" begin="{i * 1000}" end="{i * 1000 + 900}"/>' for i in range(4))
+    texts = ["&lt;v Ada&gt;Hello there.", "- How are you?", "&lt;v Bob&gt;Fine.", "Thanks."]
+    objects = "".join(
+        f'<MAObject mdclass="CUE"><GUID>c{i}</GUID><Meta name="TEXT">{t}</Meta></MAObject>'
+        for i, t in enumerate(texts))
+    asset = (
+        '<AXFRoot><MAObject mdclass="PROGRAM"><GUID>a</GUID><Meta name="MAINTITLE">A title</Meta>'
+        '<Meta name="CREATED">2024-01-31T10:00:00</Meta>'
+        f'<StratumEx name="SUBTITLES"><Group>{cues}</Group></StratumEx>'
+        '<StratumEx name="SECTIONS"><Group><Segment begin="0" end="2000"><Meta name="TITLE">Part one'
+        '</Meta></Segment></Group></StratumEx></MAObject>'
+        f'{objects}</AXFRoot>'
+    )
+    return [
+        ("seed.xml", article.encode()),
+        ("seed.json", record.encode()),
+        ("seed_1252.xml", latin.encode("cp1252")),
+        ("seed.axf", asset.encode()),
+    ]
+
+
 def with_prefix(target: str, name: str, data: bytes) -> bytes:
     """`data` as `target` takes it: the CSV target's first byte picks the
     delimiter (odd: tab), the detect target's the name."""
@@ -747,6 +787,108 @@ def detection(name: str, data: bytes, anonymous: bool) -> tuple[str, bytes]:
     ext = Path(name).suffix.lower()
     pick = next((i for i, n in enumerate(DETECT_NAMES) if n.endswith(ext)), 0)
     return name, bytes([pick]) + data
+
+
+def stdin_seeds() -> list[tuple[str, bytes]]:
+    """Detection seeds on standard input (`-`), with no reading plan and
+    with one (the first byte's quotient by the names' count, odd): HTML
+    fragments and pages (one whose table is in Outlook's conditional
+    comments), and records that hold what a page holds (a field named like
+    an HTML element, HTML in CDATA, a table as markup), so the
+    target's oracles on what is a page and what is a record are reached."""
+    inputs = [
+        ("fragment", b"<table><tr><td>a</td></tr></table>"),
+        ("body", b"<body><p>x</p><table></table></body>"),
+        ("bold", b"<b>x</b>"),
+        ("page", b"<!DOCTYPE html><html><body><p>x</p></body></html>"),
+        ("record", b"<article><title>T</title><body>B</body></article>"),
+        ("htmlfield", b"<article><title>T</title><htmlBody>x</htmlBody><body>B</body></article>"),
+        ("cdata", b"<article><body><![CDATA[<p>B</p><table><tr><td>9</td></tr></table>]]></body></article>"),
+        ("story", b"<story><content><table><tr><td>9</td></tr></table></content></story>"),
+        ("mso", b"<div><!--[if mso]><table><tr><td><![endif]--><p>x</p>"
+                b"<!--[if mso]></td></tr></table><![endif]--></div>"),
+        ("json", b'{"title": "T", "body": "<table>x</table>"}'),
+        ("array", b'[{"title": "T"}]'),
+    ]
+    stdin = DETECT_NAMES.index("-")
+    return [
+        (f"stdin_{name}{'_planned' if planned else ''}",
+         bytes([stdin + planned * len(DETECT_NAMES)]) + data)
+        for name, data in inputs for planned in (0, 1)
+    ]
+
+
+def tiny_pdf() -> bytes:
+    """A one-page PDF saying a line, its header's comment line ASCII: no
+    binary bytes, so with a prefix before its header and no `%%EOF` at its
+    end, nothing in its bytes says PDF but what the PDF reader salvages."""
+    text = b"BT /F1 12 Tf 72 720 Td (Salvaged line.) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n%abcd\n")
+    offsets = []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1, xref)
+    return bytes(out)
+
+
+def salvaged_seeds() -> list[tuple[str, bytes]]:
+    """Detection seeds of PDFs the PDF reader salvages though nothing in
+    their bytes says PDF, under a record's name or opening like a record on
+    standard input, with no reading plan: `convert` gives them to the PDF
+    reader before it looks for a record, and the target's oracle asks that
+    reader whether it refuses what goes to the record reader. A header
+    after a prefix in a truncated file named `.xml`, objects with no header
+    named `.json`, and a PDF behind an XML declaration or a JSON object."""
+    pdf = tiny_pdf()
+    header = len(b"%PDF-1.4\n")
+    inputs = [
+        ("salvaged_prefixed", "f.xml", b"HTTP 200\r\n" + pdf[:-7]),
+        ("salvaged_headless", "f.json", pdf[header:]),
+        ("salvaged_xml_stdin", "-", b"<?xml version='1.0'?>\n" + pdf),
+        ("salvaged_json_stdin", "-", b'{"a":1}\n' + pdf),
+    ]
+    return [(seed, bytes([DETECT_NAMES.index(name)]) + data) for seed, name, data in inputs]
+
+
+def headless_pdf(objects: list[str]) -> bytes:
+    """A PDF of `objects`, numbered from 1, with no header."""
+    out = bytearray()
+    offsets = []
+    for i, o in enumerate(objects):
+        offsets.append(len(out))
+        out += f"{i + 1} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for o in offsets:
+        out += f"{o:010} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def limit_seeds() -> list[tuple[str, bytes]]:
+    """Detection seeds of a PDF the PDF reader refuses past one of its
+    limits, with no header, named `.xml` and with no plan: its page tree
+    lists 260,000 pages. `convert` refuses it as a PDF, as it did before
+    it read records, and the target's oracle holds that only a refusal of
+    another kind goes to the record reader."""
+    def fan(kid: int, n: int) -> str:
+        return "<< /Type /Pages /Kids [" + " ".join([f"{kid} 0 R"] * n) + "] >>"
+    pdf = headless_pdf(["<< /Type /Catalog /Pages 2 0 R >>", fan(3, 260), fan(4, 1000),
+                        "<< /Type /Page >>"])
+    return [("limit_headless", bytes([DETECT_NAMES.index("f.xml")]) + pdf)]
 
 
 def main() -> None:
@@ -772,6 +914,7 @@ def main() -> None:
     for target, files in [("xps", xps()), ("rtf", rtf()), ("csv", csv()), ("email", eml()),
                           ("email", msg()), ("docx", docx()), ("xlsx", xlsx()),
                           ("html", html()), ("markdown", markdown()), ("text", text()),
+                          ("record", records()),
                           ("image", image())]:
         generated.setdefault(target, []).extend(files)
     # The text's PDF, with notes and an embedded file added.
@@ -794,6 +937,9 @@ def main() -> None:
             for anonymous in (False, True):
                 n, d = detection(name, data, anonymous)
                 (seeds if small else local).setdefault("detect", []).append((n, d))
+    seeds.setdefault("detect", []).extend(stdin_seeds())
+    seeds["detect"].extend(salvaged_seeds())
+    seeds["detect"].extend(limit_seeds())
     for extra, committed in [(e, True) for e in args.extra] + [(e, False) for e in args.local_extra]:
         for f in sorted(extra.glob("*")):
             target = TARGET_OF.get(f.suffix.lower())

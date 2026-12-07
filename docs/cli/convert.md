@@ -7,8 +7,9 @@ fdoc convert <FILE|DIR|->... [options]
 ```
 
 Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, WebVTT and SubRip transcripts,
-and email (`.eml`, `.msg`). PDF structure is inferred from layout; the others declare theirs
-and carry no geometry. See [Input formats](../inputs/README.md).
+email (`.eml`, `.msg`), media assets (AXF) and, with a reading plan, XML and JSON records.
+PDF structure is inferred from layout; the others declare theirs and carry no geometry. See
+[Input formats](../inputs/README.md).
 
 ```bash
 fdoc convert report.pdf                       # Markdown to stdout
@@ -17,6 +18,8 @@ fdoc convert ./corpus/ --out-dir ./out -j 8
 cat report.pdf | fdoc convert -
 fdoc convert call.vtt -f doco                 # a transcript: one paragraph per turn
 fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
+fdoc convert episode.axf -f doco              # a media asset: title, dates, captions
+fdoc convert article.xml --reading-plan plan.json  # a record, its text fields in order
 ```
 
 ## Options
@@ -35,7 +38,8 @@ fdoc convert reply.eml --attachments ./att    # an email, its attachments saved
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
-| `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`. See [Email](../inputs/email.md#reading-the-attachments-too) |
+| `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
+| `--reading-plan <FILE>` | read XML and JSON records, and media assets, by this [reading plan](../inputs/records.md#the-reading-plan): which fields are text, in which order, and what the tracks are. An `.xml` or `.json` input is read only with one. See [Records](../inputs/records.md) |
 | `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
 | `--structure-results <DIR>` | table-structure readings, for the [three-way veto](../concepts/escalation.md#the-three-way-veto) on a table reading from `--tier-results` or from a model called in the run; no table crop it vetoes is sent to the model. Env: `FDOC_STRUCTURE_RESULTS` |
 | `--ocr-words <DIR>` | OCR word readings, read as text on the pages and regions the router sends a reader, in place of the engine; asks for `ocr`. See [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words). Env: `FDOC_OCR_WORDS`, which an explicit `--ocr` overrides |
@@ -262,14 +266,56 @@ whatever the page's layout.
 Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
 transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
 97-2003 file, an Excel binary workbook, an OpenDocument file, RTF, a DOCX,
-PPTX or XLSX package, an XPS document, a web page or delimited text (CSV,
-TSV)**, which are told apart by their content; the other readers (Markdown,
-plain text) identify the format by extension, so they are read from a
-file.
+PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
+TSV) or a media asset**, which are told apart by their content. A file
+whose signature names its format (a PDF, a DOCX, …) is read as that
+format whatever its name, with a plan or not.
+
+**Without `--reading-plan`, every input `convert` read before it read
+records is read as it was, with the same output and exit code** (a web
+page named `.xml`, a record holding an `<htmlBody>` field or a `<table>`,
+which reads as a page). Only what it refused, or never looked at, may now
+be read. A file sent to the PDF reader (named `.pdf`, or named as no
+format a reader takes) is given to that reader first, which salvages more
+than a header tells (a header after a prefix, a truncated file). A PDF
+it refuses past one of its limits is refused as before, with the flag
+that raises it (`--max-pages`, `--max-memory`); only what it refuses as
+no PDF is looked at as a record. A media asset is then read by
+its default plan; an XML or JSON record is refused with a word on how to
+give a plan. The differences from before are on inputs of that kind:
+
+- a directory scan lists `.axf` files (below), so a directory holding a
+  PDF and an `.axf` file is two inputs and needs `--out-dir`, and an
+  `.axf` file that is no media asset counts among the batch's failures;
+- `--parse-attachments` reads a media asset an e-mail carries, which it
+  refused before, and writes its conversion beside the others;
+- a directory's `.xml` and `.json` files, left out, are counted in a note
+  on stderr (quiet under `-q`);
+- a run left with nothing to convert says `no input to convert` (it said
+  `no PDF inputs found`); the exit code is still 2.
+
+**With a plan**,
+stdin is an XML or JSON record when it opens like one (`<`, or `{` and a
+key) and does not read as a web page. An HTML fragment (a `<table>`, or a
+`<body>` or a `<div>` holding one) is read as HTML; tag names count whole
+and markup in CDATA and comments does not, so a record with an
+`<htmlBody>` field or HTML in CDATA is a record, and so is one whose root
+is no HTML element holding a `<table>`. A JSON array
+(`[` and an object, or a whole input that is a JSON array of numbers or
+literals, `[1, 2]`) is refused as one, a record being one object. XML in a
+document vocabulary is never a record, on stdin or named `.xml`: an XHTML
+page is read as HTML, and another vocabulary (SVG, DocBook, …) that no
+reader takes is refused as a failed input. See [Records](../inputs/records.md#detection). The
+other readers (Markdown, plain text) identify the format by extension, so
+they are read from a file.
 
 Directories are scanned for every extension `convert` reads, including
 Word, PowerPoint and Excel's macro-enabled, template and show variants
-(`.docm`, `.dotx`, `.potx`, `.ppsx`, `.xltx`, …). Multiple inputs are
+(`.docm`, `.dotx`, `.potx`, `.ppsx`, `.xltx`, …), and media assets (`.axf`,
+plan or not: a directory holding a PDF and an `.axf` file is two inputs);
+for `.xml` and `.json` too when `--reading-plan` is given, the plan's own
+file aside when it sits in the directory; without a plan, a directory's
+`.xml` and `.json` files are left out, and stderr says how many. Multiple inputs are
 allowed; with more than one you need `--out-dir` rather than `--output`.
 
 A format no reader reads yet (`.wpd`, Apple's `.pages`, a compound file no
@@ -325,8 +371,8 @@ analyzed; the filter applies to the emitted elements, so cross-page structure
 | code | meaning |
 |---|---|
 | 0 | every input converted whole |
-| 1 | at least one input failed (each is named on stderr); the others are written |
-| 2 | bad arguments, or an OCR engine that could not open; nothing is converted |
+| 1 | at least one input failed (each is named on stderr); the others are written. A failed input could not be read or parsed, or was refused for what it is: an XML or JSON record with no `--reading-plan`, XML in a document vocabulary `convert` has no reader for, a record past its memory limit (`--max-memory`) |
+| 2 | bad arguments (an unreadable `--reading-plan`, a directory of `.xml` and `.json` files with no plan, which says to give one), or an OCR engine that could not open; nothing is converted |
 | 3 | every input converted, at least one read short: pages past a limit not read (`read to page N (raise it with …)`), or the notes asked for (`--comments`) left out past its budget (`notes left out`). What was read is written |
 
 A failed input (`1`) is said before one read short (`3`), and a run

@@ -48,6 +48,16 @@
 //! slides) is read within what is left of the memory budget and spent from
 //! it, two bytes for each ([`Budget::spend_bytes`]).
 //!
+//! A reader whose own structures are not the document's elements (a
+//! record's fields, the tables laid out from them) may spend the memory
+//! count block by block instead of at unit costs: each block it is about
+//! to allocate at what the allocator takes for it ([`block_footprint`],
+//! the larger of glibc's and musl's), and each it frees given back
+//! ([`Budget::spend_blocks`], [`Budget::free_blocks`]). What it holds is
+//! then counted as it is, not as a measured average, and its peak is held
+//! to the budget under either allocator. The elements it makes are still
+//! spent at their unit costs, which cover what an output makes of them.
+//!
 //! The bounds a caller may set are gathered in [`Limits`]: the memory and
 //! the work above, the pages a paged document is read to, and the pixels a
 //! page is rendered with. [`limited_to`] sets them for every reader called
@@ -56,6 +66,9 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+
+mod blocks;
+pub use blocks::{block_footprint, hash_table_footprint};
 
 /// The memory budget as shipped, 2.5 GiB, whatever this build's is.
 const SHIPPED_MEMORY: u64 = 5 << 29;
@@ -850,6 +863,61 @@ impl Budget {
         self.max_memory.saturating_sub(self.memory)
     }
 
+    /// The estimated memory spent so far: what was spent, less the blocks
+    /// given back ([`Budget::free_blocks`]).
+    pub fn memory_spent(&self) -> u64 {
+        self.memory
+    }
+
+    /// Count `bytes` of the allocator's blocks about to be allocated, as
+    /// [`block_footprint`] measures them (the larger of glibc's block and
+    /// musl's), each before it is allocated.
+    ///
+    /// For a reader that knows each block it allocates, its structures its
+    /// own rather than the document's elements: a record's fields and
+    /// paths, a parsed tree, a lookup table. Spent this way, the count is
+    /// what the reader holds, not an average measured once for a unit, so
+    /// a file shaped to cost more than its kind (a million one-letter
+    /// values, names of megabytes) is refused at what it really takes. The
+    /// blocks the reader frees while it works are given back
+    /// ([`Budget::free_blocks`]), so the count follows what is held, its
+    /// peak included, rather than what was ever allocated.
+    ///
+    /// Use the unit costs instead for what an output writes: an element
+    /// made ([`Budget::spend_elements`]) and its text
+    /// ([`Budget::spend_text`]), a table's cells. They cover what any
+    /// output makes of the unit, which no block a reader allocates shows.
+    pub fn spend_blocks(&mut self, bytes: usize) -> Result<(), TooLarge> {
+        self.spend_memory(
+            "blocks of memory",
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            1,
+        )
+    }
+
+    /// Count one block of `capacity` bytes about to be allocated, at
+    /// [`block_footprint`] ([`Budget::spend_blocks`]).
+    pub fn spend_block(&mut self, capacity: usize) -> Result<(), TooLarge> {
+        self.spend_blocks(block_footprint(capacity))
+    }
+
+    /// Give back `bytes` of blocks spent with [`Budget::spend_blocks`] that
+    /// have since been freed: a list's block it grew out of, a lookup a
+    /// step dropped. Never more than was spent so: a block still held, or
+    /// a unit cost, given back would let the document hold more than its
+    /// budget.
+    pub fn free_blocks(&mut self, bytes: usize) {
+        self.memory = self
+            .memory
+            .saturating_sub(u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+
+    /// Give back one block of `capacity` bytes, freed, at
+    /// [`block_footprint`] ([`Budget::free_blocks`]).
+    pub fn free_block(&mut self, capacity: usize) {
+        self.free_blocks(block_footprint(capacity));
+    }
+
     /// Count `n` bytes of a part inflated whole, at [`PART_BYTES`] each:
     /// what an archive holds in a few kilobytes can be gigabytes once
     /// inflated, and a document's main part has no smaller bound of its
@@ -1250,6 +1318,32 @@ mod tests {
             assert!(b.spend_csv_cell_texts([""]).is_ok());
             assert!(b.spend_csv_cell_texts(["y"]).is_err());
         }
+    }
+
+    #[test]
+    fn blocks_share_the_memory_budget_and_are_given_back_once_freed() {
+        let block = block_footprint(100) as u64;
+        let mut b = Budget::new(ELEMENT_BYTES + 2 * block, 0);
+        b.spend_elements(1).unwrap();
+        b.spend_block(100).unwrap();
+        b.spend_blocks(block_footprint(100)).unwrap();
+        assert_eq!(b.memory_left(), 0);
+        assert_eq!(b.memory_spent(), ELEMENT_BYTES + 2 * block);
+        let e = b.spend_block(1).unwrap_err();
+        assert_eq!((e.limit(), e.max()), (Limit::Memory, b.max_memory));
+        assert!(
+            e.to_string().starts_with("blocks of memory past the"),
+            "{e}"
+        );
+        // Refused, the block stays counted until the reader gives it back.
+        b.free_block(1);
+        b.free_block(100);
+        assert_eq!(b.memory_left(), block);
+        b.spend_block(100).unwrap();
+        // Never below nothing.
+        b.free_blocks(usize::MAX);
+        assert_eq!(b.memory_spent(), 0);
+        assert!(Budget::new(MAX_MEMORY, 0).spend_blocks(usize::MAX).is_err());
     }
 
     #[test]

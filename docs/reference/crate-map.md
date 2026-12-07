@@ -20,14 +20,17 @@ fluree-doc-cli          the fdoc binary
       ├── fluree-doc-rtf       RTF reader
       ├── fluree-doc-csv       CSV and TSV reader
       ├── fluree-doc-transcript  WebVTT and SubRip reader
-      └── fluree-doc-email     .eml and .msg reader (uses the HTML reader)
+      ├── fluree-doc-email     .eml and .msg reader (uses the HTML reader)
+      └── fluree-doc-record    XML, JSON and AXF records (uses the transcript reader)
                 │
                 └── fluree-doc-model   element model + emitters (source-agnostic)
 ```
 
-Every reader depends on `fluree-doc-model`, and on no other reader but two:
-the email reader reads HTML bodies with the HTML reader, and the `.xls`
-reader lays its sheets out with the XLSX reader. The three Office
+Every reader depends on `fluree-doc-model`, and on no other reader but three:
+the email reader reads HTML bodies with the HTML reader, the `.xls`
+reader lays its sheets out with the XLSX reader, and the record reader
+groups a track's captions into turns with the transcript reader, so that a
+turn is the same thing from a caption file and from a media asset. The three Office
 readers share `fluree-doc-ooxml`, the package layer under all three formats.
 That is the point of the split: **a Markdown or DOCX consumer never compiles
 a PDF engine.** Only the DOCX and XLSX readers' `ocr` feature, which reads
@@ -38,7 +41,7 @@ PDF layout.
 
 | crate | contains |
 |---|---|
-| `fluree-doc-model` | `Element`, `Link`, `Target`, `Turn`, `Message`, `Mailbox`, `DocumentInfo`, `Attachment`, `Media` (an image placed in the flow) and `read_pictures`, the loop every container's pictures are read through, each once within a document's `Allowance`, `UnreadPage` and `UnreadImage` (what nothing read), `BBox`, `PageSize`, the Markdown/XHTML/DoCO/text emitters, merge denormalization, `outline::infer_headings` (headings shown by keyword and number); `budget`, what one document may make ([Limits](limits.md)) |
+| `fluree-doc-model` | `Element`, `Link`, `Target`, `Turn`, `Message`, `Mailbox`, `DocumentInfo`, `Attachment`, `Media` (an image placed in the flow) and `read_pictures`, the loop every container's pictures are read through, each once within a document's `Allowance`, `UnreadPage` and `UnreadImage` (what nothing read), `BBox`, `PageSize`, the Markdown/XHTML/DoCO/text emitters, merge denormalization, `outline::infer_headings` (headings shown by keyword and number); `budget`, what one document may make ([Limits](limits.md)), with `block_footprint` and `Budget::spend_block`, for a reader that spends what the allocator takes for each block it makes |
 | `fluree-doc-markdown` | `parse(&str) -> Result<Vec<Element>, TooLarge>` |
 | `fluree-doc-text` | `parse(&str) -> Result<Vec<Element>, TooLarge>`; `decode(impl Into<Vec<u8>>)`, owned UTF-8 kept without a copy; `is_markdown` |
 | `fluree-doc-html` | `parse(&str) -> Result<Vec<Element>, TooLarge>`, via html5ever; `parse_with_quote_depth`, a message's body, its own images (`cid:`) as figures; `cid_ids`, the content ids its HTML shows; `parse_message`, both from one parse |
@@ -52,9 +55,10 @@ PDF layout.
 | `fluree-doc-odf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo, Format), OdfError>`: `.odt`, `.ods`, `.odp`; `Format::sniff` by the `mimetype` |
 | `fluree-doc-rtf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo), RtfError>`: paragraphs, headings by outline level or style, lists, tables, notes, comments, header and footer; `is_rtf` |
 | `fluree-doc-csv` | `parse(&[u8]) -> Result<Vec<Element>, CsvError>`: one table under its header row, the delimiter sniffed; `parse_with` names it; `decode`, `sniff` |
-| `fluree-doc-transcript` | `parse(&[u8]) -> Result<Vec<Element>, TranscriptError>`, WebVTT or SubRip; `Format::sniff` |
+| `fluree-doc-transcript` | `parse(&[u8]) -> Result<Vec<Element>, TranscriptError>`, WebVTT or SubRip; `Format::sniff`; `caption_turns(&[Caption]) -> Vec<(Turn, String)>`, for captions handed over by a container, and `caption_turns_within(&[Caption], &mut dyn Meter) -> Result<_, Refused>`, the same asking a caller's `Meter` before every block it allocates |
 | `fluree-doc-email` | `parse(&[u8]) -> Result<Email, EmailError>`, `.eml` or `.msg`: elements, document info, attachments, `media` (the images its body shows, drawn as figures), `media_bytes` and `media_attachment`; `Format::sniff`; `parse_attachments`, the attachments down through attached messages, within `AttachmentLimits`, read by a reader the caller supplies; `parse_attachments_of`, the same from a message's bytes, its body not made into elements |
 | `fluree-doc-xps` | `parse(&[u8]) -> Result<Xps, XpsError>`: the pages as the PDF engine's `Document` (glyphs, image placements), the pictures each places (`page_image`, `read_image`), core properties; `reading_on_page`, an engine's words on the page; `is_xps` |
+| `fluree-doc-record` | `sniff(&[u8]) -> Option<Sniffed>` (a record's `Syntax`, or a document `Vocabulary`), read up to the root; `root_name(&[u8]) -> Option<String>`, an XML file's root as written, read alike; `read_within(&[u8], &mut Budget) -> Result<Record, RecordError>`, spending the document's budget block by block, and `read(&[u8])` (within `Budget::default()`), XML, JSON or AXF (`xml`, `json`, `axf` modules); `groups`, `tables` and `root_table`: the record as a root table, a table per repeating group, a table per track, each uniquely named; `read_document(&Record, &ReadingPlan) -> Converted`: elements, title and dates, warnings; `read_document_within`, `groups_within` and `tables_within`, the same on the budget the record was read with; `record_footprint` and `groups_footprint`, what a record and a set of groups stay spent at; `default_plan` (AXF); `Match`, a kind of record; `is_null`, what a plan reads as absent; `decode_strict`, a file's text in its encoding; `values::{moment, typed}`, export dates and XSD literals |
 | `fluree-doc-pdf` | extraction, the layout pipeline, the router, the arbiter |
 | `fluree-doc-image` | `decode` (PNG, JPEG, TIFF, upright by EXIF, at most 128 million pixels), `header` and `upright_size` (size upright, one-bit, page count: header only), `document`, `read` and `elements`: a bare image read by an `OcrEngine` and laid out as a scanned page; `elements_from_words` the same from words already read; `read_placed` the images a document places in its flow, read one at a time, what each reading makes spent from the document's budget (`spend_reading`); `place_after_figures` puts a document's image text after its figures |
 | `fluree-doc-vision` | `WordReading`, `OcrWord`, `Coords`: the words an OCR engine read in one image, and the `--ocr-words` sidecar format (`from_json`, `to_json`); `OcrEngine` and `Pixels`, the engine interface. Feature `oar`: `oar::OarEngine` (PP-OCRv6 through oar-ocr, ONNX Runtime loaded at run time) and `assets`, the checked assets directory |
@@ -159,12 +163,12 @@ library](../getting-started/rust-library.md#what-is-a-compatibility-surface).
 | flate2 | inflating a PDF's embedded files against a bound | MIT OR Apache-2.0 |
 | html5ever | spec-compliant HTML parsing | MIT OR Apache-2.0 |
 | pulldown-cmark | Markdown parsing | MIT |
-| quick-xml, zip | OOXML containers | MIT |
+| quick-xml, zip | OOXML containers; quick-xml also reads XML records and AXF | MIT |
 | cfb | Outlook `.msg`, Word, Excel and PowerPoint 97-2003 containers | MIT |
 | calamine | Excel 97-2003 (BIFF8) cells, pinned | MIT |
-| encoding_rs | email, CSV and RTF charsets | (MIT OR Apache-2.0) AND BSD-3-Clause |
+| encoding_rs | email, CSV and RTF charsets; records in their declared encoding | (MIT OR Apache-2.0) AND BSD-3-Clause |
 | clap | CLI | MIT OR Apache-2.0 |
-| serde, serde_json | serialization | MIT OR Apache-2.0 |
+| serde, serde_json | serialization; reading JSON records and reading plans | MIT OR Apache-2.0 |
 | unicode-normalization | NFC, reading PDF presentation forms | MIT OR Apache-2.0 |
 
 No copyleft anywhere in the tree — run `cargo tree` to verify. This is a

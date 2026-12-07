@@ -24,6 +24,40 @@ pub fn detect(name: &str, data: &[u8]) -> (String, Option<String>) {
     )
 }
 
+/// The reader `convert` sends a file named `name` holding `data` to, as
+/// [`detect`] names it, and then where a file of that kind goes
+/// (`"Record"`, `"XmlDocument(Xhtml)"`, or `"Kind"` for the reader of its
+/// kind; `None` for the kinds read before a record is looked for), with a
+/// reading plan given or not (`planned`): the dispatch `convert` makes, for
+/// the fuzz targets under `fuzz/`. With no plan, a file the PDF reader
+/// takes, or refuses past one of its limits, is that reader's (`"Kind"`):
+/// `convert` gives it that reader before it looks for a record. Standard input is named `-`. Not part of the command surface.
+#[doc(hidden)]
+pub fn dispatch(name: &str, data: &[u8], planned: bool) -> (String, Option<String>) {
+    use commands::common::{Route, SourceKind};
+    let path = std::path::Path::new(name);
+    let kind = commands::common::input_kind(path, data);
+    let route = match kind {
+        SourceKind::Transcript
+        | SourceKind::Email
+        | SourceKind::Image
+        | SourceKind::Xps
+        | SourceKind::Unsupported => None,
+        _ => {
+            use commands::convert::Dispatched;
+            let args = commands::compat(path.into(), cli::Format::Md);
+            let cfg = commands::common::TierConfig::default();
+            Some(
+                match commands::convert::dispatch(path, data.to_vec(), kind, planned, &cfg, &args) {
+                    Dispatched::Pdf(_) | Dispatched::Refused(_) => format!("{:?}", Route::Kind),
+                    Dispatched::Route(route, _) => format!("{route:?}"),
+                },
+            )
+        }
+    };
+    (format!("{kind:?}"), route)
+}
+
 /// What `convert --parse-attachments` makes of each file `email` carries,
 /// down through attached messages, handed to `each` as it is made: each
 /// converted to the output the caller reads for
@@ -54,8 +88,9 @@ pub fn convert_attachments(
     };
     let cfg = commands::common::TierConfig::default();
     let mut read = |f: &fluree_doc_email::AttachedFile, _depth: usize| {
-        let out = commands::convert::convert_carried(f, &cfg, &args, Some(&[1, 2, 3, 4]), true)?
-            .map(commands::convert::Rendered::into_string);
+        let out =
+            commands::convert::convert_carried(f, &cfg, &args, None, Some(&[1, 2, 3, 4]), true)?
+                .map(commands::convert::Rendered::into_string);
         let kept = out.as_ref().map(|_| ()).map_err(Clone::clone);
         each(out);
         Some(kept)

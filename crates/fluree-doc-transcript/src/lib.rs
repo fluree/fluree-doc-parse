@@ -18,7 +18,8 @@
 //! and `page` is 0 throughout.
 
 use fluree_doc_model::{Element, Turn};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::mem::size_of;
 
 /// A silence longer than this ends a turn, even when the same speaker goes
 /// on. Captions that name no speaker, as lecture and video subtitles do not,
@@ -166,6 +167,323 @@ struct Cue {
     start: u64,
     end: u64,
     payload: String,
+    /// The source marks this cue as another voice taking over.
+    opens: bool,
+}
+
+/// A caption read out of something that is not a caption file: a media
+/// asset's caption track, a player's export. The same thing a cue is, a few
+/// seconds of speech under a timing, arriving without the file around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caption {
+    /// Milliseconds from the start of the recording.
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// The words, with whatever markup the source left in them.
+    pub text: String,
+}
+
+/// Group captions into speaker turns, the way a caption file's cues are:
+/// `(turn, text)` in the order spoken.
+///
+/// Broadcast captions name no speaker. What they mark is the change of one:
+/// a line opening with a dash is another voice, the convention of subtitling
+/// since before there were files to put it in. The dash is that mark and not
+/// a word, so it opens a turn and is left out of the text. The mark may open
+/// any line of a caption: `Are you coming?` over `- Yes.` is two voices in
+/// one caption, and the second opens its turn there, under the caption's
+/// timing.
+///
+/// Captions are taken in the order given. A caller that holds them by track
+/// position sorts them by start first.
+pub fn caption_turns(captions: &[Caption]) -> Vec<(Turn, String)> {
+    unbounded(|meter| caption_turns_within(captions, meter))
+}
+
+/// Group captions into speaker turns ([`caption_turns`]), asking `meter`
+/// before every block of memory the grouping allocates and telling it of
+/// every block it frees: for a caller that bounds what it holds, so that a
+/// caption shaped to cost far more than its length (a voice tag every few
+/// bytes, a word of one letter) is refused as it grows, not after.
+///
+/// When the grouping returns, what the meter was told is still held is the
+/// turns returned, at their capacities. When the meter refuses a block, the
+/// grouping stops there and returns [`Refused`], having freed what it held
+/// and told the meter of each block: what the meter was told is still held
+/// is then nothing, and a meter shared with other work goes on counting
+/// that work alone.
+pub fn caption_turns_within(
+    captions: &[Caption],
+    meter: &mut dyn Meter,
+) -> Result<Vec<(Turn, String)>, Refused> {
+    let mut cues: Vec<Cue> = Vec::new();
+    for c in captions {
+        // The caption's lines, cut where a line opens with the mark.
+        let mut open: Option<Cue> = None;
+        for line in c.text.lines() {
+            let (opens, line) = match change_of_voice(line) {
+                Some(rest) => (true, rest),
+                None => (false, line),
+            };
+            match open.as_mut() {
+                Some(cue) if !opens => {
+                    let appended = append(meter, &mut cue.payload, "\n")
+                        .and_then(|()| append(meter, &mut cue.payload, line));
+                    or_give_back!(meter, appended, open, cues);
+                }
+                _ => {
+                    if let Some(cue) = open.take() {
+                        or_give_back!(meter, push(meter, &mut cues, cue), cues);
+                    }
+                    let payload = or_give_back!(meter, copy(meter, line), cues);
+                    open = Some(Cue {
+                        start: c.start_ms,
+                        end: c.end_ms,
+                        payload,
+                        opens,
+                    });
+                }
+            }
+        }
+        if let Some(cue) = open {
+            or_give_back!(meter, push(meter, &mut cues, cue), cues);
+        }
+    }
+    let pieces = or_give_back!(meter, pieces(&cues, meter), cues);
+    cues.give_back(meter);
+    turns(pieces, meter)
+}
+
+/// What a caller lets [`caption_turns_within`] hold: asked before each block
+/// of memory it allocates, and told of each it frees.
+///
+/// A block is given as the bytes asked of the allocator (a string's
+/// capacity, a list's capacity times the size of its items); what the
+/// allocator adds to a block is the meter's to count. A block is freed at
+/// the size it was allocated at, so a meter that adds what it is asked for
+/// and takes away what it is told of holds, at every moment, what the
+/// grouping holds.
+pub trait Meter {
+    /// A block of `bytes` is about to be allocated. Refusing it stops the
+    /// grouping: the block is not allocated, and is never freed.
+    fn allocate(&mut self, bytes: usize) -> Result<(), Refused>;
+    /// A block of `bytes`, allocated after [`Meter::allocate`] allowed it,
+    /// has been freed.
+    fn free(&mut self, bytes: usize);
+}
+
+/// A [`Meter`] refused a block: grouping the captions would hold more than
+/// it allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("grouping the captions into turns takes more memory than allowed")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The meter of a caller that bounds nothing: a caption file, read whole.
+struct Unbounded;
+
+impl Meter for Unbounded {
+    fn allocate(&mut self, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn free(&mut self, _: usize) {}
+}
+
+/// What `f` returns with nothing bounding it.
+fn unbounded<T>(f: impl FnOnce(&mut dyn Meter) -> Result<T, Refused>) -> T {
+    f(&mut Unbounded).unwrap_or_else(|Refused| unreachable!("an unbounded meter refuses nothing"))
+}
+
+/// What the grouping holds, given back on the way out of a refusal: freed,
+/// each of its blocks told to the meter at the size it was allocated at.
+trait Hold {
+    fn give_back(self, meter: &mut dyn Meter);
+}
+
+impl Hold for String {
+    fn give_back(self, meter: &mut dyn Meter) {
+        release(meter, self);
+    }
+}
+
+impl Hold for Cow<'_, str> {
+    fn give_back(self, meter: &mut dyn Meter) {
+        release_cow(meter, self);
+    }
+}
+
+impl<T: Hold> Hold for Option<T> {
+    fn give_back(self, meter: &mut dyn Meter) {
+        if let Some(held) = self {
+            held.give_back(meter);
+        }
+    }
+}
+
+/// A list: its block, then what each item holds.
+impl<T: Hold> Hold for Vec<T> {
+    fn give_back(self, meter: &mut dyn Meter) {
+        meter.free(self.capacity() * size_of::<T>());
+        for item in self {
+            item.give_back(meter);
+        }
+    }
+}
+
+/// What is left of a list being taken apart: what each item left holds.
+/// Its block is the caller's to give back ([`Block`]), at the capacity
+/// the list had.
+impl<T: Hold> Hold for std::vec::IntoIter<T> {
+    fn give_back(self, meter: &mut dyn Meter) {
+        for item in self {
+            item.give_back(meter);
+        }
+    }
+}
+
+/// A block whose owner is gone or going: its size, as it was allocated.
+struct Block(usize);
+
+impl Hold for Block {
+    fn give_back(self, meter: &mut dyn Meter) {
+        meter.free(self.0);
+    }
+}
+
+impl Hold for Cue {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.payload.give_back(meter);
+    }
+}
+
+impl Hold for Piece {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.speaker.give_back(meter);
+        self.lines.give_back(meter);
+    }
+}
+
+impl Hold for Said {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.voice.give_back(meter);
+        self.lines.give_back(meter);
+    }
+}
+
+impl Hold for Open {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.speaker.give_back(meter);
+        self.words.give_back(meter);
+    }
+}
+
+impl Hold for (Turn, String) {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.0.speaker.give_back(meter);
+        self.1.give_back(meter);
+    }
+}
+
+/// What `$result` holds when it is `Ok`; when the meter refused, the
+/// grouping's way out: each of `$held` given back, in order, and
+/// [`Refused`] returned. `$held` names what the grouping holds at that
+/// point and the call did not take; a call that takes something gives it
+/// back itself.
+macro_rules! or_give_back {
+    ($meter:expr, $result:expr $(, $held:expr)* $(,)?) => {
+        match $result {
+            Ok(value) => value,
+            Err(Refused) => {
+                $(Hold::give_back($held, $meter);)*
+                return Err(Refused);
+            }
+        }
+    };
+}
+use or_give_back;
+
+/// A string of `capacity` bytes, allowed by `meter` first.
+fn new_string(meter: &mut dyn Meter, capacity: usize) -> Result<String, Refused> {
+    meter.allocate(capacity)?;
+    Ok(String::with_capacity(capacity))
+}
+
+/// `s` copied into a string of its length.
+fn copy(meter: &mut dyn Meter, s: &str) -> Result<String, Refused> {
+    let mut out = new_string(meter, s.len())?;
+    out.push_str(s);
+    Ok(out)
+}
+
+/// Free `s`, telling `meter`.
+fn release(meter: &mut dyn Meter, s: String) {
+    meter.free(s.capacity());
+}
+
+/// Free what a [`Cow`] owns, telling `meter`.
+fn release_cow(meter: &mut dyn Meter, s: Cow<'_, str>) {
+    if let Cow::Owned(s) = s {
+        release(meter, s);
+    }
+}
+
+/// Free `lines`, its strings and its block, telling `meter`.
+fn release_lines(meter: &mut dyn Meter, lines: Vec<String>) {
+    meter.free(lines.capacity() * size_of::<String>());
+    for l in lines {
+        release(meter, l);
+    }
+}
+
+/// Append `add` to `s`, growing it as a string grows (to twice its
+/// capacity, or to what it must hold when that is more), the new block
+/// allowed by `meter` first. Both blocks are held while the bytes move.
+fn append(meter: &mut dyn Meter, s: &mut String, add: &str) -> Result<(), Refused> {
+    let needed = s.len() + add.len();
+    if needed > s.capacity() {
+        let old = s.capacity();
+        let grown = needed.max(2 * old);
+        meter.allocate(grown)?;
+        s.reserve_exact(grown - s.len());
+        meter.free(old);
+    }
+    s.push_str(add);
+    Ok(())
+}
+
+/// Push `item` onto `list`, growing it as a list grows (to twice its
+/// capacity, four items at least), the new block allowed by `meter` first.
+/// Refused, `item` is given back.
+fn push<T: Hold>(meter: &mut dyn Meter, list: &mut Vec<T>, item: T) -> Result<(), Refused> {
+    if list.len() == list.capacity() {
+        let old = list.capacity();
+        let grown = (2 * old).max(4);
+        or_give_back!(meter, meter.allocate(grown * size_of::<T>()), item);
+        list.reserve_exact(grown - list.len());
+        meter.free(old * size_of::<T>());
+    }
+    list.push(item);
+    Ok(())
+}
+
+/// The words after a leading dash that marks a change of voice, if `text`
+/// opens with one.
+///
+/// A dash followed by a digit is a negative number and one followed by
+/// another dash is a rule, so neither is a mark.
+fn change_of_voice(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let rest = text.strip_prefix(['-', '\u{2013}', '\u{2014}'])?;
+    let next = rest.trim_start().chars().next()?;
+    (!next.is_ascii_digit() && !matches!(next, '-' | '\u{2013}' | '\u{2014}'))
+        .then(|| rest.trim_start())
 }
 
 /// What one voice said within a cue. A cue is usually one piece; a cue that
@@ -176,6 +494,8 @@ struct Piece {
     speaker: Option<String>,
     /// The speaker came from a voice tag rather than a label in the text.
     voiced: bool,
+    /// Another voice takes over here, whoever it is.
+    opens: bool,
     lines: Vec<String>,
 }
 
@@ -209,6 +529,7 @@ fn read_block(block: &[&str], cues: &mut Vec<Cue>) {
             start,
             end,
             payload: block[at + 1..stop].join("\n"),
+            opens: false,
         });
     }
 }
@@ -216,12 +537,12 @@ fn read_block(block: &[&str], cues: &mut Vec<Cue>) {
 /// Turn the file's cues into elements: preamble notes first, then one
 /// paragraph per speaker turn.
 fn assemble(notes: Vec<String>, cues: Vec<Cue>, format: Format) -> Vec<Element> {
-    let pieces = pieces(&cues);
+    let turns = unbounded(|meter| turns(pieces(&cues, meter)?, meter));
     let mut out: Vec<Element> = notes
         .into_iter()
         .map(|n| element(n, None, format))
         .collect();
-    for (turn, text) in turns(pieces) {
+    for (turn, text) in turns {
         out.push(element(text, Some(turn), format));
     }
     for (i, e) in out.iter_mut().enumerate() {
@@ -232,15 +553,31 @@ fn assemble(notes: Vec<String>, cues: Vec<Cue>, format: Format) -> Vec<Element> 
 
 /// Each cue's speech as pieces, with speakers resolved and rolling-caption
 /// repeats removed.
-fn pieces(cues: &[Cue]) -> Vec<Piece> {
+fn pieces(cues: &[Cue], meter: &mut dyn Meter) -> Result<Vec<Piece>, Refused> {
     let mut out: Vec<Piece> = Vec::new();
     // The last line of the previous piece as the file has it, for the
     // repeat check below.
     let mut previous: Option<String> = None;
     for cue in cues {
-        for said in voices(&cue.payload) {
-            let mut lines = said.lines;
-            let last = lines.last().cloned();
+        let said = or_give_back!(meter, voices(&cue.payload, meter), previous, out);
+        let block = said.capacity() * size_of::<Said>();
+        let mut said = said.into_iter();
+        let mut nth = 0;
+        while let Some(this) = said.next() {
+            let mut lines = this.lines;
+            let last = match lines.last() {
+                Some(l) => Some(or_give_back!(
+                    meter,
+                    copy(meter, l),
+                    lines,
+                    this.voice,
+                    said,
+                    Block(block),
+                    previous,
+                    out
+                )),
+                None => None,
+            };
             // Rolling captions (auto-generated video subtitles) scroll: each
             // cue repeats the line before it above the new one, and a cue a
             // few milliseconds long holds the repeated line alone. Read as
@@ -249,20 +586,36 @@ fn pieces(cues: &[Cue]) -> Vec<Piece> {
             // in two ordinary cues is heard twice.
             let scrolls = lines.len() > 1 || cue.end.saturating_sub(cue.start) < 100;
             if scrolls && previous.is_some() && lines.first() == previous.as_ref() {
-                lines.remove(0);
+                release(meter, lines.remove(0));
             }
-            previous = last;
-            out.push(Piece {
+            if let Some(gone) = std::mem::replace(&mut previous, last) {
+                release(meter, gone);
+            }
+            let piece = Piece {
                 start: cue.start,
                 end: cue.end,
-                voiced: said.voice.is_some(),
-                speaker: said.voice,
+                voiced: this.voice.is_some(),
+                speaker: this.voice,
+                opens: cue.opens && nth == 0,
                 lines,
-            });
+            };
+            or_give_back!(
+                meter,
+                push(meter, &mut out, piece),
+                said,
+                Block(block),
+                previous,
+                out
+            );
+            nth += 1;
         }
+        meter.free(block);
     }
-    resolve_labels(&mut out);
-    out
+    if let Some(gone) = previous {
+        release(meter, gone);
+    }
+    or_give_back!(meter, resolve_labels(&mut out, meter), out);
+    Ok(out)
 }
 
 /// Take `Name: ` prefixes that label a speaker out of the text and into
@@ -274,42 +627,78 @@ fn pieces(cues: &[Cue]) -> Vec<Piece> {
 /// rarely recurs word for word), when it is a numbered label like
 /// `Speaker 2`, or when it is two to four capitalised words, which is the
 /// shape of a name heard once.
-fn resolve_labels(pieces: &mut [Piece]) {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for p in pieces.iter().filter(|p| p.speaker.is_none()) {
-        if let Some((name, _)) = p.lines.first().and_then(|l| split_label(l)) {
-            *seen.entry(name.to_string()).or_default() += 1;
+fn resolve_labels(pieces: &mut [Piece], meter: &mut dyn Meter) -> Result<(), Refused> {
+    // The label opening a piece no voice tag named.
+    fn label(p: &Piece) -> Option<&str> {
+        let line = p.lines.first().filter(|_| p.speaker.is_none())?;
+        split_label(line).map(|(name, _)| name)
+    }
+    let n = pieces.iter().filter(|p| label(p).is_some()).count();
+    // The labels, sorted, to count how many pieces each opens: borrowed
+    // from the pieces, so the count copies no name.
+    meter.allocate(n * size_of::<&str>())?;
+    let mut names: Vec<&str> = Vec::with_capacity(n);
+    names.extend(pieces.iter().filter_map(label));
+    names.sort_unstable();
+    let seen =
+        |name: &str| names.partition_point(|n| *n <= name) - names.partition_point(|n| *n < name);
+    // The pieces whose label is taken for their speaker.
+    or_give_back!(
+        meter,
+        meter.allocate(n * size_of::<usize>()),
+        Block(names.capacity() * size_of::<&str>())
+    );
+    let mut taken: Vec<usize> = Vec::with_capacity(n);
+    for (at, p) in pieces.iter().enumerate() {
+        if label(p).is_some_and(|name| accepted(name, seen(name))) {
+            taken.push(at);
         }
     }
-    for p in pieces.iter_mut().filter(|p| p.speaker.is_none()) {
+    meter.free(names.capacity() * size_of::<&str>());
+    drop(names);
+    for &at in &taken {
+        let p = &mut pieces[at];
         let Some((name, rest)) = p.lines.first().and_then(|l| split_label(l)) else {
             continue;
         };
-        if !accepted(name, seen.get(name).copied().unwrap_or(0)) {
-            continue;
-        }
-        let (name, rest) = (name.to_string(), rest.to_string());
+        let block = Block(taken.capacity() * size_of::<usize>());
+        let name = or_give_back!(meter, copy(meter, name), block);
+        let rest = or_give_back!(meter, copy(meter, rest), name, block);
         p.speaker = Some(name);
         if rest.is_empty() {
-            p.lines.remove(0);
+            release(meter, rest);
+            release(meter, p.lines.remove(0));
         } else {
-            p.lines[0] = rest;
+            release(meter, std::mem::replace(&mut p.lines[0], rest));
         }
     }
+    meter.free(taken.capacity() * size_of::<usize>());
+    Ok(())
 }
 
 /// Group pieces into turns: `(turn, text)` in order.
-fn turns(pieces: Vec<Piece>) -> Vec<(Turn, String)> {
+fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)>, Refused> {
     // A file that tags voices tags every cue whose speaker it knows, so an
     // untagged cue there has no known speaker. A file that labels speakers
     // in the text may label only where the speaker changes, so there an
     // unlabelled cue continues whoever was speaking.
     let inherit = !pieces.iter().any(|p| p.voiced);
 
+    let block = pieces.capacity() * size_of::<Piece>();
     let mut out = Vec::new();
     let mut cur: Option<Open> = None;
-    for p in pieces {
-        let words = p.lines.join(" ");
+    let mut pieces = pieces.into_iter();
+    while let Some(p) = pieces.next() {
+        let words = or_give_back!(
+            meter,
+            joined(&p.lines, meter),
+            p,
+            pieces,
+            Block(block),
+            cur,
+            out
+        );
+        release_lines(meter, p.lines);
         let Some(c) = cur.as_mut() else {
             cur = Some(Open::new(p.speaker, p.start, p.end, words));
             continue;
@@ -317,25 +706,89 @@ fn turns(pieces: Vec<Piece>) -> Vec<(Turn, String)> {
         let gap = p.start.saturating_sub(c.end);
         let speaker = match p.speaker {
             Some(s) => Some(s),
-            None if inherit && gap <= PAUSE_MS => c.speaker.clone(),
+            // Another voice is not whoever was speaking, whoever it is.
+            None if inherit && gap <= PAUSE_MS && !p.opens => match &c.speaker {
+                Some(s) => Some(or_give_back!(
+                    meter,
+                    copy(meter, s),
+                    words,
+                    pieces,
+                    Block(block),
+                    cur,
+                    out
+                )),
+                None => None,
+            },
             None => None,
         };
         let ran = c.end.saturating_sub(c.start);
-        let continues = speaker == c.speaker
+        let continues = !p.opens
+            && speaker == c.speaker
             && gap <= PAUSE_MS
             && ran < MAX_TURN_MS
             && !(ran >= LONG_TURN_MS && ends_sentence(&c.words));
         // A piece with nothing new in it, a rolling caption's repeat, belongs
         // to the turn it repeats and never opens one.
         if continues || (words.is_empty() && speaker.is_none()) {
-            c.push(&words, p.end);
+            or_give_back!(
+                meter,
+                c.push(&words, p.end, meter),
+                words,
+                speaker,
+                pieces,
+                Block(block),
+                cur,
+                out
+            );
+            release(meter, words);
+            if let Some(s) = speaker {
+                release(meter, s);
+            }
             continue;
         }
-        out.extend(cur.take().and_then(Open::finish));
+        if let Some(c) = cur.take() {
+            let finished = c.finish(meter);
+            if let Some(turn) =
+                or_give_back!(meter, finished, words, speaker, pieces, Block(block), out)
+            {
+                or_give_back!(
+                    meter,
+                    push(meter, &mut out, turn),
+                    words,
+                    speaker,
+                    pieces,
+                    Block(block),
+                    out
+                );
+            }
+        }
         cur = Some(Open::new(speaker, p.start, p.end, words));
     }
-    out.extend(cur.and_then(Open::finish));
-    out
+    if let Some(c) = cur {
+        let finished = c.finish(meter);
+        if let Some(turn) = or_give_back!(meter, finished, Block(block), out) {
+            or_give_back!(meter, push(meter, &mut out, turn), Block(block), out);
+        }
+    }
+    meter.free(block);
+    Ok(out)
+}
+
+/// `lines` joined by a space, in a string of that length.
+fn joined(lines: &[String], meter: &mut dyn Meter) -> Result<String, Refused> {
+    let len = lines
+        .iter()
+        .map(|l| l.len() + 1)
+        .sum::<usize>()
+        .saturating_sub(1);
+    let mut out = new_string(meter, len)?;
+    for l in lines {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(l);
+    }
+    Ok(out)
 }
 
 /// A turn being built.
@@ -356,34 +809,48 @@ impl Open {
         }
     }
 
-    fn push(&mut self, words: &str, end: u64) {
+    fn push(&mut self, words: &str, end: u64, meter: &mut dyn Meter) -> Result<(), Refused> {
         if !words.is_empty() {
             if !self.words.is_empty() {
-                self.words.push(' ');
+                append(meter, &mut self.words, " ")?;
             }
-            self.words.push_str(words);
+            append(meter, &mut self.words, words)?;
         }
         self.end = self.end.max(end);
+        Ok(())
     }
 
     /// The finished turn, or nothing when no words were said in it: a cue
-    /// holding only a speaker label opens a turn and fills none.
-    fn finish(self) -> Option<(Turn, String)> {
+    /// holding only a speaker label opens a turn and fills none. Refused,
+    /// the turn is given back.
+    fn finish(self, meter: &mut dyn Meter) -> Result<Option<(Turn, String)>, Refused> {
         if self.words.is_empty() {
-            return None;
+            release(meter, self.words);
+            if let Some(s) = self.speaker {
+                release(meter, s);
+            }
+            return Ok(None);
         }
         let text = match &self.speaker {
-            Some(s) => format!("{s}: {}", self.words),
+            Some(s) => {
+                let len = s.len() + 2 + self.words.len();
+                let mut text = or_give_back!(meter, new_string(meter, len), self);
+                text.push_str(s);
+                text.push_str(": ");
+                text.push_str(&self.words);
+                release(meter, self.words);
+                text
+            }
             None => self.words,
         };
-        Some((
+        Ok(Some((
             Turn {
                 speaker: self.speaker,
                 start_ms: self.start,
                 end_ms: self.end,
             },
             text,
-        ))
+        )))
     }
 }
 
@@ -405,22 +872,19 @@ struct Said {
 /// `<v Ada Park>` opens a voice and `</v>` closes it; every other tag (class,
 /// italic, bold, underline, ruby, language, an inline timestamp, SubRip's
 /// `<font>`) styles the words and is not one of them.
-fn voices(payload: &str) -> Vec<Said> {
+fn voices(payload: &str, meter: &mut dyn Meter) -> Result<Vec<Said>, Refused> {
     let mut out: Vec<Said> = Vec::new();
     let mut voice: Option<String> = None;
     let mut text = String::new();
-    let flush = |out: &mut Vec<Said>, voice: &Option<String>, text: &mut String| {
-        let lines = clean_lines(&std::mem::take(text));
-        if !lines.is_empty() {
-            out.push(Said {
-                voice: voice.clone(),
-                lines,
-            });
-        }
-    };
     let mut rest = payload;
     while let Some(lt) = rest.find('<') {
-        text.push_str(&rest[..lt]);
+        or_give_back!(
+            meter,
+            append(meter, &mut text, &rest[..lt]),
+            text,
+            voice,
+            out
+        );
         let after = &rest[lt + 1..];
         // A `<` that opens no tag is a stray character, kept as text.
         let opens = after
@@ -428,51 +892,119 @@ fn voices(payload: &str) -> Vec<Said> {
             .next()
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '/');
         let Some(gt) = after.find('>').filter(|_| opens) else {
-            text.push('<');
+            or_give_back!(meter, append(meter, &mut text, "<"), text, voice, out);
             rest = after;
             continue;
         };
         let tag = &after[..gt];
         rest = &after[gt + 1..];
-        if let Some(name) = voice_open(tag) {
-            flush(&mut out, &voice, &mut text);
-            voice = name;
+        let next = if let Some(name) = voice_open(tag) {
+            match name {
+                Some(name) => or_give_back!(meter, voice_name(name, meter), text, voice, out),
+                None => None,
+            }
         } else if tag.trim() == "/v" {
-            flush(&mut out, &voice, &mut text);
-            voice = None;
+            None
+        } else {
+            continue;
+        };
+        or_give_back!(
+            meter,
+            flush(&mut out, &voice, &mut text, meter),
+            next,
+            text,
+            voice,
+            out
+        );
+        if let Some(gone) = std::mem::replace(&mut voice, next) {
+            release(meter, gone);
         }
     }
-    text.push_str(rest);
-    flush(&mut out, &voice, &mut text);
-    out
+    or_give_back!(meter, append(meter, &mut text, rest), text, voice, out);
+    or_give_back!(
+        meter,
+        flush(&mut out, &voice, &mut text, meter),
+        text,
+        voice,
+        out
+    );
+    if let Some(gone) = voice {
+        release(meter, gone);
+    }
+    Ok(out)
 }
 
-/// The name a voice tag opens, if `tag` is one: `v Ada Park` or
-/// `v.loud Ada Park`, where the classes come before the name.
-fn voice_open(tag: &str) -> Option<Option<String>> {
+/// What `voice` said in `text`, as a [`Said`] onto `out` when it holds any
+/// words; `text` is emptied and its block freed, refused or not.
+fn flush(
+    out: &mut Vec<Said>,
+    voice: &Option<String>,
+    text: &mut String,
+    meter: &mut dyn Meter,
+) -> Result<(), Refused> {
+    let text = std::mem::take(text);
+    let lines = or_give_back!(meter, clean_lines(&text, meter), text);
+    release(meter, text);
+    if lines.is_empty() {
+        release_lines(meter, lines);
+        return Ok(());
+    }
+    let voice = match voice {
+        Some(v) => Some(or_give_back!(meter, copy(meter, v), lines)),
+        None => None,
+    };
+    push(meter, out, Said { voice, lines })
+}
+
+/// The name a voice tag opens, as written, if `tag` is one: `v Ada Park` or
+/// `v.loud Ada Park`, where the classes come before the name. `Some(None)`
+/// for a tag that names no one.
+fn voice_open(tag: &str) -> Option<Option<&str>> {
     let rest = tag.strip_prefix('v')?;
     if !(rest.is_empty() || rest.starts_with(['.', ' ', '\t'])) {
         return None;
     }
-    Some(
-        rest.split_once([' ', '\t'])
-            .map(|(_, name)| collapse(&decode_entities(name)))
-            .filter(|n| !n.is_empty()),
-    )
+    Some(rest.split_once([' ', '\t']).map(|(_, name)| name))
+}
+
+/// A voice's name as written in its tag, read: references decoded and
+/// whitespace collapsed. None when that leaves nothing.
+fn voice_name(name: &str, meter: &mut dyn Meter) -> Result<Option<String>, Refused> {
+    let decoded = decode_entities(name, meter)?;
+    let name = or_give_back!(meter, collapse(&decoded, meter), decoded);
+    release_cow(meter, decoded);
+    if name.is_empty() {
+        release(meter, name);
+        return Ok(None);
+    }
+    Ok(Some(name))
 }
 
 /// Markup-free text as non-empty lines, whitespace collapsed.
-fn clean_lines(text: &str) -> Vec<String> {
-    text.split('\n')
-        .map(|l| collapse(&decode_entities(&strip_overrides(l))))
-        .filter(|l| !l.is_empty())
-        .collect()
+fn clean_lines(text: &str, meter: &mut dyn Meter) -> Result<Vec<String>, Refused> {
+    let mut out = Vec::new();
+    for l in text.split('\n') {
+        let stripped = or_give_back!(meter, strip_overrides(l, meter), out);
+        let decoded = or_give_back!(meter, decode_entities(&stripped, meter), stripped, out);
+        let line = or_give_back!(meter, collapse(&decoded, meter), decoded, stripped, out);
+        release_cow(meter, decoded);
+        release_cow(meter, stripped);
+        if line.is_empty() {
+            release(meter, line);
+        } else {
+            or_give_back!(meter, push(meter, &mut out, line), out);
+        }
+    }
+    Ok(out)
 }
 
 /// Remove `{\an8}`-style overrides, which SubRip files converted from ASS
-/// subtitles carry to position a line.
-fn strip_overrides(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
+/// subtitles carry to position a line. A line with none is borrowed.
+fn strip_overrides<'a>(line: &'a str, meter: &mut dyn Meter) -> Result<Cow<'a, str>, Refused> {
+    if !line.contains("{\\") {
+        return Ok(Cow::Borrowed(line));
+    }
+    let mut out = new_string(meter, line.len())?;
     let mut rest = line;
     while let Some(i) = rest.find("{\\") {
         out.push_str(&rest[..i]);
@@ -485,12 +1017,17 @@ fn strip_overrides(line: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    Ok(Cow::Owned(out))
 }
 
-/// Decode character references in one pass, so `&amp;lt;` stays `&lt;`.
-fn decode_entities(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+/// Decode character references in one pass, so `&amp;lt;` stays `&lt;`. A
+/// text with no `&` is borrowed.
+fn decode_entities<'a>(s: &'a str, meter: &mut dyn Meter) -> Result<Cow<'a, str>, Refused> {
+    if !s.contains('&') {
+        return Ok(Cow::Borrowed(s));
+    }
+    // A reference decodes to a character no longer than itself.
+    let mut out = new_string(meter, s.len())?;
     let mut rest = s;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
@@ -511,7 +1048,7 @@ fn decode_entities(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    Ok(Cow::Owned(out))
 }
 
 /// A character reference's replacement: `Some(None)` for one that decodes
@@ -707,8 +1244,22 @@ fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+/// `s` with its whitespace collapsed: its words joined by a space, in a
+/// string of that length.
+fn collapse(s: &str, meter: &mut dyn Meter) -> Result<String, Refused> {
+    let len = s
+        .split_whitespace()
+        .map(|w| w.len() + 1)
+        .sum::<usize>()
+        .saturating_sub(1);
+    let mut out = new_string(meter, len)?;
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    Ok(out)
 }
 
 /// Line endings made `\n` and a byte-order mark removed.
@@ -1134,10 +1685,22 @@ mod tests {
 
     #[test]
     fn references_decode_once_and_direction_marks_vanish() {
-        assert_eq!(decode_entities("a &amp;lt; b"), "a &lt; b");
-        assert_eq!(decode_entities("&lrm;left&rlm;"), "left");
-        assert_eq!(decode_entities("&#233;t&#xE9;"), "été");
-        assert_eq!(decode_entities("R&D; fish & chips"), "R&D; fish & chips");
+        assert_eq!(
+            decode_entities("a &amp;lt; b", &mut Unbounded).unwrap(),
+            "a &lt; b"
+        );
+        assert_eq!(
+            decode_entities("&lrm;left&rlm;", &mut Unbounded).unwrap(),
+            "left"
+        );
+        assert_eq!(
+            decode_entities("&#233;t&#xE9;", &mut Unbounded).unwrap(),
+            "été"
+        );
+        assert_eq!(
+            decode_entities("R&D; fish & chips", &mut Unbounded).unwrap(),
+            "R&D; fish & chips"
+        );
     }
 
     #[test]
@@ -1149,5 +1712,109 @@ mod tests {
             said(&parse_vtt(src).unwrap()),
             vec![(None, "x < y and 3 <4")]
         );
+    }
+
+    fn cap(start_ms: u64, end_ms: u64, text: &str) -> Caption {
+        Caption {
+            start_ms,
+            end_ms,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn captions_from_a_container_join_into_turns() {
+        let turns = caption_turns(&[
+            cap(3_120, 7_450, "Good evening, here is"),
+            cap(8_010, 9_630, "the late news in brief:"),
+            // More than the pause later: another turn.
+            cap(20_000, 21_000, "Here are the headlines."),
+        ]);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].1, "Good evening, here is the late news in brief:");
+        assert_eq!((turns[0].0.start_ms, turns[0].0.end_ms), (3_120, 9_630));
+        assert_eq!(turns[0].0.speaker, None);
+        assert_eq!((turns[1].0.start_ms, turns[1].0.end_ms), (20_000, 21_000));
+    }
+
+    #[test]
+    fn a_leading_dash_is_another_voice_and_not_a_word() {
+        let turns = caption_turns(&[
+            cap(0, 1_000, "Do you confirm?"),
+            cap(1_000, 2_000, "- Yes, I confirm."),
+            cap(2_000, 3_000, "Caf\u{e9} is open."),
+            cap(3_000, 4_000, "\u{2013}Thanks."),
+        ]);
+        let texts: Vec<&str> = turns.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Do you confirm?",
+                "Yes, I confirm. Caf\u{e9} is open.",
+                "Thanks."
+            ]
+        );
+        assert_eq!(turns[1].0.start_ms, 1_000);
+    }
+
+    #[test]
+    fn another_voice_is_not_the_speaker_it_follows() {
+        let turns = caption_turns(&[
+            cap(0, 1_000, "Ada Park: We take the detour."),
+            cap(1_000, 2_000, "Ada Park: It is shorter."),
+            cap(2_000, 3_000, "- How long is it?"),
+        ]);
+        let said: Vec<(Option<&str>, &str)> = turns
+            .iter()
+            .map(|(t, text)| (t.speaker.as_deref(), text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    Some("Ada Park"),
+                    "Ada Park: We take the detour. It is shorter."
+                ),
+                (None, "How long is it?"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dash_opening_any_line_of_a_caption_is_another_voice() {
+        let turns = caption_turns(&[
+            cap(0, 2_000, "Are you coming?\n- Yes, right away."),
+            cap(2_000, 3_000, "Good."),
+            cap(3_000, 5_000, "- Is it far?\n- Ten minutes.\nNo more."),
+        ]);
+        let said: Vec<(&str, u64, u64)> = turns
+            .iter()
+            .map(|(t, text)| (text.as_str(), t.start_ms, t.end_ms))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Are you coming?", 0, 2_000),
+                ("Yes, right away. Good.", 0, 3_000),
+                ("Is it far?", 3_000, 5_000),
+                ("Ten minutes. No more.", 3_000, 5_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dash_before_a_number_or_a_rule_marks_nothing() {
+        assert_eq!(change_of_voice("-5 degrees this morning"), None);
+        assert_eq!(change_of_voice("--- pause ---"), None);
+        assert_eq!(change_of_voice("-"), None);
+        assert_eq!(change_of_voice("  - Yes."), Some("Yes."));
+    }
+
+    #[test]
+    fn a_caption_file_s_own_dashes_are_left_as_written() {
+        // The mark is read for captions handed over by a container. A file's
+        // cues keep their text: what a dash means there is the file's.
+        let out = parse_srt("1\n00:00:01,000 --> 00:00:02,000\n- Yes.\n").unwrap();
+        assert_eq!(out[0].text, "- Yes.");
     }
 }
