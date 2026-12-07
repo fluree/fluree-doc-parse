@@ -17,6 +17,7 @@
 //! * **No escalation.** There is nothing for a model tier to arbitrate: the
 //!   structure is not a hypothesis.
 
+mod math;
 mod numbering;
 
 use fluree_doc_model::budget::{Budget, TooLarge};
@@ -921,6 +922,9 @@ struct Para {
     /// The list level it sits at, from 0, numbered or bulleted: its
     /// `w:ilvl`, or its style's. `None` off a list.
     depth: Option<usize>,
+    /// Raised or lowered digits last read as written ([`shift`]): a number
+    /// set raised a digit to a run reads as written to its end.
+    as_written: Option<Vert>,
 }
 
 /// What the file declares about itself in its core properties: title,
@@ -979,6 +983,9 @@ fn parse_body(
     mut numbering: Numbering,
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<FigureImage>), DocxError> {
+    // Equations read as the linear text they say, not their runs in a row.
+    let linear = math::linearize(xml);
+    let xml: &str = &linear;
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
 
@@ -1008,9 +1015,15 @@ fn parse_body(
     // The font a run sets for itself, where it is a symbol font whose text
     // is written in the font's own codes.
     let mut run_font: Option<String> = None;
+    // Whether the run is raised or lowered (`w:vertAlign`): `10` and a
+    // superscript `2` read `10²`, never the number `102`.
+    let mut run_vert = Vert::Baseline;
     // A tracked change keeps the paragraph's properties as they were, inside
     // `w:pPrChange`: its style and numbering are not the paragraph's.
     let mut in_ppr_change = false;
+    // So does a run's, inside `w:rPrChange`: a run that was raised before
+    // the change and is not now reads on the line.
+    let mut in_rpr_change = false;
     // Where the paragraph being read starts in its cell's text, so a
     // numbered one's label goes at its head.
     let mut cell_para_start = 0usize;
@@ -1072,6 +1085,7 @@ fn parse_body(
             std::mem::swap(&mut cell_para_start, &mut a.cell_para_start);
             std::mem::swap(&mut run_bold, &mut a.run_bold);
             std::mem::swap(&mut run_font, &mut a.run_font);
+            std::mem::swap(&mut run_vert, &mut a.run_vert);
             std::mem::swap(&mut fields, &mut a.fields);
             std::mem::swap(&mut pic_depth, &mut a.pic_depth);
             std::mem::swap(&mut pic, &mut a.pic);
@@ -1218,6 +1232,7 @@ fn parse_body(
                         para.level = None;
                         para.list = None;
                         para.depth = None;
+                        para.as_written = None;
                         if in_cell {
                             cell_para_start = cell.text.len();
                         }
@@ -1228,6 +1243,15 @@ fn parse_body(
                     "r" => {
                         run_bold = false;
                         run_font = None;
+                        run_vert = Vert::Baseline;
+                    }
+                    "rPrChange" if matches!(ev_kind, Kind::Start) => in_rpr_change = true,
+                    "vertAlign" if !in_ppr && !in_rpr_change => {
+                        run_vert = match attr(&e, "val").as_deref() {
+                            Some("superscript") => Vert::Super,
+                            Some("subscript") => Vert::Sub,
+                            _ => Vert::Baseline,
+                        };
                     }
                     "rFonts" if !in_ppr => {
                         run_font = attr(&e, "ascii")
@@ -1344,6 +1368,25 @@ fn parse_body(
                             })
                             .collect();
                     }
+                    let before = if in_cell {
+                        cell.text.get(cell_para_start..).unwrap_or_default()
+                    } else {
+                        para.text.as_str()
+                    };
+                    let digits = s.chars().any(|c| c.is_ascii_digit());
+                    let shifted = if digits && para.as_written == Some(run_vert) {
+                        None
+                    } else {
+                        shift(&s, run_vert, before)
+                    };
+                    if run_vert != Vert::Baseline && digits {
+                        para.as_written = shifted.is_none().then_some(run_vert);
+                    } else if !s.trim().is_empty() {
+                        para.as_written = None;
+                    }
+                    if let Some(shifted) = shifted {
+                        s = shifted;
+                    }
                     if in_cell && !s.trim().is_empty() {
                         if run_bold {
                             cell.bold_text = true;
@@ -1386,6 +1429,7 @@ fn parse_body(
                     }
                     "pPrChange" => in_ppr_change = false,
                     _ if in_ppr_change => {}
+                    "rPrChange" => in_rpr_change = false,
                     "pPr" => {
                         in_ppr = false;
                         // The paragraph's list and level are known once its
@@ -1772,6 +1816,7 @@ struct Anchor {
     cell_para_start: usize,
     run_bold: bool,
     run_font: Option<String>,
+    run_vert: Vert,
     fields: Vec<(String, bool)>,
     pic_depth: usize,
     pic: Pic,
@@ -2233,6 +2278,83 @@ fn is_numeric(s: &str) -> bool {
     })
 }
 
+/// Where a run sits against the line: raised, lowered or on it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Vert {
+    #[default]
+    Baseline,
+    Super,
+    Sub,
+}
+
+/// A character as Unicode sets it raised or lowered, where it has that
+/// form: digits and the signs a power or an index carries (`²`, `⁻`, `₂`).
+fn shifted(c: char, v: Vert) -> Option<char> {
+    let (zero, plus, minus, equals, open, close) = match v {
+        Vert::Baseline => return None,
+        Vert::Super => (
+            '\u{2070}', '\u{207A}', '\u{207B}', '\u{207C}', '\u{207D}', '\u{207E}',
+        ),
+        Vert::Sub => (
+            '\u{2080}', '\u{208A}', '\u{208B}', '\u{208C}', '\u{208D}', '\u{208E}',
+        ),
+    };
+    Some(match c {
+        // Unicode set the raised 1, 2 and 3 apart, in Latin-1.
+        '1' if v == Vert::Super => '\u{00B9}',
+        '2' if v == Vert::Super => '\u{00B2}',
+        '3' if v == Vert::Super => '\u{00B3}',
+        '0'..='9' => char::from_u32(zero as u32 + (c as u32 - '0' as u32))?,
+        '+' => plus,
+        '-' | '\u{2212}' | '\u{2013}' => minus,
+        '=' => equals,
+        '(' => open,
+        ')' => close,
+        _ => return None,
+    })
+}
+
+/// A raised or lowered run's text as the characters that show it raised
+/// or lowered, where it is digits and signs set against the text `before`
+/// it in the paragraph: the `3` of `10³ cells/mL`, the `2` of `mm²/s` and of
+/// `H₂O`, the charge of `Na⁺`, and a list of notes' numbers after their word (`¹,²`, the comma
+/// kept as it is, as the PDF reader writes it). Concatenated as plain
+/// digits these read as another number (`103`), which is worse than any
+/// typography lost.
+///
+/// `None` where there is no such reading: text with anything else (`st` of
+/// `1st`, a footnote's letter, a subscripted variable name), and digits
+/// after a space, a sign or at the head of the paragraph, which join
+/// nothing and stay searchable as written (a reference number set raised,
+/// a fraction built as `1/4`).
+fn shift(s: &str, v: Vert, before: &str) -> Option<String> {
+    // Run into a word, a number, a bracket a formula's term closes, or a
+    // power begun in the run before (`10`, `⁻`, `3`).
+    let joins = !s.starts_with(char::is_whitespace)
+        && before.chars().last().is_some_and(|c| {
+            c.is_alphanumeric() || matches!(c, ')' | ']') || ('\u{2070}'..='\u{209F}').contains(&c)
+        });
+    // Digits or a power's sign, which a run may hold alone (`10`, `-`, `3`).
+    let figures = s
+        .chars()
+        .any(|c| !matches!(c, '(' | ')') && shifted(c, v).is_some());
+    if v == Vert::Baseline || !joins || !figures {
+        return None;
+    }
+    // A bracket raised with the power but opened on the line (`(… cm-3)`)
+    // closes the line's bracket and reads on it.
+    let paired = s.contains('(') && s.contains(')');
+    s.chars()
+        .map(|c| {
+            if c.is_whitespace() || c == ',' || (matches!(c, '(' | ')') && !paired) {
+                Some(c)
+            } else {
+                shifted(c, v)
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2372,6 +2494,102 @@ mod tests {
              <w:r><w:t>g</w:t></w:r></w:p>",
         );
         assert_eq!(els[0].text, "Low → High, 25 ± 2 μg");
+    }
+
+    #[test]
+    fn a_raised_exponent_is_no_part_of_the_number() {
+        let run = |props: &str, text: &str| {
+            format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+        };
+        let sup = "<w:vertAlign w:val=\"superscript\"/>";
+        let sub = "<w:vertAlign w:val=\"subscript\"/>";
+        let els = read(&format!(
+            "<w:p>{}{}{}</w:p><w:p>{}{}{}</w:p><w:p>{}{}{}{}</w:p><w:p>{}{}</w:p>",
+            run("", "Limit: \u{2264} 10"),
+            run(sup, "4"),
+            run("", " cells/mL"),
+            run("", "a flow of 20 mm"),
+            run(sup, "2"),
+            run("", "/s"),
+            run("", "(10"),
+            run(sup, "-3)"),
+            run("", " M in H"),
+            run(sub, "2") + &run("", "O"),
+            // A raised word or a subscripted variable has no such reading.
+            run("", "the 1"),
+            run(sup, "st") + &run("", " test, A") + &run(sub, "smp"),
+        ));
+        assert_eq!(els[0].text, "Limit: \u{2264} 10\u{2074} cells/mL");
+        assert_eq!(els[1].text, "a flow of 20 mm\u{b2}/s");
+        assert_eq!(els[2].text, "(10\u{207b}\u{b3}) M in H\u{2082}O");
+        assert_eq!(els[3].text, "the 1st test, Asmp");
+        // A power's sign and digits may each have a run of their own.
+        let els = read(&format!(
+            "<w:p>{}{}{}</w:p>",
+            run("", "10"),
+            run(sup, "-"),
+            run(sup, "3")
+        ));
+        assert_eq!(els[0].text, "10\u{207b}\u{b3}");
+    }
+
+    #[test]
+    fn a_raised_run_in_a_paragraph_mark_formats_no_text() {
+        // `w:rPr` inside `w:pPr` formats the paragraph mark, not the runs.
+        let els = read(
+            "<w:p><w:pPr><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:pPr>\
+             <w:r><w:t>102 units</w:t></w:r></w:p>",
+        );
+        assert_eq!(els[0].text, "102 units");
+    }
+
+    #[test]
+    fn raised_note_numbers_part_from_the_word() {
+        let els = read(
+            "<w:p><w:r><w:t>as reported</w:t></w:r>\
+             <w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>1,2</w:t></w:r>\
+             <w:r><w:t>.</w:t></w:r></w:p>",
+        );
+        assert_eq!(els[0].text, "as reported\u{b9},\u{b2}.");
+    }
+
+    #[test]
+    fn raised_digits_that_join_nothing_read_as_written() {
+        // After a space or at the head of the paragraph there is no number
+        // for them to run into, and a reference number stays searchable.
+        let sup = |t: &str| {
+            format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>{t}</w:t></w:r>")
+        };
+        let els = read(&format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">see ref </w:t></w:r>{}{}{}</w:p><w:p>{}<w:r><w:t> Note text</w:t></w:r></w:p>",
+            // A number may be set a digit to a run.
+            sup("4"),
+            sup("71"),
+            sup("1"),
+            sup("1")
+        ));
+        assert_eq!(els[0].text, "see ref 4711");
+        assert_eq!(els[1].text, "1 Note text");
+        let sub = |t: &str| {
+            format!("<w:r><w:rPr><w:vertAlign w:val=\"subscript\"/></w:rPr><w:t>{t}</w:t></w:r>")
+        };
+        let els = read(&format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">a factor of </w:t></w:r>{}<w:r><w:t>/</w:t></w:r>{}</w:p>",
+            sup("1"),
+            sub("4")
+        ));
+        assert_eq!(els[0].text, "a factor of 1/4");
+    }
+
+    #[test]
+    fn a_run_raised_only_before_a_tracked_change_reads_on_the_line() {
+        // `w:rPrChange` keeps the run's properties as they were.
+        let els = read(
+            "<w:p><w:r><w:t>batch 1</w:t></w:r><w:r><w:rPr>\
+             <w:rPrChange w:id=\"1\" w:author=\"A\"><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:rPrChange>\
+             </w:rPr><w:t>2</w:t></w:r></w:p>",
+        );
+        assert_eq!(els[0].text, "batch 12");
     }
 
     #[test]
