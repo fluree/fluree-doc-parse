@@ -17,6 +17,7 @@
 //! * **No escalation.** There is nothing for a model tier to arbitrate: the
 //!   structure is not a hypothesis.
 
+mod math;
 mod numbering;
 
 use fluree_doc_model::budget::{Budget, TooLarge};
@@ -982,6 +983,9 @@ fn parse_body(
     mut numbering: Numbering,
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<FigureImage>), DocxError> {
+    // Equations read as the linear text they say, not their runs in a row.
+    let linear = math::linearize(xml);
+    let xml: &str = &linear;
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
 
