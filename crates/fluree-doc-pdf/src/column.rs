@@ -389,7 +389,7 @@ const RULER_GAP_RATIO: f64 = 3.0;
 
 /// How far under a line's baseline, in ems of its type, a rule is that
 /// line's underline: within its descenders.
-const UNDERLINE_DEPTH: f64 = 0.5;
+pub(crate) const UNDERLINE_DEPTH: f64 = 0.5;
 
 /// A rank of rules drawn under column headings, and the columns it states.
 #[derive(Debug, Clone, PartialEq)]
