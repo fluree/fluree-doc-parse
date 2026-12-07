@@ -4723,7 +4723,7 @@ pub fn unruled_grids(
     (0..grids.len())
         .filter(|&i| {
             !has_vertical(rules, &grids[i].bbox)
-                && !(ruled_row_by_row(&grids[i], rules, fills)
+                && !(ruled_row_by_row(&grids[i], rules, fills, lines)
                     && !lumped(&grids[i], lines, fills)
                     && !labels_outside(&grids[i], lines))
         })
@@ -4788,7 +4788,7 @@ pub fn ruled_beside_prose(
     lines: &[Line],
 ) -> bool {
     !has_vertical(rules, &g.bbox)
-        && ruled_row_by_row(g, rules, fills)
+        && ruled_row_by_row(g, rules, fills, lines)
         && !lumped(g, lines, fills)
         && labels_outside(g, lines)
 }
@@ -4815,7 +4815,11 @@ fn labels_outside(g: &Grid, lines: &[Line]) -> bool {
 /// it: rows its ruling lumped together. A tall row's further lines (dates
 /// under a description, tax lines indented under an item) sit in one place,
 /// and values wrapped in every column under a labelled line (`1.47 lb (.67
-/// kg)` over `±10%`), the first column left empty, carry that row on.
+/// kg)` over `±10%`), the first column left empty, carry that row on. So
+/// does a line of the words its cells wrapped ([`wraps_under`]), label and
+/// all (`Appearance of` over `solution`, beside `Ph. Eur.` over `curr. ed.`).
+/// In a grid drawn in two columns, a line spreads across it with a run in
+/// each: names stacked in a box, each with its date beside it, are rows.
 ///
 /// Nor is a header shaded apart lumped ([`shaded_head`]) where its lines
 /// hold words alone and the ruling gives each name a column: its columns'
@@ -4864,7 +4868,13 @@ fn lumped(g: &Grid, lines: &[Line], fills: &[crate::rule::Fill]) -> bool {
         }
         let mut labelled_above = false;
         let mut count = 0;
+        let mut up: Option<&Line> = None;
         for l in lines.iter().filter(|l| l.base > w[0] && l.base <= w[1]) {
+            if up.is_some_and(|u| wraps_under(u, l, &g.xs, g.bbox.x0, g.bbox.x1)) {
+                up = Some(l);
+                continue;
+            }
+            up = Some(l);
             let inside: Vec<f64> = l
                 .chunks
                 .iter()
@@ -4875,13 +4885,69 @@ fn lumped(g: &Grid, lines: &[Line], fills: &[crate::rule::Fill]) -> bool {
             // A line of values carrying on under a labelled line: each value
             // wrapped under itself. Lines with no label under none (a
             // statement's header, years over units) are lines of their own.
-            if inside.len() >= 3 && (labelled || !labelled_above) {
+            // A line spreads across the band with three runs, or with one in
+            // each column of a grid drawn in two: a box of names, each with
+            // its date beside it. Its ink inside the band: a field list ruled
+            // a point over its rows' baselines sets each row's line just past
+            // the rule above it.
+            let spread = if g.xs.len() == 3 {
+                let col = |m: f64| usize::from(m >= g.xs[1]);
+                let middle = (l.y0 + l.y1) / 2.0;
+                middle > w[0]
+                    && middle < w[1]
+                    && inside.len() >= 2
+                    && inside.iter().any(|&m| col(m) == 0)
+                    && inside.iter().any(|&m| col(m) == 1)
+            } else {
+                inside.len() >= 3
+            };
+            if spread && (labelled || !labelled_above) {
                 count += 1;
             }
             labelled_above = labelled;
         }
         count >= 2
     })
+}
+
+/// Line `l` holds the words its row's cells wrapped off line `up`, over it:
+/// each of its runs of text inside the table, `x0..x1`, starts where a run
+/// of `up` starts, in the same one of the columns `xs` draws, and its first
+/// word would not have fit after that run before the column's edge (the
+/// cell's padding off it, as far as the run stands in from its left edge).
+/// Rows set one a line, however they line up, leave room at their lines'
+/// ends: `Item A` over `Item B`. Read only with two columns drawn or more.
+fn wraps_under(up: &Line, l: &Line, xs: &[f64], x0: f64, x1: f64) -> bool {
+    if xs.len() < 3 {
+        return false;
+    }
+    let column = |c: &Chunk| {
+        let m = (c.x0 + c.x1) / 2.0;
+        xs.windows(2).position(|w| m >= w[0] && m < w[1])
+    };
+    let space = 0.25 * l.fs;
+    let mut inside = l.chunks.iter().filter(|c| {
+        let m = (c.x0 + c.x1) / 2.0;
+        m >= x0 && m <= x1
+    });
+    let mut any = false;
+    let all = inside.all(|c| {
+        any = true;
+        let Some(k) = column(c) else {
+            return false;
+        };
+        let Some(a) = up
+            .chunks
+            .iter()
+            .find(|a| column(a) == Some(k) && (a.x0 - c.x0).abs() <= 0.5 * l.fs)
+        else {
+            return false;
+        };
+        let pad = (a.x0 - xs[k]).max(0.0);
+        let first = c.words.first().map_or(c.width(), Chunk::width);
+        a.x1 + space + first > xs[k + 1] - pad
+    });
+    any && all
 }
 
 /// The grid's first band is its header, shaded apart: shading inside it
@@ -4941,7 +5007,13 @@ fn shaded_head(g: &Grid, fills: &[crate::rule::Fill]) -> bool {
 /// are not that. The edge of a band shaded across the table is a line as
 /// plain as a rule: a section's band drawn with no rule over or under it.
 /// Not a table striped row by row: its stripes shade the rows its rules make.
-fn ruled_row_by_row(g: &Grid, rules: &[Rule], fills: &[crate::rule::Fill]) -> bool {
+///
+/// Nor is a rule needed where the table's sides break ([`sides_break`]): a
+/// word processor strokes a cell's borders with the cell, so a table boxed
+/// round its outside alone, no rule between its rows, still breaks its
+/// sides where each row ends (a specification's tests, each wrapped over
+/// two lines or four, a rule only around each group of them).
+fn ruled_row_by_row(g: &Grid, rules: &[Rule], fills: &[crate::rule::Fill], lines: &[Line]) -> bool {
     let width = g.bbox.x1 - g.bbox.x0;
     // Bands across the table, edge to edge: a section's band drawn a cell
     // at a time. Not stripes, which shade the rows the rules make, nor a
@@ -4965,7 +5037,67 @@ fn ruled_row_by_row(g: &Grid, rules: &[Rule], fills: &[crate::rule::Fill]) -> bo
                 .filter(|(a, b)| b > a)
                 .collect();
             spans.iter().map(|(a, b)| b - a).sum::<f64>() >= 0.9 * width
+                || sides_break(g, rules, lines, y)
         })
+}
+
+/// Shortest piece of a table's side, in points, read as a row's border: a
+/// line of type's height or so. A dashed side's dashes are shorter.
+const SIDE_PIECE: f64 = 6.0;
+
+/// The grid's left or right side breaks at `y`: a piece of it, stroked
+/// with its row, ends there and the next row's piece starts there, and
+/// none runs on across. One side is enough: a cell spanning two rows (a
+/// header's stub over its group's second line, a test's name beside each
+/// of its limits) is stroked whole down its side of the table. The side
+/// runs the table's height, its pieces end to end: a box drawn round the
+/// header alone, or round its first rows, is no table's outline; nor is
+/// one round its caption ([`outlines_a_table`]).
+fn sides_break(g: &Grid, rules: &[Rule], lines: &[Line], y: f64) -> bool {
+    const T: f64 = 3.0;
+    outlines_a_table(g, lines)
+        && [g.bbox.x0, g.bbox.x1].into_iter().any(|x| {
+            let side: Vec<&Rule> = rules
+                .iter()
+                .filter(|r| {
+                    r.orientation == Orientation::Vertical
+                        && (r.axis_pos() - x).abs() <= T
+                        && r.length() >= SIDE_PIECE
+                })
+                .collect();
+            let height = g.bbox.y1 - g.bbox.y0;
+            let drawn = crate::table::span_coverage(
+                side.iter().map(|r| (r.bbox.y0, r.bbox.y1)),
+                g.bbox.y0,
+                g.bbox.y1,
+            );
+            drawn >= 0.9 * height
+                && side.iter().any(|r| (r.bbox.y1 - y).abs() <= T)
+                && side.iter().any(|r| (r.bbox.y0 - y).abs() <= T)
+                && !side.iter().any(|r| r.bbox.y0 < y - T && r.bbox.y1 > y + T)
+        })
+}
+
+/// The box the sides draw holds no caption of its own (`Table 2. …`): a
+/// table's outline leaves its caption out, and a box drawn round the
+/// caption, the table and its notes, a line at a time, frames the whole
+/// display, its breaks the lines' and not the table's rows.
+fn outlines_a_table(g: &Grid, lines: &[Line]) -> bool {
+    !lines.iter().any(|l| {
+        l.base > g.bbox.y0
+            && l.base <= g.bbox.y1
+            && l.chunks.first().is_some_and(|c| {
+                let m = (c.x0 + c.x1) / 2.0;
+                m > g.bbox.x0 && m < g.bbox.x1
+            })
+            && is_caption(
+                &l.chunks
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+    })
 }
 
 /// Runs of lines carrying figures in two places or more that no grid holds:
@@ -6977,6 +7109,193 @@ mod tests {
             unruled_grids(&grids, &rules, std::slice::from_ref(&band), &lines),
             vec![0]
         );
+    }
+
+    /// A table boxed round its outside, a rule under its header and none
+    /// between its rows, its sides stroked in pieces that break at `breaks`
+    /// (a row at a time, or whole). Each body row's second line is `under`,
+    /// set beneath `over`.
+    fn boxed(
+        over: [&str; 4],
+        under: [&str; 4],
+        breaks: &[f64],
+    ) -> (Vec<crate::table::Grid>, Vec<Rule>, Vec<Line>) {
+        let ys = [0.0, 30.0, 60.0, 90.0, 120.0, 150.0];
+        let g = crate::table::Grid {
+            layout: None,
+            page: 0,
+            xs: vec![0.0, 100.0, 200.0, 300.0, 400.0],
+            ys: ys.to_vec(),
+            bbox: BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 150.0,
+            },
+        };
+        let rule = |x0: f64, y0: f64, x1: f64, y1: f64, orientation| crate::rule::Rule {
+            bbox: BBox { x0, y0, x1, y1 },
+            orientation,
+            page: 0,
+        };
+        let mut rules: Vec<Rule> = [0.0, 30.0, 150.0]
+            .iter()
+            .map(|&y| rule(0.0, y, 400.0, y + 0.5, Orientation::Horizontal))
+            .collect();
+        for x in [0.0, 399.5] {
+            for w in breaks.windows(2) {
+                rules.push(rule(x, w[0], x + 0.5, w[1], Orientation::Vertical));
+            }
+        }
+        let mut glyphs = Vec::new();
+        for (x, t) in
+            [5.0, 105.0, 205.0, 305.0]
+                .into_iter()
+                .zip(["Test", "Method", "Release", "Shelf life"])
+        {
+            glyphs.extend(set(t, x, 16.0));
+        }
+        for y in [30.0, 60.0, 90.0, 120.0] {
+            for (k, x) in [5.0, 105.0, 205.0, 305.0].into_iter().enumerate() {
+                glyphs.extend(set(over[k], x, y + 12.0));
+                glyphs.extend(set(under[k], x, y + 24.0));
+            }
+        }
+        (vec![g], rules, lines(&glyphs))
+    }
+
+    #[test]
+    fn sides_stroked_row_by_row_rule_its_wrapped_rows() {
+        // Each row's cells wrap their words onto a second line.
+        let over = [
+            "Appearance of",
+            "Ph.Eur./USP/JP",
+            "Free from any",
+            "Free from any",
+        ];
+        let under = ["solution", "curr.ed.", "deposits", "deposits"];
+        let per_row = [0.0, 30.0, 60.0, 90.0, 120.0, 150.0];
+        let (grids, rules, lines) = boxed(over, under, &per_row);
+        assert!(
+            unruled_grids(&grids, &rules, &[], &lines).is_empty(),
+            "its sides' breaks and its rules read its rows"
+        );
+        // Sides drawn whole: nothing rules its body's rows.
+        let (grids, rules, lines) = boxed(over, under, &[0.0, 150.0]);
+        assert_eq!(unruled_grids(&grids, &rules, &[], &lines), vec![0]);
+        // A box round its header and first rows alone, a rule under each
+        // row further down: the box's breaks rule nothing.
+        let (grids, mut rules, lines) = boxed(over, under, &[0.0, 30.0, 60.0, 90.0]);
+        for y in [90.0, 120.0] {
+            rules.push(crate::rule::Rule {
+                bbox: BBox {
+                    x0: 0.0,
+                    y0: y,
+                    x1: 400.0,
+                    y1: y + 0.5,
+                },
+                orientation: Orientation::Horizontal,
+                page: 0,
+            });
+        }
+        assert_eq!(unruled_grids(&grids, &rules, &[], &lines), vec![0]);
+        // Two short lines that each would have fit after the other: rows of
+        // their own, which the sides' breaks lumped together.
+        let (grids, rules, lines) = boxed(
+            ["pH", "Ph.Eur.", "5.8", "6.9"],
+            ["Odour", "Ph.Eur.", "None", "None"],
+            &per_row,
+        );
+        assert_eq!(unruled_grids(&grids, &rules, &[], &lines), vec![0]);
+        // The box holds the table's caption over its header: it frames the
+        // display, not the table's rows.
+        let (grids, rules, _) = boxed(over, under, &per_row);
+        let mut glyphs = set("Table 2. Release limits", 5.0, 7.0);
+        for (x, t) in
+            [5.0, 105.0, 205.0, 305.0]
+                .into_iter()
+                .zip(["Test", "Method", "Release", "Shelf life"])
+        {
+            glyphs.extend(set(t, x, 22.0));
+        }
+        for y in [30.0, 60.0, 90.0, 120.0] {
+            for (k, x) in [5.0, 105.0, 205.0, 305.0].into_iter().enumerate() {
+                glyphs.extend(set(over[k], x, y + 12.0));
+                glyphs.extend(set(under[k], x, y + 24.0));
+            }
+        }
+        let captioned = super::lines(&glyphs);
+        assert_eq!(unruled_grids(&grids, &rules, &[], &captioned), vec![0]);
+    }
+
+    #[test]
+    fn names_stacked_in_a_two_column_box_are_lumped_rows() {
+        // A form's two columns ruled row by row, and under them a box of
+        // reviewers ruled round the box alone, each with the date beside
+        // the name.
+        let g = crate::table::Grid {
+            layout: None,
+            page: 0,
+            xs: vec![0.0, 200.0, 400.0],
+            ys: vec![0.0, 30.0, 50.0, 70.0, 130.0],
+            bbox: BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 130.0,
+            },
+        };
+        let rule = |y: f64| crate::rule::Rule {
+            bbox: BBox {
+                x0: 0.0,
+                y0: y,
+                x1: 400.0,
+                y1: y + 0.5,
+            },
+            orientation: Orientation::Horizontal,
+            page: 0,
+        };
+        let rules: Vec<Rule> = g.ys.iter().map(|&y| rule(y)).collect();
+        let mut glyphs = set("Reviewer", 5.0, 16.0);
+        glyphs.extend(set("Date", 205.0, 16.0));
+        for (k, y) in [44.0, 64.0, 82.0, 94.0, 106.0, 118.0]
+            .into_iter()
+            .enumerate()
+        {
+            glyphs.extend(set(&format!("Reviewer-{k}"), 5.0, y));
+            glyphs.extend(set("2020-01-01", 205.0, y));
+        }
+        let lines = lines(&glyphs);
+        let grids = vec![g];
+        assert_eq!(unruled_grids(&grids, &rules, &[], &lines), vec![0]);
+        // One name to a row: read from the rules.
+        let one: Vec<Line> = lines.into_iter().filter(|l| l.base < 70.0).collect();
+        assert!(unruled_grids(&grids, &rules, &[], &one).is_empty());
+        // A field list ruled a point over its rows' baselines: one row's
+        // line sits just past the rule over the next row, whose own line
+        // sits on the rule under it. Each is its row's.
+        let g = crate::table::Grid {
+            ys: vec![0.0, 30.0, 50.0, 70.0, 90.0],
+            bbox: BBox {
+                y1: 90.0,
+                ..grids[0].bbox
+            },
+            ..grids[0].clone()
+        };
+        let rules: Vec<Rule> = g.ys.iter().map(|&y| rule(y)).collect();
+        let mut glyphs = set("Item", 5.0, 16.0);
+        glyphs.extend(set("Value", 205.0, 16.0));
+        for (y, name, value) in [
+            (29.3, "Length", "221-mm"),
+            (48.0, "Weight", "190-g"),
+            (68.0, "Depth", "88-mm"),
+            (88.0, "Height", "75-mm"),
+        ] {
+            glyphs.extend(set(name, 5.0, y));
+            glyphs.extend(set(value, 205.0, y));
+        }
+        let lines = super::lines(&glyphs);
+        assert!(unruled_grids(&[g], &rules, &[], &lines).is_empty());
     }
 
     #[test]
