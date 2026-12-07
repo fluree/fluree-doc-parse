@@ -809,6 +809,93 @@ impl Grid {
         spanning
     }
 
+    /// Cells parted by a column edge that no vertical draws, where one line
+    /// of text runs on across the edge: the cells it covers are one. A
+    /// group's label wider than the first column (`Appearance and
+    /// description`, over the tests of a specification ruled round each
+    /// group), or a head over the columns it names (`Time points (months)`),
+    /// runs on past the edge a word space apart; read by the columns, its
+    /// words were dealt into two cells. Only a row holding that one run of
+    /// text, on one line: a row of values keeps its cells' padding between
+    /// them.
+    pub fn run_across_merges(
+        &self,
+        glyphs: &[crate::glyph::Glyph],
+        rules: &[Rule],
+        merges: &mut Merges,
+    ) {
+        let (rows, cols) = (self.rows(), self.cols());
+        if cols < 2 || merges.continues_left.len() != rows * cols {
+            return;
+        }
+        let homes = self.glyph_cells(glyphs);
+        for r in 0..rows {
+            let mid = (self.ys[r] + self.ys[r + 1]) / 2.0;
+            let drawn = |x: f64| {
+                rules.iter().any(|rule| {
+                    rule.orientation == Orientation::Vertical
+                        && (rule.axis_pos() - x).abs() <= EDGE_TOLERANCE * 2.0
+                        && rule.bbox.y0 <= mid
+                        && rule.bbox.y1 >= mid
+                })
+            };
+            let mut ink: Vec<(&crate::glyph::Glyph, BBox, usize)> = glyphs
+                .iter()
+                .zip(&homes)
+                .filter(|(g, h)| {
+                    h.is_some_and(|i| i / cols == r)
+                        && g.is_horizontal()
+                        && !g.text.trim().is_empty()
+                })
+                .filter_map(|(g, h)| Some((g, g.bbox?, (*h)? % cols)))
+                .collect();
+            let Some(&(first, _, _)) = ink.first() else {
+                continue;
+            };
+            let fs = first.font_size.max(1.0) as f64;
+            // One line, and one run on it: no gap wider than a word space.
+            if ink
+                .iter()
+                .any(|(g, _, _)| (g.origin.1 - first.origin.1).abs() > 0.3 * fs)
+            {
+                continue;
+            }
+            ink.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            if ink
+                .windows(2)
+                .any(|w| w[1].1.x0 - w[0].1.x1 >= CELL_GAP_EMS * fs)
+            {
+                continue;
+            }
+            // Dot leaders carry a label across the gutter to its value: the
+            // line is two cells' (`Accueil familial ....... BEA`).
+            let mut dots = 0;
+            if ink.iter().any(|(g, _, _)| {
+                let d = crate::textgrid::leader_dots(g.text.trim());
+                dots = if d == 0 { 0 } else { dots + d };
+                dots >= crate::textgrid::LEADER_DOTS
+            }) {
+                continue;
+            }
+            // The cells its glyphs were dealt into, and the edges between
+            // them: a line all in one cell (an edge found a point inside
+            // its first letter) is read whole already.
+            // A label's colon ends its cell, its value set close after it
+            // in the next (`TEMPERATURE: Extracted gases …`).
+            let lo = ink.iter().map(|t| t.2).min().unwrap_or(0);
+            let hi = ink.iter().map(|t| t.2).max().unwrap_or(0);
+            for c in lo + 1..=hi {
+                let labelled = ink
+                    .iter()
+                    .rfind(|t| t.2 < c)
+                    .is_some_and(|t| t.0.text.trim_end().ends_with(':'));
+                if !drawn(self.xs[c]) && !labelled {
+                    merges.continues_left[r * cols + c] = true;
+                }
+            }
+        }
+    }
+
     /// The text of one row read across the whole grid, ignoring columns —
     /// for a row that spans them.
     pub fn row_text(&self, glyphs: &[crate::glyph::Glyph], row: usize) -> String {
@@ -3348,7 +3435,7 @@ fn turned_in_order(mut lines: Vec<crate::line::Line>) -> Vec<crate::line::Line> 
 pub const CELL_BREAK: char = '\u{AD}';
 
 /// Total length of `[x0, x1]` covered by the union of `spans`.
-fn span_coverage(spans: impl Iterator<Item = (f64, f64)>, x0: f64, x1: f64) -> f64 {
+pub(crate) fn span_coverage(spans: impl Iterator<Item = (f64, f64)>, x0: f64, x1: f64) -> f64 {
     let mut v: Vec<(f64, f64)> = spans
         .map(|(a, b)| (a.max(x0), b.min(x1)))
         .filter(|(a, b)| b > a)
@@ -18974,6 +19061,71 @@ mod tests {
         }
         let mut m = g.merges(&rules, &[]);
         g.group_label_merges(&gl, &rules, &mut m);
+        assert!(!m.continues_left.iter().any(|x| *x));
+    }
+
+    /// `words` set from `x` on baseline `y`, a word space between them (the
+    /// pen moved on 3pt, 0.3 em), as a line of type is set.
+    fn spaced(words: &[&str], x: f64, y: f64) -> Vec<crate::glyph::Glyph> {
+        let mut out = Vec::new();
+        let mut at = x;
+        for w in words {
+            out.extend(set(w, at, y));
+            at += 5.5 * w.chars().count() as f64 + 3.0;
+        }
+        out
+    }
+
+    #[test]
+    fn a_line_run_across_an_undrawn_edge_merges_the_cells_it_covers() {
+        // Three columns boxed round their outside, no vertical inside: a
+        // group's label runs on past the first column's edge, a word space
+        // between its words; a test's name stops short of its value.
+        let xs = [40.0, 140.0, 240.0, 340.0];
+        let g = grid(&xs, &[100.0, 120.0, 135.0, 150.0]);
+        let mut rules: Vec<Rule> = [100.0, 120.0, 135.0, 150.0]
+            .iter()
+            .map(|&y| h(40.0, 340.0, y))
+            .collect();
+        rules.extend([v(100.0, 150.0, 40.0), v(100.0, 150.0, 340.0)]);
+        let mut gl = set("Test", 42.0, 116.0);
+        gl.extend(set("Limit", 142.0, 116.0));
+        gl.extend(set("Method", 242.0, 116.0));
+        gl.extend(spaced(&["Appearance", "and", "structure"], 42.0, 131.0));
+        gl.extend(spaced(&["Particulate", "matter"], 42.0, 146.0));
+        gl.extend(set("1200", 143.0, 146.0));
+        gl.extend(set("Ph.Eur.", 242.0, 146.0));
+        let mut m = g.merges(&rules, &[]);
+        assert!(!m.continues_left.iter().any(|x| *x), "no ruling says so");
+        g.run_across_merges(&gl, &rules, &mut m);
+        assert_eq!(
+            m.continues_left,
+            [false, false, false, false, true, false, false, false, false],
+            "the label's two cells are one; the name and its value, apart"
+        );
+        // A vertical drawn down the edge parts the cells whatever crosses it.
+        rules.push(v(100.0, 150.0, 140.0));
+        let mut m = g.merges(&rules, &[]);
+        g.run_across_merges(&gl, &rules, &mut m);
+        assert!(!m.continues_left[4]);
+        // An edge found a point inside a line's first letter: its words are
+        // all the next cell's, the line read whole already.
+        let g = grid(&xs, &[100.0, 120.0]);
+        let gl = spaced(&["target", "and", "system"], 139.0, 116.0);
+        let mut m = g.merges(&[], &[]);
+        g.run_across_merges(&gl, &[], &mut m);
+        assert!(!m.continues_left.iter().any(|x| *x));
+        // A field's label, its value set a word space after its colon: two
+        // cells.
+        let gl = spaced(&["Temperature:", "between", "10", "and", "30"], 72.0, 116.0);
+        let mut m = g.merges(&[], &[]);
+        g.run_across_merges(&gl, &[], &mut m);
+        assert!(!m.continues_left.iter().any(|x| *x));
+        // A form's field, its label's leaders running on to its box's code
+        // across the edge: two cells.
+        let gl = spaced(&["Accueil", "..........", "BEA"], 42.0, 116.0);
+        let mut m = g.merges(&[], &[]);
+        g.run_across_merges(&gl, &[], &mut m);
         assert!(!m.continues_left.iter().any(|x| *x));
     }
 }

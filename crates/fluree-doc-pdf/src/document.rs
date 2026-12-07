@@ -593,6 +593,19 @@ fn group_label(rows: &[Vec<String>], r: usize) -> bool {
     };
     let label = row[0].trim();
     let below = next[0].trim();
+    // A label wrapped onto the next row carries on there, a word in lower
+    // case or a bracket opening it (`Median in` over `months (95% CI)`). A
+    // term set in lower case with a capital in it opens a row of its own
+    // (`General tests` over `pH`), unless the label wants more (`Levels
+    // of` over `mRNA`).
+    let first = below.split_whitespace().next().unwrap_or("");
+    let wants_more = label
+        .rsplit(' ')
+        .next()
+        .is_some_and(|w| crate::block::RUNS_ON.contains(&w.to_lowercase().as_str()));
+    let carried = below.starts_with(['(', '['])
+        || (first.starts_with(char::is_lowercase)
+            && (!first.chars().any(char::is_uppercase) || wants_more));
     // Over a full row, or over a group of its own: a group over its
     // sub-group (`Power Management` over `Average power requirements (W)`
     // over `Operational | 6.7W | …`).
@@ -601,7 +614,7 @@ fn group_label(rows: &[Vec<String>], r: usize) -> bool {
         && !table::is_numeric_cell(label)
         && row[1..].iter().all(|t| t.trim().is_empty())
         && (next.iter().all(|t| !t.trim().is_empty()) || group_label(rows, r + 1))
-        && !below.starts_with(|c: char| c.is_lowercase() || c == '(' || c == '[')
+        && !carried
 }
 
 /// A table's frame on its page: where its columns are drawn, and whether
@@ -3428,7 +3441,21 @@ fn prefer_aligned_over_ruled(ruled: &[Grid], aligned: &[Grid], glyphs: &[Glyph])
     if widest_aligned < ruled_grid.cols() + 3 || aligned.iter().any(|grid| grid.rows() < 3) {
         return false;
     }
-    let coarse = ruled_grid.cell_texts(glyphs).iter().any(|cell| {
+    let coarse = frames_prose(ruled_grid, glyphs);
+    let aligned_cells: usize = aligned.iter().map(|grid| grid.rows() * grid.cols()).sum();
+    let wide: Vec<&Grid> = aligned
+        .iter()
+        .filter(|grid| grid.cols() >= ruled_grid.cols() + 3)
+        .collect();
+    (coarse && !nested_in_one_row(ruled_grid, &wide))
+        || aligned_cells >= ruled_grid.rows() * ruled_grid.cols() * 3
+}
+
+/// A ruled grid drawn round prose, not a table: a cell holds a paragraph, or
+/// a table's caption (`Table 2 …`), as a page ruled into a frame does, a
+/// table set inside it.
+fn frames_prose(g: &Grid, glyphs: &[Glyph]) -> bool {
+    g.cell_texts(glyphs).iter().any(|cell| {
         cell.split_whitespace().count() > PROSE_CELL_WORDS
             || cell
                 .split_whitespace()
@@ -3438,14 +3465,7 @@ fn prefer_aligned_over_ruled(ruled: &[Grid], aligned: &[Grid], glyphs: &[Glyph])
                     words[0].eq_ignore_ascii_case("table")
                         && words[1].chars().any(|c| c.is_ascii_digit())
                 })
-    });
-    let aligned_cells: usize = aligned.iter().map(|grid| grid.rows() * grid.cols()).sum();
-    let wide: Vec<&Grid> = aligned
-        .iter()
-        .filter(|grid| grid.cols() >= ruled_grid.cols() + 3)
-        .collect();
-    (coarse && !nested_in_one_row(ruled_grid, &wide))
-        || aligned_cells >= ruled_grid.rows() * ruled_grid.cols() * 3
+    })
 }
 
 /// Prefer a reading from horizontal bands over one coarse ruled grid whose
@@ -3462,18 +3482,7 @@ fn prefer_horizontal_bands(ruled: &[Grid], bands: &[Grid], glyphs: &[Glyph]) -> 
     }
     let ruled_grid = &ruled[0];
     let table_not_list = |band: &Grid| !is_marker_list(&band.cell_texts(glyphs), band.cols());
-    let coarse = ruled_grid.cell_texts(glyphs).iter().any(|cell| {
-        cell.split_whitespace().count() > PROSE_CELL_WORDS
-            || cell
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|words| {
-                    words[0].eq_ignore_ascii_case("table")
-                        && words[1].chars().any(|c| c.is_ascii_digit())
-                })
-    });
-    coarse
+    frames_prose(ruled_grid, glyphs)
         && bands.iter().any(|band| {
             table_not_list(band)
                 && (band.cols() >= ruled_grid.cols() + 3
@@ -6458,6 +6467,14 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             let lines = text_lines();
             !crate::textgrid::unruled_grids(&grids, &p.rules, &p.fills, lines).is_empty()
         };
+        // The page's one ruled grid a frame drawn round its prose, a table
+        // set inside it (`frames_prose`): read from its text, it is settled
+        // against alignment below as a seed read anyway is. The frame's
+        // bands are the page's, and its text reading, which reads runs of
+        // rows carrying figures, takes a table of words in pieces.
+        let framed = grids.len() == 1
+            && grid_sources[0] == GridSource::Ruled
+            && frames_prose(&grids[0], &p.glyphs);
         // Tables ruled with horizontals only, or by nothing but the rules
         // under their figures, are read from their text: their bands are
         // not rows and their rules' ends are not columns. See `textgrid`.
@@ -6749,19 +6766,91 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             });
         }
         let mut read_from_text = grid_sources.contains(&GridSource::Text);
+        let held = |gs: &[&Grid]| -> usize {
+            gs.iter()
+                .flat_map(|g| g.cell_texts(&p.glyphs))
+                .map(|t| t.chars().filter(|c| !c.is_whitespace()).count())
+                .sum()
+        };
         // Where alignment was preferred, the seed's reading from its text
         // stands only where it holds more of the table than alignment does:
         // both read the same table, and the better leaves less of it out.
-        if read_from_text && seeded_anyway {
-            let held = |gs: &[Grid]| -> usize {
-                gs.iter()
-                    .flat_map(|g| g.cell_texts(&p.glyphs))
-                    .map(|t| t.chars().filter(|c| !c.is_whitespace()).count())
-                    .sum()
+        if read_from_text
+            && seeded_anyway
+            && held(&grids.iter().collect::<Vec<_>>())
+                <= held(&aligned_full.iter().collect::<Vec<_>>())
+        {
+            read_from_text = false;
+            beside_prose.clear();
+        }
+        // Where the seed was a frame round the page's prose, a table its text
+        // reading took in pieces, two or more, that alignment reads whole
+        // stands as alignment reads it: in its columns at least, holding the
+        // pieces and more. The text reader reads runs of rows carrying
+        // figures, and a table of words breaks at each row with none.
+        // Alignment's table spans no wider than the pieces do: the rows they
+        // left out are what it adds, not a column of the page's prose beside
+        // them, read across the gutter as the table's first. And it holds
+        // every piece the frame was read in: a table that holds the last of
+        // them alone starts at a row of the body, which it reads as a header.
+        if read_from_text && framed && !seeded_anyway {
+            let within = |a: &crate::geom::BBox, b: &crate::geom::BBox| {
+                const T: f64 = 3.0;
+                a.x0 >= b.x0 - T && a.x1 <= b.x1 + T && a.y0 >= b.y0 - T && a.y1 <= b.y1 + T
             };
-            if held(&grids) <= held(&aligned_full) {
-                read_from_text = false;
-                beside_prose.clear();
+            for a in &aligned_full {
+                // The table's caption over it, set in its columns (`Table 2`
+                // apart from its title), is no row of it.
+                let mut a = a.clone();
+                if a.rows() > 1 && a.layout.is_none() && {
+                    let texts = a.cell_texts(&p.glyphs);
+                    let first: Vec<&str> = texts[..a.cols()]
+                        .iter()
+                        .map(|t| t.trim())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    heading::is_caption(&first.join(" "))
+                } {
+                    a.ys.remove(0);
+                    a.bbox.y0 = a.ys[0];
+                }
+                let pieces: Vec<usize> = (0..grids.len())
+                    .filter(|&k| {
+                        grid_sources[k] == GridSource::Text
+                            && overlap_area(&grids[k].bbox, &a.bbox) > 0.0
+                    })
+                    .collect();
+                let span = pieces.iter().fold((f64::MAX, f64::MIN), |(x0, x1), &k| {
+                    (x0.min(grids[k].bbox.x0), x1.max(grids[k].bbox.x1))
+                });
+                let whole = pieces.len() >= 2
+                    && pieces.len()
+                        == grid_sources
+                            .iter()
+                            .filter(|s| **s == GridSource::Text)
+                            .count()
+                    && pieces
+                        .iter()
+                        .all(|&k| within(&grids[k].bbox, &a.bbox) && grids[k].cols() <= a.cols())
+                    && within(
+                        &a.bbox,
+                        &crate::geom::BBox {
+                            x0: span.0,
+                            x1: span.1,
+                            ..a.bbox
+                        },
+                    )
+                    && held(&[&a]) > held(&pieces.iter().map(|&k| &grids[k]).collect::<Vec<_>>());
+                if !whole {
+                    continue;
+                }
+                for &k in pieces.iter().rev() {
+                    grids.remove(k);
+                    grid_sources.remove(k);
+                }
+                beside_prose.retain(|b| !within(b, &a.bbox));
+                grids.push(a);
+                grid_sources.push(GridSource::Aligned);
             }
         }
 
@@ -8325,6 +8414,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     let mut m = g.merges(&page.rules, &page.fills);
                     g.text_merges(&page.glyphs, &page.rules, &mut m);
                     g.group_label_merges(&page.glyphs, &page.rules, &mut m);
+                    g.run_across_merges(&page.glyphs, &page.rules, &mut m);
                     stacked = g.stacked_merges(
                         &page.glyphs,
                         &page.rules,
@@ -11708,6 +11798,20 @@ mod tests {
             &["months (95% CI)", "5.4", "6.5"],
         ]);
         assert!(!group_label(&wrapped, 1));
+        // A term in lower case with a capital in it opens its own row; the
+        // label over it, wanting no more, is a group.
+        let term = grid(&[
+            &["Test", "Method", "Limit"],
+            &["General tests", "", ""],
+            &["pH", "Potentiometry", "5.5-7.5"],
+        ]);
+        assert!(group_label(&term, 1));
+        let levels = grid(&[
+            &["Endpoint", "A", "B"],
+            &["Levels of", "", ""],
+            &["mRNA (fold)", "1.2", "1.9"],
+        ]);
+        assert!(!group_label(&levels, 1));
         // A field left empty in a two-column list is not a label.
         let list = grid(&[&["Name", "Value"], &["Notes", ""], &["Lot", "A12"]]);
         assert!(!group_label(&list, 1));
