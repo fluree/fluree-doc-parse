@@ -548,7 +548,10 @@ fn detect_all(
             let shown = occ
                 .iter()
                 .filter(|o| (o.2 - median).abs() < POSITION_TOLERANCE)
-                .filter(|o| watermark_shown(&pages[o.0].0, o.1, body))
+                .filter(|o| {
+                    let tables = drawings.get(o.0).map_or(&[][..], |d| &d.tables[..]);
+                    watermark_shown(&pages[o.0].0, o.1, body, tables)
+                })
                 .count();
             if shown < needed {
                 if let Some(later) = template_title(pages, &occ, body) {
@@ -1941,17 +1944,20 @@ fn folio_run(occ: &[(usize, &str)]) -> Option<(usize, Vec<(usize, String)>)> {
 /// its own labels too, at the text's size or smaller, among the page's
 /// level lines: the years under a bar chart's bars, the axis's title
 /// beside its scale (`Mt CO2eq`). Set no larger than the body (`body`),
-/// sharing the width of a level line and lying on none, a turned line is
-/// the page's, and shows nothing of a watermark.
-fn watermark_shown(lines: &[Line], li: usize, body: f64) -> bool {
+/// sharing the width of a level line or of a table read on the page
+/// (`tables`, whose cells are no lines here) and lying on none, a turned
+/// line is the page's, and shows nothing of a watermark: a country's chart
+/// over the table of its figures, page after page.
+fn watermark_shown(lines: &[Line], li: usize, body: f64, tables: &[crate::geom::BBox]) -> bool {
     let l = &lines[li];
     let others = lines.iter().enumerate().filter(|(j, _)| *j != li);
     if l.rotation_bucket != 0 {
-        let across = |o: &Line| l.bbox.x1.min(o.bbox.x1) - l.bbox.x0.max(o.bbox.x0);
+        let across = |b: &crate::geom::BBox| l.bbox.x1.min(b.x1) - l.bbox.x0.max(b.x0);
         let among = f64::from(l.font_size) <= body
-            && others
+            && (others
                 .clone()
-                .any(|(_, o)| o.rotation_bucket == 0 && across(o) > 0.0);
+                .any(|(_, o)| o.rotation_bucket == 0 && across(&o.bbox) > 0.0)
+                || tables.iter().any(|t| across(t) > 0.0));
         return !among || others.clone().any(|(_, o)| lies_on(l, o));
     }
     let (left, right) = others.clone().fold((f64::MAX, f64::MIN), |(a, b), (_, o)| {
@@ -2513,6 +2519,50 @@ mod tests {
                 "the watermark: {m:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_charts_turned_labels_over_a_table_are_no_watermark() {
+        let turned = |text: &str, x0: f64| {
+            let mut l = line_at(text, 380.0, x0, x0 + 7.0);
+            l.bbox.y1 = 405.0;
+            l.rotation_bucket = 90;
+            l
+        };
+        // Twelve country pages, each with its chart's years set turned under
+        // its bars, and under them a table of its figures: the years past
+        // the page's level lines stand over the table alone.
+        let pages = doc(12, |i| {
+            vec![
+                line(&format!("Country {i}"), 40.0),
+                turned("1990", 60.0),
+                turned("2010", 354.0),
+                line(&format!("Body text of page {i}."), 450.0),
+            ]
+        });
+        let drawings = |tables: Vec<BBox>| -> Vec<Drawing> {
+            (0..12)
+                .map(|_| Drawing {
+                    shapes: vec![],
+                    ticks: vec![],
+                    tables: tables.clone(),
+                })
+                .collect()
+        };
+        let (marks, _, _) = detect_with_heads(
+            &pages,
+            &[],
+            &[],
+            &drawings(vec![at(75.0, 500.0, 565.0, 580.0)]),
+        );
+        for m in &marks {
+            assert!(!m.contains_key(&1) && !m.contains_key(&2), "{m:?}");
+        }
+        // Read without the table, the year past the lines is a stamp's.
+        let (marks, _, _) = detect_with_heads(&pages, &[], &[], &drawings(vec![]));
+        assert!(marks
+            .iter()
+            .all(|m| m.get(&2) == Some(&Furniture::Watermark)));
     }
 
     #[test]

@@ -1317,6 +1317,30 @@ impl Grid {
         let boxed = |k: usize, c: usize| {
             through(self.xs[c], self.ys[k]) && through(self.xs[c + 1], self.ys[k])
         };
+        // A label's underline is no rule. A word processor underlines a
+        // group's label in its own font, a rule under the label's baseline
+        // (within its descenders) as long as its text, and in a table whose
+        // rows are set apart by space alone the next row starts a line's
+        // leading under it, close enough to take it for its top edge. The
+        // rule then seems to close the columns the label is set over and
+        // leave the rest open, and the next row's value in them seems to
+        // span up into the label's row. A label: one run of text, starting
+        // in the first column, all the row holds. A subtotal's figures
+        // underlined beside their label are runs apart; a header's group
+        // labels over the value columns leave the first column out, and a
+        // stub head under them does span up.
+        let homes = self.glyph_cells(glyphs);
+        for k in 1..rows {
+            if !merges.continues_above[k * cols..(k + 1) * cols].contains(&true) {
+                continue;
+            }
+            let rules_at = on(k);
+            if !rules_at.is_empty()
+                && underlines_a_label(&rules_at, glyphs, &homes, k - 1, &self.xs)
+            {
+                merges.continues_above[k * cols..(k + 1) * cols].fill(false);
+            }
+        }
         let underlined: Vec<usize> = (1..rows)
             .filter(|&k| merges.continues_above[k * cols..(k + 1) * cols].contains(&true))
             .filter(|&k| cluster(&on(k)).iter().any(|l| !l.gutters.is_empty()))
@@ -5046,6 +5070,86 @@ impl Grid {
         }
         merges.full_width_row[0] = false;
     }
+}
+
+/// Whether `rules` are the underline of a label that is all row `row`
+/// holds ([`Grid::text_merges`]): its text one run on one line, or on
+/// lines over it, starting in the first column; every rule under the
+/// run's last line, within its descenders, starting where the run starts,
+/// and ending in the column (edges `xs`) the run ends in. A word processor
+/// underlines the spaces after a label too, a word or two past its text;
+/// a cell's border starts at the column's edge, its padding before the
+/// text.
+fn underlines_a_label(
+    rules: &[&Rule],
+    glyphs: &[crate::glyph::Glyph],
+    homes: &[Option<usize>],
+    row: usize,
+    xs: &[f64],
+) -> bool {
+    let cols = xs.len().saturating_sub(1).max(1);
+    let held: Vec<(&crate::glyph::Glyph, usize)> = glyphs
+        .iter()
+        .zip(homes)
+        .filter_map(|(g, h)| Some((g, (*h)?)))
+        .filter(|(g, i)| i / cols == row && g.is_horizontal() && !g.text.trim().is_empty())
+        .collect();
+    if !held.iter().any(|(_, i)| i % cols == 0) {
+        return false;
+    }
+    let fs = held
+        .iter()
+        .map(|(g, _)| g.font_size as f64)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    // Each line one run: no gap in it wider than an em.
+    let mut by_base: Vec<(f64, BBox)> = held
+        .iter()
+        .filter_map(|(g, _)| Some((g.origin.1, g.bbox?)))
+        .collect();
+    by_base.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut lines: Vec<Vec<BBox>> = Vec::new();
+    let mut base = f64::MIN;
+    for (y, b) in by_base {
+        if y - base > 0.3 * fs || lines.is_empty() {
+            lines.push(Vec::new());
+            base = y;
+        }
+        lines.last_mut().unwrap().push(b);
+    }
+    for l in &mut lines {
+        l.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        if l.windows(2).any(|w| w[1].x0 - w[0].x1 > fs) {
+            return false;
+        }
+    }
+    let Some(line) = lines.last() else {
+        return false;
+    };
+    let last = held
+        .iter()
+        .map(|(g, _)| g.origin.1)
+        .fold(f64::MIN, f64::max);
+    let (x0, x1) = (
+        line[0].x0,
+        line.iter().map(|b| b.x1).fold(f64::MIN, f64::max),
+    );
+    // The edge closing the column the run ends in.
+    let edge = xs
+        .iter()
+        .copied()
+        .find(|&e| e > x1)
+        .unwrap_or(f64::MAX)
+        .max(x1);
+    let start = rules.iter().map(|r| r.bbox.x0).fold(f64::MAX, f64::min);
+    (start - x0).abs() <= 0.5 * fs
+        && rules.iter().all(|r| {
+            let below = r.axis_pos() - last;
+            below >= 0.0
+                && below <= crate::column::UNDERLINE_DEPTH * fs
+                && r.bbox.x0 >= x0 - 0.5 * fs
+                && r.bbox.x1 <= edge + 0.5 * fs
+        })
 }
 
 /// Segments of rule along one boundary at most this far apart are one
@@ -9843,6 +9947,31 @@ pub fn detect_aligned_with_refused(
     fills: &[crate::rule::Fill],
     page: usize,
 ) -> (Vec<Grid>, Vec<Grid>) {
+    let read = detect_aligned_read(glyphs, rules, fills, page);
+    (read.grids, read.refused)
+}
+
+/// A page's tables read from alignment ([`detect_aligned_read`]).
+pub struct AlignedRead {
+    /// The tables.
+    pub grids: Vec<Grid>,
+    /// The runs refused ([`detect_aligned_with_refused`]).
+    pub refused: Vec<Grid>,
+    /// Where a table set its rows apart by space ([`spaced_tables`]) stands
+    /// in place of the pieces alignment read it in, the tables with those
+    /// pieces in its place: alignment's own reading. `None` where none
+    /// stands, the tables themselves.
+    pub alone: Option<Vec<Grid>>,
+}
+
+/// [`detect_aligned_with_refused`]'s grids and refused runs, and the
+/// pieces of the tables read from their rows' spacing.
+pub fn detect_aligned_read(
+    glyphs: &[crate::glyph::Glyph],
+    rules: &[Rule],
+    fills: &[crate::rule::Fill],
+    page: usize,
+) -> AlignedRead {
     // The page's lines, read only for a candidate its geometry does not
     // already accept and big enough for a caption to name.
     let captions = std::cell::OnceCell::new();
@@ -9856,24 +9985,60 @@ pub fn detect_aligned_with_refused(
         })
     };
     let (rows, cells) = aligned_rows(glyphs);
-    let (mut out, refused): (Vec<Grid>, Vec<Grid>) = aligned_runs(&rows, &cells, page)
+    let accepted = |g: &Grid| {
+        let captioned = || {
+            g.cols() >= 3
+                && g.rows() >= 3
+                && captions().iter().any(|caption| {
+                    caption.y1 <= g.bbox.y0
+                        && g.bbox.y0 - caption.y1 <= g.bbox.height()
+                        && caption.x1 >= g.bbox.x0
+                        && caption.x0 <= g.bbox.x1
+                })
+        };
+        accepts_aligned_candidate(g, rules, fills)
+            || captioned()
+            || has_typeset_header(g, glyphs)
+            || has_two_axis_header(g, glyphs)
+    };
+    let (mut out, mut refused): (Vec<Grid>, Vec<Grid>) = aligned_runs(&rows, &cells, page)
         .into_iter()
-        .partition(|g| {
-            let captioned = || {
-                g.cols() >= 3
-                    && g.rows() >= 3
-                    && captions().iter().any(|caption| {
-                        caption.y1 <= g.bbox.y0
-                            && g.bbox.y0 - caption.y1 <= g.bbox.height()
-                            && caption.x1 >= g.bbox.x0
-                            && caption.x0 <= g.bbox.x1
-                    })
-            };
-            accepts_aligned_candidate(g, rules, fills)
-                || captioned()
-                || has_typeset_header(g, glyphs)
-                || has_two_axis_header(g, glyphs)
-        });
+        .partition(|g| accepted(g));
+    // A table that sets its rows apart by space, its cells wrapped over
+    // lines of their own, is read a row to each stretch of lines: the runs
+    // above part it at each line of one cell. Where it is accepted, it
+    // stands in place of the pieces it holds. Not where a piece reads more
+    // columns than it does: it reads together columns the piece's lines set
+    // apart.
+    let mut spaced = vec![false; out.len()];
+    let mut pieces: Vec<Grid> = Vec::new();
+    for g in spaced_tables(&rows, page) {
+        if !accepted(&g) {
+            continue;
+        }
+        let apart = |o: &Grid| {
+            o.bbox.y1 <= g.bbox.y0
+                || o.bbox.y0 >= g.bbox.y1
+                || o.bbox.x1 <= g.bbox.x0
+                || o.bbox.x0 >= g.bbox.x1
+        };
+        if out.iter().any(|o| !apart(o) && o.cols() > g.cols()) {
+            continue;
+        }
+        let (mut kept, mut flags) = (Vec::new(), Vec::new());
+        for (o, s) in out.drain(..).zip(spaced.drain(..)) {
+            if apart(&o) {
+                kept.push(o);
+                flags.push(s);
+            } else if !s {
+                pieces.push(o);
+            }
+        }
+        (out, spaced) = (kept, flags);
+        refused.retain(|o| apart(o));
+        out.push(g);
+        spaced.push(true);
+    }
     // Two unruled tables set close together — a key/value block of two
     // columns just above a line table of five — align as one run, and the
     // run is neither: its first row is no header and its rows disagree on
@@ -9886,6 +10051,7 @@ pub fn detect_aligned_with_refused(
             .any(|g| g.bbox.y0 < part.bbox.y1 && part.bbox.y0 < g.bbox.y1);
         if !taken && (has_typeset_header(&part, glyphs) || has_two_axis_header(&part, glyphs)) {
             out.push(part);
+            spaced.push(false);
         }
     }
     for list in colon_field_lists(glyphs, &rows, page) {
@@ -9894,15 +10060,28 @@ pub fn detect_aligned_with_refused(
             .any(|g| g.bbox.y0 < list.bbox.y1 && list.bbox.y0 < g.bbox.y1);
         if !taken {
             out.push(list);
+            spaced.push(false);
         }
     }
-    for g in out.iter_mut() {
+    for g in out.iter_mut().chain(pieces.iter_mut()) {
         extend_by_banner(g, &rows);
         drop_field_line(g, glyphs, rules);
         fit_right_aligned_heads(g, glyphs);
         fit_heads_to_figures(g, glyphs);
     }
-    (out, refused)
+    let alone = spaced.contains(&true).then(|| {
+        out.iter()
+            .zip(&spaced)
+            .filter(|(_, s)| !**s)
+            .map(|(g, _)| g.clone())
+            .chain(pieces)
+            .collect()
+    });
+    AlignedRead {
+        grids: out,
+        refused,
+        alone,
+    }
 }
 
 /// Least share of an aligned grid's width a rule spans to rule its first
@@ -11767,6 +11946,385 @@ fn aligned_runs(rows: &[Vec<&crate::glyph::Glyph>], cells: &[Vec<f64>], page: us
         i = j + 1;
     }
     out
+}
+
+/// Most a cell's next line stands under its last, baseline to baseline, in
+/// font sizes: the cell's own leading, under the space a row is set apart by.
+const WRAP_PITCH_EMS: f64 = 1.3;
+
+/// Least share of a table's line pitch a line stands below the last for the
+/// space to set a row apart: the cell's padding over and under, a point or
+/// two on a pitch of thirteen, or a blank line. A line holding raised text
+/// is set a little looser, a point at most.
+const ROW_SPACE: f64 = 1.05;
+
+/// How near a line's one cell starts to a column's start, in font sizes, to
+/// stand in that column: the same table's parts set a few points apart.
+const SPACED_COLUMN_TOLERANCE: f64 = 0.35;
+
+/// Tables that set their rows apart by space, their cells wrapped over lines
+/// of their own: a specification's tests, each with its procedure and its
+/// limits, two lines or four to a row, a blank line or a cell's padding
+/// between rows, and a group's label underlined on a line of its own.
+///
+/// A run takes in, past the lines of two cells or more, a line of one cell
+/// that wraps a cell, set at the line pitch under a line with text in that
+/// column, and a group's label: one cell at the first column, a line of cells
+/// under it. Its rows: a line starts one where it stands further below the
+/// last than the line pitch, or holds text in a column the line over it left
+/// empty where that column's cell in the row already ended (or under a
+/// group's label, any such column); any other line carries the row on.
+///
+/// Read so only where the run shows it: three columns or more (two are a
+/// list's terms and their text as often), two rows or more set apart by space,
+/// two rows of more than one line, and the lines carrying rows on mostly
+/// leaving a column empty. A table of figures set a line to a row, a blank
+/// line between its sections, carries no row on with a line that leaves a
+/// column empty: each of its lines fills its row.
+///
+/// What a table's lines are not, a run ends at. A line whose cells are set
+/// in different sizes is two of the page's columns side by side, a title
+/// beside a block of data. A table's caption stands over the table. A
+/// wrapped line runs past its column's next start, and a label on into the
+/// last column, only in prose: a justified paragraph's lines, stretched
+/// apart at their word spaces, the next running on across them. And a run
+/// that labels its lines' cells with colons, more of its lines than not, is
+/// a form's fields (`Date Opened: | 28-Aug-2025 | Site: | …`).
+fn spaced_tables(rows: &[Vec<&crate::glyph::Glyph>], page: usize) -> Vec<Grid> {
+    // Each line's cells, its glyphs read left to right: a raised figure
+    // (`10²`) sorts first by height and would start the line's cells there.
+    let parts: Vec<(Vec<f64>, Vec<SpacedCell>)> = rows
+        .iter()
+        .map(|r| {
+            let mut sorted = r.clone();
+            sorted.sort_by(|a, b| a.bbox.unwrap().x0.total_cmp(&b.bbox.unwrap().x0));
+            let starts = cell_starts(&sorted);
+            let cells = spaced_cells(&sorted, &starts);
+            (starts, cells)
+        })
+        .collect();
+    let cells: Vec<Vec<f64>> = parts.iter().map(|p| p.0.clone()).collect();
+    let texts: Vec<Vec<&str>> = parts
+        .iter()
+        .map(|p| p.1.iter().map(|c| c.text.as_str()).collect())
+        .collect();
+    let cells = &cells;
+    let spans = |k: usize| &parts[k].1;
+    // A table's row sets its cells in one size.
+    let one_size = |k: usize| {
+        let sizes = spans(k).iter().map(|c| c.size);
+        let (lo, hi) = sizes.fold((f64::MAX, 0.0f64), |(lo, hi), s| (lo.min(s), hi.max(s)));
+        hi <= lo * CELL_SIZE_RATIO
+    };
+    let caption = |k: usize| {
+        spans(k)
+            .first()
+            .is_some_and(|c| numbered_table_caption(&c.text))
+    };
+    let labelled = |k: usize| spans(k).iter().any(|c| c.text.trim_end().ends_with(':'));
+    let base = |k: usize| line_baseline(&rows[k]);
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < rows.len() {
+        if cells[i].len() < 2 || !one_size(i) {
+            i += 1;
+            continue;
+        }
+        let fs = rows[i][0].font_size.max(1.0) as f64;
+        let tol = fs * SPACED_COLUMN_TOLERANCE;
+        let near = |a: f64, b: f64| (a - b).abs() <= tol;
+        let mut starts: Vec<f64> = cells[i].clone();
+        let mut run: Vec<usize> = vec![i];
+        let mut j = i + 1;
+        while j < rows.len() {
+            let last = run[run.len() - 1];
+            let gap = base(j) - base(last);
+            // A blank line or two apart at most.
+            if gap <= 0.0 || gap > fs * 4.0 || caption(j) {
+                break;
+            }
+            if cells[j].len() >= 2 {
+                if !one_size(j) {
+                    break;
+                }
+                starts.extend(&cells[j]);
+                run.push(j);
+                j += 1;
+                continue;
+            }
+            let x = cells[j][0];
+            let end = spans(j)[0].x1;
+            let first = starts.iter().copied().fold(f64::MAX, f64::min);
+            let last_start = starts.iter().copied().fold(f64::MIN, f64::max);
+            // The next column's start past this line's: a word's width on at
+            // least, where this column's own rows are set in by a few points
+            // more or less.
+            let next = starts
+                .iter()
+                .copied()
+                .filter(|&s| s > x + fs)
+                .fold(f64::MAX, f64::min);
+            let wraps = gap <= fs * WRAP_PITCH_EMS
+                && cells[last].iter().any(|&s| near(s, x))
+                && end <= next + tol;
+            let label = near(x, first)
+                && end < last_start - tol
+                && cells.get(j + 1).is_some_and(|c| c.len() >= 2);
+            if !wraps && !label {
+                break;
+            }
+            run.push(j);
+            j += 1;
+        }
+        i = run[run.len() - 1] + 1;
+        let full: Vec<usize> = run
+            .iter()
+            .copied()
+            .filter(|&k| cells[k].len() >= 2)
+            .collect();
+        if full.iter().filter(|&&k| labelled(k)).count() * 2 >= full.len() {
+            continue;
+        }
+        if let Some(g) = spaced_grid(rows, cells, &texts, &run, page) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// Whether `text` ends mid-phrase: on a comma or a hyphen, or on a word
+/// that opens or joins a phrase and cannot close one.
+fn ends_mid_phrase(text: &str) -> bool {
+    const JOINING: &[&str] = &[
+        "a", "an", "the", "and", "or", "of", "to", "in", "on", "by", "for", "from", "with", "as",
+        "at", "such", "that", "which",
+    ];
+    let t = text.trim_end();
+    t.ends_with([',', '-'])
+        || t.rsplit(char::is_whitespace)
+            .next()
+            .is_some_and(|w| t.len() > w.len() && JOINING.contains(&w))
+}
+
+/// Whether `text` carries a phrase on: it opens on a word in lower case
+/// throughout, not a term with a capital in it (`pH`).
+fn carries_on(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|w| {
+        w.chars().next().is_some_and(char::is_lowercase) && !w.chars().any(char::is_uppercase)
+    })
+}
+
+/// Most a row's cells' sizes differ, the larger over the smaller, in a line
+/// [`spaced_tables`] reads as a table's: a header's bold set a point larger
+/// at most, where a title beside a block of data is half as large again.
+const CELL_SIZE_RATIO: f64 = 1.25;
+
+/// One cell of a line [`spaced_tables`] reads: its ink's extent across, its
+/// glyphs' middle size, and its text.
+struct SpacedCell {
+    x1: f64,
+    size: f64,
+    text: String,
+}
+
+/// A line's cells, its glyphs (`sorted` left to right) parted at `starts`
+/// ([`cell_starts`]).
+fn spaced_cells(sorted: &[&crate::glyph::Glyph], starts: &[f64]) -> Vec<SpacedCell> {
+    let mut out: Vec<(f64, Vec<f64>, String)> = starts
+        .iter()
+        .map(|_| (f64::MIN, Vec::new(), String::new()))
+        .collect();
+    for g in sorted {
+        let b = g.bbox.unwrap();
+        let k = starts.iter().rposition(|&s| s <= b.x0).unwrap_or(0);
+        let cell = &mut out[k];
+        // The line's spaces are no glyphs here: a gap a word space wide is one.
+        if !cell.2.is_empty() && b.x0 - cell.0 > 0.2 * g.font_size.max(1.0) as f64 {
+            cell.2.push(' ');
+        }
+        cell.0 = cell.0.max(b.x1);
+        if !g.text.trim().is_empty() {
+            cell.1.push(g.font_size as f64);
+        }
+        cell.2.push_str(&g.text);
+    }
+    out.into_iter()
+        .map(|(x1, mut sizes, text)| {
+            sizes.sort_by(f64::total_cmp);
+            let size = sizes.get(sizes.len() / 2).copied().unwrap_or(0.0);
+            SpacedCell { x1, size, text }
+        })
+        .collect()
+}
+
+/// A line's baseline: the one most of its glyphs sit on, its median. A
+/// raised figure (`10²`) set first among them is not the line's.
+fn line_baseline(row: &[&crate::glyph::Glyph]) -> f64 {
+    let mut ys: Vec<f64> = row.iter().map(|g| g.origin.1).collect();
+    if ys.is_empty() {
+        return 0.0;
+    }
+    ys.sort_by(f64::total_cmp);
+    ys[ys.len() / 2]
+}
+
+/// The grid of a run of lines [`spaced_tables`] took, where its rows are set
+/// apart by space; `None` where they are not. `texts` holds each line's
+/// cells' text, as `cells` their starts.
+///
+/// Nor where a column's text runs on from one row into the next: a row's
+/// text in it ends mid-phrase, on a comma or a word that cannot close one
+/// (`… is calculated by`), and the next row's carries it on in lower case.
+/// A table's cell ends with its row; a paragraph set beside a table, its
+/// lines on the table's lines, runs on through the rows' gaps.
+fn spaced_grid(
+    rows: &[Vec<&crate::glyph::Glyph>],
+    cells: &[Vec<f64>],
+    texts: &[Vec<&str>],
+    run: &[usize],
+    page: usize,
+) -> Option<Grid> {
+    // Only a run that took in a line of one cell is read here: any other
+    // is the runs' own to read.
+    if run.iter().all(|&k| cells[k].len() >= 2) {
+        return None;
+    }
+    let fs = rows[run[0]][0].font_size.max(1.0) as f64;
+    let base = |k: usize| line_baseline(&rows[k]);
+    // The columns, found from the lines of two cells or more.
+    let full: Vec<usize> = run
+        .iter()
+        .copied()
+        .filter(|&k| cells[k].len() >= 2)
+        .collect();
+    if full.len() < MIN_ALIGNED_ROWS {
+        return None;
+    }
+    let full_rows: Vec<Vec<&crate::glyph::Glyph>> = full.iter().map(|&k| rows[k].clone()).collect();
+    let full_cells: Vec<Vec<f64>> = full.iter().map(|&k| cells[k].clone()).collect();
+    let mut xs = grid_from_cells(&full_rows, &full_cells, page)?.xs;
+    // Three columns or more. Two, a number or a term beside text wrapped
+    // under itself, a blank line between entries, is a list: a paper's
+    // references, a glossary.
+    if xs.len() < 4 {
+        return None;
+    }
+    let column = |x: f64| {
+        xs[..xs.len() - 1]
+            .iter()
+            .rposition(|&b| b <= x + fs * SPACED_COLUMN_TOLERANCE)
+            .unwrap_or(0)
+    };
+    let columns = |k: usize| -> Vec<usize> {
+        let mut c: Vec<usize> = cells[k].iter().map(|&x| column(x)).collect();
+        c.dedup();
+        c
+    };
+    // The line pitch: the gaps a line apart.
+    let mut pitches: Vec<f64> = run
+        .windows(2)
+        .map(|w| base(w[1]) - base(w[0]))
+        .filter(|&g| g > 0.0 && g <= fs * WRAP_PITCH_EMS)
+        .collect();
+    if pitches.is_empty() {
+        return None;
+    }
+    pitches.sort_by(f64::total_cmp);
+    let pitch = pitches[pitches.len() / 2];
+    // Each row's lines.
+    let mut groups: Vec<Vec<usize>> = vec![vec![run[0]]];
+    let mut apart = 0usize;
+    let (mut carried, mut filled) = (0usize, 0usize);
+    for w in run.windows(2) {
+        let gap = base(w[1]) - base(w[0]);
+        let (now, over) = (columns(w[1]), columns(w[0]));
+        let spaced = gap > pitch * ROW_SPACE;
+        // A row under a group's label starts a line's leading below it: the
+        // row so far one cell a line, and this line in columns it left
+        // empty. So does a row under a row whose last line is one cell's
+        // wrap: a column the row's cells filled, the line over left empty,
+        // and this line fills again is a new cell's. A cell's lines run on
+        // from its top. A header's first line leaves columns empty too,
+        // where their cells are set low, and its next line fills them for
+        // the first time: one row.
+        let group = groups.last().expect("a row");
+        let label = group.iter().all(|&k| cells[k].len() == 1);
+        let seen: Vec<usize> = group.iter().flat_map(|&k| columns(k)).collect();
+        let fresh = now.iter().any(|c| !over.contains(c));
+        let resumed = now.iter().any(|c| !over.contains(c) && seen.contains(c));
+        if spaced || (label && fresh) || resumed {
+            apart += usize::from(spaced);
+            groups.push(vec![w[1]]);
+            continue;
+        }
+        let group = groups.last_mut().expect("a row");
+        carried += 1;
+        filled += usize::from(columns(group[0]).iter().all(|c| now.contains(c)));
+        group.push(w[1]);
+    }
+    let tall = groups.iter().filter(|g| g.len() >= 2).count();
+    if groups.len() < MIN_ALIGNED_ROWS || apart < 2 || tall < 2 || filled * 3 > carried {
+        return None;
+    }
+    // A row's text in column `c`, its lines in order.
+    let text_in = |g: &[usize], c: usize| -> String {
+        g.iter()
+            .flat_map(|&k| {
+                cells[k]
+                    .iter()
+                    .zip(&texts[k])
+                    .filter(|(x, _)| column(**x) == c)
+                    .map(|(_, t)| t.trim())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for c in 0..xs.len() - 1 {
+        let mut prev = String::new();
+        for g in &groups {
+            let t = text_in(g, c);
+            if t.is_empty() {
+                continue;
+            }
+            if ends_mid_phrase(&prev) && carries_on(&t) {
+                return None;
+            }
+            prev = t;
+        }
+    }
+    let top = |k: usize| {
+        rows[k]
+            .iter()
+            .filter_map(|g| g.bbox.map(|b| b.y0))
+            .fold(f64::MAX, f64::min)
+    };
+    let mut ys: Vec<f64> = groups.iter().map(|g| top(g[0]) - 1.0).collect();
+    let ink = run
+        .iter()
+        .flat_map(|&k| rows[k].iter())
+        .filter_map(|g| g.bbox);
+    let (mut x_lo, mut x_hi, mut y_hi) = (f64::MAX, f64::MIN, f64::MIN);
+    for b in ink {
+        x_lo = x_lo.min(b.x0);
+        x_hi = x_hi.max(b.x1);
+        y_hi = y_hi.max(b.y1);
+    }
+    ys.push(y_hi + 1.0);
+    let n = xs.len();
+    xs[0] = xs[0].min(x_lo);
+    xs[n - 1] = xs[n - 1].max(x_hi + 1.0);
+    Some(Grid {
+        layout: None,
+        page,
+        bbox: BBox {
+            x0: xs[0],
+            y0: ys[0],
+            x1: xs[n - 1],
+            y1: ys[ys.len() - 1],
+        },
+        xs,
+        ys,
+    })
 }
 
 /// Whether `line` stands under the run's last row no farther than the run's
@@ -18245,6 +18803,449 @@ mod tests {
         // Without their colons the same rows are alignment alone.
         let bare: Vec<&str> = labels.iter().map(|l| l.trim_end_matches(':')).collect();
         assert!(detect_aligned(&spec_fields(&bare, 0.02), &[], &[], 0).is_empty());
+    }
+
+    /// A borderless table whose rows are set apart by space, its cells
+    /// wrapped over lines of their own, and a group's label underlined on a
+    /// line of its own: each cell one glyph, 10pt type on a 12pt pitch, a
+    /// row's lines 18pt below the last row's. Its glyphs, and the label's
+    /// underline.
+    fn spaced_rows_table() -> (Vec<crate::glyph::Glyph>, Rule) {
+        let at = |x: f64, base: f64, text: &str| {
+            let mut g = word(x, 0, text, Some(400));
+            g.origin.1 = base;
+            let b = g.bbox.as_mut().unwrap();
+            b.y0 = base - 8.0;
+            b.y1 = base + 2.0;
+            g
+        };
+        let lines: &[(f64, &[(f64, &str)])] = &[
+            (90.0, &[(50.0, "Table 9: Checks on receipt")]),
+            (
+                110.0,
+                &[(50.0, "Check"), (200.0, "Method"), (350.0, "Limit")],
+            ),
+            (
+                130.0,
+                &[
+                    (50.0, "Colour of the"),
+                    (200.0, "M-12 by eye"),
+                    (350.0, "Clear"),
+                ],
+            ),
+            (142.0, &[(50.0, "solution")]),
+            (
+                160.0,
+                &[
+                    (50.0, "Weight of"),
+                    (200.0, "M-14 balance"),
+                    (350.0, "Within 5 per"),
+                ],
+            ),
+            (172.0, &[(50.0, "each unit"), (350.0, "cent")]),
+            (190.0, &[(50.0, "Microbial purity checks of lot")]),
+            // A line's pitch under the label: the next row starts by
+            // filling the columns the label left empty.
+            (
+                202.0,
+                &[
+                    (50.0, "Total count"),
+                    (200.0, "M-20 plate"),
+                    (350.0, "Under 100"),
+                ],
+            ),
+            (214.0, &[(350.0, "per gram")]),
+            (
+                232.0,
+                &[
+                    (50.0, "Mould count"),
+                    (200.0, "M-20 plate"),
+                    (350.0, "Under 50"),
+                ],
+            ),
+            (244.0, &[(50.0, "of sample"), (350.0, "per gram")]),
+        ];
+        let gl = lines
+            .iter()
+            .flat_map(|(base, cells)| cells.iter().map(|(x, t)| at(*x, *base, t)))
+            .collect();
+        // The label's underline, under its baseline and as long as it is.
+        (gl, h(50.0, 200.0, 191.5))
+    }
+
+    #[test]
+    fn rows_set_apart_by_space_read_a_row_to_each_stretch_of_lines() {
+        let (gl, _) = spaced_rows_table();
+        let grids = detect_aligned(&gl, &[], &[], 0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        let g = &grids[0];
+        assert_eq!((g.rows(), g.cols()), (6, 3));
+        let cells = g.cell_texts(&gl);
+        assert_eq!(
+            &cells[3..6],
+            ["Colour of the solution", "M-12 by eye", "Clear"]
+        );
+        assert_eq!(
+            &cells[6..9],
+            ["Weight of each unit", "M-14 balance", "Within 5 per cent"]
+        );
+        assert_eq!(cells[9], "Microbial purity checks of lot");
+        assert_eq!(
+            &cells[12..15],
+            ["Total count", "M-20 plate", "Under 100 per gram"]
+        );
+        // A header over two lines, its first cell set low: its first line
+        // leaves that column empty, and its next line carries it on.
+        let (mut gl, _) = spaced_rows_table();
+        for g in gl.iter_mut().filter(|g| g.origin.1 == 90.0) {
+            g.origin.1 = 80.0;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (72.0, 82.0);
+        }
+        for (x, t) in [(200.0, "Test"), (350.0, "Upper")] {
+            let mut g = word(x, 0, t, Some(400));
+            g.origin.1 = 98.0;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (90.0, 100.0);
+            gl.push(g);
+        }
+        let grids = detect_aligned(&gl, &[], &[], 0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 6);
+        let cells = grids[0].cell_texts(&gl);
+        assert_eq!(&cells[0..3], ["Check", "Test Method", "Upper Limit"]);
+        // A row set a line's leading under the last's wrapped line: its
+        // procedure and limit fill again the columns whose cells ended.
+        let (mut gl, _) = spaced_rows_table();
+        for g in gl
+            .iter_mut()
+            .filter(|g| g.origin.1 == 160.0 || g.origin.1 == 172.0)
+        {
+            g.origin.1 -= 6.0;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (b.y0 - 6.0, b.y1 - 6.0);
+        }
+        let grids = detect_aligned(&gl, &[], &[], 0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!(grids[0].rows(), 6);
+        let cells = grids[0].cell_texts(&gl);
+        assert_eq!(
+            &cells[3..9],
+            [
+                "Colour of the solution",
+                "M-12 by eye",
+                "Clear",
+                "Weight of each unit",
+                "M-14 balance",
+                "Within 5 per cent"
+            ]
+        );
+    }
+
+    #[test]
+    fn figures_set_a_line_to_a_row_are_not_rows_set_apart_by_space() {
+        // A table of figures, a line to a row, a blank line before each
+        // section's label: its lines each fill their row.
+        let at = |x: f64, base: f64, text: &str| {
+            let mut g = word(x, 0, text, Some(400));
+            g.origin.1 = base;
+            let b = g.bbox.as_mut().unwrap();
+            b.y0 = base - 8.0;
+            b.y1 = base + 2.0;
+            g
+        };
+        let lines: &[(f64, &[&str])] = &[
+            (110.0, &["Item", "2024", "2025"]),
+            (122.0, &["Wheat", "10", "12"]),
+            (134.0, &["Barley", "8", "9"]),
+            (152.0, &["Imports"]),
+            (164.0, &["Wheat", "3", "4"]),
+            (176.0, &["Barley", "2", "2"]),
+            (194.0, &["Exports"]),
+            (206.0, &["Wheat", "1", "1"]),
+            (218.0, &["Barley", "5", "6"]),
+        ];
+        let gl: Vec<_> = lines
+            .iter()
+            .flat_map(|(base, cells)| {
+                cells
+                    .iter()
+                    .zip([50.0, 200.0, 350.0])
+                    .map(|(t, x)| at(x, *base, t))
+            })
+            .collect();
+        let (rows, _) = aligned_rows(&gl);
+        assert!(spaced_tables(&rows, 0).is_empty());
+        // The spaced table's lines are read so.
+        let (gl, _) = spaced_rows_table();
+        let (rows, _) = aligned_rows(&gl);
+        assert_eq!(spaced_tables(&rows, 0).len(), 1);
+    }
+
+    #[test]
+    fn what_a_tables_lines_are_not_ends_the_spaced_run() {
+        let read = |gl: &[crate::glyph::Glyph]| {
+            let (rows, _) = aligned_rows(gl);
+            spaced_tables(&rows, 0)
+        };
+        let (gl, _) = spaced_rows_table();
+        assert_eq!(read(&gl).len(), 1);
+        // A form's fields: its first column's cells labelled with colons.
+        let mut form = gl.clone();
+        for g in form
+            .iter_mut()
+            .filter(|g| g.origin.0 == 50.0 && g.origin.1 != 190.0)
+        {
+            g.text.push(':');
+        }
+        assert!(read(&form).is_empty());
+        // Two of the page's columns side by side: a title's lines set large
+        // beside a block of data.
+        let mut columns = gl.clone();
+        for g in columns.iter_mut().filter(|g| g.origin.0 == 50.0) {
+            g.font_size = 16.0;
+        }
+        assert!(read(&columns).is_empty());
+        // A justified paragraph: its next line runs on across the cells its
+        // word spaces parted.
+        let mut prose = gl.clone();
+        let long = "solution made up of the sample in water and read at once on the plate";
+        for g in prose.iter_mut().filter(|g| g.text == "solution") {
+            *g = word(50.0, 0, long, Some(400));
+            g.origin.1 = 142.0;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (134.0, 144.0);
+        }
+        assert!(read(&prose).iter().all(|t| t.bbox.y0 > 142.0));
+        // A paragraph set beside a table: its text runs on from one row's
+        // lines into the next row's.
+        let mut paragraph = gl.clone();
+        for g in paragraph.iter_mut() {
+            match g.text.as_str() {
+                "solution" => g.text = "solution and".into(),
+                "Weight of" => g.text = "weight of".into(),
+                _ => {}
+            }
+        }
+        assert!(read(&paragraph).is_empty());
+        // A table's caption stands over a table, never in one.
+        let mut captioned = gl.clone();
+        for g in captioned.iter_mut().filter(|g| g.origin.1 == 190.0) {
+            g.text = "Table 4: Purity checks".into();
+        }
+        let tables = read(&captioned);
+        assert!(!tables.is_empty());
+        assert!(tables
+            .iter()
+            .all(|t| t.bbox.y1 < 182.0 || t.bbox.y0 > 190.0));
+    }
+
+    #[test]
+    fn a_labels_underline_is_no_rule_over_the_next_row() {
+        let (gl, underline) = spaced_rows_table();
+        let g = &detect_aligned(&gl, &[], &[], 0)[0];
+        let rules = [underline];
+        let mut m = g.merges(&rules, &[]);
+        // The underline, a point under the next row's top edge, closes the
+        // columns the label is set over and leaves the last open.
+        assert!(m.continues_above[4 * 3 + 2]);
+        g.text_merges(&gl, &rules, &mut m);
+        assert!(!m.continues_above[4 * 3..5 * 3].contains(&true));
+        // Underlined on through the spaces after it, short of the next
+        // column's text, it is the label's still.
+        let rules = [h(50.0, 230.0, 191.5)];
+        let mut m = g.merges(&rules, &[]);
+        assert!(m.continues_above[4 * 3 + 2]);
+        g.text_merges(&gl, &rules, &mut m);
+        assert!(!m.continues_above[4 * 3..5 * 3].contains(&true));
+        // A rule from before the label's text is a border's.
+        let rules = [h(30.0, 200.0, 191.5)];
+        let mut m = g.merges(&rules, &[]);
+        let before = m.continues_above.clone();
+        g.text_merges(&gl, &rules, &mut m);
+        assert_eq!(m.continues_above, before);
+    }
+
+    #[test]
+    fn alignment_alone_reads_without_the_spaced_tables() {
+        // The spaced table stands among the tables; alignment's own reading
+        // holds its pieces, none of them reading a wrapped row whole.
+        let (gl, _) = spaced_rows_table();
+        let read = detect_aligned_read(&gl, &[], &[], 0);
+        let whole = |grids: &[Grid]| {
+            grids.iter().any(|t| {
+                t.cell_texts(&gl)
+                    .iter()
+                    .any(|c| c == "Colour of the solution")
+            })
+        };
+        assert!(whole(&read.grids));
+        let alone = read.alone.expect("alignment's own reading");
+        assert!(!whole(&alone));
+        // Where no spaced table stands, the tables are alignment's own.
+        let (mut gl, _) = spaced_rows_table();
+        gl.retain(|g| g.origin.1 <= 130.0 || g.origin.1 >= 202.0);
+        let read = detect_aligned_read(&gl, &[], &[], 0);
+        assert!(!whole(&read.grids));
+        assert!(read.alone.is_none());
+    }
+
+    #[test]
+    fn a_spaced_reading_with_fewer_columns_leaves_the_pieces_be() {
+        // A column of references the first rows fill and the rest leave
+        // empty: read over every row, too few rows hold it to be a column,
+        // and the spaced reading puts its references in the methods'.
+        let at = |x: f64, base: f64, text: &str| {
+            let mut g = word(x, 0, text, Some(400));
+            g.origin.1 = base;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (base - 8.0, base + 2.0);
+            g
+        };
+        let lines: &[(f64, &[(f64, &str)])] = &[
+            (90.0, &[(50.0, "Table 9: Checks on receipt")]),
+            (
+                110.0,
+                &[
+                    (50.0, "Check"),
+                    (200.0, "Method"),
+                    (290.0, "Ref"),
+                    (350.0, "Limit"),
+                ],
+            ),
+            (
+                122.0,
+                &[
+                    (50.0, "item"),
+                    (200.0, "used"),
+                    (290.0, "no."),
+                    (350.0, "set"),
+                ],
+            ),
+            (
+                140.0,
+                &[
+                    (50.0, "Colour of the"),
+                    (200.0, "M-12 by eye"),
+                    (290.0, "R-1"),
+                    (350.0, "Clear"),
+                ],
+            ),
+            (152.0, &[(50.0, "solution")]),
+            (
+                170.0,
+                &[
+                    (50.0, "Weight of"),
+                    (200.0, "M-14 balance"),
+                    (350.0, "Within 5 per"),
+                ],
+            ),
+            (182.0, &[(50.0, "each unit"), (350.0, "cent")]),
+            (200.0, &[(50.0, "Microbial purity checks of lot")]),
+            (
+                212.0,
+                &[
+                    (50.0, "Total count"),
+                    (200.0, "M-20 plate"),
+                    (350.0, "Under 100"),
+                ],
+            ),
+            (224.0, &[(350.0, "per gram")]),
+            (
+                242.0,
+                &[
+                    (50.0, "Mould count"),
+                    (200.0, "M-20 plate"),
+                    (350.0, "Under 50"),
+                ],
+            ),
+            (254.0, &[(50.0, "of sample"), (350.0, "per gram")]),
+        ];
+        let gl: Vec<_> = lines
+            .iter()
+            .flat_map(|(base, cells)| cells.iter().map(|(x, t)| at(*x, *base, t)))
+            .collect();
+        let (rows, _) = aligned_rows(&gl);
+        let spaced = spaced_tables(&rows, 0);
+        assert_eq!(spaced.len(), 1, "got {spaced:?}");
+        assert_eq!(spaced[0].cols(), 3);
+        // The first rows' run, read in four columns, stands.
+        let grids = detect_aligned(&gl, &[], &[], 0);
+        let top = grids
+            .iter()
+            .find(|g| g.bbox.y0 < 110.0)
+            .expect("the first rows' table");
+        assert_eq!(top.cols(), 4);
+        assert!(top.cell_texts(&gl).iter().any(|c| c == "R-1"));
+    }
+
+    #[test]
+    fn a_column_set_in_a_little_more_or_less_is_one_column() {
+        // The upper rows' methods set in a few points further than the lower
+        // rows', and the last row's method wrapped onto a line of its own:
+        // the wrap stands in its column, short of the next.
+        let (mut gl, _) = spaced_rows_table();
+        for g in gl
+            .iter_mut()
+            .filter(|g| g.origin.0 == 200.0 && g.origin.1 < 182.0)
+        {
+            g.origin.0 += 4.5;
+            let b = g.bbox.as_mut().unwrap();
+            (b.x0, b.x1) = (b.x0 + 4.5, b.x1 + 4.5);
+        }
+        for (x, base, t) in [
+            (50.0, 262.0, "Yeast count"),
+            (200.0, 262.0, "M-21 plate"),
+            (350.0, 262.0, "Under 10"),
+            (200.0, 274.0, "ed. 2"),
+        ] {
+            let mut g = word(x, 0, t, Some(400));
+            g.origin.1 = base;
+            let b = g.bbox.as_mut().unwrap();
+            (b.y0, b.y1) = (base - 8.0, base + 2.0);
+            gl.push(g);
+        }
+        let grids = detect_aligned(&gl, &[], &[], 0);
+        assert_eq!(grids.len(), 1, "got {grids:?}");
+        assert_eq!((grids[0].rows(), grids[0].cols()), (7, 3));
+        let cells = grids[0].cell_texts(&gl);
+        assert_eq!(
+            &cells[18..21],
+            ["Yeast count", "M-21 plate ed. 2", "Under 10"]
+        );
+    }
+
+    #[test]
+    fn a_stub_head_under_underlined_group_labels_still_spans_up() {
+        // Group labels over the value columns, each underlined, and a stub
+        // head on the line under them: the stub's cell spans both rows.
+        let gl = vec![
+            word(105.0, 0, "Three months to", Some(400)),
+            word(205.0, 0, "Nine months to", Some(400)),
+            word(10.0, 1, "Region", Some(400)),
+            word(110.0, 1, "2025", Some(400)),
+            word(210.0, 1, "2025", Some(400)),
+            word(10.0, 2, "North", Some(400)),
+            word(110.0, 2, "12", Some(400)),
+            word(210.0, 2, "30", Some(400)),
+        ];
+        let g = Grid {
+            page: 0,
+            bbox: BBox {
+                x0: 0.0,
+                y0: -1.0,
+                x1: 300.0,
+                y1: 59.0,
+            },
+            xs: vec![0.0, 100.0, 200.0, 300.0],
+            ys: vec![-1.0, 16.0, 39.0, 59.0],
+            layout: None,
+        };
+        let rules = [h(105.0, 180.0, 11.5), h(205.0, 275.0, 11.5)];
+        let mut m = g.merges(&rules, &[]);
+        assert!(m.continues_above[3]);
+        g.text_merges(&gl, &rules, &mut m);
+        assert!(m.continues_above[3]);
     }
 
     fn field_texts(g: &Grid, gl: &[crate::glyph::Glyph]) -> Vec<String> {

@@ -6432,12 +6432,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         let col_lines = || -> &[table::TextRun] {
             page_runs.get_or_init(|| crate::textgrid::runs(text_lines()))
         };
-        let (page_aligned, side_lists) = timed(&mut timings.tables, || {
-            let (found, refused) =
-                table::detect_aligned_with_refused(&p.glyphs, &p.rules, &p.fills, p.index);
+        let (page_aligned, side_lists, alone_aligned) = timed(&mut timings.tables, || {
+            let read = table::detect_aligned_read(&p.glyphs, &p.rules, &p.fills, p.index);
             (
-                aligned_by_columns(found, &p.glyphs, p, col_lines),
-                list_boxes(&refused, &p.glyphs),
+                aligned_by_columns(read.grids, &p.glyphs, p, col_lines),
+                list_boxes(&read.refused, &p.glyphs),
+                read.alone
+                    .map(|alone| aligned_by_columns(alone, &p.glyphs, p, col_lines)),
             )
         });
         // Alignment is read again below from the glyphs outside the grids
@@ -6456,7 +6457,19 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // Justified prose lines its words up into columns; it is no reading
         // to prefer over a ruled table holding a paragraph in a cell.
         aligned_full.retain(|g| !table::reads_as_prose(g, &p.glyphs));
-        let aligned_preferred = prefer_aligned_over_ruled(&grids, &aligned_full, &p.glyphs);
+        // Whether alignment reads the page over its ruling is alignment's
+        // own reading's to settle: a table read from its rows' spacing
+        // (`table::spaced_tables`) reads one table alignment read in pieces,
+        // not more of the page as tables.
+        let alone_full = alone_aligned.map(|mut alone| {
+            alone.retain(|g| !table::reads_as_prose(g, &p.glyphs));
+            alone
+        });
+        let aligned_preferred = prefer_aligned_over_ruled(
+            &grids,
+            alone_full.as_deref().unwrap_or(&aligned_full),
+            &p.glyphs,
+        );
         // Where alignment reads the page's one coarse grid better, that grid
         // is still read from its text if it is ruled with horizontals only:
         // a journal's table between its top and bottom rules, a group's mid
