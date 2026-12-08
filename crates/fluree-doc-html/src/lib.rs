@@ -378,6 +378,231 @@ fn repair_c1(c: char) -> char {
     s.chars().next().filter(|r| *r != '\u{fffd}').unwrap_or(c)
 }
 
+/// `src` with the internal subset of an XML document type taken out
+/// ([`internal_subset`]): what the parser is given.
+#[cfg(test)]
+fn without_internal_subset(src: &str) -> std::borrow::Cow<'_, str> {
+    match internal_subset(src) {
+        Some(cut) => format!("{}{}", &src[..cut.start], &src[cut.end..]).into(),
+        None => src.into(),
+    }
+}
+
+/// Where the internal subset of an XML document type is, from past its
+/// `[` to its `]`, for the parser to be given the page without it:
+/// `<!DOCTYPE html [ <!ENTITY c "©"> ]>` is read as `<!DOCTYPE html [>`.
+///
+/// An XHTML page may declare one; HTML has none, and an HTML parser ends
+/// the declaration at its first `>`, reading what is left of the subset as
+/// the page's first words (`]>`). The `[` is kept: the parser reads the
+/// same document type as it did with the subset, so the page is parsed in
+/// the same mode, quirks or not, and only the leftovers go.
+///
+/// A subset is taken out only when HTML and XML cannot disagree on where
+/// it is; anything else is left as it is (`None`), read as an HTML parser
+/// reads it, so that no text the page shows is lost to a subset it never
+/// had:
+///
+/// - the prolog holds only whitespace, the XML declaration, comments and
+///   processing instructions, each ending where HTML ends it as well
+///   ([`comment_end`], [`processing_instruction_end`]), so the document
+///   type is the first thing an HTML parser reads too;
+/// - the document type is `<!DOCTYPE`, a name, an external identifier if
+///   any (`PUBLIC` or `SYSTEM` and their quoted literals, none holding a
+///   `>`, which ends the declaration for HTML), then `[`;
+/// - the subset holds only whitespace, parameter entity references
+///   (`%name;`), comments, processing instructions and `<!ELEMENT`,
+///   `<!ATTLIST`, `<!ENTITY` and `<!NOTATION` declarations, whose literals
+///   stand between whitespace and whitespace or the declaration's `>`, as
+///   XML has them: a stray apostrophe (`don't`) opens none;
+/// - its `]` is followed by whitespace and the declaration's `>`;
+/// - nothing after it names a frameset or a `noframes` ([`names_frames`]):
+///   the leftovers opened the body, so a `<frameset>` was ignored and a
+///   `<noframes>` was in the body; without them, the text after a frameset
+///   is dropped and a `<noframes>` before the body goes in the head.
+///
+/// The page is not copied: [`build_to`] feeds the parser what is before
+/// the cut, then what is after it.
+fn internal_subset(src: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = src.as_bytes();
+    let skip = |at: usize| at + bytes[at..].iter().take_while(|b| xml_space(**b)).count();
+    // The prolog, up to the document type. A byte-order mark is not the
+    // page's: the tokenizer drops it too.
+    let mut at = skip(usize::from(src.starts_with('\u{feff}')) * 3);
+    loop {
+        let rest = &bytes[at..];
+        at = if rest.starts_with(b"<?") {
+            processing_instruction_end(src, at)?
+        } else if rest.starts_with(b"<!--") {
+            comment_end(src, at)?
+        } else if rest
+            .get(..9)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"<!DOCTYPE"))
+        {
+            // Bytes, not `rest[..9]`: the ninth byte of a page that opens
+            // with text or a short tag may fall inside a character.
+            break;
+        } else {
+            return None;
+        };
+        at = skip(at);
+    }
+    // The document type, to its subset's `[`: whitespace, a name, and an
+    // external identifier if any.
+    let mut i = skip(at + 9);
+    let name = name_len(&bytes[i..]);
+    if i == at + 9 || name == 0 {
+        return None;
+    }
+    i = skip(i + name);
+    let literals = match bytes.get(i..i + 6) {
+        Some(k) if k.eq_ignore_ascii_case(b"PUBLIC") => 2,
+        Some(k) if k.eq_ignore_ascii_case(b"SYSTEM") => 1,
+        _ => 0,
+    };
+    if literals > 0 {
+        i += 6;
+        for _ in 0..literals {
+            let start = skip(i);
+            let q = *bytes.get(start)?;
+            if start == i || !matches!(q, b'"' | b'\'') {
+                return None;
+            }
+            let end = start + 1 + bytes[start + 1..].iter().position(|b| *b == q)?;
+            if bytes[start..end].contains(&b'>') {
+                return None;
+            }
+            i = end + 1;
+        }
+        i = skip(i);
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let open = i + 1;
+    // The subset, to its `]`.
+    i = open;
+    let close = loop {
+        i = skip(i);
+        let rest = &bytes[i..];
+        i = match *rest.first()? {
+            b']' => break i,
+            b'%' => {
+                let name = name_len(&rest[1..]);
+                (name > 0 && rest.get(1 + name) == Some(&b';')).then_some(i + name + 2)?
+            }
+            b'<' if rest.starts_with(b"<!--") => comment_end(src, i)?,
+            b'<' if rest.starts_with(b"<?") => processing_instruction_end(src, i)?,
+            b'<' => {
+                let keyword = ["<!ELEMENT", "<!ATTLIST", "<!ENTITY", "<!NOTATION"]
+                    .into_iter()
+                    .find(|k| rest.starts_with(k.as_bytes()))?;
+                declaration_end(bytes, i + keyword.len())?
+            }
+            _ => return None,
+        };
+    };
+    // The subset ends the declaration: `]`, whitespace, `>`.
+    let end = skip(close + 1);
+    if bytes.get(end) != Some(&b'>') {
+        return None;
+    }
+    // For HTML the leftovers open the body. Without them, a `<frameset>`
+    // drops the text that follows it, and a `<noframes>` before the body
+    // goes in the head: such a page is left as it is.
+    (!names_frames(&bytes[end..])).then_some(open..close + 1)
+}
+
+/// Whether `bytes` holds `<frameset` or `<noframes`, in any case, anywhere:
+/// in a comment, a script or an attribute as well as in a tag, as telling
+/// them apart would take a second parser, and a page refused is only read
+/// as it was before subsets were taken out. One pass, a look at the eight
+/// bytes after each `<`.
+fn names_frames(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'<')
+        .filter_map(|(i, _)| bytes.get(i + 1..i + 9))
+        .any(|name| {
+            name.eq_ignore_ascii_case(b"frameset") || name.eq_ignore_ascii_case(b"noframes")
+        })
+}
+
+/// Whitespace as XML has it, which HTML skips between the parts of a
+/// document type as well (HTML also skips a form feed, XML does not).
+fn xml_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// How many bytes of `bytes` a name in a document type takes: up to
+/// whitespace or a byte that is markup there.
+fn name_len(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take_while(|b| !xml_space(**b) && !b"<>%&;\"'[]".contains(b))
+        .count()
+}
+
+/// Past the `>` that ends a markup declaration of a document type's
+/// internal subset, from the end of its keyword (`<!ENTITY`): whitespace
+/// first, then no `<` but in a quoted literal, which stands between
+/// whitespace and whitespace or the `>` (`<!ENTITY a "x>y">`) and may hold
+/// a `>`. `None` when it never ends, or is not as XML writes it.
+fn declaration_end(bytes: &[u8], from: usize) -> Option<usize> {
+    if !xml_space(*bytes.get(from)?) {
+        return None;
+    }
+    let mut i = from;
+    loop {
+        i = match *bytes.get(i)? {
+            b'>' => return Some(i + 1),
+            b'<' => return None,
+            q @ (b'"' | b'\'') => {
+                let end = i + 1 + bytes[i + 1..].iter().position(|b| *b == q)? + 1;
+                if !xml_space(bytes[i - 1])
+                    || !matches!(*bytes.get(end)?, b'>') && !xml_space(bytes[end])
+                {
+                    return None;
+                }
+                end
+            }
+            _ => i + 1,
+        };
+    }
+}
+
+/// Past a comment at `from` that HTML and XML both end at the same place:
+/// its first `--`, which XML requires to be its `-->`. `None` for one
+/// HTML ends sooner (`<!-->`, `<!--->`) or XML forbids (`<!-- a --!>`,
+/// `<!-- a -- b -->`), or that never ends.
+fn comment_end(src: &str, from: usize) -> Option<usize> {
+    let body = &src[from + 4..];
+    if body.starts_with('>') || body.starts_with("->") {
+        return None;
+    }
+    let dash = body.find("--")?;
+    body[dash + 2..]
+        .starts_with('>')
+        .then_some(from + 4 + dash + 3)
+}
+
+/// Past a processing instruction at `from` that HTML and XML both end at
+/// the same place: HTML at its first `>`, which XML requires to be its
+/// `?>`, after a target name (`<?xml version="1.0"?>`). `None` for one
+/// with a `>` before its end (`<?x a > b?>`), or that never ends.
+fn processing_instruction_end(src: &str, from: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if !bytes
+        .get(from + 2)
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    {
+        return None;
+    }
+    let gt = from + src[from..].find('>')?;
+    (bytes[gt - 1] == b'?').then_some(gt + 1)
+}
+
 /// Parse an HTML document into elements in reading order, with how many
 /// quotations of another text enclose each one.
 ///
@@ -570,22 +795,29 @@ fn build_to(src: &str, budget: &mut Budget, head_only: bool) -> Result<RcDom, To
     // parsed close to where it passed it: the tokenizer goes on to the end
     // of what it was given, and a run of short blocks under many formatting
     // elements re-makes them all at each block.
-    let mut rest = src;
+    // An XML document type's internal subset is left out
+    // ([`internal_subset`]): the page is fed up to it, then from past it.
+    let pieces = match internal_subset(src) {
+        Some(cut) => [&src[..cut.start], &src[cut.end..]],
+        None => [src, ""],
+    };
     let sink = &tokenizer.sink.builder.sink;
-    while !rest.is_empty() && sink.live() && !sink.body.get() {
-        let mut at = rest.len().min(FEED_BYTES);
-        while !rest.is_char_boundary(at) {
-            at += 1;
+    for mut rest in pieces {
+        while !rest.is_empty() && sink.live() && !sink.body.get() {
+            let mut at = rest.len().min(FEED_BYTES);
+            while !rest.is_char_boundary(at) {
+                at += 1;
+            }
+            input.push_back(StrTendril::from_slice(&rest[..at]));
+            // The tokenizer pauses on a `<script>` it has closed and on a
+            // charset a `<meta>` declares, with the rest of the chunk still
+            // queued: the page is decoded already, so neither changes what
+            // is read, and it is fed again until it has read all it was
+            // given. Stopped at a charset, a short page lost everything
+            // after its `<meta charset>`, its whole body.
+            while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
+            rest = &rest[at..];
         }
-        input.push_back(StrTendril::from_slice(&rest[..at]));
-        // The tokenizer pauses on a `<script>` it has closed and on a
-        // charset a `<meta>` declares, with the rest of the chunk still
-        // queued: the page is decoded already, so neither changes what is
-        // read, and it is fed again until it has read all it was given.
-        // Stopped at a charset, a short page lost everything after its
-        // `<meta charset>`, its whole body.
-        while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
-        rest = &rest[at..];
     }
     tokenizer.end();
     let sink = tokenizer.sink.builder.sink;
@@ -3347,6 +3579,344 @@ mod tests {
 
     fn parse_with_quote_depth(src: &str) -> (Vec<Element>, Vec<usize>) {
         super::parse_with_quote_depth(src).unwrap()
+    }
+
+    // An XHTML page's document type may hold an internal subset, which an
+    // HTML parser would end at its first `>`, and read the rest as text.
+    #[test]
+    fn a_document_type_s_internal_subset_is_no_text_of_the_page() {
+        let body = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>T</title></head>\
+                    <body><p>Para</p></body></html>";
+        for doctype in [
+            "<!DOCTYPE html [ <!-- ] --> <!-- a > b --> ]>",
+            "<!DOCTYPE html [ <!ENTITY a \"]>\"> <!ENTITY b '>'> ]>",
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x.dtd\" [ <?pi a]b?> ]>",
+            "<!DOCTYPE html SYSTEM 'x.dtd'[\n\t<!ELEMENT p (#PCDATA)>\r\n\
+             <!ATTLIST p id ID #IMPLIED lang CDATA \"en\">\n\
+             <!NOTATION gif PUBLIC \"-//x//GIF\" 'gif.txt'> %ext;\n]\n>",
+            // A `[` right after the name, and keywords in any case.
+            "<!DOCTYPE html[ <!ENTITY a \"x>y\"> ]>",
+            "<!DOCTYPE html public \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x.dtd\" [ <!ENTITY a \"x>y\"> ]>",
+            "<!DOCTYPE html System 'x.dtd' [ <!ENTITY a \"x>y\"> ]>",
+        ] {
+            for prolog in ["", "<?xml version='1.0'?>\n<!-- a ]> comment -->\n"] {
+                let page = format!("{prolog}{doctype}\n{body}");
+                let texts: Vec<String> = parse(&page).into_iter().map(|e| e.text).collect();
+                assert_eq!(texts, ["Para"], "{page}");
+                assert_eq!(info(&page).title.as_deref(), Some("T"), "{page}");
+            }
+        }
+        // Nothing to take out: the page is read as written.
+        for page in [
+            body.to_string(),
+            format!("<!DOCTYPE html>{body}"),
+            "<p>[a]</p>".into(),
+        ] {
+            assert!(matches!(
+                without_internal_subset(&page),
+                std::borrow::Cow::Borrowed(_)
+            ));
+        }
+        // A subset that never closes is left as it is.
+        let open = "<!DOCTYPE html [ <!ENTITY a 'x'> <p>x</p>";
+        assert_eq!(without_internal_subset(open), open);
+        // A declaration that leaves a quote open ends at its first `>`, as
+        // HTML ends it: what follows is the page's, brackets and all.
+        let page = "<!DOCTYPE html SYSTEM \"about:legacy-compat><html><body>\
+                    <p>See\" [note one] and the rest.</p><p>Second] para.</p></body></html>";
+        assert!(matches!(
+            without_internal_subset(page),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let texts: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(texts, ["See\" [note one] and the rest.", "Second] para."]);
+        // A `[` in a quoted literal opens no subset.
+        let page = "<!DOCTYPE html SYSTEM \"a[b\"><p>x]</p>";
+        assert!(matches!(
+            without_internal_subset(page),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        // A `[` that opens no subset (what follows it is no declaration, or
+        // its `]` is not the declaration's end): the page is read as
+        // written, as an HTML parser reads it, each text as it was read
+        // before subsets were taken out.
+        for (page, texts) in [
+            (
+                "<!DOCTYPE html [><html><body><p>Intro.</p>\
+                 <p>As shown in [1], it works.</p><p>Last.</p></body></html>",
+                &["Intro.", "As shown in [1], it works.", "Last."][..],
+            ),
+            (
+                "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \
+                 \"http://www.w3.org/TR/html4/strict.dtd\"[><html><body>\
+                 <p>Alpha</p><p>Beta [x] gamma</p></body></html>",
+                &["Alpha", "Beta [x] gamma"],
+            ),
+            // Never closed.
+            (
+                "<!DOCTYPE html [<p>Open bracket, never closed.</p><p>Second.</p>",
+                &["Open bracket, never closed.", "Second."],
+            ),
+            // A `]` with no `>` after it.
+            (
+                "<!DOCTYPE html [ <!ENTITY a \"x\"> ] <p>Bracket without its end.</p>\
+                 <p>Then ]> here.</p>",
+                &["]", "Bracket without its end.", "Then ]> here."],
+            ),
+            // Quotes in the page's text, one inside the other, around a `]`.
+            (
+                "<!DOCTYPE html [><p>He said \"it's ] fine\" and left.</p><p>x ]> y</p>",
+                &["He said \"it's ] fine\" and left.", "x ]> y"],
+            ),
+            // A `%` that opens no parameter-entity reference: a tag is no
+            // name.
+            (
+                "<!DOCTYPE html [ %<b>Lost text; ]><p>After.</p>",
+                &["Lost text; ]>", "After."],
+            ),
+            // A `]>` in the text, after a `>` or a tag no subset holds.
+            (
+                "<!DOCTYPE html [><p>Stray x ]> y.</p><p>Next.</p>",
+                &["Stray x ]> y.", "Next."],
+            ),
+            (
+                "<!DOCTYPE html [ <p>A tag ]> inside.</p><p>Next.</p>",
+                &["A tag ]> inside.", "Next."],
+            ),
+        ] {
+            assert!(
+                matches!(without_internal_subset(page), std::borrow::Cow::Borrowed(_)),
+                "{page}"
+            );
+            let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+            assert_eq!(read, texts, "{page}");
+        }
+        // A parameter entity reference and nested quotes are a subset's.
+        let page = "<!DOCTYPE html [ %ext; <!ENTITY a \"it's ]>\"> ]><p>Para</p>";
+        let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(read, ["Para"]);
+    }
+
+    // A subset is taken out only where HTML and XML agree on where it is.
+    // Anywhere they may not, the page is read as an HTML parser reads it,
+    // and keeps every text it showed before subsets were taken out.
+    #[test]
+    fn a_subset_html_could_read_otherwise_is_left_as_it_is() {
+        let body = "<html><body><p>Para</p></body></html>";
+        for head in [
+            // A stray apostrophe opens no literal, nor does a quote after
+            // no whitespace.
+            "<!DOCTYPE html [ <!ENTITY a don't> ]><p>Real four</p><p>It's ok</p>\n]>",
+            "<!DOCTYPE html [ <!ENTITY a\"<p>Real</p>\"> ]>",
+            "<!DOCTYPE html [ <!ENTITY a \"x\"<p>Real</p>\"> ]>",
+            // Declarations XML does not have, or not as XML writes them.
+            "<!DOCTYPE html [ <!x> <!y \"<p>Real three</p>\"> ]>",
+            "<!DOCTYPE html [ <!entity a \"<p>Real</p>\"> ]>",
+            "<!DOCTYPE html [ <!ENTITY\"<p>Real</p>\"> ]>",
+            "<!DOCTYPE html [ <!ELEMENT p <b>Real</b>> ]>",
+            "<!DOCTYPE html [ <!ELEMENT p <b> ]><p>Real</p>",
+            "<!DOCTYPE html [ <!FOO a \"<p>Real</p>\"> ]>",
+            "<!DOCTYPE html [ <!ENTITYa \"<p>Real</p>\"> ]>",
+            "<!DOCTYPE html [ <!ENTITY a \"x\"y \"<p>Real</p>\"> ]>",
+            // A `%` with no name.
+            "<!DOCTYPE html [ %; ]><p>Real</p>",
+            // Text, which starts nothing a subset holds.
+            "<!DOCTYPE html [ note > Real words ]>",
+            // Comments HTML ends sooner than XML, or XML forbids.
+            "<!DOCTYPE html [ <!--> <p>Real one</p> --> ]>",
+            "<!DOCTYPE html [ <!---> <p>Real one</p> --> ]>",
+            "<!DOCTYPE html [ <!-- a --!> <p>Real two</p> --> ]>",
+            "<!DOCTYPE html [ <!-- a -- b --> ]>",
+            // A processing instruction HTML ends at its first `>`.
+            "<!DOCTYPE html [ <?x a> <p>Real</p> ?> ]>",
+            "<!DOCTYPE html [ <? x ?> ]>",
+            // A prolog HTML reads otherwise: the document type is in an
+            // element's text there.
+            "<!--><plaintext>--><!DOCTYPE html [ <!ENTITY a \"Real seven\"> ]>",
+            "<!---><plaintext>--><!DOCTYPE html [ <!ENTITY a \"Real\"> ]>",
+            "<!-- a --!><xmp>--><!DOCTYPE html [ <!ENTITY a \"Real nine\"> ]></xmp>",
+            "<!--><p>Real eight</p>--><!DOCTYPE html [ <!ENTITY a \"x\"> ]>",
+            "<?x > <title> ?><!DOCTYPE html [ <!ENTITY a \"T\"> ]>Real six</title>",
+            "<?xml version=\"1.0\" encoding=\"x>y\"?><!DOCTYPE html [ ]>",
+            "<!-- a -->\u{c}<!DOCTYPE html [ <!ENTITY a \"x\"> ]>",
+            "<!-- a -->\u{a0}<!DOCTYPE html [ <!ENTITY a \"x\"> ]>",
+            // A document type XML does not have.
+            "<!DOCTYPE [ <!ENTITY a \"x\"> ]>",
+            "<!DOCTYPEhtml [ <!ENTITY a \"x\"> ]>",
+            "<!DOCTYPE html PUBLIC \"only-one\" [ <!ENTITY a \"x\"> ]>",
+            "<!DOCTYPE html SYSTEM\"x\" [ <!ENTITY a \"x\"> ]>",
+            "<!DOCTYPE html junk [ <!ENTITY a \"x\"> ]>",
+            // A `]` followed by no `>` but after a form feed.
+            "<!DOCTYPE html [ <!ENTITY a \"x\"> ]\u{c}>",
+        ] {
+            let page = format!("{head}{body}");
+            assert!(
+                matches!(
+                    without_internal_subset(&page),
+                    std::borrow::Cow::Borrowed(_)
+                ),
+                "{page}"
+            );
+        }
+        // A `>` in a literal before the subset ends the declaration, as HTML
+        // ends it: what follows is the page's.
+        let page = "<!DOCTYPE html SYSTEM \"x><p>Quote\" [ %x; ]> after.</p>";
+        assert!(matches!(
+            without_internal_subset(page),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(read, ["Quote\" [ %x; ]> after."]);
+        // A `[` in a literal opens no subset.
+        for page in [
+            "<!DOCTYPE html SYSTEM \"a[ ]>\"><p>x</p>",
+            "<!DOCTYPE html SYSTEM \"a[[ <!ENTITY b 'x'> ]>\"><p>x</p>",
+        ] {
+            assert!(
+                matches!(without_internal_subset(page), std::borrow::Cow::Borrowed(_)),
+                "{page}"
+            );
+        }
+        // The first counter-example, read: no paragraph is lost.
+        let page = "<!DOCTYPE html [ <!ENTITY a don't> ]><p>Real four</p><p>It's ok</p>\n]>";
+        let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(read, ["]>", "Real four", "It's ok", "]>"]);
+    }
+
+    // The `[` stays: the parser reads the same document type as with the
+    // subset, and the page is parsed in the same mode. In quirks mode, a
+    // table does not close an open paragraph.
+    #[test]
+    fn a_page_whose_subset_is_taken_out_is_parsed_in_the_same_mode() {
+        let body = "<p>Lead<table><tr><td>Cell</td></tr></table>Tail</p>";
+        let read =
+            |page: &str| -> Vec<String> { parse(page).into_iter().map(|e| e.text).collect() };
+        // `<!DOCTYPE html [` is a quirks document type for HTML.
+        let page = format!("<!DOCTYPE html [ <!ENTITY a \"x\"> ]>{body}");
+        assert_eq!(read(&page), read(&format!("<!DOCTYPE html [>{body}")));
+        assert_eq!(read(&page), ["Lead CellTail"]);
+        // An XHTML 1.0 Strict one is not.
+        let strict = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \
+                      \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\"";
+        let page = format!("{strict} [ <!ENTITY a \"x\"> ]>{body}");
+        assert_eq!(read(&page), read(&format!("{strict} [>{body}")));
+        assert_eq!(read(&page), ["Lead", "Cell", "Tail"]);
+    }
+
+    // Without the leftovers, a frameset would drop the text after it and
+    // the head would hide a `<noframes>`: such a page is read as written,
+    // as it was before subsets were taken out.
+    #[test]
+    fn a_frameset_page_keeps_what_follows_its_subset() {
+        let s = "<!DOCTYPE html [ <!ENTITY a \"x\"> ]>";
+        let read =
+            |page: &str| -> Vec<String> { parse(page).into_iter().map(|e| e.text).collect() };
+        for (page, texts) in [
+            (
+                "<html><frameset><frame src=\"a\"></frameset>Visible after frameset\
+                 <p>More after</p></html>",
+                &["]>Visible after frameset", "More after"][..],
+            ),
+            (
+                "<html><head><title>FT</title></head><FRAMESET><frame src=\"a\"></FRAMESET>\
+                 <body><p>Body after frameset</p></body></html>",
+                &["]>FT", "Body after frameset"],
+            ),
+            (
+                "<html><head><title>T</title><NoFrames>Noframes in head text</NoFrames>\
+                 </head><body><p>B</p></body></html>",
+                &["]>TNoframes in head text", "B"],
+            ),
+            (
+                "<html><head><title>T</title></head><noframes>After head noframes</noframes>\
+                 <body><p>B</p></body></html>",
+                &["]>TAfter head noframes", "B"],
+            ),
+            // Named in a comment or an attribute: the page is refused all
+            // the same, and keeps its leftovers.
+            ("<!-- <frameset> --><p>Para</p>", &["]>", "Para"]),
+            ("<p title=\"<noframes>\">Para</p>", &["]>", "Para"]),
+        ] {
+            let page = format!("{s}{page}");
+            assert!(
+                matches!(
+                    without_internal_subset(&page),
+                    std::borrow::Cow::Borrowed(_)
+                ),
+                "{page}"
+            );
+            assert_eq!(read(&page), texts, "{page}");
+        }
+        // A frameset far from the document type, after a head of inline
+        // script, is seen all the same: the whole page is looked at.
+        let far = format!(
+            "{s}<html><head><title>T</title><script>{}</script></head>\
+             <frameset><frame src=\"a\"></frameset><p>Far after</p></html>",
+            "x".repeat(8192)
+        );
+        assert!(matches!(
+            without_internal_subset(&far),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(read(&far).iter().any(|t| t.contains("Far after")));
+        // A frameset named in the subset is the subset's: it goes with it.
+        // Read with its leftovers, it dropped the page's text.
+        let page = "<!DOCTYPE html [ <!ENTITY a \"x><frameset>\"> ]><p>Real after</p><p>Tail</p>";
+        assert_eq!(read(page), ["Real after", "Tail"]);
+        // The words alone, or a `<` that opens no tag, name no frameset.
+        for page in [
+            "<p>A frameset, noframes</p>",
+            "<p>a < frameset, b <noframe</p>",
+        ] {
+            let page = format!("{s}{page}");
+            assert!(
+                matches!(without_internal_subset(&page), std::borrow::Cow::Owned(_)),
+                "{page}"
+            );
+            assert_eq!(read(&page).len(), 1, "{page}");
+            assert!(!read(&page)[0].contains("]>"), "{page}");
+        }
+    }
+
+    // A byte-order mark before the document type is no prolog's text.
+    #[test]
+    fn a_subset_after_a_byte_order_mark_is_taken_out() {
+        let page = "\u{feff}<!DOCTYPE html [ <!ENTITY a \"x\"> ]><p>Para</p>";
+        let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(read, ["Para"]);
+    }
+
+    #[test]
+    fn a_page_in_any_script_is_looked_at_without_cutting_a_character() {
+        // The ninth byte of each falls inside a character.
+        for (page, texts) in [
+            ("<div>日本語</div>", vec!["日本語"]),
+            ("<h1>Привет</h1><p>мир</p>", vec!["Привет", "мир"]),
+            ("Привет", vec!["Привет"]),
+        ] {
+            assert!(matches!(
+                without_internal_subset(page),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+            assert_eq!(read, texts, "{page}");
+        }
+        // A document type after a prolog in another script, its keyword in
+        // mixed case, still has its subset taken out.
+        let page = "<!-- Привет, 日本語 -->\n<!DocType html [ <!ENTITY c \"©\"> ]>\n\
+                    <html><body><p>Текст</p></body></html>";
+        assert_eq!(
+            without_internal_subset(page),
+            "<!-- Привет, 日本語 -->\n<!DocType html [>\n<html><body><p>Текст</p></body></html>"
+        );
+        let read: Vec<String> = parse(page).into_iter().map(|e| e.text).collect();
+        assert_eq!(read, ["Текст"]);
+        // After text, a document type is no prolog's: the page is as written.
+        let late = "Привет<!DOCTYPE html [ ]>";
+        assert!(matches!(
+            without_internal_subset(late),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     fn kinds(e: &[Element]) -> Vec<&str> {
