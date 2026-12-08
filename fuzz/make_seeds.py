@@ -881,13 +881,18 @@ def headless_pdf(objects: list[str]) -> bytes:
 def limit_seeds() -> list[tuple[str, bytes]]:
     """Detection seeds of a PDF the PDF reader refuses past one of its
     limits, with no header, named `.xml` and with no plan: its page tree
-    lists 260,000 pages. `convert` refuses it as a PDF, as it did before
-    it read records, and the target's oracle holds that only a refusal of
-    another kind goes to the record reader."""
-    def fan(kid: int, n: int) -> str:
-        return "<< /Type /Pages /Kids [" + " ".join([f"{kid} 0 R"] * n) + "] >>"
-    pdf = headless_pdf(["<< /Type /Catalog /Pages 2 0 R >>", fan(3, 260), fan(4, 1000),
-                        "<< /Type /Page >>"])
+    nests 257 deep, past the 256 levels it may. `convert` refuses it as a
+    PDF, as it did before it read records, and the target's oracle holds
+    that only a refusal of another kind goes to the record reader.
+
+    The depth limit, not the page limit: a tree just under the 250,000
+    pages it may list is walked whole when opened, about 1.4 KB a page,
+    and that bound is the shipped one even in a fuzz build, so a seed past
+    it is a mutation or two from an input that takes 360 MB, past the
+    targets' memory limit. A tree just under 256 levels takes next to
+    nothing. The page limit's refusal is `fluree-doc-cli`'s test."""
+    nodes = [f"<< /Type /Pages /Kids [{i + 3} 0 R] >>" for i in range(257)]
+    pdf = headless_pdf(["<< /Type /Catalog /Pages 2 0 R >>", *nodes, "<< /Type /Page >>"])
     return [("limit_headless", bytes([DETECT_NAMES.index("f.xml")]) + pdf)]
 
 
