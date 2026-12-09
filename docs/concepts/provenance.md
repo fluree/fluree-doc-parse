@@ -86,7 +86,10 @@ reader decides is where one turn ends and the next begins — see
 [Transcripts](../inputs/transcripts.md#turns). `eml` and `msg` likewise: the
 reader decides where a quoted message begins, from the line that introduces
 it. An email body sent only as HTML keeps the HTML reader's evidence,
-`html`, under the email reader's provenance.
+`html`, under the email reader's provenance. A [record](../inputs/records.md)
+or a [media asset](../inputs/media-assets.md) is read with `declared`
+evidence, under the provenance `xml`, `json` or `axf`: each element's class
+is what the reading plan says its field is.
 
 One value in a declared format is inferred: `keyword`, a heading an HTML page
 or a text file shows without declaring it, read from a paragraph that is a

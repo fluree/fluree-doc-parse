@@ -753,6 +753,31 @@ the speaker's mention spans `nif:beginIndex` to `nif:beginIndex` plus the
 length of the name. That is the span to link to a person record. The times
 never appear in the text, so they never become entities.
 
+## Records say which field
+
+```json
+{
+  "@type": "doco:Paragraph",
+  "doc:sourcePath": "/record/body",
+  "doc:sourceField": "body",
+  "doc:evidence": "declared",
+  "nif:isString": "The city confirmed the closure on Tuesday."
+}
+```
+
+An element read from a [record](../inputs/records.md) or a [media
+asset](../inputs/media-assets.md) carries the path of the field it was read
+from, or of the track for what was said, in place of a page position
+(`doc:sourcePath`), and the name of the field its text is in
+(`doc:sourceField`): the name every value of the field shares, which a
+reading plan and a mapping use, where the path names one value. Its text is
+the field's value as a person reads it, or one paragraph of it, with its
+whitespace normalized: a mention found in the text is found in the field
+with the same words, not always the same spaces. An XML paragraph with markup in it
+(`<p>The mayor <a>Ada Lind</a> said yes.</p>`) is one field whose value is
+all its text, the link's included, and is read once. A media asset's turns and
+sections carry `doc:startMs` and `doc:endMs` as a transcript's do.
+
 ## Emails are threads of messages
 
 ```json

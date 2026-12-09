@@ -44,11 +44,13 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `continues` | tables continued from the page before | the `id` of the table this one carries on |
 | `datums` | workbook tables | same shape as `cells`: each cell's stored value as `{type, value}` (`xsd:decimal`, `xsd:date`, …), or `null` for text |
 | `links` | where the source has any | hyperlinks over this element's text |
-| `turn` | [transcripts](../inputs/transcripts.md) | `{speaker?, start_ms, end_ms}`: who spoke and when |
+| `turn` | [transcripts](../inputs/transcripts.md), [media assets](../inputs/media-assets.md) | `{speaker?, start_ms, end_ms}`: who spoke and when |
 | `message` | [email](../inputs/email.md), on the element opening each message | the message's header: `from`, `to`, `cc`, `date`, `subject`, … |
 | `resumes` | email, where a message goes on after a quote nested in it | the `id` of the element that opened that message |
 | `signature` | email | `true` on each element of a message's signature |
 | `notes_for` | [PPTX](../inputs/office-and-web.md#pptx) speaker notes | the index of the slide whose notes the element is part of; such elements come after the deck's last slide |
+| `source_path` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the path of the field or track the element was read from: `/record/body`, `/text/0`, `Stratum:SUBTITLES` |
+| `source_field` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the name of the field the text is in, shared by every value of it: `body`, `text`, `SUBTITLES` |
 
 Absent fields are **omitted**, not null. `bbox` in particular: an element with
 no geometry has no `bbox` key, and this is load-bearing — see [Measured vs

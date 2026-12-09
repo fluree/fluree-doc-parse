@@ -2009,6 +2009,15 @@ impl<'a, W: Write> Emitter<'a, W> {
             self.at(idx).insert("doc:startMs".into(), json!(t.start_ms));
             self.at(idx).insert("doc:endMs".into(), json!(t.end_ms));
         }
+        // A record places an element in one of its fields.
+        if let Some(path) = &e.source_path {
+            self.at(idx)
+                .insert("doc:sourcePath".into(), Value::String(path.clone()));
+        }
+        if let Some(field) = &e.source_field {
+            self.at(idx)
+                .insert("doc:sourceField".into(), Value::String(field.clone()));
+        }
     }
 
     fn set_offsets(&mut self, idx: usize, start: usize, end: usize) {
@@ -5266,6 +5275,19 @@ mod tests {
         let link = find(&g, "doc:Link");
         assert_eq!(link[0]["nif:isString"], "ç");
         assert_eq!(link[1]["nif:isString"], "€");
+    }
+
+    #[test]
+    fn an_element_read_from_a_field_says_which() {
+        let mut e = el("doco:Paragraph", "Eight programs end.", None);
+        e.source_path = Some("/record/lead".into());
+        e.source_field = Some("lead".into());
+        let g = graph(&[e, el("doco:Paragraph", "No field.", None)]);
+        let ps = find(&g, "doco:Paragraph");
+        assert_eq!(ps[0]["doc:sourcePath"], "/record/lead");
+        assert_eq!(ps[0]["doc:sourceField"], "lead");
+        assert!(ps[1].get("doc:sourcePath").is_none());
+        assert!(ps[1].get("doc:sourceField").is_none());
     }
 
     #[test]

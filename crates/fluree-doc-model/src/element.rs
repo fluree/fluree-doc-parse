@@ -283,6 +283,28 @@ pub struct Element {
     /// writers set them apart from the body.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes_for: Option<usize>,
+    /// Where in the source this element was read from, for sources that
+    /// name their parts: the field of a record (`/record/body`,
+    /// `/items/0/text`) or the track of a media asset
+    /// (`Stratum:SUBTITLES`). Absent for every other reader, where the
+    /// position on the page or in the recording is the address.
+    ///
+    /// A path and not an offset into the file: the file's own characters
+    /// are escaped and encoded, so a count against them is a count against
+    /// something nobody reads. The element's text is the field's value as a
+    /// person reads it, or one paragraph of it, with its whitespace
+    /// normalized: a mention found in the text is found in the field with
+    /// the same words, not always the same spaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    /// The name of the field the element's text was read from, for the
+    /// readers that set [`Self::source_path`]: the name the record gives
+    /// every value of the field (`body`, `authors/author/name`, `SUBTITLES`),
+    /// where the path names one value (`/record/body`). What a reading plan
+    /// and a mapping call the field, so a consumer showing the element
+    /// beside the field need not derive it from the path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_field: Option<String>,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -387,6 +409,8 @@ impl Element {
             resumes: None,
             signature: false,
             notes_for: None,
+            source_path: None,
+            source_field: None,
             provenance,
             evidence,
         }
