@@ -19,6 +19,18 @@ jobs:
       # feature (the CLI reads pictures itself), so `parse_with_ocr` and its
       # tests build only here.
       - run: cargo test -p fluree-doc-docx -p fluree-doc-xlsx --features ocr
+  # The record reader's block model under musl's allocator: `peak_memory`
+  # counts each block as the allocator that hands it out sizes it, and
+  # `cargo test` above checks only glibc's (the musl half was checked by
+  # hand). The crate is pure Rust, so the target's own C runtime links it.
+  record-memory-musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: cargo test -p fluree-doc-record --target x86_64-unknown-linux-musl --test peak_memory
   # The built-in OCR engine end to end: the tests `cargo test` skips because
   # they need the asset pack, which is not in the repository. build.py makes
   # the pack from its publishers' files at pinned versions, checking every

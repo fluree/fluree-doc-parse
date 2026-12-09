@@ -28,8 +28,8 @@
 //! case's size or the threshold, look at what grew: an allocation made
 //! before it is charged is the bug this test is for.
 //!
-//! Run it under musl too: `cargo test --target x86_64-unknown-linux-musl
-//! --test peak_memory`.
+//! CI runs it under musl too (the `record-memory-musl` job): `cargo test
+//! --target x86_64-unknown-linux-musl --test peak_memory`.
 
 use fluree_doc_model::budget::{block_footprint, Budget, MAX_WORK};
 use fluree_doc_record::{
