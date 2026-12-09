@@ -874,7 +874,7 @@ fn web_page(data: &[u8]) -> Option<WebPage> {
 
 /// Whether an element named `name` (its prefix aside, any case) is one of
 /// HTML's, as a fragment of a web page opens with one.
-fn is_html_element(name: &str) -> bool {
+pub(crate) fn is_html_element(name: &str) -> bool {
     // The WHATWG index of elements, and the obsolete ones a page may still
     // hold (its "Non-conforming features").
     const ELEMENTS: &str = "a abbr address area article aside audio b base bdi bdo \

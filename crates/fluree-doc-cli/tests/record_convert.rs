@@ -237,6 +237,54 @@ fn a_record_on_standard_input_without_a_plan_is_told_how_to_give_one() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// A fragment of a web page on standard input opens like an XML record,
+// but a plan would read it as one: it is told to read it as a page, which
+// it does from a file named `.html`.
+#[test]
+fn an_html_fragment_on_standard_input_is_told_to_read_it_as_a_page() {
+    let dir = scratch("fragment-hint");
+    let fragment = "<div><p>Hello</p></div>";
+    let out = fdoc_stdin(&dir, &["-f", "text"], fragment.as_bytes());
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("HTML page"), "{err}");
+    assert!(!err.contains("--reading-plan"), "{err}");
+    std::fs::write(dir.join("fragment.html"), fragment).unwrap();
+    let out = fdoc(&dir, &["fragment.html", "-f", "text"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Hello");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// A file named `.axf` holding no export is said to be no media asset, not
+// given the hint of an XML record; with a plan, a record named so reads.
+#[test]
+fn a_file_named_as_an_asset_holding_none_is_said_to_be_none() {
+    let dir = scratch("not-an-asset");
+    std::fs::write(dir.join("article.axf"), ARTICLE).unwrap();
+    let out = fdoc(&dir, &["article.axf", "-f", "text"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not one: an AXF export"), "{err}");
+    assert!(!err.contains("--reading-plan"), "{err}");
+    std::fs::write(dir.join("plan.json"), PLAN).unwrap();
+    let out = fdoc(
+        &dir,
+        &["article.axf", "-f", "text", "--reading-plan", "plan.json"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("The résumé approved"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 const PAGE: &str = "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'>\
     <head><title>A page</title></head><body><p>Secret para</p></body></html>";
 

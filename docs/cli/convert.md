@@ -286,7 +286,9 @@ give a plan. The differences from before are on inputs of that kind:
 
 - a directory scan lists `.axf` files (below), so a directory holding a
   PDF and an `.axf` file is two inputs and needs `--out-dir`, and an
-  `.axf` file that is no media asset counts among the batch's failures;
+  `.axf` file that is no media asset counts among the batch's failures,
+  refused as one (`named as a media asset (.axf) but not one`; with a
+  plan, an XML or JSON record named `.axf` is read by it);
 - `--parse-attachments` reads a media asset an e-mail carries, which it
   refused before, and writes its conversion beside the others;
 - a directory's `.xml` and `.json` files, left out, are counted in a note

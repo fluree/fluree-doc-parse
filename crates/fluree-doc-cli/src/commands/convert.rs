@@ -948,6 +948,13 @@ fn read_source(
         Dispatched::Route(route, data) => (route, data),
     };
     match route {
+        // Named a media asset and holding none: said so, rather than given
+        // the hint of an XML or JSON record, which a plan would read.
+        common::Route::Record
+            if plan.is_none() && common::named_an_asset(path) && !common::holds_an_asset(&data) =>
+        {
+            return Err(NOT_AN_ASSET.into());
+        }
         common::Route::Record => return convert_record(&data, src, plan, args, quiet),
         common::Route::XmlDocument(vocabulary) => {
             return convert_xml_document(&data, src, vocabulary, args)
@@ -1284,6 +1291,10 @@ fn reading_plan(path: &Path) -> Result<fluree_doc_record::ReadingPlan, String> {
 /// (`fluree_doc_model::budget::Budget::default`, the limits `--max-memory`
 /// sets): the record is read within it, and its document read from what
 /// the record leaves of it.
+/// What an input named `.axf` that holds no AXF export is refused with.
+const NOT_AN_ASSET: &str = "named as a media asset (.axf) but not one: \
+                            an AXF export's root element is AXFRoot";
+
 fn convert_record(
     data: &[u8],
     src: &Source,
@@ -1294,6 +1305,8 @@ fn convert_record(
     use fluree_doc_record::{Sniffed, Syntax};
     const NO_PLAN: &str = "an XML or JSON record is read with --reading-plan, \
                            which says which of its fields are text";
+    const HTML_FRAGMENT: &str = "this looks like a fragment of an HTML page, not a record: \
+                                 a page is read as one from a file named .html";
     let stem = src.stem;
     // Only a media asset has a plan by default: an XML record or a JSON
     // object with none is refused by its head, before it is read. A JSON
@@ -1302,14 +1315,19 @@ fn convert_record(
         let text = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
         text.trim_ascii_start().starts_with(b"{")
     };
-    if plan.is_none()
-        && match fluree_doc_record::sniff(data) {
-            Some(Sniffed::Record(Syntax::Xml)) => true,
-            Some(Sniffed::Record(Syntax::Json)) => object(),
-            _ => false,
+    // A fragment of a web page on standard input (`<div>…`) opens like an
+    // XML record: a plan would read it as one, so the hint is the page's.
+    let html_fragment =
+        || fluree_doc_record::root_name(data).is_some_and(|name| common::is_html_element(&name));
+    if plan.is_none() {
+        match fluree_doc_record::sniff(data) {
+            Some(Sniffed::Record(Syntax::Xml)) if html_fragment() => {
+                return Err(HTML_FRAGMENT.into());
+            }
+            Some(Sniffed::Record(Syntax::Xml)) => return Err(NO_PLAN.into()),
+            Some(Sniffed::Record(Syntax::Json)) if object() => return Err(NO_PLAN.into()),
+            _ => {}
         }
-    {
-        return Err(NO_PLAN.into());
     }
     let mut budget = fluree_doc_model::budget::Budget::default();
     let record =
