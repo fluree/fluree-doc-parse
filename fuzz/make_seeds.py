@@ -450,6 +450,22 @@ def html() -> list[tuple[str, bytes]]:
     nested = "<div>" * 600 + "deep" + "</div>" * 600
     remade = "<p>" + "".join(f"<b id=b{i}>" for i in range(200)) + "<p>x" * 2000
     attrs = "<p " + " ".join(f"a{i}=1" for i in range(5000)) + ">x</p>"
+    # An XHTML page whose document type holds an internal subset: literals,
+    # a comment and a processing instruction holding a `>`, and a parameter
+    # entity reference, which the reader sets aside before parsing.
+    subset = (
+        '<?xml version="1.0"?>\n<!-- prolog -->\n'
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "xhtml1-strict.dtd" [\n'
+        '  <!ENTITY a "x>y"> <!ENTITY b \'it"s ]>\'> <!-- a > b -->\n'
+        '  <!ATTLIST p lang CDATA "en"> <!ELEMENT q (#PCDATA)> <?pi data?> %ext;\n'
+        ']>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Subset</title></head>'
+        "<body><p>Para [one] ]&gt; two</p><p>&a; &amp;</p></body></html>"
+    )
+    # One the reader leaves as written: a stray apostrophe opens no literal.
+    loose = (
+        "<!DOCTYPE html [ <!ENTITY a don't> ]><p>Real</p><p>It's here</p>\n]>"
+        "<table><tr><td>Cell</td></tr></table>"
+    )
     return [
         ("seed.html", page.encode()),
         ("seed_latin1.html", '<html><head><meta charset="iso-8859-1"></head><body><p>Caf\xe9 l\x92art</p></body></html>'.encode("latin-1")),
@@ -458,6 +474,8 @@ def html() -> list[tuple[str, bytes]]:
         ("seed_nested.html", nested.encode()),
         ("seed_remade.html", remade.encode()),
         ("seed_attrs.html", attrs.encode()),
+        ("seed_subset.html", subset.encode()),
+        ("seed_subset_loose.html", loose.encode()),
     ]
 
 

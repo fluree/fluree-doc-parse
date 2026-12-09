@@ -1019,6 +1019,33 @@ Content-Type: text/html; charset=utf-8\r\n\
         assert_eq!(texts(&email)[1..], ["Tuesday works."]);
     }
 
+    // An HTML body whose document type has an XML internal subset, and a
+    // frameset or a `<noframes>` before its body after it, is read as
+    // written: its subset's leftovers and all, the text after the frameset
+    // and the `<noframes>` stay, as they were before subsets were taken out.
+    #[test]
+    fn an_html_body_with_a_subset_and_a_frameset_keeps_its_text() {
+        let subset = "<!DOCTYPE html [ <!ENTITY a \"x\"> ]>";
+        for (html, read) in [
+            (
+                "<frameset><frame></frameset><p>Mail after frameset</p>",
+                &["]>", "Mail after frameset"][..],
+            ),
+            (
+                "<html><head><title>T</title><noframes>Mail noframes</noframes></head>\
+                 <body><p>B</p></body></html>",
+                &["]>TMail noframes", "B"],
+            ),
+        ] {
+            let src = format!(
+                "From: Lena Holt <lena@example.com>\r\nSubject: S\r\n\
+                 Content-Type: text/html; charset=utf-8\r\n\r\n{subset}{html}\r\n"
+            );
+            let email = parse(src.as_bytes()).unwrap();
+            assert_eq!(texts(&email)[1..], *read, "{html}");
+        }
+    }
+
     /// A message of a plain text and an HTML alternative, then `parts`
     /// (headers, body) related to them.
     fn alternatives(plain: &str, htmls: &[String], parts: &[(&str, &str)]) -> String {
@@ -1041,6 +1068,23 @@ Content-Type: text/html; charset=utf-8\r\n\
         }
         m.push_str("--rel--\r\n");
         m
+    }
+
+    #[test]
+    fn a_subset_s_leftovers_do_not_choose_the_alternative() {
+        // The plain text keeps a reference, and the HTML shows it too: the
+        // plain text is read. Read with the subset's leftovers, the literal's
+        // `>` ended the document type and its `<!--` hid the whole HTML, so
+        // the reference was not shown, the HTML was read and the body was
+        // empty.
+        let html = "<!DOCTYPE html [ <!ENTITY a \"y><!--\"> ]>\
+                    <html><body><p>Q&amp;amp;A here</p></body></html>"
+            .to_string();
+        let src = alternatives("Q&amp;A here", &[html], &[]);
+        assert_eq!(
+            texts(&parse(src.as_bytes()).unwrap())[1..],
+            ["Q&amp;A here"]
+        );
     }
 
     #[test]
