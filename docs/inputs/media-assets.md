@@ -154,7 +154,9 @@ A plan's `tracks` say which tracks to read:
   speaker turns the way a [caption file](transcripts.md#turns)'s cues are,
   each a `doco:Paragraph` with its start and end. Of several speech tracks,
   the first the asset holds words in is read: captions and a transcript of
-  the same recording are the same words twice.
+  the same recording are the same words twice. Another that holds words
+  too (captions in a second language) is not read, and a warning names it
+  and the one read (on stderr from the CLI); a track of sections alike.
 - **Sections**: each segment is a `doco:SectionTitle` with its times,
   level 2 under a title, level 1 without one, and what was said from its
   start to the next section's is its content. A turn never runs across the
@@ -185,11 +187,15 @@ not taken for speech even when each holds a single note; a track of
 chapters holding a number and a title is not either. A track of chapters
 holding its titles alone, each lasting, has the shape of captions and is
 taken for them: an archive with one names its speech in a plan of its own.
-The longest such track is the one read. What an attribute says of a segment
-is beside the point: a caption with a note on it is a caption.
+The longest such track is the one read, and each other one is named in a
+warning: an asset captioned in two languages reads one, and says which it
+left. What an attribute says of a segment is beside the point: a caption
+with a note on it is a caption.
 
 The archive's own fields (a synopsis, a description) are read only by a plan
-that names them.
+that names them. Avid's data model makes none of them mandatory, so no
+default can count on one: `ABSTRACT` and `REMARK` are a site's own, and
+`DESCRIPTION`, the one its common attributes name, need not be filled in.
 
 ## Detection
 

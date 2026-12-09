@@ -133,6 +133,32 @@ fn read_into(
         .any(|e| e.kind == TITLE && e.level == Some(1));
     let section_level = if titled { 2 } else { 1 };
     let read = read_tracks(record, plan, budget)?;
+    // One track is read for a role, the first given that holds text: a
+    // track given after it that holds text too is said to be left, so that
+    // captions in a second language are not lost unseen.
+    for (role, what) in [
+        (TrackRole::Speech, "speech"),
+        (TrackRole::Sections, "sections"),
+    ] {
+        let mut holding = tracks_holding(record, plan, role);
+        let Some((chosen, _)) = holding.next() else {
+            continue;
+        };
+        for (left, _) in holding.filter(|(t, _)| t.name != chosen.name) {
+            let warning = budget.written(&[
+                &"track `",
+                &Quoted(&left.name),
+                &"` holds ",
+                &what,
+                &" too and is not read: the ",
+                &what,
+                &" read is track `",
+                &Quoted(&chosen.name),
+                &"`'s",
+            ])?;
+            budget.push(&mut warnings, warning, &[])?;
+        }
+    }
     for part in read.parts {
         if let Some(s) = part.section {
             // Its title was spent at its block with the section, and is
@@ -296,10 +322,20 @@ fn track_for<'a>(
     plan: &'a ReadingPlan,
     role: TrackRole,
 ) -> Option<(&'a Track, &'a str)> {
+    tracks_holding(record, plan, role).next()
+}
+
+/// The tracks given for `role` that the record holds text in, with the
+/// field each is read by, in the plan's order.
+fn tracks_holding<'a>(
+    record: &'a Record,
+    plan: &'a ReadingPlan,
+    role: TrackRole,
+) -> impl Iterator<Item = (&'a Track, &'a str)> + 'a {
     plan.tracks
         .iter()
-        .filter(|rule| rule.role == role)
-        .find_map(|rule| {
+        .filter(move |rule| rule.role == role)
+        .filter_map(move |rule| {
             let track = record.tracks.iter().find(|t| t.name == rule.track)?;
             track
                 .segments
@@ -1093,6 +1129,23 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    // One track is read for speech, the first given that holds any: a
+    // second that holds speech too (captions in another language) is said
+    // to be left, and a track given that holds none is not mentioned.
+    #[test]
+    fn a_speech_track_left_for_another_is_said_to_be() {
+        let c = read_document(&asset(), &asset_plan());
+        assert_eq!(
+            c.warnings,
+            ["track `SPOKEN_WORD` holds speech too and is not read: \
+              the speech read is track `SUBTITLES`'s"]
+        );
+        // Given alone, no other is left.
+        let mut plan = asset_plan();
+        plan.tracks.retain(|r| r.track != "SPOKEN_WORD");
+        assert!(read_document(&asset(), &plan).warnings.is_empty());
     }
 
     #[test]
