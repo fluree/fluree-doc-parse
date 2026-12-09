@@ -646,7 +646,10 @@ beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
 by default, which do not shrink with `--max-memory`. A page limit past
 250,000 adds what the PDF parser keeps for the pages past that, 1.5 KiB
 each ([A PDF's page tree](#a-pdfs-page-tree)). A zip container whose
-directory does not read, or is ZIP64, is counted at that whole. A document that needs more than there is runs alone.
+directory does not read, or is ZIP64, is counted at that whole, and so
+is a media asset (`.axf`, or an asset under another name): its segments
+may each copy one object they share, so a 1.3 MB asset whose 5,000
+segments point at one 1 MiB caption reads to the whole budget. A document that needs more than there is runs alone.
 Each is still read within its budget, whatever it was counted at.
 
 The figures are the most measured on 865 files and on generated files of

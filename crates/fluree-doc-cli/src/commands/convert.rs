@@ -496,7 +496,8 @@ fn document_memory(input: u64) -> u64 {
 /// its content is counted to take ([`need`](super::content::need)), never
 /// more than [`document_memory`], what a document may take at its whole
 /// budget. A zip container whose parts cannot be counted is counted at
-/// that.
+/// that, and so is a media asset (`.axf`): its segments may each copy one
+/// object they share, so a 1.3 MB asset can read to the whole budget.
 ///
 /// What it does not see: a PDF whose compressed content draws far more
 /// than its bytes (a page of 31 KB drawing 20 million glyphs), images

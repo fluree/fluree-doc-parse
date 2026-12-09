@@ -899,6 +899,13 @@ pub(crate) fn named_an_asset(path: &Path) -> bool {
     has_extension(path, &["axf"])
 }
 
+/// Whether `data` is a media asset export, by its root element
+/// (`AXFRoot`), whatever its name.
+pub(crate) fn holds_an_asset(data: &[u8]) -> bool {
+    use fluree_doc_record::{Sniffed, Syntax};
+    fluree_doc_record::sniff(data) == Some(Sniffed::Record(Syntax::Axf))
+}
+
 /// Whether a file is named as a record: `.xml` or `.json`. These name every
 /// kind of data, and only a reading plan says that they hold documents.
 pub(crate) fn named_a_record(path: &Path) -> bool {
