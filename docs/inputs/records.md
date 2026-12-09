@@ -478,8 +478,8 @@ on gives it back with `Budget::free_blocks`, at `record_footprint` or
   writes.
 - No schema: a field is whatever the source writes, and two kinds of record
   that share a root are told apart by a consumer's `Match`, not here.
-- XML nests at most `xml::MAX_DEPTH` (256) elements deep, libxml2's default
-  limit; JSON at most `json::MAX_DEPTH` (126) arrays and objects, the
+- XML, a media asset included, nests at most `xml::MAX_DEPTH` (256)
+  elements deep, libxml2's default limit; JSON at most `json::MAX_DEPTH` (126) arrays and objects, the
   reader stopping one level short of serde_json's own limit so that a file
   too deep is said to be so. Both are `RecordError::TooDeep`. A record is a
   form a few levels deep, and every field carries the path of the elements
@@ -663,7 +663,7 @@ encoding (above), its message quoting at most 80 characters of a name or
 a token of the file (an encoding's label aside, a kilobyte at most), `RecordError::NotARecord` for one that is and holds no
 record (no element, a JSON value that is not an object, an AXF export with
 no asset, a document in a document vocabulary), `RecordError::TooDeep` for
-XML nested past `xml::MAX_DEPTH` or JSON past `json::MAX_DEPTH`, refused at
+XML (a media asset included) nested past `xml::MAX_DEPTH` or JSON past `json::MAX_DEPTH`, refused at
 the first level too deep, `RecordError::TooLarge(TooLarge)`
 for a record that would take more than its budget, refused as the
 reader passes it: the budget's `TooLarge`, also the error's `source()`,

@@ -599,6 +599,13 @@ fn parse(text: &str, budget: &mut Budget) -> Result<(Vec<Object>, Vec<Attribute>
             .read_event()
             .map_err(|e| malformed(format_args!("{e}")))?;
         let (e, empty) = match event {
+            // Nested as deep as an XML record may be ([`xml::MAX_DEPTH`]),
+            // an asset being one.
+            Event::Start(_) | Event::Empty(_) if depth >= xml::MAX_DEPTH => {
+                return Err(RecordError::TooDeep {
+                    limit: xml::MAX_DEPTH,
+                });
+            }
             Event::Start(e) => {
                 opened.open(e.name().as_ref(), depth, budget)?;
                 depth += 1;
@@ -1039,6 +1046,38 @@ mod tests {
     <Meta name="CHAPTER_NAME" format="string">City budget</Meta>
   </MAObject>
 </AXFRoot>"#;
+
+    /// [`PROGRAM`] with `levels` elements nested in its root after its
+    /// objects: `levels + 1` deep, its root counted.
+    fn nested_in_program(levels: usize, inner: &str) -> Vec<u8> {
+        let nest = format!(
+            "{}{inner}{}</AXFRoot>",
+            "<x>".repeat(levels),
+            "</x>".repeat(levels)
+        );
+        utf16(&PROGRAM.replacen("</AXFRoot>", &nest, 1))
+    }
+
+    // An asset nests as deep as an XML record may, as `limits.md` says:
+    // refused at the element past it, an empty one counted alike.
+    #[test]
+    fn an_asset_nested_past_the_xml_limit_is_refused() {
+        let limit = xml::MAX_DEPTH;
+        assert!(read(&nested_in_program(limit - 1, "")).is_ok());
+        assert_eq!(
+            read(&nested_in_program(limit, "")),
+            Err(RecordError::TooDeep { limit })
+        );
+        assert_eq!(
+            read(&nested_in_program(limit - 1, "<y/>")),
+            Err(RecordError::TooDeep { limit })
+        );
+        // 100,000 levels are refused at the 257th, not walked.
+        assert_eq!(
+            read(&nested_in_program(100_000, "")),
+            Err(RecordError::TooDeep { limit })
+        );
+    }
 
     #[test]
     fn an_export_is_known_by_its_root() {

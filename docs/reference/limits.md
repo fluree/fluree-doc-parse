@@ -474,8 +474,9 @@ beyond the blocks they hand out is not counted. See
 [Records](../inputs/records.md#limitations) for what is spent, and the
 measures at a limit of 256 MiB.
 
-XML nests at most 256 elements deep and JSON 126 arrays and objects
-(`RecordError::TooDeep`), whatever the memory limit.
+XML, a media asset (`.axf`) included, nests at most 256 elements deep and
+JSON 126 arrays and objects (`RecordError::TooDeep`), whatever the memory
+limit.
 
 ## Parts inflated
 
