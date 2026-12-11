@@ -11,6 +11,7 @@ fluree-doc-cli          the fdoc binary
       ├── fluree-doc-markdown  Markdown reader
       ├── fluree-doc-text      plain-text reader
       ├── fluree-doc-html      HTML reader
+      ├── fluree-doc-epub      EPUB reader (uses the HTML reader)
       ├── fluree-doc-docx      DOCX reader ─┐
       ├── fluree-doc-pptx      PPTX reader ─┼── fluree-doc-ooxml  the package layer they share
       ├── fluree-doc-xlsx      XLSX reader ─┘
@@ -33,11 +34,12 @@ and read through the page layout by their own crates. A record is told
 there too (`fluree_doc_read::route`), and read by `fluree-doc-record` with
 the caller's reading plan.
 
-Every reader depends on `fluree-doc-model`, and on no other reader but three:
-the email reader reads HTML bodies with the HTML reader, the `.xls`
-reader lays its sheets out with the XLSX reader, and the record reader
-groups a track's captions into turns with the transcript reader, so that a
-turn is the same thing from a caption file and from a media asset. The three Office
+Every reader depends on `fluree-doc-model`, and on no other reader but
+four: the email reader reads HTML bodies with the HTML reader, the EPUB
+reader its pages, the `.xls` reader lays its sheets out with the XLSX
+reader, and the record reader groups a track's captions into turns with
+the transcript reader, so that a turn is the same thing from a caption
+file and from a media asset. The three Office
 readers share `fluree-doc-ooxml`, the package layer under all three formats.
 That is the point of the split: **a Markdown or DOCX consumer never compiles
 a PDF engine.** Only the DOCX and XLSX readers' `ocr` feature, which reads
@@ -60,6 +62,7 @@ PDF layout.
 | `fluree-doc-doc` | `parse(&[u8]) -> Result<Vec<Element>, DocError>`: a `.doc`'s text, tables and notes through its piece table; `is_doc` |
 | `fluree-doc-xls` | `parse(&[u8]) -> Result<Vec<Element>, XlsError>`, BIFF8 through calamine, given a workbook rewritten from the records a walk of its own checked; `parse_with_info`; `is_xls`; `parse_xlsb` and `is_xlsb`, the binary workbook, its package inflated against bounds first and its records read here |
 | `fluree-doc-odf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo, Format), OdfError>`: `.odt`, `.ods`, `.odp`; `Format::sniff` by the `mimetype` |
+| `fluree-doc-epub` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo), EpubError>`: the spine's (X)HTML pages in reading order, read by the HTML reader within one budget, ids run across the book; `parse_within`; `is_epub`, by the `mimetype` |
 | `fluree-doc-rtf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo), RtfError>`: paragraphs, headings by outline level or style, lists, tables, notes, comments, header and footer; `is_rtf` |
 | `fluree-doc-csv` | `parse(&[u8]) -> Result<Vec<Element>, CsvError>`: one table under its header row, the delimiter sniffed; `parse_with` names it; `decode`, `sniff` |
 | `fluree-doc-transcript` | `parse(&[u8]) -> Result<Vec<Element>, TranscriptError>`, WebVTT or SubRip; `Format::sniff`; `caption_turns(&[Caption]) -> Vec<(Turn, String)>`, for captions handed over by a container, and `caption_turns_within(&[Caption], &mut dyn Meter) -> Result<_, Refused>`, the same asking a caller's `Meter` before every block it allocates |

@@ -48,6 +48,7 @@ const FIXTURES: &[(&str, Kind, Option<&str>)] = &[
     ),
     ("ppt/ppt_ok.ppt", Kind::Ppt, None),
     ("rtf/seed_text.rtf", Kind::Rtf, None),
+    ("epub/seed.epub", Kind::Epub, Some("Chapter Two")),
     ("pdf/seed_text.pdf", Kind::Pdf, None),
     ("xps/seed.xps", Kind::Xps, None),
     ("email/seed.eml", Kind::Email, None),
@@ -113,6 +114,7 @@ fn a_file_with_a_signature_is_told_without_its_name() {
                 | Kind::Xlsb
                 | Kind::Xps
                 | Kind::Rtf
+                | Kind::Epub
                 | Kind::Email
         );
         let bytes = bytes(path);

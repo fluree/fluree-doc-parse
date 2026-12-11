@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
+  XHTML pages in reading order, each by the HTML reader, within the book's
+  one budget; title, creators and dates from the package document. It is
+  recognised by its `mimetype` whatever its name (`fluree_doc_read::Kind::Epub`),
+  so a caller of `fluree_doc_read::read` reads it without a change.
+  `fluree_doc_ooxml::Package::read_bytes_within` reads a part's bytes
+  within the document's budget, as `read_within` reads its text.
 - New crate `fluree-doc-read`: a file's format told from its bytes, and
   from its name or declared media type where they cannot tell (`detect`,
   `Hint`, `Kind`, `refusal`), and every format not laid out as pages read

@@ -1,0 +1,17 @@
+[package]
+name = "fluree-doc-epub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "EPUB to Fluree document elements (DoCO-typed): the spine's XHTML read in reading order by the HTML reader"
+
+[dependencies]
+fluree-doc-model.workspace = true
+fluree-doc-ooxml.workspace = true
+fluree-doc-html.workspace = true
+quick-xml = "0.36"
+
+[dev-dependencies]
+serde_json.workspace = true
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }

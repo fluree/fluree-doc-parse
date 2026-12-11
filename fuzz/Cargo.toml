@@ -17,6 +17,7 @@ fluree-doc-doc = { path = "../crates/fluree-doc-doc" }
 fluree-doc-ppt = { path = "../crates/fluree-doc-ppt" }
 fluree-doc-odf = { path = "../crates/fluree-doc-odf" }
 fluree-doc-rtf = { path = "../crates/fluree-doc-rtf" }
+fluree-doc-epub = { path = "../crates/fluree-doc-epub" }
 fluree-doc-xps = { path = "../crates/fluree-doc-xps" }
 fluree-doc-docx = { path = "../crates/fluree-doc-docx" }
 fluree-doc-xlsx = { path = "../crates/fluree-doc-xlsx" }
@@ -173,6 +174,13 @@ bench = false
 [[bin]]
 name = "record"
 path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "epub"
+path = "fuzz_targets/epub.rs"
 test = false
 doc = false
 bench = false

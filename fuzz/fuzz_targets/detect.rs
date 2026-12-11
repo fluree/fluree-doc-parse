@@ -46,6 +46,7 @@ const NAMES: &[&str] = &[
     "f.xml",
     "f.json",
     "f.axf",
+    "f.epub",
     "-",
 ];
 

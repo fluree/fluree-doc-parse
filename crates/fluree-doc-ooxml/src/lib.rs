@@ -262,6 +262,38 @@ impl<'a> Package<'a> {
         Ok(v)
     }
 
+    /// A part's bytes, read whole within what is left of the document's
+    /// `budget` and spent from it, as [`Package::read_within`] reads a
+    /// part's text: for a part that need not be UTF-8 (a web page in an
+    /// EPUB, which declares its own encoding). `Ok(None)` where the package
+    /// has no such part or it does not read, and refused as too large where
+    /// it holds more than the budget has left.
+    pub fn read_bytes_within(
+        &mut self,
+        part: &str,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<u8>>, TooLarge> {
+        let max = budget.memory_left() / PART_BYTES;
+        let Ok(entry) = self.zip.by_name(part) else {
+            return Ok(None);
+        };
+        let declared = entry.size();
+        let read = if declared > max {
+            Err(Unread::TooLarge)
+        } else {
+            read_declared(entry, declared, max)
+        };
+        match read {
+            Ok(v) => {
+                budget.spend_bytes(v.len() as u64)?;
+                Ok(Some(v))
+            }
+            // Past what is left: spending it refuses, naming the budget.
+            Err(Unread::TooLarge) => budget.spend_bytes(max + 1).map(|()| None),
+            Err(Unread::Broken) => Ok(None),
+        }
+    }
+
     /// Every part's name, in archive order.
     pub fn part_names(&self) -> Vec<String> {
         // A name the archive cannot decode names no part a reader can ask for.

@@ -28,6 +28,7 @@
   - [CSV and TSV](inputs/csv.md)
   - [OpenDocument: .odt, .ods, .odp](inputs/opendocument.md)
   - [RTF](inputs/rtf.md)
+  - [EPUB](inputs/epub.md)
   - [XPS and OpenXPS](inputs/xps.md)
   - [Transcripts: WebVTT, SubRip](inputs/transcripts.md)
   - [Email: .eml, .msg](inputs/email.md)

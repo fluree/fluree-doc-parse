@@ -172,8 +172,8 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 ///
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
-/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF and
-/// transcripts. Their elements carry no geometry. The others are
+/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB
+/// and transcripts. Their elements carry no geometry. The others are
 /// [`ReadError::OwnReader`].
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
@@ -269,6 +269,12 @@ pub fn read_with(
             reading(elements, declared(info))
         }
         Kind::Ppt => read_ppt(&data, images)?,
+        // A book: its spine's pages in reading order, each read as a web
+        // page is.
+        Kind::Epub => {
+            let (elements, info) = fluree_doc_epub::parse_with_info(&data).map_err(reader)?;
+            reading(elements, declared(info))
+        }
         // A Word 97-2003 document's text, through its piece table, and
         // what its summary information declares.
         Kind::Doc => {
