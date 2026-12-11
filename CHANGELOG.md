@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- New crate `fluree-doc-read`: a file's format told from its bytes, and
+  from its name or declared media type where they cannot tell (`detect`,
+  `Hint`, `Kind`, `refusal`), and every format not laid out as pages read
+  by its reader (`read`, `read_with`, `read_any`). It is the routing
+  `fdoc convert` reads its inputs by, moved out of the CLI, so a library
+  caller sends a file to the reader `fdoc` does. Records are told there
+  too (`route`, `Route`): where a file goes once records are looked for,
+  to the record reader, to an XML document vocabulary's, or to its kind's,
+  with a reading plan given or not; the reading plan and the reading of a
+  record stay the caller's. `fdoc`'s behaviour is unchanged.
+- `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
+  the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
+  `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
+  it first where no plan is given.
+
 ## 1.0.0 - 2026-12-04
 
 The first tagged release of `fdoc` and the `fluree-doc-*` crates.

@@ -1001,6 +1001,7 @@ dependencies = [
  "fluree-doc-pdf",
  "fluree-doc-ppt",
  "fluree-doc-pptx",
+ "fluree-doc-read",
  "fluree-doc-record",
  "fluree-doc-rtf",
  "fluree-doc-text",
@@ -1172,6 +1173,33 @@ dependencies = [
  "fluree-doc-ooxml",
  "fluree-doc-xlsx",
  "quick-xml 0.36.2",
+ "zip",
+]
+
+[[package]]
+name = "fluree-doc-read"
+version = "1.0.0"
+dependencies = [
+ "fluree-doc-csv",
+ "fluree-doc-doc",
+ "fluree-doc-docx",
+ "fluree-doc-email",
+ "fluree-doc-html",
+ "fluree-doc-image",
+ "fluree-doc-markdown",
+ "fluree-doc-model",
+ "fluree-doc-odf",
+ "fluree-doc-ooxml",
+ "fluree-doc-pdf",
+ "fluree-doc-ppt",
+ "fluree-doc-pptx",
+ "fluree-doc-record",
+ "fluree-doc-rtf",
+ "fluree-doc-text",
+ "fluree-doc-transcript",
+ "fluree-doc-xls",
+ "fluree-doc-xlsx",
+ "fluree-doc-xps",
  "zip",
 ]
 

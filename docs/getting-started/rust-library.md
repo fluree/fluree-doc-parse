@@ -200,7 +200,45 @@ it comes back unread, `PastMemoryLimit`, and the document is kept.
 
 ## Read a non-PDF source
 
-Each reader returns the same `Vec<Element>`:
+`fluree-doc-read` tells a file's format from its bytes, and from its name
+or declared media type where the bytes cannot tell, by the same routing
+`fdoc convert` reads its inputs by, and reads every format that is not laid
+out as pages:
+
+```rust
+use fluree_doc_read::{detect, read, Hint, Kind, Options};
+
+let hint = Hint { name: Some(Path::new("minutes.odt")), media_type: Some("application/octet-stream") };
+match detect(&bytes, &hint) {
+    // Pages, with their geometry: fluree-doc-pdf, -xps, -image.
+    // A message and its attachments: fluree-doc-email.
+    Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email => { /* … */ }
+    // A format no reader reads is Kind::Unsupported; read() refuses it
+    // by name (ReadError::Unsupported, fluree_doc_read::refusal).
+    kind => {
+        let reading = read(bytes, kind, &hint, &Options::default())?;
+        // reading.elements, reading.notes.info (title, author, dates)
+    }
+}
+```
+
+`Kind` is `#[non_exhaustive]`: a format gains a variant when its reader
+lands, and a caller that hands `read` whatever it does not read itself
+reads it without a change. `fluree_doc_read::read_any` is `detect` then
+`read`. The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in
+its flow are listed unread (`notes.unread_images`, `NotRead`) unless an
+`ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.
+
+Records are told by `fluree_doc_read::route(&bytes, &hint, kind, planned)`,
+which says where a file of the kind `detect` told goes once records are
+looked for: `Route::Record` (an XML or JSON record or a media asset, read
+with `fluree-doc-record` and a reading plan), `Route::XmlDocument` (an XML
+file in a document vocabulary, an XHTML page among them), or `Route::Kind`
+(the reader of its kind). With no plan (`planned` false), only a file
+`detect` sends to the PDF reader may be a record, and `fdoc convert` gives
+it to the PDF reader first; see [Records](../inputs/records.md#detection).
+
+Each reader is also a crate of its own, and returns the same `Vec<Element>`:
 
 ```rust
 let els = fluree_doc_markdown::parse(&src);       // &str

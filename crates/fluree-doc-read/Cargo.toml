@@ -1,0 +1,37 @@
+[package]
+name = "fluree-doc-read"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Any document to Fluree document elements: its format told from its bytes and its name, and the reader for it"
+
+[dependencies]
+fluree-doc-model.workspace = true
+fluree-doc-markdown.workspace = true
+fluree-doc-text.workspace = true
+fluree-doc-html.workspace = true
+fluree-doc-docx.workspace = true
+fluree-doc-pptx.workspace = true
+fluree-doc-xlsx.workspace = true
+fluree-doc-csv.workspace = true
+fluree-doc-xls.workspace = true
+fluree-doc-doc.workspace = true
+fluree-doc-odf.workspace = true
+fluree-doc-ppt.workspace = true
+fluree-doc-rtf.workspace = true
+fluree-doc-ooxml.workspace = true
+fluree-doc-transcript.workspace = true
+fluree-doc-email.workspace = true
+fluree-doc-xps.workspace = true
+# Whether an XML or JSON file, or a media asset, is a record: told, and
+# routed, here; read by the caller with its reading plan.
+fluree-doc-record.workspace = true
+# Where a picture's text goes in the flow, after its figure.
+fluree-doc-image.workspace = true
+# The image signatures and extensions only: a PDF, an XPS document and an
+# image are told here and read through the page layout by their own crates.
+fluree-doc-pdf.workspace = true
+
+[dev-dependencies]
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
