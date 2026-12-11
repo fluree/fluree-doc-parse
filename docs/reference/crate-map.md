@@ -50,7 +50,7 @@ PDF layout.
 
 | crate | contains |
 |---|---|
-| `fluree-doc-model` | `Element`, `Link`, `Target`, `Turn`, `Message`, `Mailbox`, `DocumentInfo`, `Attachment`, `Media` (an image placed in the flow) and `read_pictures`, the loop every container's pictures are read through, each once within a document's `Allowance`, `UnreadPage` and `UnreadImage` (what nothing read), `BBox`, `PageSize`, the Markdown/XHTML/DoCO/text emitters, merge denormalization, `outline::infer_headings` (headings shown by keyword and number); `budget`, what one document may make ([Limits](limits.md)), with `block_footprint` and `Budget::spend_block`, for a reader that spends what the allocator takes for each block it makes |
+| `fluree-doc-model` | `Element`, `Link`, `Target`, `Turn`, `Message`, `Mailbox`, `DocumentInfo`, `Attachment`, `Media` (an image placed in the flow) and `read_pictures`, the loop every container's pictures are read through, each once within a document's `Allowance`, `UnreadPage` and `UnreadImage` (what nothing read), `BBox`, `PageSize`, the Markdown/XHTML/DoCO/text emitters, merge denormalization, `outline::infer_headings` (headings shown by keyword and number); `charset::decode_undeclared`, text whose encoding nothing declares decoded in the one it most likely is in; `budget`, what one document may make ([Limits](limits.md)), with `block_footprint` and `Budget::spend_block`, for a reader that spends what the allocator takes for each block it makes |
 | `fluree-doc-markdown` | `parse(&str) -> Result<Vec<Element>, TooLarge>` |
 | `fluree-doc-text` | `parse(&str) -> Result<Vec<Element>, TooLarge>`; `decode(impl Into<Vec<u8>>)`, owned UTF-8 kept without a copy; `is_markdown` |
 | `fluree-doc-html` | `parse(&str) -> Result<Vec<Element>, TooLarge>`, via html5ever; `parse_with_quote_depth`, a message's body, its own images (`cid:`) as figures; `cid_ids`, the content ids its HTML shows; `parse_message`, both from one parse; `xhtml`, an XHTML page rewritten for it to be read as the XML it is |
@@ -178,6 +178,7 @@ library](../getting-started/rust-library.md#what-is-a-compatibility-surface).
 | cfb | Outlook `.msg`, Word, Excel and PowerPoint 97-2003 containers | MIT |
 | calamine | Excel 97-2003 (BIFF8) cells, pinned | MIT |
 | encoding_rs | email, CSV and RTF charsets; records in their declared encoding | (MIT OR Apache-2.0) AND BSD-3-Clause |
+| chardetng | the encoding of text, CSV, subtitles and pages that declare none | Apache-2.0 OR MIT |
 | clap | CLI | MIT OR Apache-2.0 |
 | serde, serde_json | serialization; reading JSON records and reading plans | MIT OR Apache-2.0 |
 | unicode-normalization | NFC, reading PDF presentation forms | MIT OR Apache-2.0 |

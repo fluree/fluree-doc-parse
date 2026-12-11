@@ -659,8 +659,9 @@ Latin-1, which is how `l’art` becomes `l\u0092art`. A file is decoded by its
 byte-order mark, then as UTF-8 when its bytes are valid UTF-8 (a saved page is
 often re-encoded while its `<meta>` still names the old charset), then by the
 charset it declares (in its `<meta>`, else in an XML declaration), resolved as
-browsers resolve labels (`iso-8859-1` reads as Windows-1252), then as
-Windows-1252. A page in UTF-16 with no mark is told by its XML declaration.
+browsers resolve labels (`iso-8859-1` reads as Windows-1252), then in the
+encoding a page that declares none most likely is in
+([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by its XML declaration.
 
 A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
 browser reads it, and so is every page of an [EPUB](epub.md): an element closed
@@ -926,7 +927,8 @@ header (`|---|---|`), a fenced block, two phrases in `**bold**`, or a link
 written `[label](address)`.
 
 A file is decoded by its byte-order mark, then as UTF-8 when it is valid
-UTF-8, then as Windows-1252. Windows (CR LF) and classic Mac (CR) line ends
+UTF-8, then in the legacy encoding it most likely is in ([Text
+encodings](#text-encodings)). Windows (CR LF) and classic Mac (CR) line ends
 are read as line ends.
 
 Any sequence of bytes is some text. Each line, as it is read into its
@@ -936,6 +938,22 @@ fails as too large (`fluree_doc_text::parse` returns `TooLarge`). The file
 itself is held once beside the budget: valid UTF-8 is read in place, and
 line ends are told apart in it rather than rewritten into a copy. A 300 MB
 file of one-letter lines, refused, peaks at 0.3 GB.
+
+### Text encodings
+
+Plain text, CSV, SubRip subtitles and a web page that declares no charset
+have nothing that says how their bytes are encoded once they have no
+byte-order mark and are not UTF-8. Read as Windows-1252, the commonest
+legacy encoding, Cyrillic, Greek, Central European or Japanese text came out
+garbled with no warning (`Протокол` as `Ïðîòîêîë`). They are decoded in the
+encoding they most likely are in instead, guessed by chardetng, the detector
+Firefox runs on such pages (`fluree_doc_model::charset`), from their first
+256 KiB: it scores the bytes against each legacy encoding a browser supports
+by how text in that encoding's languages is written. Western European text
+still reads as Windows-1252, which is also what ISO-8859-1 is read as. It is
+a guess: a short text in one of two encodings that share most of their
+letters (ISO-8859-2 and Windows-1250) may be taken for the other, and a few
+words in a legacy encoding may be taken for another script's.
 
 ## Why convert Markdown at all
 

@@ -1272,7 +1272,8 @@ fn normalise(text: &str) -> String {
 
 /// Bytes to text. WebVTT is UTF-8 by definition; SubRip is whatever the
 /// subtitler's machine used, so a byte-order mark is honoured and bytes that
-/// are not UTF-8 are read as Windows-1252, the usual alternative.
+/// are not UTF-8 are read in the legacy encoding they most likely are in
+/// (`fluree_doc_model::charset`), Windows-1252 where nothing is likelier.
 fn decode(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest).into_owned();
@@ -1285,27 +1286,13 @@ fn decode(bytes: &[u8]) -> String {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),
+        Err(_) => fluree_doc_model::charset::decode_undeclared(bytes),
     }
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
     let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
     String::from_utf16_lossy(&units)
-}
-
-fn cp1252(b: u8) -> char {
-    // 0x80-0x9F are where Windows-1252 departs from Latin-1; the five
-    // unassigned positions map to the control characters Latin-1 has there.
-    const HIGH: [u16; 32] = [
-        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-        0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
-        0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
-    ];
-    match b {
-        0x80..=0x9F => char::from_u32(u32::from(HIGH[usize::from(b - 0x80)])).unwrap_or('\u{FFFD}'),
-        _ => char::from(b),
-    }
 }
 
 #[cfg(test)]
@@ -1645,6 +1632,18 @@ mod tests {
         let mut cp1252 = b"1\n00:00:01,000 --> 00:00:02,000\nCaf".to_vec();
         cp1252.extend([0xE9, b' ', 0x93, b'o', b'k', 0x94]);
         assert_eq!(said(&parse(&cp1252).unwrap()), vec![(None, "Café “ok”")]);
+
+        // Subtitles saved on a Russian system: Windows-1251.
+        let ru = "1\n00:00:01,000 --> 00:00:03,000\nДобрый вечер, уважаемые зрители.\n\n\
+                  2\n00:00:03,500 --> 00:00:05,000\nНачинаем нашу передачу.\n";
+        let cp1251 = encoding_rs::WINDOWS_1251.encode(ru).0.into_owned();
+        assert_eq!(
+            said(&parse(&cp1251).unwrap()),
+            vec![(
+                None,
+                "Добрый вечер, уважаемые зрители. Начинаем нашу передачу."
+            )]
+        );
 
         let text = "1\n00:00:01,000 --> 00:00:02,000\nÜber alles\n";
         let mut utf16 = vec![0xFF, 0xFE];

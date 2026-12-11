@@ -32,6 +32,12 @@
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
   it first where no plan is given.
+- Text with no byte-order mark that is not UTF-8 and declares no charset
+  (plain text, CSV and TSV, SubRip, a web page without a charset) is
+  decoded in the legacy encoding it most likely is in, guessed by
+  chardetng (`fluree_doc_model::charset::decode_undeclared`), rather than
+  always as Windows-1252: Cyrillic, Greek, Central European and CJK text
+  no longer comes out garbled. Western European text reads as before.
 
 ## 1.0.0 - 2026-12-04
 

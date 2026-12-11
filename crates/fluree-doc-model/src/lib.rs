@@ -6,6 +6,7 @@
 //! DOCX consumer avoid compiling a PDF engine.
 
 pub mod budget;
+pub mod charset;
 pub mod doco;
 pub mod element;
 pub mod emit;
