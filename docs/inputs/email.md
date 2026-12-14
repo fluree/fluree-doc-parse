@@ -418,6 +418,10 @@ properties. Its date is then in UTC. Senders inside an Exchange
 organisation are given their SMTP address, not their internal directory
 name.
 
+Messages saved without Unicode, by older versions of Outlook, are decoded
+from the code page they name, or from that of the message's language when the
+named one does not read their text.
+
 The body is read from the plain text Outlook stores beside the formatted
 one, or from the HTML when markup was left in the plain text, as with
 `.eml`. A `.msg` whose body exists only as compressed RTF, which is rare, is
