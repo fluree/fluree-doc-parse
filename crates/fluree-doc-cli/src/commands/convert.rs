@@ -1671,6 +1671,9 @@ fn convert_image(
     if pages > 1 && !quiet {
         eprintln!("warning: {stem}: only the first of its {pages} pages is read");
     }
+    if !quiet && fluree_doc_image::is_animated_gif(&data) {
+        eprintln!("warning: {stem}: only the first frame of an animated GIF is read");
+    }
     // A model may read what OCR leaves unread, as on a scanned PDF page.
     let model_after = cfg.escalate && cfg.tier_results.is_none();
     // What OCR made of it when it took no word: kept should the model fail,
@@ -2291,7 +2294,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     }
                     if image.more_pages && !quiet {
                         eprintln!(
-                            "warning: {name}: only the first page of a multi-page image is read"
+                            "warning: {name}: only the first page or frame of the image is read"
                         );
                     }
                     // A picture has no page of the document's: it goes by

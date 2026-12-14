@@ -1732,7 +1732,7 @@ fn image_crop(bytes: &[u8], stem: &str, outdir: &Path) -> Result<serde_json::Val
         _ => fluree_doc_pdf::escalate::CropReason::Scanned,
     };
     if image.more_pages {
-        eprintln!("warning: {stem}: only the first page of a multi-page image is cropped");
+        eprintln!("warning: {stem}: only the first page or frame of the image is cropped");
     }
     if image.truncated {
         eprintln!("warning: {stem}: the file ends before its image does; part of it may be blank");
