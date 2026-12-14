@@ -95,7 +95,7 @@ pub fn read_media_head(pkg: &mut Package<'_>, part: &str) -> Result<Vec<u8>, Str
 /// A part's name as a message gives it: whole up to 120 characters, its
 /// first and last 60 past them. An archive's names may be 64 KB each, and a
 /// refusal that gave one whole was a line of that length.
-fn short_name(part: &str) -> std::borrow::Cow<'_, str> {
+pub fn short_name(part: &str) -> std::borrow::Cow<'_, str> {
     const KEPT: usize = 60;
     let cut = part.char_indices().nth(KEPT).map(|(at, _)| at);
     let end = part.char_indices().nth_back(KEPT - 1).map(|(at, _)| at);

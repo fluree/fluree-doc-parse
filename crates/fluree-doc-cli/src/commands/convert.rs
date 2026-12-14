@@ -1146,7 +1146,8 @@ fn convert_email(
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     if !email.left_out.is_empty() && !quiet {
-        eprintln!("warning: {stem}: not read: {}", email.left_out.join(", "));
+        let left_out = common::listed(&common::counted(&email.left_out), ", ");
+        eprintln!("warning: {stem}: not read: {left_out}");
     }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of
@@ -1265,7 +1266,7 @@ fn save_attachments(
                 eprintln!(
                     "note: {stem}: {left} {what}{} not converted ({}){images}{hint}",
                     plural(left),
-                    names.join(", ")
+                    common::listed(&names, ", ")
                 );
             }
         }
@@ -1353,7 +1354,7 @@ fn convert_attachments(
         let tail = if left.is_empty() {
             String::new()
         } else {
-            format!("; not converted: {}", left.join("; "))
+            format!("; not converted: {}", common::listed(&left, "; "))
         };
         eprintln!(
             "note: {}: {converted} of {} attached file(s) converted to {}{tail}",

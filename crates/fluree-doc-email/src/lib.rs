@@ -248,8 +248,9 @@ pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
 /// The files a message carries, `.eml` or `.msg`, by its content: what
 /// [`parse`] would list, without making its body into elements. An HTML
 /// body is read for the images it shows, and those are inline, as
-/// [`parse`] marks them: a logo the body draws is not a file to read.
-pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailError> {
+/// [`parse`] marks them: a logo the body draws is not a file to read. With
+/// them, [`Email::left_out`].
+pub(crate) fn attachments_of(bytes: &[u8]) -> Result<(Vec<AttachedFile>, Vec<String>), EmailError> {
     let mut read = if msg::is_compound(bytes) {
         msg::read(bytes)?
     } else {
@@ -263,7 +264,7 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailErr
     }
     read_set_aside(&mut read);
     mark_shown(&mut read);
-    Ok(read.attachments)
+    Ok((read.attachments, read.left_out))
 }
 
 /// Read the HTML versions the body is not for the images they show: shown

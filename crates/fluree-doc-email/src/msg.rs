@@ -1125,6 +1125,11 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(names, ["file0", "file2"]);
         assert_eq!(email.left_out, ["attachment file1 (it does not read)"]);
+        // Said too to a caller that takes the files alone.
+        let (files, left_out) =
+            crate::parse_attachments_of::<()>(&bytes, &Default::default(), &mut |_, _| None)
+                .unwrap();
+        assert_eq!((files.len(), left_out), (2, email.left_out));
         // One the message names and does not hold, as a file kept online.
         let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
         put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
