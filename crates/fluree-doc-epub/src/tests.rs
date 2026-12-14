@@ -3,7 +3,7 @@ use std::io::Write;
 
 /// An EPUB of `files` (name, content), its `mimetype` first and stored, as
 /// the format requires.
-fn epub(files: &[(&str, &str)]) -> Vec<u8> {
+fn epub<C: AsRef<[u8]>>(files: &[(&str, C)]) -> Vec<u8> {
     let mut buf = std::io::Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
     let stored =
@@ -13,7 +13,7 @@ fn epub(files: &[(&str, &str)]) -> Vec<u8> {
     for (name, content) in files {
         z.start_file(*name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        z.write_all(content.as_bytes()).unwrap();
+        z.write_all(content.as_ref()).unwrap();
     }
     z.finish().unwrap();
     buf.into_inner()
@@ -103,7 +103,11 @@ fn an_epub_is_told_by_its_mimetype() {
 
 #[test]
 fn the_spine_is_read_in_order_by_the_html_reader() {
-    let (els, info) = parse_with_info(&sample()).unwrap();
+    let Epub {
+        elements: els,
+        info,
+        left_out,
+    } = parse(&sample()).unwrap();
     let text = fluree_doc_model::to_text(&els);
     // In the spine's order, not the manifest's; the page marked
     // `linear="no"`, the SVG cover, a page the archive does not hold and
@@ -112,6 +116,14 @@ fn the_spine_is_read_in_order_by_the_html_reader() {
     let two = text.find("Chapter Two").expect(&text);
     assert!(one < two, "{text}");
     assert!(!text.contains("auxiliary"), "{text}");
+    assert_eq!(
+        left_out,
+        [
+            "pages set apart from the reading order",
+            "pages that are images or SVG",
+            "pages the archive does not hold, or that do not inflate",
+        ]
+    );
     // Headings, list items and tables come out as the HTML reader makes
     // them.
     let titles: Vec<&str> = els
@@ -140,7 +152,7 @@ fn the_spine_is_read_in_order_by_the_html_reader() {
 
 #[test]
 fn every_offset_resolves_in_the_text_projection() {
-    let els = parse(&sample()).unwrap();
+    let els = parse(&sample()).unwrap().elements;
     let projection = fluree_doc_model::to_text(&els);
     let doco = fluree_doc_model::to_doco(&els, &fluree_doc_model::DocoOptions::default());
     let v: serde_json::Value = serde_json::from_str(&doco).unwrap();
@@ -166,7 +178,7 @@ fn every_offset_resolves_in_the_text_projection() {
 
 #[test]
 fn a_book_without_its_package_is_refused_by_what_is_missing() {
-    let none = epub(&[]);
+    let none = epub::<&str>(&[]);
     assert!(matches!(parse(&none), Err(EpubError::NoContainer)));
     let unnamed = epub(&[(
         "META-INF/container.xml",
@@ -224,7 +236,179 @@ fn a_page_is_read_as_the_xml_it_is() {
 <!DOCTYPE html [<!ENTITY co "Acme">]>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title/><script src="a.js"/></head>
 <body><h1>One</h1><h2/><p><a id="p4"/>For &co;, <![CDATA[a < b]]>.</p></body></html>"#;
-    let els = parse(&book(&[page, "<html><body><p>Two</p></body></html>"])).unwrap();
-    let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+    let read = parse(&book(&[page, "<html><body><p>Two</p></body></html>"])).unwrap();
+    let texts: Vec<&str> = read.elements.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(texts, ["One", "For Acme, a < b.", "Two"]);
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+}
+
+#[test]
+fn the_pages_of_a_book_share_one_budget() {
+    let refused = |page: &str, memory: u64| {
+        let one = parse_within(&book(&[page]), &mut Budget::new(memory, memory));
+        assert!(one.is_ok(), "{:?}", one.err());
+        let both = parse_within(&book(&[page, page]), &mut Budget::new(memory, memory));
+        let e = both.unwrap_err();
+        assert!(matches!(e, EpubError::TooLarge(_)), "{e}");
+        e.to_string()
+    };
+    // Each page's elements fit, at 2 KiB each, and the two pages' do not.
+    let e = refused(&"<p>word</p>".repeat(300), 1 << 20);
+    assert!(e.contains("elements past"), "{e}");
+    // So do the bytes of a page that holds nothing to read.
+    let e = refused(&format!("<!--{}-->", "x".repeat(300_000)), 1 << 20);
+    assert!(e.contains("inflated"), "{e}");
+}
+
+/// A book of one page, named by `itemrefs` in its spine, its package
+/// document holding `href` for it.
+fn cited(href: &str, itemrefs: usize) -> Vec<u8> {
+    let opf = format!(
+        "<package><manifest><item id=\"p\" href=\"{href}\" \
+         media-type=\"application/xhtml+xml\"/></manifest><spine>{}</spine></package>",
+        "<itemref idref=\"p\"/>".repeat(itemrefs)
+    );
+    epub(&[
+        ("META-INF/container.xml", CONTAINER),
+        ("OEBPS/content.opf", &opf),
+        ("OEBPS/p.xhtml", "<p>x</p>"),
+    ])
+}
+
+#[test]
+fn a_spine_is_read_up_to_its_bound_and_says_so() {
+    let read = |n| parse(&cited("p.xhtml", n)).unwrap();
+    let full = read(MAX_SPINE_ITEMS);
+    assert_eq!(full.elements.len(), MAX_SPINE_ITEMS);
+    assert!(full.left_out.is_empty(), "{:?}", full.left_out);
+    let cut = read(MAX_SPINE_ITEMS + 1);
+    assert_eq!(cut.elements.len(), MAX_SPINE_ITEMS);
+    assert_eq!(cut.left_out, ["pages past the most a book is read for"]);
+}
+
+#[test]
+fn a_long_path_is_resolved_once_however_often_the_spine_names_it() {
+    use fluree_doc_model::scaling::assert_linear;
+    // Both the path and the spine grow: a path resolved for each item of
+    // the spine would take sixteen times as long at four times the size.
+    let book = |n: usize| cited(&format!("{}p.xhtml", "a/../".repeat(n)), n);
+    assert_eq!(parse(&book(10)).unwrap().elements.len(), 10);
+    assert_linear("a path", 2_000, book, |b| {
+        let _ = parse(b);
+    });
+    // One that stays long names no part, and is not looked for as such.
+    assert_linear(
+        "a name",
+        2_000,
+        |n| cited(&"a".repeat(5 * n), n),
+        |b| {
+            let _ = parse(b);
+        },
+    );
+}
+
+#[test]
+fn a_book_whose_pages_are_encrypted_is_refused_by_name() {
+    let book = |encryption: &str| {
+        epub(&[
+            ("META-INF/container.xml", CONTAINER),
+            ("META-INF/encryption.xml", encryption),
+            ("OEBPS/content.opf", OPF),
+            ("OEBPS/text/one.xhtml", ONE),
+            ("OEBPS/text/chapter two.xhtml", TWO),
+        ])
+    };
+    let data = |method: &str, uri: &str| {
+        format!(
+            "<encryption xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData>\
+             <enc:EncryptionMethod Algorithm=\"{method}\"/><KeyInfo><EncryptedKey>\
+             <enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/>\
+             </EncryptedKey></KeyInfo><enc:CipherData><enc:CipherReference URI=\"{uri}\"/>\
+             </enc:CipherData></enc:EncryptedData></encryption>"
+        )
+    };
+    let aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc";
+    let e = parse(&book(&data(aes, "OEBPS/text/chapter%20two.xhtml"))).unwrap_err();
+    assert!(matches!(e, EpubError::Encrypted), "{e}");
+    assert!(e.to_string().starts_with("encrypted EPUB"), "{e}");
+    // A font's obfuscation, or another part than a page, hides no text.
+    for readable in [
+        data("http://www.idpf.org/2008/embedding", "OEBPS/a.otf"),
+        data("http://ns.adobe.com/pdf/enc#RC", "OEBPS/a.otf"),
+        data(aes, "OEBPS/images/cover.svg"),
+        "not XML <".into(),
+    ] {
+        assert!(parse(&book(&readable)).is_ok(), "{readable}");
+    }
+}
+
+#[test]
+fn a_package_document_is_read_in_the_encoding_it_declares() {
+    let opf = |encoding: &str| {
+        OPF.replace("encoding=\"UTF-8\"", &format!("encoding=\"{encoding}\""))
+            .replace("Ada Sample", "Ad\u{e9}")
+    };
+    let latin: Vec<u8> = opf("ISO-8859-1").chars().map(|c| c as u8).collect();
+    let utf16 = |bom: &[u8]| -> Vec<u8> {
+        let units = opf("UTF-16");
+        let bytes = units.encode_utf16().flat_map(u16::to_le_bytes);
+        bom.iter().copied().chain(bytes).collect()
+    };
+    for opf in [latin, utf16(b"\xff\xfe"), utf16(b"")] {
+        let book = epub(&[
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("OEBPS/content.opf", &opf),
+            ("OEBPS/text/one.xhtml", ONE.as_bytes()),
+        ]);
+        let read = parse(&book).unwrap();
+        assert_eq!(read.info.creators[0], "Ad\u{e9}");
+        assert_eq!(read.elements[0].text, "Chapter One");
+    }
+}
+
+/// A book of one page under `manifest`'s item `p`, its package's metadata
+/// `metadata`.
+fn described(metadata: &str, item: &str) -> Vec<u8> {
+    let opf = format!(
+        "<package xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><metadata>{metadata}</metadata>\
+         <manifest>{item}</manifest><spine><itemref idref=\"p\"/></spine></package>"
+    );
+    epub(&[
+        ("META-INF/container.xml", CONTAINER),
+        ("OEBPS/content.opf", &opf),
+        ("OEBPS/p.xhtml", "<html><body><p>Read</p></body></html>"),
+    ])
+}
+
+const PAGE_ITEM: &str = "<item id=\"p\" href=\"p.xhtml\" media-type=\"application/xhtml+xml\"/>";
+
+#[test]
+fn an_oeb_1_page_is_read_as_html() {
+    let item = PAGE_ITEM.replace("application/xhtml+xml", "text/x-oeb1-document");
+    let read = parse(&described("", &item)).unwrap();
+    assert_eq!(read.elements[0].text, "Read");
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+}
+
+#[test]
+fn a_title_keeps_what_xml_alone_would_not_read() {
+    for (metadata, title) in [
+        // HTML's entities, and an `&` that starts none, as a package written
+        // by hand holds them.
+        ("<dc:title>Caf&eacute; &amp; Bar</dc:title>", "Café & Bar"),
+        ("<dc:title>T & C</dc:title>", "T & C"),
+        ("<dc:title>Caf&eacute; &lt;b&gt;</dc:title>", "Café <b>"),
+        // Its words in an element of their own.
+        ("<dc:title>Tom <i>and</i> Jerry</dc:title>", "Tom and Jerry"),
+        (
+            "<dc:title><span><b>Deep</b> in</span> it</dc:title><dc:title>No</dc:title>",
+            "Deep in it",
+        ),
+    ] {
+        let read = parse(&described(metadata, PAGE_ITEM)).unwrap();
+        assert_eq!(read.info.title.as_deref(), Some(title), "{metadata}");
+    }
+    let creators = "<dc:creator>Ada <i>Sample</i></dc:creator><dc:creator>Sam</dc:creator>";
+    let read = parse(&described(creators, PAGE_ITEM)).unwrap();
+    assert_eq!(read.info.creators, ["Ada Sample", "Sam"]);
 }

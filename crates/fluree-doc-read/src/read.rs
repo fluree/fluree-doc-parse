@@ -278,8 +278,12 @@ pub fn read_with(
         // A book: its spine's pages in reading order, each read as a web
         // page is.
         Kind::Epub => {
-            let (elements, info) = fluree_doc_epub::parse_with_info(&data).map_err(reader)?;
-            reading(elements, declared(info))
+            let read = fluree_doc_epub::parse(&data).map_err(reader)?;
+            Reading {
+                elements: read.elements,
+                notes: declared(read.info),
+                left_out: read.left_out,
+            }
         }
         // A Word 97-2003 document's text, through its piece table, and
         // what its summary information declares.

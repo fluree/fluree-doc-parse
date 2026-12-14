@@ -18,26 +18,35 @@ HTML reader's.
 - **Reading order** is the spine's, not the manifest's. A page marked
   `linear="no"` (a footnote page, a pop-up the book links to) is auxiliary
   content the reading order skips, as reading systems skip it, and is left
-  out. So is a spine item that is no (X)HTML page (an SVG cover, an image),
-  one the manifest does not list, and one the archive does not hold.
+  out. So is a spine item that is no (X)HTML page (an SVG cover, an image;
+  an OEB 1 book's `text/x-oeb1-document` is HTML, and read),
+  one the manifest does not list, and one the archive does not hold. `fdoc`
+  warns of what it left out (`warning: book: not read: pages that are images
+  or SVG`), and a library caller finds it in `left_out`.
 - **Names** in the manifest are URLs relative to the package document:
   `text/chapter%20two.xhtml` is the part `OEBPS/text/chapter two.xhtml`.
 - **XHTML**: a page is read as the XML it is (an empty `<title/>` or
   `<a id="p4"/>` holds nothing), as an
   [`.xhtml` file](office-and-web.md#html) is.
-- **Encoding**: each page is decoded as a web page is, by its byte-order
-  mark, then UTF-8, then the charset it declares.
+- **Encoding**: each page, and the package document, is decoded as a web page
+  is, by its byte-order mark, then UTF-8, then the charset it declares.
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any
   document, and an element's reference to another (`continues`) follows it.
 - **Metadata**: the first `dc:title` is the title, each `dc:creator` a
   creator, `dc:date` the creation date and `dcterms:modified` the
-  modification date, each date left out where it is not a real one.
+  modification date, each date left out where it is not a real one. A
+  field's text is all of it, in an element of its own too (`Tom <i>and</i>
+  Jerry`), and an HTML entity (`&eacute;`) or a bare `&` in it is read as a
+  web page reads it.
 - **Pages**: none. `page` is `0` throughout, as for HTML; a book's chapters
   are sections, which its headings already say.
 
 A zip without `META-INF/container.xml`, or whose container names no
 package document, is refused (`not an EPUB: …`), and so is one whose package
-document is missing. Every page is read within the book's one
+document is missing. So is a book whose pages are encrypted, as DRM leaves
+one (`encrypted EPUB: …`), by what `META-INF/encryption.xml` lists; a book
+whose fonts alone are obfuscated, or encrypted, is read, as a font is no
+page. Every page is read within the book's one
 [budget](../reference/limits.md): each part's bytes are counted before they
 are inflated whole, and each page's elements as the HTML reader makes them.
 At most 100,000 spine items are read.

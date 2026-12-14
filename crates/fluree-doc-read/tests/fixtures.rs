@@ -203,3 +203,21 @@ fn a_page_declared_xhtml_is_read_as_xml_means_it() {
     // Named `.html`, it is HTML, whose `<title/>` opens a title.
     assert_eq!(read(&Hint::named("page.html")).trim(), "");
 }
+
+#[test]
+fn what_a_book_leaves_out_is_handed_back() {
+    // The seed's spine names a page set apart and an SVG page.
+    let reading = read_any(
+        bytes("epub/seed.epub"),
+        &Hint::named("book.epub"),
+        &Options::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        reading.left_out,
+        [
+            "pages set apart from the reading order",
+            "pages that are images or SVG"
+        ]
+    );
+}

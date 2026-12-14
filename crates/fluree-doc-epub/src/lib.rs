@@ -12,10 +12,13 @@
 //!
 //! * **Reading order** is the spine's. An item marked `linear="no"` (a
 //!   footnote page, a pop-up a book links to) is auxiliary content the
-//!   reading order skips, as reading systems skip it, and is left out. A
-//!   spine item that is not (X)HTML (an SVG page, an image) has no text to
-//!   read, and is left out too; so is one the manifest does not hold or the
-//!   archive does not.
+//!   reading order skips, as reading systems skip it, and is left out. So is
+//!   a spine item that is not (X)HTML (an SVG page, an image), one the
+//!   manifest does not hold or the archive does not, and what is past
+//!   [`MAX_SPINE_ITEMS`]. [`Epub::left_out`] says which of these there were.
+//! * **Encryption**: a book whose pages `META-INF/encryption.xml` says are
+//!   encrypted, as DRM leaves one, is refused ([`EpubError::Encrypted`]); one
+//!   whose fonts alone are is read.
 //! * **Ids** are renumbered across the book (`elem-00001`, …), and an
 //!   element's reference to another (`continues`) follows its element.
 //! * **Metadata**: the first `dc:title` is the title, each `dc:creator` a
@@ -37,7 +40,7 @@ use fluree_doc_model::{DocumentInfo, Element};
 use fluree_doc_ooxml::{attr, local, resolve_part, Package, MAX_XML_BYTES};
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most spine items a book is read from. A novel has a few dozen; the
 /// bound stops a package that lists millions of entries costing a part's
@@ -51,8 +54,10 @@ pub enum EpubError {
     Zip(String),
     /// No `META-INF/container.xml`, or one that names no package document.
     NoContainer,
-    /// The package document is missing or does not parse.
+    /// The package document is missing, does not read or names no page.
     Package(String),
+    /// Its pages are encrypted, as a book under DRM is.
+    Encrypted,
     /// Past the document's budget.
     TooLarge(TooLarge),
 }
@@ -65,6 +70,9 @@ impl std::fmt::Display for EpubError {
                 f.write_str("not an EPUB: META-INF/container.xml names no package document")
             }
             EpubError::Package(e) => write!(f, "EPUB package document: {e}"),
+            EpubError::Encrypted => f.write_str(
+                "encrypted EPUB: META-INF/encryption.xml says its pages are, as a book under DRM is",
+            ),
             EpubError::TooLarge(e) => write!(f, "EPUB too large: {e}"),
         }
     }
@@ -98,43 +106,64 @@ pub fn is_epub(bytes: &[u8]) -> bool {
         .is_ok_and(|m| String::from_utf8_lossy(&m).trim() == "application/epub+zip")
 }
 
-/// The book's pages as elements, in reading order.
-pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, EpubError> {
-    parse_with_info(bytes).map(|(elements, _)| elements)
+/// A book, read.
+#[derive(Debug)]
+pub struct Epub {
+    /// Its pages' elements, in reading order.
+    pub elements: Vec<Element>,
+    /// What the package declares about the book.
+    pub info: DocumentInfo,
+    /// What its spine names and this reader leaves out, in words.
+    pub left_out: Vec<&'static str>,
 }
 
-/// [`parse`], and what the package declares about the book.
-pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), EpubError> {
+/// Read a book: its pages' elements and what it declares.
+pub fn parse(bytes: &[u8]) -> Result<Epub, EpubError> {
     parse_within(bytes, &mut Budget::default())
 }
 
-/// [`parse_with_info`], spending from `budget`, the book's.
-pub fn parse_within(
-    bytes: &[u8],
-    budget: &mut Budget,
-) -> Result<(Vec<Element>, DocumentInfo), EpubError> {
+/// [`parse`], spending from `budget`, the book's.
+pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError> {
     let mut pkg = Package::open(bytes).map_err(EpubError::Zip)?;
+    // Both decoded as a page is: they are XML, which may declare another
+    // encoding than UTF-8.
     let container = pkg
-        .read_capped("META-INF/container.xml", MAX_XML_BYTES)
-        .map_err(EpubError::Package)?
-        .ok_or(EpubError::NoContainer)?;
-    let opf_path = rootfile(&container).ok_or(EpubError::NoContainer)?;
+        .read_bytes("META-INF/container.xml", MAX_XML_BYTES)
+        .map_err(|_| EpubError::NoContainer)?;
+    let opf_path = rootfile(&fluree_doc_html::decode(&container)).ok_or(EpubError::NoContainer)?;
     let opf = pkg
-        .read_capped(&opf_path, MAX_XML_BYTES)
-        .map_err(EpubError::Package)?
-        .ok_or_else(|| EpubError::Package(format!("{opf_path}: not in the archive")))?;
-    let book = package(&opf);
+        .read_bytes(&opf_path, MAX_XML_BYTES)
+        .map_err(EpubError::Package)?;
+    let mut book = package(&fluree_doc_html::decode(&opf));
+    if book.spine.is_empty() {
+        return Err(EpubError::Package(format!(
+            "{opf_path}: its spine names no page"
+        )));
+    }
+    let encrypted = encrypted_parts(&mut pkg);
     let dir = opf_path.rsplit_once('/').map_or("", |(d, _)| d);
     let mut elements: Vec<Element> = Vec::new();
-    for idref in book.spine.iter().take(MAX_SPINE_ITEMS) {
-        let Some(item) = book.manifest.get(idref) else {
+    let mut left = LeftOut::default();
+    for itemref in book.spine.iter().take(MAX_SPINE_ITEMS) {
+        if !itemref.linear {
+            left.auxiliary = true;
+            continue;
+        }
+        let Some(item) = book.manifest.get_mut(&itemref.idref) else {
+            left.missing = true;
             continue;
         };
         if !is_html(&item.media_type) {
+            left.not_html = true;
             continue;
         }
-        let part = resolve_part(dir, &percent_decoded(&item.href));
-        let Some(page) = pkg.read_bytes_within(&part, budget)? else {
+        // Resolved once, however many times the spine names it.
+        let part = item.part.get_or_insert_with(|| part_named(dir, &item.href));
+        if encrypted.contains(part) {
+            return Err(EpubError::Encrypted);
+        }
+        let Some(page) = pkg.read_bytes_within(part, budget)? else {
+            left.missing = true;
             continue;
         };
         let src = fluree_doc_html::decode(&page);
@@ -144,17 +173,88 @@ pub fn parse_within(
         let mut read = fluree_doc_html::parse_within(&src, budget)?;
         append(&mut elements, &mut read);
     }
+    left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
     for e in &mut elements {
         e.provenance = "epub";
     }
-    Ok((elements, book.info))
+    Ok(Epub {
+        elements,
+        info: book.info,
+        left_out: left.named(),
+    })
 }
 
-/// Whether a manifest item's media type is a page the HTML reader reads.
+/// Why pages of the spine were not read.
+#[derive(Default)]
+struct LeftOut {
+    auxiliary: bool,
+    not_html: bool,
+    missing: bool,
+    past_the_cap: bool,
+}
+
+impl LeftOut {
+    fn named(&self) -> Vec<&'static str> {
+        [
+            (self.auxiliary, "pages set apart from the reading order"),
+            (self.not_html, "pages that are images or SVG"),
+            (
+                self.missing,
+                "pages the archive does not hold, or that do not inflate",
+            ),
+            (self.past_the_cap, "pages past the most a book is read for"),
+        ]
+        .into_iter()
+        .filter_map(|(left, what)| left.then_some(what))
+        .collect()
+    }
+}
+
+/// The longest path of a part looked for: a longer one names nothing. The
+/// spine may name one item 100,000 times, and it is looked for each time.
+const MAX_PATH_BYTES: usize = 4 << 10;
+
+/// The part `href` names from the directory `dir` of the package document.
+fn part_named(dir: &str, href: &str) -> String {
+    let part = resolve_part(dir, &percent_decoded(href));
+    if part.len() > MAX_PATH_BYTES {
+        return String::new();
+    }
+    part
+}
+
+/// The parts `META-INF/encryption.xml` says are encrypted, whatever the
+/// method. Only a page among them refuses the book: a font's obfuscation,
+/// which is listed there too, hides nothing to read, and a font is no page.
+fn encrypted_parts(pkg: &mut Package<'_>) -> HashSet<String> {
+    let mut parts = HashSet::new();
+    let Ok(xml) = pkg.read_bytes("META-INF/encryption.xml", MAX_XML_BYTES) else {
+        return parts;
+    };
+    let xml = fluree_doc_html::decode(&xml);
+    let mut r = Reader::from_str(&xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e))
+                if local(e.name().as_ref()) == "CipherReference" =>
+            {
+                if let Some(uri) = attr(&e, "URI") {
+                    // From the archive's root, whatever the package's.
+                    parts.insert(part_named("", &uri));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return parts,
+            _ => {}
+        }
+    }
+}
+
+/// Whether a manifest item's media type is a page the HTML reader reads:
+/// XHTML, HTML, or the HTML of an OEB 1 book, which EPUB 2 still allows.
 fn is_html(media_type: &str) -> bool {
     matches!(
         media_type.trim().to_ascii_lowercase().as_str(),
-        "application/xhtml+xml" | "text/html"
+        "application/xhtml+xml" | "text/html" | "text/x-oeb1-document"
     )
 }
 
@@ -205,14 +305,23 @@ fn rootfile(container: &str) -> Option<String> {
 struct Item {
     href: String,
     media_type: String,
+    /// The part `href` names, once it was asked for.
+    part: Option<String>,
 }
 
-/// What a package document lists: its items by id, its spine's linear items
-/// by id in reading order, and what it declares about the book.
+/// An item of the spine: the manifest's it names, and whether it is in the
+/// reading order.
+struct ItemRef {
+    idref: String,
+    linear: bool,
+}
+
+/// What a package document lists: its items by id, its spine in reading
+/// order, and what it declares about the book.
 #[derive(Default)]
 struct Book {
     manifest: HashMap<String, Item>,
-    spine: Vec<String>,
+    spine: Vec<ItemRef>,
     info: DocumentInfo,
 }
 
@@ -222,11 +331,15 @@ fn package(opf: &str) -> Book {
     let mut book = Book::default();
     let mut r = Reader::from_str(opf);
     // The metadata element being read, by local name, and its text so far,
-    // with the `property` a `meta` names.
+    // with the `property` a `meta` names; and how many elements are open in
+    // it, whose text is its own (`<dc:title>Tom <i>and</i> Jerry`).
     let mut field: Option<(String, Option<String>, String)> = None;
+    let mut nested = 0usize;
     let mut in_metadata = false;
     loop {
         match r.read_event() {
+            Ok(Event::Start(_)) if field.is_some() => nested += 1,
+            Ok(Event::End(_)) if nested > 0 => nested -= 1,
             Ok(Event::Start(e)) => {
                 let name = local(e.name().as_ref()).to_string();
                 if name == "metadata" {
@@ -245,7 +358,10 @@ fn package(opf: &str) -> Book {
             }
             Ok(Event::Text(t)) => {
                 if let Some((_, _, text)) = field.as_mut() {
-                    text.push_str(&t.unescape().unwrap_or_default());
+                    match t.unescape() {
+                        Ok(t) => text.push_str(&t),
+                        Err(_) => text.push_str(&html_text(&String::from_utf8_lossy(&t))),
+                    }
                 }
             }
             Ok(Event::CData(c)) => {
@@ -268,19 +384,37 @@ fn package(opf: &str) -> Book {
     book
 }
 
+/// The text of `raw`, a text node XML does not unescape, as HTML does: with
+/// HTML's named entities (`&eacute;`, which a package written by hand may
+/// use), and an `&` that starts none kept as written (`T & C`).
+fn html_text(raw: &str) -> String {
+    let page = format!("<p>{}</p>", raw.replace('<', "&lt;"));
+    fluree_doc_html::parse(&page)
+        .map(|elements| fluree_doc_model::to_text(&elements))
+        .unwrap_or_else(|_| raw.to_string())
+}
+
 /// A manifest `item` or a spine `itemref`, taken into `book`.
 fn item(book: &mut Book, name: &str, e: &quick_xml::events::BytesStart<'_>) {
     match name {
         "item" => {
             if let (Some(id), Some(href)) = (attr(e, "id"), attr(e, "href")) {
                 let media_type = attr(e, "media-type").unwrap_or_default();
-                book.manifest.insert(id, Item { href, media_type });
+                let part = None;
+                book.manifest.insert(
+                    id,
+                    Item {
+                        href,
+                        media_type,
+                        part,
+                    },
+                );
             }
         }
         "itemref" => {
             let linear = attr(e, "linear").is_none_or(|l| l.trim() != "no");
-            if let (Some(idref), true) = (attr(e, "idref"), linear) {
-                book.spine.push(idref);
+            if let Some(idref) = attr(e, "idref") {
+                book.spine.push(ItemRef { idref, linear });
             }
         }
         _ => {}

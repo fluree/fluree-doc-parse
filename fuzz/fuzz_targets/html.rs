@@ -1,6 +1,7 @@
 //! A web page, its bytes decoded as `convert` decodes them: its elements and
-//! what its head declares; the same as XHTML; and as an e-mail's HTML body, with the cited
-//! quotations around each element and the message's own images.
+//! what its head declares; the same as XHTML; and as an e-mail's HTML body,
+//! with the cited quotations around each element and the message's own
+//! images.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 

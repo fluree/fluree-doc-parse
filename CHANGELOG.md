@@ -4,7 +4,10 @@
 
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators and dates from the package document. It is
+  one budget; title, creators and dates from the package document. Pages of
+  the spine that are not read (an SVG page, one the archive does not hold)
+  are said in a warning, and a book whose pages are encrypted is refused as
+  such. It is
   recognised by its `mimetype` whatever its name (`fluree_doc_read::Kind::Epub`),
   so a caller of `fluree_doc_read::read` reads it without a change.
   `fluree_doc_ooxml::Package::read_bytes_within` reads a part's bytes
