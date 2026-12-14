@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- Small hostile `.docx`, `.pptx` and `.xlsx` files that made their reader
-  abort or run for seconds are read, or refused as too large
-  ([Limits](docs/reference/limits.md)).
+- Small hostile `.docx`, `.pptx`, `.xlsx`, `.xls`, `.rtf`, `.xps` and
+  `.msg` files that made their reader abort or run for seconds are read, or
+  refused as too large ([Limits](docs/reference/limits.md)).
+- What an Outlook message holds that does not read is left out and said in
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  language it states where its declared code page does not read it.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -14,7 +17,9 @@
 - For library callers: `fluree_doc_ooxml::relationships` and
   `Package::relationships` return a `Result`, and `PartNames::resolve`
   takes the document's `&mut Budget` and returns
-  `Result<MediaSource, TooLarge>`.
+  `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
+  public field, `left_out`, and `parse_attachments_of` returns it beside the
+  files, as a pair; `fluree_doc_ooxml::short_name` is new.
 
 ## 1.0.0 - 2026-12-04
 

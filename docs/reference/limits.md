@@ -514,7 +514,10 @@ size and by bounds of its own:
   of its own, its body and files in base64 at 76 characters a line, so
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8;
+  into the outermost one, (4/3 × 78/76)^8. The streams may share their
+  bytes in the file: a message whose streams come to more than twice its
+  file is refused. The bytes read are counted, not the size a stream
+  states: one that states more than it holds is left out, and said so;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 

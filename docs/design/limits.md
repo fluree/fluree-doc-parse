@@ -351,8 +351,20 @@ that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
   references, a 146 KB package, aborted at 8 GB;
 - an Outlook message's directory may name one stream's bytes from any
   number of entries: the message is refused once the streams read come to
-  more than twice its file. 9,000 recipients of one name of 1 MB, a 3.4 MB
-  `.msg`, aborted at 8 GB.
+  more than twice its file, counted as read: counted as the directory
+  states them, a message of one damaged size was refused whole. 9,000 recipients of one name of 1 MB, a 3.4 MB
+  `.msg`, aborted at 8 GB;
+- a number's text is spent as its format makes it, before the cell's white
+  space is collapsed: a format of 1 MB of spaces over 20,000 cells, a 100
+  KB `.xlsx`, took 12 s to keep none of them.
+
+What is read once is kept by its place, not by its name: a deck's slides
+are places among its parts (200,000 listings of one slide of a 60,000
+character name, a 130 KB `.pptx`, aborted at 8 GB), a style's marks are set
+on its place in the styles (a style of a 1 MB id, bold 400,000 times, a 6
+KB `.docx`, took over a minute), and a drawing several sheets name is read
+for the first (100 sheets of one of a million relationships, a 150 KB
+`.xlsx`, took 27 s).
 
 ## Renders
 
