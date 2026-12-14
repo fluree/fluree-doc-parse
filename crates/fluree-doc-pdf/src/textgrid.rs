@@ -783,6 +783,15 @@ fn row_base(chunks: &[Chunk]) -> f64 {
     chunks.iter().map(|c| c.y1).fold(f64::MIN, f64::max)
 }
 
+/// How far `b` stands under `a`, its leading: the lesser of the steps
+/// between their feet and between their tops. A line's foot is its ink's
+/// ([`row_base`]), and a comma or a `g` drops it by a fifth of the type's
+/// size; a line in lower case alone sets its top as far lower. One of the
+/// two steps is the line's own.
+fn leading(a: &Line, b: &Line) -> f64 {
+    (b.base - a.base).min(b.y0 - a.y0)
+}
+
 /// The part of a line inside `[x0, x1]`, by chunk centre.
 fn clip(line: &Line, x0: f64, x1: f64) -> Option<Line> {
     let chunks: Vec<Chunk> = line
@@ -1400,6 +1409,46 @@ fn part_labels(cols: &mut [(f64, f64)], l: &Line, below: &[&Line]) -> Line {
     }
 }
 
+/// A line of column labels that names the columns one label each, in
+/// order, each label clear of every column but its own: each column takes
+/// its label in. An invoice sets its labels where their cells start and its
+/// amounts where they end (`Unit price | Amount` over `2.50 | 10.00`), so a
+/// label stands in the gap after the last column's figures as near to them
+/// as to its own, and two labels read as one column's (`Unit price
+/// Amount`). Where the labels are as many as the columns and fall in their
+/// order, the order says which is whose. A line that names fewer, or one
+/// whose labels already fall one to a column, is left as it is.
+fn fit_labels_in_order(cols: &mut [(f64, f64)], l: &Line) {
+    let n = cols.len();
+    if n < 3 || l.chunks.len() != n || !labels_only(l) {
+        return;
+    }
+    let mut seen: Vec<usize> = Vec::new();
+    let mut distinct = true;
+    for c in &l.chunks {
+        match column_of(cols, c) {
+            Some(k) if !seen.contains(&k) => seen.push(k),
+            _ => distinct = false,
+        }
+    }
+    if distinct {
+        return;
+    }
+    let fits = l.chunks.iter().enumerate().all(|(k, c)| {
+        c.text.chars().any(char::is_alphabetic)
+            && covered(cols, c).iter().all(|&j| j == k)
+            && (k == 0 || c.x0 >= cols[k - 1].1)
+            && (k + 1 == n || c.x1 <= cols[k + 1].0)
+    });
+    if !fits {
+        return;
+    }
+    for (k, c) in l.chunks.iter().enumerate() {
+        cols[k].0 = cols[k].0.min(c.x0);
+        cols[k].1 = cols[k].1.max(c.x1);
+    }
+}
+
 /// Most words in a chunk cut at a gutter: a label and its figure, not a
 /// sentence (`montmorillonite/smectite 100`, not a footnote's line).
 const MAX_CUT_WORDS: usize = 8;
@@ -1831,6 +1880,11 @@ fn read_beside(
                 labels = 0;
             } else if label_row(l) && labels < 3 {
                 labels += 1;
+            } else if label_row(l) && {
+                let chain: Vec<&Line> = band[j - labels..=j].iter().map(|&b| &clipped[b]).collect();
+                wraps_by(&clipped[end], &chain)
+            } {
+                labels += 1;
             } else {
                 break;
             }
@@ -1906,13 +1960,21 @@ fn read_beside(
                     next,
                     clipped.get(last + 2),
                 )
+                || (value_row(&clipped[last])
+                    && wraps_stub(&cols0, &clipped[last], next, clipped.get(last + 2)))
             {
                 last += 1;
                 continue;
             }
             // Up to three label lines, then a row of values.
             let mut j = last + 1;
-            while j < clipped.len() && j <= last + 3 && label_row(&clipped[j]) {
+            while j < clipped.len()
+                && label_row(&clipped[j])
+                && (j <= last + 3 || {
+                    let chain: Vec<&Line> = clipped[last + 1..=j].iter().collect();
+                    wraps_by(&clipped[last], &chain)
+                })
+            {
                 j += 1;
             }
             let resumes = j > last + 1
@@ -2626,6 +2688,47 @@ fn carries_on(
             }))
 }
 
+/// Whether `l`, a line of one chunk in the stub column, carries on the
+/// label of the row above it, `above`: an item's name and the line under it
+/// that describes it (`Widget, small` over `steel, boxed in tens`, `Setup
+/// service` over `on site, half day`) in a smaller type, set looser than a
+/// cell's own leading, so [`carries_on`] and a wrap's leading miss it.
+///
+/// It is set smaller than the row, as an item's details are, and its words
+/// run on from the label's ([`runs_on`]: in lower case, or after a word that
+/// wants more) or give a field of the item, a label and its coded value
+/// (`Serial no: KX-2240`). A paragraph's next line, running on beside a
+/// column of figures, is set in the paragraph's own size; a label naming
+/// the rows under it, set small as some tables set them, opens on a capital
+/// and holds no value of its own (`The LC network`, `No of visits:`). It stands within the label's extent, not hung
+/// out to the left as a group's label is, within the next line
+/// ([`NEXT_LINE`]), and nearer the row above than the line below it: a label
+/// over the next row stands nearer that row.
+fn wraps_stub(cols: &[(f64, f64)], above: &Line, l: &Line, below: Option<&Line>) -> bool {
+    let [c] = &l.chunks[..] else {
+        return false;
+    };
+    if column_of(cols, c) != Some(0) || covered(cols, c).len() > 1 || is_figure(&c.text) {
+        return false;
+    }
+    let Some(a) = cell_in(cols, above, 0) else {
+        return false;
+    };
+    if is_figure(&a.text) || !a.text.chars().any(char::is_alphabetic) || (c.bold && !a.bold) {
+        return false;
+    }
+    let fs = l.fs.max(above.fs);
+    let d = l.base - above.base;
+    let smaller = l.fs < above.fs * (1.0 - HEAD_SIZE * 0.5);
+    d > 0.0
+        && d <= fs * NEXT_LINE
+        && c.x0 >= a.x0 - l.fs * 0.5
+        && cols.get(1).is_none_or(|next| c.x1 < next.0)
+        && smaller
+        && (runs_on(a, c) || crate::heading::field_on_its_line(&c.text))
+        && below.is_none_or(|n| d < n.base - l.base)
+}
+
 /// Whether a cell's line `b` is a qualifier of the cell above, `a`: a
 /// bracket opening on a lowercase word (`Uracil` over `(extracellular)`), as
 /// a line opening mid-phrase runs on ([`runs_on`]). A list's enumerator in
@@ -2889,6 +2992,155 @@ fn in_words(c: &Chunk) -> bool {
 }
 
 /// Rows, header and bands from the table's lines.
+/// How many of a line's chunks are figures, years aside.
+fn figures_in(l: &Line) -> usize {
+    l.chunks
+        .iter()
+        .filter(|c| is_figure(&c.text) && !is_year(&c.text))
+        .count()
+}
+
+/// Most lines an item's name and description wrapped down its row run to,
+/// between two rows of figures.
+const MAX_WRAPPED_LINES: usize = 8;
+
+/// Whether `ls`, lines between two rows of figures, are one cell's text
+/// wrapped down its row: each one chunk of words, no figure, each set where
+/// the first starts and a line's leading under the one before. An invoice
+/// describes an item over as many lines as it takes (`Setup service` over
+/// `on site, half day` over `two technicians` …). Labels naming rows below
+/// them stand a row apart and are few.
+fn wrapped_chain(ls: &[&Line]) -> bool {
+    let Some(first) = ls.first().and_then(|l| l.chunks.first()) else {
+        return false;
+    };
+    ls.len() > 1
+        && ls.len() <= MAX_WRAPPED_LINES
+        && ls.iter().all(|l| {
+            matches!(&l.chunks[..], [c] if !is_figure(&c.text)
+                && c.text.chars().any(char::is_alphabetic)
+                && (c.x0 - first.x0).abs() <= l.fs * 0.5)
+        })
+        && ls.windows(2).all(|w| {
+            let d = leading(w[0], w[1]);
+            d > 0.0 && d <= w[0].fs.max(w[1].fs) * WRAP_LEADING
+        })
+}
+
+/// Whether `l` is one chunk centred on the table's columns `cols`, within
+/// its size of their middle, standing more than its size in from the first
+/// column's left edge, and lined up with nothing on the line above it, `up`:
+/// a title set over the rows of a band, as a catalogue centres `FILTERS`
+/// over the parts under it. A cell's next line starts or ends where one of
+/// its chunks does (a second batch number under the first).
+fn centred_band(cols: &[(f64, f64)], up: &Line, l: &Line) -> bool {
+    let ([c], Some(first), Some(last)) = (&l.chunks[..], cols.first(), cols.last()) else {
+        return false;
+    };
+    let mid = (first.0 + last.1) / 2.0;
+    ((c.x0 + c.x1) / 2.0 - mid).abs() <= l.fs
+        && c.x0 > first.0 + l.fs
+        && !up
+            .chunks
+            .iter()
+            .any(|a| (a.x0 - c.x0).abs() <= l.fs || (a.x1 - c.x1).abs() <= l.fs)
+}
+
+/// Whether the lines `ls` after the row `row` are an item's name wrapped
+/// down its row ([`wrapped_chain`]) in a table of amounts: the row carries
+/// two figures or more, as an item's quantity, price and amount do (a
+/// list's number, `38.`, over its entry's lines is one), and the lines end
+/// short of its first figure, as a name in its own column does. Prose runs
+/// on across the figures' columns.
+fn wraps_by(row: &Line, ls: &[&Line]) -> bool {
+    let Some(first) = row
+        .chunks
+        .iter()
+        .find(|c| is_figure(&c.text) && !is_year(&c.text))
+    else {
+        return false;
+    };
+    figures_in(row) >= 2
+        && wrapped_chain(ls)
+        && ls.iter().all(|l| l.chunks.iter().all(|c| c.x1 < first.x0))
+}
+
+/// A line holding one label in the stub column, and nothing else: words,
+/// not a figure.
+fn label_in_stub(cols: &[(f64, f64)], l: &Line) -> bool {
+    let [c] = &l.chunks[..] else {
+        return false;
+    };
+    column_of(cols, c) == Some(0)
+        && covered(cols, c).len() <= 1
+        && !is_figure(&c.text)
+        && c.text.chars().any(char::is_alphabetic)
+}
+
+/// Whether the label `l` names the row of figures `f` under it: `f` holds
+/// nothing in the stub and no words anywhere, a row of bare figures, and
+/// `l` stands within `reach` sizes over it. A row naming itself in a later
+/// column (`1-ring` over `| Furans | 3 | 4`) sits under a group's label. A
+/// table that sets its figures at the foot of their rows, as a spreadsheet
+/// does, sets a label of two lines or more over its row's figures, the
+/// last line on their baseline or just above it (`with mounting kit` over
+/// `2 | 30.00 | 60.00`): a line's leading ([`WRAP_LEADING`]). Where the
+/// table's first row is set so, its label's lines over its figures and the
+/// figures at the row's foot, every row is, and the figures stand as far
+/// under the label's last line as a row's gap ([`MAX_ROW_GAP`]).
+fn labels_row_below(cols: &[(f64, f64)], l: &Line, f: &Line, fs: f64, reach: f64) -> bool {
+    let d = f.base - l.base;
+    label_in_stub(cols, l)
+        && !f.chunks.iter().any(|c| column_of(cols, c) == Some(0))
+        && f.chunks.iter().any(|c| is_figure(&c.text))
+        && f.chunks
+            .iter()
+            .all(|c| is_figure(&c.text) || !c.text.chars().any(char::is_alphabetic))
+        && d > 0.0
+        && d <= l.fs.max(f.fs).max(fs * 0.5) * reach
+}
+
+/// The columns, with a stub column put first where the rows set their
+/// labels on lines of their own: no row of figures holds a label, so the
+/// columns, found from the rows of figures, start at the first figures,
+/// and every label falls in that column, read as a section over the
+/// figures. Labels on two lines or more of the body, each one chunk set
+/// clear to the left of every figure column, are the stub's.
+fn with_stub_of_own_lines(cols: Vec<(f64, f64)>, body: &[&Line]) -> Vec<(f64, f64)> {
+    let Some(&(first, _)) = cols.first() else {
+        return cols;
+    };
+    let fs = body.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
+    // The first column is figures: most of its chunks are.
+    let in_first: Vec<&Chunk> = body
+        .iter()
+        .flat_map(|l| l.chunks.iter())
+        .filter(|c| covered(&cols, c) == [0])
+        .collect();
+    let figures = in_first.iter().filter(|c| is_figure(&c.text)).count();
+    if in_first.is_empty() || figures * 2 <= in_first.len() {
+        return cols;
+    }
+    let labels: Vec<&Chunk> = body
+        .iter()
+        .filter_map(|l| match &l.chunks[..] {
+            [c] if c.x1 < first - fs * 0.5
+                && !is_figure(&c.text)
+                && c.text.chars().any(char::is_alphabetic) =>
+            {
+                Some(c)
+            }
+            _ => None,
+        })
+        .collect();
+    if labels.len() < 2 {
+        return cols;
+    }
+    let a = labels.iter().map(|c| c.x0).fold(f64::MAX, f64::min);
+    let b = labels.iter().map(|c| c.x1).fold(f64::MIN, f64::max);
+    std::iter::once((a, b)).chain(cols).collect()
+}
+
 fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Option<Grid> {
     let fs = lines.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
     // The header ends above the first line of figures past the label column.
@@ -3051,6 +3303,36 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     if cols.len() < 2 {
         return None;
     }
+    let cols = with_stub_of_own_lines(cols, &body);
+    // The first row of figures labelled by the lines over it: nothing of
+    // its own in the stub, and the label's lines set close over it
+    // ([`labels_row_below`]). Those lines are the row's, not the header's,
+    // however they wrap onto each other.
+    let unlabelled_first = body.first().is_some_and(|f| {
+        !f.chunks.iter().any(|c| column_of(&cols, c) == Some(0))
+            && head
+                .last()
+                .is_some_and(|l| labels_row_below(&cols, l, f, fs, MAX_ROW_GAP))
+    });
+    if unlabelled_first && head.last().is_some_and(|l| label_in_stub(&cols, l)) {
+        let mut k = head.len() - 1;
+        while k > 0 && label_in_stub(&cols, head[k - 1]) && {
+            let (p, l) = (head[k - 1], head[k]);
+            leading(p, l) <= l.fs.max(p.fs) * WRAP_LEADING
+        } {
+            k -= 1;
+        }
+        // Under a line of the header that names the columns past the stub.
+        let named = k >= 1
+            && head[k - 1]
+                .chunks
+                .iter()
+                .any(|c| column_of(&cols, c).is_some_and(|j| j > 0));
+        if named && k < head.len() {
+            let moved = head.split_off(k);
+            body = moved.into_iter().chain(body).collect();
+        }
+    }
     while let Some(l) = head.last() {
         // The header's own rule, drawn under the line above (an underline
         // under each column's head), parts this line from it: the header
@@ -3120,6 +3402,9 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
         .enumerate()
         .map(|(i, l)| part_labels(&mut cols, l, &head[i + 1..]))
         .collect();
+    for l in &parted {
+        fit_labels_in_order(&mut cols, l);
+    }
     let cols = cols;
     let head: Vec<&Line> = parted.iter().collect();
     // A header line that is a column's label wrapped onto a second line joins
@@ -3506,6 +3791,25 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     };
     let running = running_columns(&cols, &body);
     let ruled_on = ruled_rows(&cols, &band_edges(rules, x0, x1), &body);
+    // A table whose first row sets its label's lines over its figures, and
+    // its figures with no label beside them: its rows' figures stand at the
+    // foot of each row, under the label ([`labels_row_below`]).
+    let foot_set = body.first().is_some_and(|l| label_only(l))
+        && body
+            .iter()
+            .find(|l| full(l))
+            .is_some_and(|f| !f.chunks.iter().any(|c| column_of(&cols, c) == Some(0)));
+    let reach = if foot_set { MAX_ROW_GAP } else { WRAP_LEADING };
+    // A label's next line in such a table: set tight under it, or a line's
+    // leading under it as [`leading`] measures, a descender aside. Its
+    // lines run on to the figures at the row's foot.
+    let wraps = |a: &Line, b: &Line| {
+        tight(a, b)
+            || (foot_set && {
+                let d = leading(a, b);
+                d > 0.0 && d <= a.fs.max(b.fs) * WRAP_LEADING
+            })
+    };
     let mut body_rows: Vec<(Vec<&Line>, bool)> = Vec::new(); // (lines, section)
     let mut restated_rows: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -3578,10 +3882,61 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             }
             // Wrapped onto the next line, which carries the row's values.
             let next = body.get(i + 1).copied();
+            // Or the label of the row of figures under it, which holds no
+            // label of its own ([`labels_row_below`]). Not where the label
+            // column's next line stands a line's leading under it, the
+            // figures level between them: a paragraph's lines, or a label
+            // wrapped round its values, which the case above reads.
+            let round = body.get(i + 2).is_some_and(|m| {
+                label_only(m) && {
+                    let d = leading(l, m);
+                    d > 0.0 && d <= l.fs.max(m.fs) * WRAP_LEADING
+                }
+            });
+            if let Some(n) = next.filter(|n| !round && labels_row_below(&cols, l, n, fs, reach)) {
+                body_rows.push((vec![l, n], false));
+                i += 2;
+                continue;
+            }
+            // In a table that sets its figures at the foot of its rows, a
+            // label's lines running down onto a row of figures with no label
+            // of its own are that row's label, whatever their next line
+            // opens on (`Lamp, desk` over `LED, warm white`). A bold line
+            // over plain ones is a group's label.
+            if foot_set {
+                let bold = |x: &Line| x.chunks.iter().all(|c| c.bold);
+                let mut k = i;
+                while k + 1 < body.len()
+                    && k + 1 - i < MAX_WRAPPED_LINES
+                    && label_only(body[k + 1])
+                    && bold(body[k]) == bold(body[k + 1])
+                    && wraps(body[k], body[k + 1])
+                {
+                    k += 1;
+                }
+                if let Some(&n) = body
+                    .get(k + 1)
+                    .filter(|n| k > i && labels_row_below(&cols, body[k], n, fs, reach))
+                {
+                    let mut ls: Vec<&Line> = body[i..=k].to_vec();
+                    ls.push(n);
+                    body_rows.push((ls, false));
+                    i = k + 2;
+                    continue;
+                }
+            }
             let forward = next.is_some_and(|n| tight(l, n) && continues(l, n));
-            // Or the tail of the row above.
+            // Or the tail of the row above: set tight under it, or carrying
+            // its label on ([`wraps_stub`]).
+            // Not a line centred on the table, standing off its first
+            // column's left edge: a band's title over the rows after it
+            // (`TURBOCHARGERS` under a part's row), not a cell's next line.
             let back = body_rows.last().is_some_and(|(prev, section)| {
-                !section && tight(prev.last().unwrap(), l) && !forward
+                let up = prev.last().unwrap();
+                !section
+                    && !forward
+                    && !centred_band(&cols, up, l)
+                    && (tight(up, l) || wraps_stub(&cols, up, l, next))
             });
             if back {
                 body_rows.last_mut().unwrap().0.push(l);
@@ -3594,10 +3949,24 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
                     // A section label on two lines.
                     let mut ls = vec![l, n];
                     i += 2;
-                    while i < body.len() && label_only(body[i]) && tight(ls[ls.len() - 1], body[i])
+                    while i < body.len() && label_only(body[i]) && wraps(ls[ls.len() - 1], body[i])
                     {
                         ls.push(body[i]);
                         i += 1;
+                    }
+                    // Its lines over a row of figures that holds no label of
+                    // its own: that row's label.
+                    // Or its last line carried on by the row's own label,
+                    // on the line with its figures.
+                    let last = ls[ls.len() - 1];
+                    if let Some(&n) = body.get(i).filter(|n| {
+                        labels_row_below(&cols, last, n, fs, reach)
+                            || (foot_set && full(n) && tight(last, n) && continues(last, n))
+                    }) {
+                        ls.push(n);
+                        body_rows.push((ls, false));
+                        i += 1;
+                        continue;
                     }
                     let section = i < body.len();
                     body_rows.push((ls, section));
@@ -5100,11 +5469,10 @@ fn outlines_a_table(g: &Grid, lines: &[Line]) -> bool {
     })
 }
 
-/// Runs of lines carrying figures in two places or more that no grid holds:
-/// a statement's rows, ruled by nothing but underlines.
-pub fn figure_runs(lines: &[Line], rules: &[Rule], taken: &[BBox]) -> Vec<BBox> {
-    // What no grid holds of each line.
-    let lines: Vec<Line> = lines
+/// What none of the boxes `taken` holds of each line: its chunks centred
+/// outside them all, the lines left with none dropped.
+pub fn without_chunks_in(lines: &[Line], taken: &[BBox]) -> Vec<Line> {
+    lines
         .iter()
         .map(|l| Line {
             chunks: l
@@ -5121,7 +5489,14 @@ pub fn figure_runs(lines: &[Line], rules: &[Rule], taken: &[BBox]) -> Vec<BBox> 
             ..l.clone()
         })
         .filter(|l| !l.chunks.is_empty())
-        .collect();
+        .collect()
+}
+
+/// Runs of lines carrying figures in two places or more that no grid holds:
+/// a statement's rows, ruled by nothing but underlines.
+pub fn figure_runs(lines: &[Line], rules: &[Rule], taken: &[BBox]) -> Vec<BBox> {
+    // What no grid holds of each line.
+    let lines = without_chunks_in(lines, taken);
     let lines = &lines[..];
     let free = |_: &Line| true;
     let figured = |l: &Line| {
@@ -5169,7 +5544,15 @@ pub fn figure_runs(lines: &[Line], rules: &[Rule], taken: &[BBox]) -> Vec<BBox> 
                 && between(lines[k - 1].y1, lines[k].y0)
                 && lines[j + 1..k].iter().all(|l| under_cells(row, l))
         };
-        while k < lines.len() && (k <= j + 3 || ruled_off(j, k)) {
+        // Or an item's name wrapped over more lines than that, a line's
+        // leading apart ([`wrapped_chain`]), and the next row of figures.
+        // Between rows of amounts ([`wraps_by`]).
+        let chained = |j: usize, k: usize| {
+            let held = |to: usize| -> Vec<&Line> { lines[j + 1..to].iter().collect() };
+            wraps_by(&lines[j], &held(k + 1))
+                || (wraps_by(&lines[j], &held(k)) && figures_in(&lines[k]) >= 2)
+        };
+        while k < lines.len() && (k <= j + 3 || ruled_off(j, k) || chained(j, k)) {
             let (above, next) = (&lines[k - 1], &lines[k]);
             let reach = |l: &Line| {
                 l.chunks
@@ -8396,5 +8779,286 @@ mod tests {
         gl.extend(set("$", 131.0, 50.0));
         gl.extend(set("5,678", 190.0, 50.0));
         assert_eq!(chunks(&gl), ["1,234", "$ 5,678"]);
+    }
+
+    /// An invoice's line items as a spreadsheet or a web page sets them:
+    /// each column's label where its cell starts (cells from 72 at widths
+    /// 228, 60, 90 and 90), each figure ending where its cell ends, the
+    /// header on baseline 40. `rows` gives each item's first baseline, its
+    /// name, and its quantity, price and amount.
+    fn line_items(rows: &[(f64, &str, [&str; 3])]) -> Vec<Glyph> {
+        let mut gl = Vec::new();
+        for (t, x) in [
+            ("Description", 78.0),
+            ("Qty", 306.0),
+            ("Unit price", 366.0),
+            ("Amount", 456.0),
+        ] {
+            gl.extend(set(t, x, 40.0));
+        }
+        for &(y, name, figures) in rows {
+            if !name.is_empty() {
+                gl.extend(set(name, 78.0, y));
+            }
+            for (t, right) in figures.iter().zip([354.0, 444.0, 534.0]) {
+                gl.extend(set(t, right - 5.5 * t.len() as f64, y));
+            }
+        }
+        gl
+    }
+
+    fn rows_of(g: &Grid, gl: &[Glyph]) -> Vec<String> {
+        g.cell_texts(gl)
+            .chunks(g.cols())
+            .map(|r| r.join(" | "))
+            .collect()
+    }
+
+    #[test]
+    fn labels_one_to_a_column_name_their_columns_in_order() {
+        // `Amount`, set where its cell starts, stands as near the prices
+        // ending at 444 as the amounts ending at 534: the labels fall one
+        // to a column only in their order.
+        let gl = line_items(&[
+            (60.0, "Hand pump", ["4", "2.50", "10.00"]),
+            (78.0, "Hose reel", ["2", "30.00", "60.00"]),
+            (96.0, "Fitting kit", ["1", "25.00", "25.00"]),
+        ]);
+        let runs = figure_runs(&lines(&gl), &[], &[]);
+        let grids: Vec<Grid> = runs
+            .into_iter()
+            .flat_map(|r| read(&lines(&gl), &[], r, 0))
+            .collect();
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let rows = rows_of(&grids[0], &gl);
+        assert_eq!(
+            rows[0], "Description | Qty | Unit price | Amount",
+            "{rows:?}"
+        );
+        assert_eq!(rows[1], "Hand pump | 4 | 2.50 | 10.00", "{rows:?}");
+    }
+
+    #[test]
+    fn an_items_details_in_smaller_type_carry_on_its_name() {
+        // Each item's details on a line of their own under its name, a
+        // size smaller and looser than the name's own leading: the item's
+        // row, the last item's too.
+        let mut gl = line_items(&[
+            (60.0, "Hand pump", ["4", "2.50", "10.00"]),
+            (92.0, "Hose reel", ["2", "30.00", "60.00"]),
+            (124.0, "Fitting kit", ["1", "25.00", "25.00"]),
+        ]);
+        for (t, y) in [
+            ("brass, boxed in pairs", 75.0),
+            ("with wall bracket", 107.0),
+            ("half day on site", 139.0),
+        ] {
+            gl.extend(set_sized(t, 78.0, y, 8.0));
+        }
+        let runs = figure_runs(&lines(&gl), &[], &[]);
+        let grids: Vec<Grid> = runs
+            .into_iter()
+            .flat_map(|r| read(&lines(&gl), &[], r, 0))
+            .collect();
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let rows = rows_of(&grids[0], &gl);
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(
+            rows[1], "Hand pump brass, boxed in pairs | 4 | 2.50 | 10.00",
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[3], "Fitting kit half day on site | 1 | 25.00 | 25.00",
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_label_set_as_large_as_the_rows_is_no_items_details() {
+        // A line under a row in the rows' own type, opening on a capital,
+        // names what follows: no detail of the row above.
+        let mut gl = line_items(&[
+            (60.0, "Hand pump", ["4", "2.50", "10.00"]),
+            (92.0, "Hose reel", ["2", "30.00", "60.00"]),
+        ]);
+        gl.extend(set("Services", 78.0, 76.0));
+        let ls = lines(&gl);
+        let cols = [
+            (78.0, 140.0),
+            (348.0, 354.0),
+            (422.0, 444.0),
+            (506.0, 534.0),
+        ];
+        let at = |y: f64| {
+            ls.iter()
+                .find(|l| (l.base - (y + 2.0)).abs() < 1.0)
+                .unwrap()
+        };
+        assert!(!wraps_stub(&cols, at(60.0), at(76.0), Some(at(92.0))));
+        let small = |t: &str| lines(&set_sized(t, 78.0, 75.0, 8.0)).remove(0);
+        assert!(wraps_stub(
+            &cols,
+            at(60.0),
+            &small("brass, boxed in pairs"),
+            Some(at(92.0))
+        ));
+        // A field of the item, its label and coded value: a detail too.
+        assert!(wraps_stub(
+            &cols,
+            at(60.0),
+            &small("Serial no: KX-2240"),
+            Some(at(92.0))
+        ));
+        // Set small, a label of the rows after it opens on a capital and
+        // holds no value: a group's name, closing on its colon or not.
+        assert!(!wraps_stub(
+            &cols,
+            at(60.0),
+            &small("The spares range"),
+            Some(at(92.0))
+        ));
+        assert!(!wraps_stub(
+            &cols,
+            at(60.0),
+            &small("Spares by size:"),
+            Some(at(92.0))
+        ));
+    }
+
+    #[test]
+    fn a_line_centred_on_the_table_is_a_bands_title() {
+        // A band's title, centred over the parts under it, stands well in
+        // from the first column's left edge; a label's next line starts at
+        // that edge, or within the label.
+        let cols = [
+            (78.0, 300.0),
+            (348.0, 354.0),
+            (422.0, 444.0),
+            (506.0, 534.0),
+        ];
+        let mut gl = set("Hand pump", 78.0, 60.0);
+        gl.extend(set("4", 348.0, 60.0));
+        let up = lines(&gl).remove(0);
+        let at = |x: f64| lines(&set("FITTINGS", x, 73.5)).remove(0);
+        assert!(centred_band(&cols, &up, &at(280.0)));
+        assert!(!centred_band(&cols, &up, &at(78.0)));
+        // Off the middle by more than its size: a cell's line.
+        assert!(!centred_band(&cols, &up, &at(200.0)));
+        // Under a chunk of the row above, starting where it starts: that
+        // chunk's next line, a second code under the first.
+        let mut gl = set("Hand pump", 78.0, 60.0);
+        gl.extend(set("KX-2240", 280.0, 60.0));
+        let coded = lines(&gl).remove(0);
+        assert!(!centred_band(&cols, &coded, &at(280.0)));
+    }
+
+    #[test]
+    fn labels_over_a_rows_figures_set_at_its_foot_name_them() {
+        // As a spreadsheet sets a row: its label on two lines from the
+        // row's top, its figures at the row's foot with no label of their
+        // own, rows 34pt apart. The first label's second line opens on a
+        // capital, as a name's next words can.
+        let mut gl = line_items(&[]);
+        let items = [
+            (
+                "Hand pump",
+                "PVC hose, boxed in pairs",
+                ["4", "2.50", "10.00"],
+            ),
+            ("Hose reel", "with wall bracket", ["2", "30.00", "60.00"]),
+            ("Fitting kit", "half day on site", ["1", "25.00", "25.00"]),
+        ];
+        for (i, (name, more, figures)) in items.iter().enumerate() {
+            let top = 46.0 + 34.0 * i as f64;
+            gl.extend(set_sized(name, 78.0, top + 13.0, 9.0));
+            gl.extend(set_sized(more, 78.0, top + 24.0, 9.0));
+            for (t, right) in figures.iter().zip([354.0, 444.0, 534.0]) {
+                gl.extend(set(t, right - 5.5 * t.len() as f64, top + 29.0));
+            }
+        }
+        let runs = figure_runs(&lines(&gl), &[], &[]);
+        let grids: Vec<Grid> = runs
+            .into_iter()
+            .flat_map(|r| read(&lines(&gl), &[], r, 0))
+            .collect();
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let rows = rows_of(&grids[0], &gl);
+        assert_eq!(
+            rows[0], "Description | Qty | Unit price | Amount",
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[1], "Hand pump PVC hose, boxed in pairs | 4 | 2.50 | 10.00",
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[3], "Fitting kit half day on site | 1 | 25.00 | 25.00",
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 4, "{rows:?}");
+    }
+
+    #[test]
+    fn a_name_wrapped_over_many_lines_keeps_its_items_run() {
+        // Four lines of a description under each item, a line's leading
+        // apart: more than the two label lines a run takes between rows of
+        // figures, and still the items' run.
+        let mut gl = line_items(&[
+            (60.0, "Hand pump", ["4", "2.50", "10.00"]),
+            (116.0, "Hose reel", ["2", "30.00", "60.00"]),
+            (172.0, "Fitting kit", ["1", "25.00", "25.00"]),
+        ]);
+        for top in [60.0, 116.0] {
+            for (k, t) in [
+                "brass body",
+                "steel handle",
+                "boxed in pairs",
+                "spare seals included",
+            ]
+            .iter()
+            .enumerate()
+            {
+                gl.extend(set_sized(t, 78.0, top + 11.0 * (k + 1) as f64, 9.0));
+            }
+        }
+        let runs = figure_runs(&lines(&gl), &[], &[]);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(runs[0].y0 <= 60.0 && runs[0].y1 >= 172.0, "{runs:?}");
+        // Four lines of prose, running on from one to the next past the
+        // label column, are no item's.
+        let mut gl = line_items(&[
+            (60.0, "Hand pump", ["4", "2.50", "10.00"]),
+            (116.0, "Hose reel", ["2", "30.00", "60.00"]),
+        ]);
+        for k in 0..4 {
+            gl.extend(set_sized(
+                "the goods remain ours until paid in full and",
+                78.0 + 40.0 * (k % 2) as f64,
+                60.0 + 11.0 * (k + 1) as f64,
+                9.0,
+            ));
+        }
+        let runs = figure_runs(&lines(&gl), &[], &[]);
+        assert!(
+            !runs.iter().any(|r| r.y0 <= 60.0 && r.y1 >= 116.0),
+            "{runs:?}"
+        );
+    }
+
+    #[test]
+    fn chunks_inside_a_box_are_left_out() {
+        let mut gl = set("Subtotal", 300.0, 50.0);
+        gl.extend(set("95.00", 480.0, 50.0));
+        gl.extend(set("Note", 20.0, 50.0));
+        let boxed = BBox {
+            x0: 290.0,
+            y0: 30.0,
+            x1: 540.0,
+            y1: 60.0,
+        };
+        let left = without_chunks_in(&lines(&gl), &[boxed]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].chunks.len(), 1);
+        assert_eq!(left[0].chunks[0].text, "Note");
     }
 }

@@ -1453,7 +1453,8 @@ pub(crate) fn is_toc_marker(text: &str) -> bool {
 /// `❖ Gene`, `❖ Disease`. Those the heading pass decides as it would any
 /// block; a block it leaves is still a list item. The hollow bullets are a
 /// list's second level, as a slide sets its sub-points `○ Custom landing
-/// pages` under `●` items.
+/// pages` under `●` items. The katakana middle dot is Japanese text's plain
+/// bullet: no line opens with it but an item's ([`block::is_bullet`]).
 fn starts_like_list_item(text: &str) -> bool {
     matches!(
         text.chars().next(),
@@ -1469,6 +1470,8 @@ fn starts_like_list_item(text: &str) -> bool {
                 | '\u{25E6}' // ◦
                 | '\u{2751}' // ❑
                 | '\u{2752}' // ❒
+                | '\u{30FB}' // ・
+                | '\u{FF65}' // ･
                 | '-'
                 | '\u{2013}'
                 | '\u{2014}'
@@ -3165,7 +3168,7 @@ const MAX_FIELD_VALUE_WORDS: usize = 6;
 /// subtitle, `Policy Rules: Limitations`, `Part II: Application of
 /// Section 67 Limitation to Specific Deductions`, states no figure, or
 /// runs on past a value's length.
-fn field_on_its_line(t: &str) -> bool {
+pub(crate) fn field_on_its_line(t: &str) -> bool {
     let Some((label, value)) = t.split_once(": ").or_else(|| glued_field(t)) else {
         return false;
     };
@@ -4683,6 +4686,8 @@ mod tests {
             "□ Tick here",
             "❑ Peg rack",
             "– A dash",
+            "・ 新しい制度の開始（４月）",
+            "･半角の項目",
         ] {
             assert!(starts_like_list_item(t), "{t}");
         }

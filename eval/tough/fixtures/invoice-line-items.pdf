@@ -1,0 +1,384 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R] /Count 6 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+6 0 obj
+<< /Length 1454 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2001  -  Date 2026-02-01) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 10 Tf 78 589 Td (Desk study, phase one) Tj ET
+BT /F1 10 Tf 504.0 589 Td (410.00) Tj ET
+BT /F1 10 Tf 78 571 Td (Site visit, two days) Tj ET
+BT /F1 10 Tf 504.0 571 Td (980.00) Tj ET
+BT /F1 10 Tf 78 553 Td (Final report) Tj ET
+BT /F1 10 Tf 504.0 553 Td (350.00) Tj ET
+BT /F2 12 Tf 72 518 Td (Totals) Tj ET
+300 508 m 510 508 l S
+300 490 m 510 490 l S
+300 472 m 510 472 l S
+300 454 m 510 454 l S
+300 508 m 300 454 l S
+420 508 m 420 454 l S
+510 508 m 510 454 l S
+BT /F1 10 Tf 306 495 Td (Subtotal) Tj ET
+BT /F1 10 Tf 469.0 495 Td (1740.00) Tj ET
+BT /F1 10 Tf 306 477 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 474.0 477 Td (174.00) Tj ET
+BT /F1 10 Tf 306 459 Td (Total due) Tj ET
+BT /F1 10 Tf 469.0 459 Td (1914.00) Tj ET
+BT /F1 10 Tf 72 424 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+8 0 obj
+<< /Length 1899 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2002  -  Date 2026-02-02) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 306 607 Td (Qty) Tj ET
+BT /F2 10 Tf 366 607 Td (Unit price) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 10 Tf 78 589 Td (Hinge, brass) Tj ET
+BT /F1 10 Tf 349.0 589 Td (6) Tj ET
+BT /F1 10 Tf 424.0 589 Td (4.20) Tj ET
+BT /F1 10 Tf 509.0 589 Td (25.20) Tj ET
+BT /F1 8 Tf 78 574 Td (polished, packed in pairs) Tj ET
+BT /F1 10 Tf 78 557 Td (Bracket, angled) Tj ET
+BT /F1 10 Tf 349.0 557 Td (3) Tj ET
+BT /F1 10 Tf 424.0 557 Td (7.10) Tj ET
+BT /F1 10 Tf 509.0 557 Td (21.30) Tj ET
+BT /F1 8 Tf 78 542 Td (with screws and plugs) Tj ET
+BT /F1 10 Tf 78 525 Td (Fitting service) Tj ET
+BT /F1 10 Tf 349.0 525 Td (1) Tj ET
+BT /F1 10 Tf 419.0 525 Td (60.00) Tj ET
+BT /F1 10 Tf 509.0 525 Td (60.00) Tj ET
+BT /F1 8 Tf 78 510 Td (weekday, two hours) Tj ET
+BT /F2 12 Tf 72 476 Td (Totals) Tj ET
+300 466 m 510 466 l S
+300 448 m 510 448 l S
+300 430 m 510 430 l S
+300 412 m 510 412 l S
+300 466 m 300 412 l S
+420 466 m 420 412 l S
+510 466 m 510 412 l S
+BT /F1 10 Tf 306 453 Td (Subtotal) Tj ET
+BT /F1 10 Tf 474.0 453 Td (106.50) Tj ET
+BT /F1 10 Tf 306 435 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 479.0 435 Td (10.65) Tj ET
+BT /F1 10 Tf 306 417 Td (Total due) Tj ET
+BT /F1 10 Tf 474.0 417 Td (117.15) Tj ET
+BT /F1 10 Tf 72 382 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 10 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+10 0 obj
+<< /Length 1486 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2003  -  Date 2026-02-03) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 306 607 Td (Qty) Tj ET
+BT /F2 10 Tf 366 607 Td (Unit price) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 10 Tf 78 589 Td (Cable reel, 50 m) Tj ET
+BT /F1 10 Tf 349.0 589 Td (2) Tj ET
+BT /F1 10 Tf 419.0 589 Td (18.40) Tj ET
+BT /F1 10 Tf 509.0 589 Td (36.80) Tj ET
+BT /F1 8 Tf 78 572 Td (Ref. PO-5512 / delivery note DN-0310) Tj ET
+BT /F2 12 Tf 72 538 Td (Totals) Tj ET
+300 528 m 510 528 l S
+300 510 m 510 510 l S
+300 492 m 510 492 l S
+300 474 m 510 474 l S
+300 528 m 300 474 l S
+420 528 m 420 474 l S
+510 528 m 510 474 l S
+BT /F1 10 Tf 306 515 Td (Subtotal) Tj ET
+BT /F1 10 Tf 479.0 515 Td (36.80) Tj ET
+BT /F1 10 Tf 306 497 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 484.0 497 Td (3.68) Tj ET
+BT /F1 10 Tf 306 479 Td (Total due) Tj ET
+BT /F1 10 Tf 479.0 479 Td (40.48) Tj ET
+BT /F1 10 Tf 72 444 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 12 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+12 0 obj
+<< /Length 2020 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2004  -  Date 2026-02-04) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+72 620 m 540 620 l S
+72 602 m 540 602 l S
+72 620 m 72 602 l S
+300 620 m 300 602 l S
+360 620 m 360 602 l S
+450 620 m 450 602 l S
+540 620 m 540 602 l S
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 306 607 Td (Qty) Tj ET
+BT /F2 10 Tf 366 607 Td (Unit price) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 9 Tf 78 589 Td (Lamp, desk) Tj ET
+BT /F1 9 Tf 78 578 Td (LED, warm white) Tj ET
+BT /F1 10 Tf 349.0 573 Td (5) Tj ET
+BT /F1 10 Tf 419.0 573 Td (12.00) Tj ET
+BT /F1 10 Tf 509.0 573 Td (60.00) Tj ET
+BT /F1 9 Tf 78 555 Td (Shade, linen) Tj ET
+BT /F1 9 Tf 78 544 Td (fits lamps above) Tj ET
+BT /F1 10 Tf 349.0 539 Td (5) Tj ET
+BT /F1 10 Tf 424.0 539 Td (6.50) Tj ET
+BT /F1 10 Tf 509.0 539 Td (32.50) Tj ET
+BT /F1 9 Tf 78 521 Td (Assembly) Tj ET
+BT /F1 9 Tf 78 510 Td (in store, same day) Tj ET
+BT /F1 10 Tf 349.0 505 Td (1) Tj ET
+BT /F1 10 Tf 419.0 505 Td (15.00) Tj ET
+BT /F1 10 Tf 509.0 505 Td (15.00) Tj ET
+BT /F2 12 Tf 72 470 Td (Totals) Tj ET
+300 460 m 510 460 l S
+300 442 m 510 442 l S
+300 424 m 510 424 l S
+300 406 m 510 406 l S
+300 460 m 300 406 l S
+420 460 m 420 406 l S
+510 460 m 510 406 l S
+BT /F1 10 Tf 306 447 Td (Subtotal) Tj ET
+BT /F1 10 Tf 474.0 447 Td (107.50) Tj ET
+BT /F1 10 Tf 306 429 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 479.0 429 Td (10.75) Tj ET
+BT /F1 10 Tf 306 411 Td (Total due) Tj ET
+BT /F1 10 Tf 474.0 411 Td (118.25) Tj ET
+BT /F1 10 Tf 72 376 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 14 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+14 0 obj
+<< /Length 2482 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2005  -  Date 2026-02-05) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+72 620 m 540 620 l S
+72 602 m 540 602 l S
+72 620 m 72 602 l S
+300 620 m 300 602 l S
+360 620 m 360 602 l S
+450 620 m 450 602 l S
+540 620 m 540 602 l S
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 306 607 Td (Qty) Tj ET
+BT /F2 10 Tf 366 607 Td (Unit price) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 9 Tf 78 589 Td (Pump, compact) Tj ET
+BT /F1 9 Tf 78 578 Td (stainless body, sealed) Tj ET
+BT /F1 9 Tf 78 567 Td (boxed singly) Tj ET
+BT /F1 9 Tf 78 556 Td (batch 7-C, warranty 12 months) Tj ET
+BT /F1 10 Tf 349.0 535 Td (2) Tj ET
+BT /F1 10 Tf 419.0 535 Td (48.00) Tj ET
+BT /F1 10 Tf 509.0 535 Td (96.00) Tj ET
+BT /F1 9 Tf 78 517 Td (Filter set) Tj ET
+BT /F1 9 Tf 78 506 Td (with spare cartridges and) Tj ET
+BT /F1 9 Tf 78 495 Td (housing clips \(4\)) Tj ET
+BT /F1 9 Tf 78 484 Td (includes seals) Tj ET
+BT /F1 9 Tf 78 473 Td (size: medium) Tj ET
+BT /F1 10 Tf 349.0 463 Td (3) Tj ET
+BT /F1 10 Tf 424.0 463 Td (9.50) Tj ET
+BT /F1 10 Tf 509.0 463 Td (28.50) Tj ET
+BT /F1 9 Tf 78 445 Td (Commissioning) Tj ET
+BT /F1 9 Tf 78 434 Td (on site, full day) Tj ET
+BT /F1 9 Tf 78 423 Td (one engineer) Tj ET
+BT /F1 9 Tf 78 412 Td (includes travel within zone 2) Tj ET
+BT /F1 9 Tf 78 401 Td (certificate by post) Tj ET
+BT /F1 9 Tf 78 390 Td (within 10 days) Tj ET
+BT /F1 10 Tf 349.0 391 Td (1) Tj ET
+BT /F1 10 Tf 414.0 391 Td (120.00) Tj ET
+BT /F1 10 Tf 504.0 391 Td (120.00) Tj ET
+BT /F2 12 Tf 72 356 Td (Totals) Tj ET
+300 346 m 510 346 l S
+300 328 m 510 328 l S
+300 310 m 510 310 l S
+300 292 m 510 292 l S
+300 346 m 300 292 l S
+420 346 m 420 292 l S
+510 346 m 510 292 l S
+BT /F1 10 Tf 306 333 Td (Subtotal) Tj ET
+BT /F1 10 Tf 474.0 333 Td (244.50) Tj ET
+BT /F1 10 Tf 306 315 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 479.0 315 Td (24.45) Tj ET
+BT /F1 10 Tf 306 297 Td (Total due) Tj ET
+BT /F1 10 Tf 474.0 297 Td (268.95) Tj ET
+BT /F1 10 Tf 72 262 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 16 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>
+endobj
+16 0 obj
+<< /Length 1801 >>
+stream
+BT /F2 18 Tf 72 740 Td (INVOICE) Tj ET
+BT /F1 10 Tf 72 718 Td (Example Trading Co.  -  Invoice EX-2006  -  Date 2026-02-06) Tj ET
+72 700 m 540 700 l S
+72 682 m 540 682 l S
+72 664 m 540 664 l S
+72 646 m 540 646 l S
+72 700 m 72 646 l S
+306 700 m 306 646 l S
+540 700 m 540 646 l S
+BT /F2 10 Tf 78 687 Td (Bill to) Tj ET
+BT /F2 10 Tf 312 687 Td (Ship to) Tj ET
+BT /F1 10 Tf 78 669 Td (Sample Buyer Ltd) Tj ET
+BT /F1 10 Tf 312 669 Td (Sample Buyer Ltd, Gate 4) Tj ET
+BT /F1 10 Tf 78 651 Td (2 Placeholder Lane) Tj ET
+BT /F1 10 Tf 312 651 Td (7 Placeholder Wharf) Tj ET
+BT /F2 12 Tf 72 630 Td (Items) Tj ET
+BT /F2 10 Tf 78 607 Td (Description) Tj ET
+BT /F2 10 Tf 306 607 Td (Qty) Tj ET
+BT /F2 10 Tf 366 607 Td (Unit price) Tj ET
+BT /F2 10 Tf 456 607 Td (Amount) Tj ET
+BT /F1 10 Tf 78 589 Td (Quarterly inspection of all fire doors, inclusive of reports) Tj ET
+BT /F1 10 Tf 349.0 589 Td (1) Tj ET
+BT /F1 10 Tf 414.0 589 Td (640.00) Tj ET
+BT /F1 10 Tf 504.0 589 Td (640.00) Tj ET
+BT /F1 10 Tf 78 571 Td (Door closer, heavy) Tj ET
+BT /F1 10 Tf 349.0 571 Td (2) Tj ET
+BT /F1 10 Tf 419.0 571 Td (35.00) Tj ET
+BT /F1 10 Tf 509.0 571 Td (70.00) Tj ET
+BT /F1 10 Tf 78 553 Td (Signage, set of six) Tj ET
+BT /F1 10 Tf 349.0 553 Td (1) Tj ET
+BT /F1 10 Tf 419.0 553 Td (22.00) Tj ET
+BT /F1 10 Tf 509.0 553 Td (22.00) Tj ET
+BT /F2 12 Tf 72 518 Td (Totals) Tj ET
+300 508 m 510 508 l S
+300 490 m 510 490 l S
+300 472 m 510 472 l S
+300 454 m 510 454 l S
+300 508 m 300 454 l S
+420 508 m 420 454 l S
+510 508 m 510 454 l S
+BT /F1 10 Tf 306 495 Td (Subtotal) Tj ET
+BT /F1 10 Tf 474.0 495 Td (732.00) Tj ET
+BT /F1 10 Tf 306 477 Td (Tax 10%) Tj ET
+BT /F1 10 Tf 479.0 477 Td (73.20) Tj ET
+BT /F1 10 Tf 306 459 Td (Total due) Tj ET
+BT /F1 10 Tf 474.0 459 Td (805.20) Tj ET
+BT /F1 10 Tf 72 424 Td (Thank you for your business.) Tj ET
+endstream
+endobj
+xref
+0 17
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000148 00000 n 
+0000000245 00000 n 
+0000000347 00000 n 
+0000000483 00000 n 
+0000001989 00000 n 
+0000002125 00000 n 
+0000004076 00000 n 
+0000004213 00000 n 
+0000005752 00000 n 
+0000005890 00000 n 
+0000007963 00000 n 
+0000008101 00000 n 
+0000010636 00000 n 
+0000010774 00000 n 
+trailer
+<< /Size 17 /Root 1 0 R >>
+startxref
+12628
+%%EOF
