@@ -1601,30 +1601,10 @@ fn cid_images(h: &Handle, facts: &Facts, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// `%XX` escapes decoded, as a URL writes the bytes it cannot hold; a `%`
-/// that escapes nothing is kept.
+/// `%XX` escapes decoded, as a URL writes the bytes it cannot hold.
 fn percent_decoded(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (
-            b[i],
-            b.get(i + 1).copied().and_then(hex),
-            b.get(i + 2).copied().and_then(hex),
-        ) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    let bytes = fluree_doc_model::percent_decode(s.as_bytes());
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Does this element's `class` list name `class`?

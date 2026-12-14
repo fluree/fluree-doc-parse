@@ -312,23 +312,8 @@ fn declare(info: &mut DocumentInfo, name: &str, property: Option<&str>, text: &s
 /// kept as written.
 fn percent_decoded(href: &str) -> String {
     let path = href.split(['#', '?']).next().unwrap_or("");
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
-            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
-                out.push((hex(h).unwrap() * 16 + hex(l).unwrap()) as u8);
-                i += 3;
-            }
-            (b, _, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| path.to_string())
+    let bytes = fluree_doc_model::percent_decode(path.as_bytes());
+    String::from_utf8(bytes).unwrap_or_else(|_| path.to_string())
 }
 
 #[cfg(test)]
