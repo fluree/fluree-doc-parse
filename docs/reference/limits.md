@@ -570,8 +570,9 @@ What this layer takes grows with the message's size, and for a `.msg`
 with how deep the messages in it nest, and the CLI sets no bound on an
 input's size.
 
-A web archive (`.mht`) goes through the same MIME parser, but has no nested
-parts to follow: its pages are read within one budget, the archive's, each
+A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
+part are followed eight deep, each level looking at the bytes of the one
+above once more. Its pages are read within one budget, the archive's, each
 decoded as its turn comes, and its other parts are not decoded.
 
 ## Files an e-mail carries

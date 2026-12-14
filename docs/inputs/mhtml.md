@@ -14,8 +14,12 @@ lists, tables and links come out as they do from its `.html`, there is no
 geometry and nothing to escalate. Provenance is `mhtml`, the evidence the
 HTML reader's.
 
-- **The page** is the part the body's `start` names, else the first that is
-  HTML.
+- **The page** is the part the body's `start` names (by its `Content-ID`,
+  with its angle brackets or without), else the first HTML part no other
+  part sets in a frame, also where it is set in a multipart of its own beside
+  its text, as WizMime and Internet Explorer 8 may set it. A page in XHTML
+  (`application/xhtml+xml`) is read as XML means it, as an
+  [`.xhtml` page](office-and-web.md#html) is.
 - **A frameset** shows other pages and holds none of its own: the archive's
   other HTML parts are read in its place, in the archive's order. Excel saves
   a workbook so, a sheet a frame.
@@ -35,12 +39,20 @@ HTML reader's.
 ## Detection
 
 An archive opens as a [message](email.md#detection) does, and an HTML message
-with its images is a `multipart/related` too. What tells an archive, whatever
-its name, is that no one sent it to anyone (no recipient, no mail route, and
-a sender that is no address, as in `From: <Saved by Blink>`) and that its
-page says where it was saved from (`Content-Location`). A message saved as
-`.mht` is read as the message it is.
+with its images is a `multipart/related` too. An archive is told, whatever
+its name, by having been sent to no one (no recipient and no mail route), and
+then by one of two things:
+
+- What saved it signs it: `From: <Saved by Blink>`, `From: "Saved by Windows
+  Internet Explorer 8"`, WizMime's name, or a `Snapshot-Content-Location`.
+- No one sent it (its sender, if it has one, is no address), its page says
+  where it was saved from (`Content-Location`), and no file is attached to it,
+  as one is to a message's draft.
+
+A message saved as `.mht` is read as the message it is.
 
 An archive with no HTML part is refused (`not a web archive: no HTML part`).
+One whose page holds no text, as one cut short of its page's body does,
+converts to nothing, and `fdoc` says so on stderr.
 Its pages are read within one [budget](../reference/limits.md), the
 archive's, each decoded as its turn comes.

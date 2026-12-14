@@ -1350,3 +1350,25 @@ fn a_screenshot_pasted_in_a_ppt_is_read_as_a_docx_ones_is() {
     assert!(crops.join("deck_m1.png").is_file());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_web_archive_whose_page_holds_no_text_says_so() {
+    let dir = scratch("mhtml-empty");
+    // Cut short of its page's body, as one saved by Internet Explorer 8 may
+    // be: read as a message, it showed a header.
+    let mht = "From: <Saved by Windows Internet Explorer 8>\r\nSubject: Index Pages\r\n\
+               MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+               \tboundary=\"----=_B\"\r\n\r\n------=_B\r\n\
+               Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
+               Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+    let input = dir.join("index.mht");
+    std::fs::write(&input, mht).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("page holds no text"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

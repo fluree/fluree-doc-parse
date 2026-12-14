@@ -1009,6 +1009,14 @@ fn read_source(
             src.stem
         );
     }
+    // So does a web archive whose page holds no text, as one cut short of
+    // its page's body is: read as a message, it showed a header.
+    if kind == Kind::Mhtml && read.elements.is_empty() && !quiet {
+        eprintln!(
+            "note: {}: the web archive's page holds no text, so the output is empty",
+            src.stem
+        );
+    }
     Ok(render(read.elements, src, args, Vec::new(), &read.notes))
 }
 
