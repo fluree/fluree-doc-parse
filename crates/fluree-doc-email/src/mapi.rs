@@ -7,6 +7,7 @@ use crate::{address, date, eml, markup, rtf, AttachedFile, Body};
 use encoding_rs::Encoding;
 use fluree_doc_model::budget::Budget;
 use fluree_doc_model::{Mailbox, Message};
+use fluree_doc_rtf::RtfError;
 use std::borrow::Cow;
 
 /// An embedded message nests a whole message inside an attachment; a bound
@@ -77,6 +78,14 @@ pub trait Properties: Sized {
     /// The message a file is, attached whole.
     fn embedded(&self) -> Option<Self>;
 
+    /// What of a message its container does not hold, where the container
+    /// is cut short or damaged and the message read as far as it goes: said
+    /// in [`Msg::left_out`], of a message attached to another as of the
+    /// outer one.
+    fn unread(&self) -> Option<&'static str> {
+        None
+    }
+
     /// A string property, from its UTF-16 value or its 8-bit one.
     fn string(&self, id: u16) -> Option<String> {
         let s = match self.sized(id, UNICODE) {
@@ -112,6 +121,8 @@ pub struct Msg {
     pub header: String,
     pub body: Body,
     pub attachments: Vec<AttachedFile>,
+    /// [`crate::Email::left_out`].
+    pub left_out: Vec<String>,
 }
 
 /// The message `props` holds: its header, its body and the files it
@@ -171,6 +182,7 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
     let shown = raw_date.or_else(|| own.date.as_deref().and_then(date::to_rfc5322));
     let header = crate::header_text(&own, shown.as_deref());
 
+    let mut left_out = Vec::new();
     // The plain text, unless a sender's converter left markup in it.
     let body = match (
         props.string(BODY).map(|b| b.replace("\r\n", "\n")),
@@ -179,18 +191,30 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
         (Some(p), Some(h)) if markup::unrendered(&p, &h, budget) => Body::Html(h),
         (Some(p), _) => Body::Plain(p),
         (None, Some(h)) => Body::Html(h),
-        (None, None) => match props.binary(RTF_COMPRESSED).and_then(|b| rtf::inflate(&b)) {
-            Some(r) => Body::Rtf(r),
+        (None, None) => match props.binary(RTF_COMPRESSED).map(|b| rtf::inflate(&b)) {
+            Some(Some(r)) => Body::Rtf(r),
+            Some(None) => {
+                left_out.push("the body (its compressed RTF does not read)".into());
+                Body::None
+            }
             None => Body::None,
         },
     };
-    let attachments = attachments(props, depth, budget);
+    let attachments = attachments(props, depth, budget, &mut left_out);
+    left_out.extend(props.unread().map(String::from));
     Msg {
         own,
         header,
         body,
         attachments,
+        left_out,
     }
+}
+
+/// What [`crate::Email::left_out`] says of a body in RTF that its reader
+/// refuses, for `why`: what else the message holds is read all the same.
+pub fn unread_body(why: &RtfError) -> String {
+    format!("the body ({why})")
 }
 
 /// The sender's internet address. Exchange addresses a sender inside the
@@ -255,7 +279,12 @@ fn html(props: &impl Properties) -> Option<String> {
     props.string(HTML)
 }
 
-fn attachments(props: &impl Properties, depth: usize, budget: &mut Budget) -> Vec<AttachedFile> {
+fn attachments(
+    props: &impl Properties,
+    depth: usize,
+    budget: &mut Budget,
+    left_out: &mut Vec<String>,
+) -> Vec<AttachedFile> {
     let mut out = Vec::new();
     for a in props.attachments() {
         let filename = [ATTACH_LONG_FILENAME, ATTACH_FILENAME, DISPLAY_NAME]
@@ -267,10 +296,13 @@ fn attachments(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ve
             // so it reaches its reader as any forwarded message does.
             let mut inner = message(&embedded, depth + 1, budget);
             if let Body::Rtf(b) = &inner.body {
-                let read = fluree_doc_rtf::parse_within(b, budget);
-                inner.body = read.map_or(Body::None, |(els, _)| {
-                    Body::Plain(fluree_doc_model::to_text(&els))
-                });
+                inner.body = match fluree_doc_rtf::parse_within(b, budget) {
+                    Ok((els, _)) => Body::Plain(fluree_doc_model::to_text(&els)),
+                    Err(e) => {
+                        inner.left_out.push(unread_body(&e));
+                        Body::None
+                    }
+                };
             }
             let bytes = write_eml(&inner);
             let stem = inner
@@ -283,6 +315,9 @@ fn attachments(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ve
                         .map(|f| f.trim_end_matches(".msg").to_string())
                 })
                 .unwrap_or_else(|| "message".into());
+            // The `.eml` written has no place to say it.
+            let of = |what: &String| format!("in {stem}.eml: {what}");
+            left_out.extend(inner.left_out.iter().map(of));
             out.push(AttachedFile::new(
                 Some(format!("{stem}.eml")),
                 "message/rfc822".into(),
@@ -292,6 +327,14 @@ fn attachments(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ve
             continue;
         }
         let Some(bytes) = a.binary(ATTACH_DATA) else {
+            // A file kept elsewhere, by its path or its address, is named
+            // and no more.
+            let why = match a.embedded() {
+                Some(_) => format!("messages attached more than {MAX_DEPTH} deep"),
+                None => "the message does not hold it".into(),
+            };
+            let name = filename.as_deref().unwrap_or("with no name");
+            left_out.push(format!("attachment {name} ({why})"));
             continue;
         };
         let content_type = a
@@ -483,6 +526,54 @@ pub fn encoding(cp: u32) -> &'static Encoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `.msg` holding nothing but `streams`, and the storages they are in.
+    fn msg(streams: &[(String, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut cf = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        let properties = ("/__properties_version1.0".to_string(), &[0u8; 32][..]);
+        for (path, bytes) in [&[properties], streams].concat() {
+            let (dir, _) = path.rsplit_once('/').unwrap();
+            cf.create_storage_all(format!("{dir}/")).unwrap();
+            cf.create_stream(&path).unwrap().write_all(bytes).unwrap();
+        }
+        cf.into_inner().into_inner()
+    }
+
+    #[test]
+    fn what_a_msg_names_and_does_not_hold_is_said() {
+        let attached = "/__attach_version1.0_#00000000";
+        let embedded = format!("{attached}/__substg1.0_3701000D");
+        // A file by its name alone, as one kept online is.
+        let bytes = msg(&[
+            ("/__substg1.0_0037001E".into(), b"Plan"),
+            ("/__substg1.0_10090102".into(), b"damaged"),
+            (format!("{attached}/__substg1.0_3707001E"), b"plan.docx"),
+        ]);
+        let email = crate::parse(&bytes).unwrap();
+        assert_eq!(email.info.title.as_deref(), Some("Plan"));
+        assert_eq!(
+            email.left_out,
+            [
+                "the body (its compressed RTF does not read)",
+                "attachment plan.docx (the message does not hold it)",
+            ]
+        );
+        // A message in a message, past how deep they are followed.
+        let subject = |depth: usize| {
+            let path = format!("{}/__substg1.0_0037001E", embedded.repeat(depth));
+            (path, &b"Deep"[..])
+        };
+        let email = crate::parse(&msg(&[subject(MAX_DEPTH)])).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        let email = crate::parse(&msg(&[subject(MAX_DEPTH + 1)])).unwrap();
+        assert_eq!(email.left_out.len(), 1);
+        assert!(
+            email.left_out[0].ends_with("(messages attached more than 8 deep)"),
+            "{:?}",
+            email.left_out
+        );
+    }
 
     #[test]
     fn a_file_that_declares_no_type_is_typed_by_its_extension() {

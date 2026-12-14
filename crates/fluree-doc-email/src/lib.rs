@@ -86,6 +86,11 @@ pub struct Email {
     /// the body shows spends what their readings make from it, so a message
     /// and its pictures are bounded together.
     pub budget: Budget,
+    /// What the file holds that is not read, in words: an Outlook message's
+    /// body whose RTF does not read, or an attachment it names and does not
+    /// hold (a file kept online). For a caller to say, rather than have it
+    /// lost without a word.
+    pub left_out: Vec<String>,
 }
 
 impl Email {
@@ -315,6 +320,8 @@ pub(crate) struct Read {
     /// content it marks as its main: its template's (see
     /// [`fluree_doc_html::CidIds`]).
     pub around: Vec<String>,
+    /// [`Email::left_out`].
+    pub left_out: Vec<String>,
     pub provenance: &'static str,
 }
 
@@ -335,6 +342,7 @@ impl Read {
             shown_unread: false,
             budget,
             around: Vec::new(),
+            left_out: m.left_out,
             provenance,
         }
     }
@@ -373,11 +381,14 @@ fn formatted(body: Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), 
             Ok((els, depths))
         }
         Body::Rtf(rtf) => {
-            let (mut els, _) =
-                fluree_doc_rtf::parse_within(&rtf, &mut read.budget).map_err(|e| match e {
-                    fluree_doc_rtf::RtfError::TooLarge(e) => EmailError::TooLarge(e),
-                    e => EmailError::Msg(e.to_string()),
-                })?;
+            let mut els = match fluree_doc_rtf::parse_within(&rtf, &mut read.budget) {
+                Ok((els, _)) => els,
+                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => return Err(EmailError::TooLarge(e)),
+                Err(e) => {
+                    read.left_out.push(mapi::unread_body(&e));
+                    Vec::new()
+                }
+            };
             // Rich text quotes by indenting, which the reader does not
             // keep, and its pictures are none of the message's files.
             els.retain(|e| e.kind != "doco:Figure");
@@ -540,6 +551,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         media,
         media_at,
         budget: read.budget,
+        left_out: read.left_out,
     })
 }
 

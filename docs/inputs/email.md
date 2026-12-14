@@ -218,6 +218,11 @@ this output. Attachments are described instead:
 - On stderr, `fdoc` lists the files it left out. An inline image read into
   the body (see [Images in the body](#images-in-the-body)) is not one of
   them: the note counts it apart, as read.
+- What an Outlook message (`.msg`, `winmail.dat`) holds and `fdoc` cannot
+  read is said too (`warning: …: not read: attachment plan.docx (the message
+  does not hold it)`): a file the message names and keeps elsewhere, or a
+  body whose rich text is damaged. Its header and its other files are read
+  all the same. It is `Email::left_out` in the library.
 
 `--attachments DIR` saves each email's files under `DIR/<email name>/`, the
 name without its extension (two inputs of one name in a batch keep theirs,
@@ -441,10 +446,25 @@ Inside an `.eml`, it is one of the message's attachments, and
 `--parse-attachments` converts it and follows it for its own, as a forwarded
 message.
 
-A stream cut short or damaged is refused (`EmailError::Msg`) rather than read
-in part, except where it ends between two of its records, which nothing tells
-from a whole one. Its checksums are not verified. Named properties, and a
-picture's preview, are not read.
+A stream cut short is read up to the record it is cut in, and the rest is
+said not to be, except where it ends between two of its records, which
+nothing tells from a whole one. Cut in a record's number or length, it says
+`not read: the end of the message (it is cut short)`. Cut in a record's
+value, it reads as a record whose length is damaged does, a length longer
+than the bytes left, and nothing tells the two apart: it says `not read: the
+rest of the message, from an attribute longer than what follows it (the
+message is cut short, or the attribute's length is damaged)`, which also
+covers the files after it, lost either way. A message attached whole that is
+cut short says so in the message it is attached to (`not read: in Plan.eml:
+…`), as any part of it not read does. One whose record opens with a level
+byte no record has is read up to it, and what follows is said not to be
+(`not read: what follows a damaged attribute`): nothing in it says where the
+next one starts. One whose first record does not read, or whose properties,
+recipients or a file are damaged within a record, is refused
+(`EmailError::Msg`). Its checksums are not verified, and the last may be
+missing whole; one that ends a byte into it is cut short. Named properties,
+and a picture's preview, are not read. A stream that holds
+nothing `fdoc` reads (a read receipt's, say) is said to.
 
 ## Detection
 
@@ -468,7 +488,7 @@ need only one message header to be read. The same content check applies to
 
 A file with no message headers is not an email: `EmailError::NotAnEmail`.
 A compound file that is not an Outlook message, or a `.msg` or `winmail.dat`
-that cannot be read, is `EmailError::Msg`. A formatted body that makes more than one document may
-([limits on what one document may make](../reference/limits.md)) is
-`EmailError::TooLarge`. A message with no body is not an error; its header
-and attachments are still read.
+that cannot be read, is `EmailError::Msg`. A formatted body that makes more
+than one document may ([limits on what one document may
+make](../reference/limits.md)) is `EmailError::TooLarge`. A message with no
+body is not an error; its header and attachments are still read.

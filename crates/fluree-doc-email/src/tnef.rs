@@ -9,26 +9,27 @@
 //! did before it held those, and a writer gives either.
 
 use crate::mapi::{self, *};
-use crate::{date, EmailError, Read};
+use crate::{date, Body, EmailError, Read};
 use encoding_rs::Encoding;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 const SIGNATURE: [u8; 4] = [0x78, 0x9F, 0x3E, 0x22];
 
-// Attributes: their number, under the type of their value.
-const ATT_FROM: u32 = 0x0000_8000;
-const ATT_SUBJECT: u32 = 0x0001_8004;
-const ATT_DATE_SENT: u32 = 0x0003_8005;
-const ATT_BODY: u32 = 0x0002_800C;
-const ATT_ATTACH_DATA: u32 = 0x0006_800F;
-const ATT_ATTACH_TITLE: u32 = 0x0001_8010;
+// Attributes, by their number. The type of their value is stated beside it,
+// and says nothing more: some writers leave it zero.
+const ATT_FROM: u16 = 0x8000;
+const ATT_SUBJECT: u16 = 0x8004;
+const ATT_DATE_SENT: u16 = 0x8005;
+const ATT_BODY: u16 = 0x800C;
+const ATT_ATTACH_DATA: u16 = 0x800F;
+const ATT_ATTACH_TITLE: u16 = 0x8010;
 /// Opens each file's attributes.
-const ATT_ATTACH_REND_DATA: u32 = 0x0006_9002;
-const ATT_MESSAGE_PROPS: u32 = 0x0006_9003;
-const ATT_RECIPIENT_TABLE: u32 = 0x0006_9004;
-const ATT_ATTACHMENT_PROPS: u32 = 0x0006_9005;
-const ATT_OEM_CODEPAGE: u32 = 0x0006_9007;
+const ATT_ATTACH_REND_DATA: u16 = 0x9002;
+const ATT_MESSAGE_PROPS: u16 = 0x9003;
+const ATT_RECIPIENT_TABLE: u16 = 0x9004;
+const ATT_ATTACHMENT_PROPS: u16 = 0x9005;
+const ATT_OEM_CODEPAGE: u16 = 0x9007;
 
 /// The interface an attached message is stored under (`IID_IMessage`).
 const IID_MESSAGE: [u8; 16] = [
@@ -42,7 +43,16 @@ pub fn is_tnef(bytes: &[u8]) -> bool {
 pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     let m = Object::message(bytes)
         .ok_or_else(|| EmailError::Msg("it is cut short or damaged".into()))?;
-    Ok(Read::of(&m, "tnef"))
+    let mut read = Read::of(&m, "tnef");
+    if read.header.is_empty()
+        && read.body == Body::None
+        && read.attachments.is_empty()
+        && read.left_out.is_empty()
+    {
+        read.left_out
+            .push("anything (it holds no subject, sender, body or attachment)".into());
+    }
+    Ok(read)
 }
 
 /// The bytes not read yet.
@@ -75,23 +85,56 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The attributes of a stream, `(number, value)`. `None` where one runs past
-/// its end, or there is none. The checksum after each is not checked: what it would refuse is
-/// still the only copy of the message. Bytes after the last, as a gateway
-/// pads the file, are no attribute.
-fn attributes(bytes: &[u8]) -> Option<Vec<(u32, &[u8])>> {
+/// An attribute of a stream: its number, and its value.
+type Attribute<'a> = (u16, &'a [u8]);
+
+/// The attributes of a stream, `(number, value)`, as far as they read, and
+/// what of the stream was not read, if anything: what is past an attribute
+/// whose level byte is damaged, which says nothing of where the next one
+/// starts; the end of a stream that stops in an attribute's number or
+/// length; or the attribute whose value runs past the end of the stream,
+/// and what follows it. A stream cut short in a value and a length that is
+/// damaged read alike, each a length that the bytes left do not hold, so
+/// what is said of it names both. The checksum after each is not checked:
+/// what it would refuse is still the only copy of the message. The last
+/// one's may be missing whole, as some writers leave it; a stream that ends
+/// one byte into a checksum is cut short. Bytes after the last, as a
+/// gateway pads the file with zeros or line ends, are no attribute.
+fn attributes(bytes: &[u8]) -> (Vec<Attribute<'_>>, Option<&'static str>) {
     // The signature, then a key a file is named by, of no use here.
-    let mut r = Reader(bytes.get(6..)?);
+    let mut r = Reader(bytes.get(6..).unwrap_or_default());
     let mut out = Vec::new();
     while let [1 | 2, ..] = r.0 {
-        r.take(1)?;
-        let id = r.u32()?;
-        let len = r.u32()? as usize;
-        out.push((id, r.take(len)?));
-        r.take(2)?;
+        let mut next = Reader(&r.0[1..]);
+        let header = (|| Some((next.u16()?, next.u16()?, next.u32()?)))();
+        let Some((id, _type, len)) = header else {
+            return (out, Some(CUT_SHORT));
+        };
+        let Some(value) = next.take(len as usize) else {
+            return (out, Some(OVERRUN));
+        };
+        out.push((id, value));
+        r = next;
+        match r.0.len() {
+            0 => {}
+            1 => return (out, Some(CUT_SHORT)),
+            _ => r.0 = &r.0[2..],
+        }
     }
-    (!out.is_empty()).then_some(out)
+    let padding = r.0.iter().all(|b| *b == 0 || b.is_ascii_whitespace());
+    (out, (!padding).then_some(DAMAGED))
 }
+
+/// What is left out of a stream damaged past an attribute.
+const DAMAGED: &str = "what follows a damaged attribute";
+/// What is left out of a stream that stops in an attribute's number or
+/// length.
+const CUT_SHORT: &str = "the end of the message (it is cut short)";
+/// What is left out of a stream past an attribute longer than the bytes
+/// left: the stream is cut short in it, or its length is damaged, and the
+/// files after it are lost either way.
+const OVERRUN: &str = "the rest of the message, from an attribute longer than \
+    what follows it (the message is cut short, or the attribute's length is damaged)";
 
 /// A message, a recipient or a file, as its properties.
 struct Object<'a> {
@@ -102,7 +145,9 @@ struct Object<'a> {
     /// A message's recipients, a list of properties each.
     recipients: Reader<'a>,
     /// A message's files, the attributes of each.
-    files: Vec<Vec<(u32, &'a [u8])>>,
+    files: Vec<Vec<Attribute<'a>>>,
+    /// What of the stream was not read, past its last attribute that reads.
+    unread: Option<&'static str>,
 }
 
 impl<'a> Object<'a> {
@@ -113,6 +158,7 @@ impl<'a> Object<'a> {
             codepage,
             recipients: Reader(&[]),
             files: Vec::new(),
+            unread: None,
         }
     }
 
@@ -121,12 +167,16 @@ impl<'a> Object<'a> {
         if !is_tnef(bytes) {
             return None;
         }
-        let attributes = attributes(bytes)?;
+        let (attributes, unread) = attributes(bytes);
+        if attributes.is_empty() {
+            return None;
+        }
         let first = |id| attributes.iter().find(|a| a.0 == id).map(|a| a.1);
         let codepage = first(ATT_OEM_CODEPAGE)
             .and_then(|b| Reader(b).u32())
             .map_or(encoding_rs::WINDOWS_1252, mapi::encoding);
         let mut m = Object::new(codepage);
+        m.unread = unread;
         for (id, value) in attributes {
             match id {
                 ATT_MESSAGE_PROPS => m.properties(&mut Reader(value))?,
@@ -166,7 +216,7 @@ impl<'a> Object<'a> {
     }
 
     /// The file `attributes` describe.
-    fn file(attributes: &[(u32, &'a [u8])], codepage: &'static Encoding) -> Option<Self> {
+    fn file(attributes: &[(u16, &'a [u8])], codepage: &'static Encoding) -> Option<Self> {
         let mut f = Object::new(codepage);
         for &(id, value) in attributes {
             match id {
@@ -301,6 +351,10 @@ impl Properties for Object<'_> {
         let object = self.sized.get(&(ATTACH_DATA, OBJECT))?;
         Object::message(object.strip_prefix(&IID_MESSAGE)?)
     }
+
+    fn unread(&self) -> Option<&'static str> {
+        self.unread
+    }
 }
 
 #[cfg(test)]
@@ -309,9 +363,10 @@ pub(crate) mod tests {
     use crate::{parse, Format};
 
     /// An attribute at `level` (1 a message's, 2 a file's).
-    fn attribute(level: u8, id: u32, value: &[u8]) -> Vec<u8> {
+    fn attribute(level: u8, id: u16, value: &[u8]) -> Vec<u8> {
         let mut v = vec![level];
         v.extend(id.to_le_bytes());
+        v.extend([0x06, 0]);
         v.extend((value.len() as u32).to_le_bytes());
         v.extend(value);
         let sum = value.iter().fold(0u16, |s, &b| s.wrapping_add(b.into()));
@@ -409,7 +464,7 @@ pub(crate) mod tests {
         ];
         let several = [&[0x03, 0x10, 0x10, 0x10][..], &[2, 0, 0, 0], &[7; 8]];
         stream(&[
-            attribute(1, 0x0008_9006, &[0, 0, 1, 0]),
+            attribute(1, 0x9006, &[0, 0, 1, 0]),
             attribute(1, ATT_OEM_CODEPAGE, &[0xE3, 4, 0, 0, 0, 0, 0, 0]),
             attribute(1, ATT_SUBJECT, b"\xC1\xFE\xE4\xE6\xE5\xF2\0"),
             attribute(1, ATT_DATE_SENT, &[0xEA, 7, 7, 0, 17, 0, 18, 0, 48, 0, 0, 0, 5, 0]),
@@ -534,6 +589,108 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_body_whose_rtf_does_not_read_is_said_and_the_rest_is_read() {
+        let carrying = |rtf: &[u8]| {
+            stream(&[
+                attribute(1, ATT_SUBJECT, b"Budget\0"),
+                attribute(
+                    1,
+                    ATT_MESSAGE_PROPS,
+                    &list(&[sized(RTF_COMPRESSED, BINARY, rtf)]),
+                ),
+                opens_file(),
+                attribute(2, ATT_ATTACH_TITLE, b"figures.csv\0"),
+                attribute(2, ATT_ATTACH_DATA, b"a,b\n"),
+            ])
+        };
+        for (body, said) in [
+            (
+                rtf("not rich text"),
+                "the body (not an RTF document: it does not open with {\\rtf)",
+            ),
+            (
+                b"cut short".to_vec(),
+                "the body (its compressed RTF does not read)",
+            ),
+        ] {
+            let email = parse(&carrying(&body)).unwrap();
+            assert_eq!(email.info.title.as_deref(), Some("Budget"));
+            assert_eq!(email.elements.len(), 1);
+            assert_eq!(email.attachments.len(), 1);
+            assert_eq!(email.left_out, [said]);
+
+            // The same in a message attached to another.
+            let object = [&IID_MESSAGE[..], &carrying(&body)].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            let email = parse(&stream(&[
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]))
+            .unwrap();
+            let inner = parse(&email.attachments[0].bytes).unwrap();
+            assert_eq!(inner.attachments.len(), 1);
+            assert_eq!(email.left_out, [format!("in Budget.eml: {said}")]);
+        }
+        assert!(parse(&sample()).unwrap().left_out.is_empty());
+    }
+
+    #[test]
+    fn a_file_named_and_not_held_is_said() {
+        let bytes = stream(&[
+            attribute(1, ATT_BODY, b"See the plan."),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"plan.docx\0"),
+            opens_file(),
+        ]);
+        let email = parse(&bytes).unwrap();
+        assert!(email.attachments.is_empty());
+        assert_eq!(
+            email.left_out,
+            [
+                "attachment plan.docx (the message does not hold it)",
+                "attachment with no name (the message does not hold it)",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_attribute_is_told_by_its_number_whatever_type_it_states() {
+        let mut bytes = stream(&[opens_file(), attribute(2, ATT_ATTACH_DATA, b"a,b\n")]);
+        let at = bytes
+            .windows(2)
+            .position(|w| w == ATT_ATTACH_DATA.to_le_bytes());
+        bytes[at.unwrap() + 2] = 0;
+        let email = parse(&bytes).unwrap();
+        assert_eq!(email.attachments[0].bytes, b"a,b\n");
+        assert!(email.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_stream_damaged_past_an_attribute_says_what_it_did_not_read() {
+        let body = attribute(1, ATT_BODY, b"See the plan.");
+        let file = [opens_file(), attribute(2, ATT_ATTACH_TITLE, b"plan.docx\0")].concat();
+        // A level byte no attribute has, before the file's.
+        let email = parse(&stream(&[body.clone(), vec![7], file])).unwrap();
+        assert!(email.attachments.is_empty());
+        assert_eq!(email.left_out, ["what follows a damaged attribute"]);
+        // Padding after the last attribute is none.
+        for pad in [&b"\0\0\0\0"[..], b"\r\n"] {
+            let padded = [stream(std::slice::from_ref(&body)), pad.to_vec()].concat();
+            assert!(parse(&padded).unwrap().left_out.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stream_that_holds_nothing_read_here_says_so() {
+        // A version number alone.
+        let email = parse(&stream(&[attribute(1, 0x9006, &[0, 0, 1, 0])])).unwrap();
+        assert_eq!(
+            email.left_out,
+            ["anything (it holds no subject, sender, body or attachment)"]
+        );
+    }
+
     /// A message attached to a message, `depth` times.
     fn nested(depth: usize) -> Vec<u8> {
         (0..depth).fold(
@@ -570,19 +727,106 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_stream_cut_short_is_refused_and_none_panics() {
-        let bytes = sample();
-        let mut read = 0;
-        for end in 0..bytes.len() {
-            read += usize::from(parse_tnef(&bytes[..end]).is_ok());
+    /// Where each attribute of `bytes` starts and where it ends, its
+    /// checksum with it.
+    fn spans_of(bytes: &[u8]) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        let mut at = 6;
+        while at < bytes.len() {
+            let len = u32::from_le_bytes(bytes[at + 5..at + 9].try_into().unwrap());
+            spans.push((at, at + 9 + len as usize + 2));
+            at = spans.last().unwrap().1;
         }
-        // Between two attributes, nothing says more was to come.
-        assert_eq!(read, 12);
-        assert!(matches!(
-            parse(&bytes[..bytes.len() - 40]),
-            Err(EmailError::Msg(_))
-        ));
+        spans
+    }
+
+    /// What a stream cut at `end` says it left out of the message: nothing
+    /// after an attribute, its checksum there or missing whole; its end in
+    /// an attribute's number or length, or one byte into its checksum; its
+    /// rest in an attribute's value.
+    fn cut_at(spans: &[(usize, usize)], end: usize) -> Option<&'static str> {
+        let &(start, stop) = spans.iter().find(|s| end < s.1)?;
+        if end == start || end == stop - 2 {
+            None
+        } else if end < start + 9 || end == stop - 1 {
+            Some(CUT_SHORT)
+        } else {
+            Some(OVERRUN)
+        }
+    }
+
+    /// What of `left_out` says what a stream did not hold.
+    fn unread(left_out: &[String]) -> Vec<&str> {
+        let said = |l: &&String| [CUT_SHORT, OVERRUN, DAMAGED].contains(&l.as_str());
+        left_out.iter().filter(said).map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_stream_cut_short_is_read_as_far_as_it_goes_and_none_panics() {
+        let bytes = sample();
+        let spans = spans_of(&bytes);
+        for end in 0..bytes.len() {
+            let read = parse_tnef(&bytes[..end]);
+            // Not an attribute whole, and nothing is read.
+            if end < spans[0].1 - 2 {
+                assert!(read.is_err(), "{end}");
+                continue;
+            }
+            // Where its checksum is missing, the rest is no damage either.
+            let email = read.unwrap();
+            let said: Vec<_> = cut_at(&spans, end).into_iter().collect();
+            assert_eq!(unread(&email.left_out), said, "{end}");
+        }
+        // Cut in its file, a message keeps what came before it.
+        let email = parse(&bytes[..bytes.len() - 40]).unwrap();
+        assert_eq!(email.info.title.as_deref(), Some("Бюджет"));
+        assert_eq!(email.left_out.last().map(String::as_str), Some(OVERRUN));
+
+        // A message attached whole, cut short in its body or in its file,
+        // says so in the message it is attached to.
+        let inner = stream(&[
+            attribute(1, ATT_SUBJECT, b"Plan\0"),
+            attribute(1, ATT_BODY, b"See the plan."),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"plan.csv\0"),
+            attribute(2, ATT_ATTACH_DATA, b"a,b\n1,2\n"),
+        ]);
+        let inner_spans = spans_of(&inner);
+        for end in inner_spans[0].1..inner.len() {
+            let object = [&IID_MESSAGE[..], &inner[..end]].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            let outer = stream(&[
+                attribute(1, ATT_BODY, b"Forwarded."),
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]);
+            let email = parse(&outer).unwrap();
+            assert_eq!(
+                email.attachments[0].info.filename.as_deref(),
+                Some("Plan.eml")
+            );
+            let said = |what: &str| format!("in Plan.eml: {what}");
+            let cut = cut_at(&inner_spans, end).map(said);
+            let inner_unread: Vec<&String> = (email.left_out.iter())
+                .filter(|l| [CUT_SHORT, OVERRUN, DAMAGED].iter().any(|w| **l == said(w)))
+                .collect();
+            assert_eq!(inner_unread, cut.iter().collect::<Vec<_>>(), "{end}");
+            // The file it is cut in is said not to be held, as one that
+            // the message names alone is.
+            let data = inner_spans[4];
+            if (data.0 + 1..data.1 - 2).contains(&end) {
+                let missing = said("attachment plan.csv (the message does not hold it)");
+                assert_eq!(email.left_out, [missing, cut.clone().unwrap()], "{end}");
+            }
+        }
+        // The same stream, a length in it longer than what follows: what
+        // follows is said lost, which may be a cut or damage.
+        let mut damaged = sample();
+        let (start, _) = spans_of(&damaged)[2];
+        damaged[start + 5..start + 9].copy_from_slice(&u32::MAX.to_le_bytes());
+        let email = parse(&damaged).unwrap();
+        assert!(email.attachments.is_empty());
+        assert_eq!(unread(&email.left_out), [OVERRUN]);
         // A count or a length of four billion costs nothing.
         for properties in [
             &[0xFF; 4][..],

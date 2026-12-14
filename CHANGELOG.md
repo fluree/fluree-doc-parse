@@ -9,6 +9,10 @@
 - A `.msg` whose body is in compressed RTF alone is read from it
   (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
   read as having no body.
+- An Outlook message's attachment it names and does not hold, and a body whose
+  RTF does not read, are said in a warning (`Email::left_out`). A
+  `winmail.dat` cut short or damaged is read as far as it goes and says what
+  it does not hold, of a message attached whole in it too.
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

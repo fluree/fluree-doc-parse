@@ -78,11 +78,11 @@ pub type ReadAttachment<'r, T> = dyn FnMut(&AttachedFile, usize) -> Option<Resul
 /// found, each once by its SHA-256.
 ///
 /// `read` is given each file and its depth, and returns `None` where it has
-/// no reader for it. An attached message (`.eml`, `.msg`, `winmail.dat`) is given to
-/// `read` like any file, and its own attachments are then followed here,
-/// taken from it without making its body into elements again (an HTML body
-/// is read for the images it shows, within the message's budget); one that
-/// does not read as a message is not followed.
+/// no reader for it. An attached message (`.eml`, `.msg`, `winmail.dat`) is
+/// given to `read` like any file, and its own attachments are then followed
+/// here, taken from it without making its body into elements again (an HTML
+/// body is read for the images it shows, within the message's budget); one
+/// that does not read as a message is not followed.
 pub fn parse_attachments<T>(
     email: &Email,
     limits: &AttachmentLimits,
