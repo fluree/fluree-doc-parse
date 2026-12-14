@@ -332,8 +332,10 @@ An Office file writes a name or a text once and refers to it from many
 places, and a reader that copies it at each has the file choose the
 product of the two. Where the copy says nothing the reader needs, it is
 not made: a numbered paragraph keeps its list's number, not its name (1 MB
-of name over 10,000 paragraphs, a 6.2 KB `.docx`, aborted at 8 GB). Where
-it is:
+of name over 10,000 paragraphs, a 6.2 KB `.docx`, aborted at 8 GB), and
+borrows the levels it is numbered with, where it copied them and the names
+that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
+14 KB `.docx`, took 18 s). Where it is:
 
 - a list's label is spent from the document's memory budget on each
   paragraph it heads: one of 1 MB on 10,000 paragraphs of one cell, a 4.4

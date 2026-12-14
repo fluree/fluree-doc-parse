@@ -1416,13 +1416,15 @@ fn parse_body(
                         // properties are; its number is counted here, shown
                         // or not, as Word counts it.
                         let style = (!para.style.is_empty()).then_some(para.style.as_str());
-                        if let Some((id, level)) =
+                        if let Some((num, level)) =
                             numbering.resolve(para.num_id.as_deref(), para.ilvl, style)
                         {
                             para.depth = Some(level);
-                            para.label = numbering.next(&id, level, budget)?;
-                            para.level = para.label.is_some().then_some(level);
-                            para.list = numbering.list_of(&id);
+                            if let Some(num) = num {
+                                para.label = numbering.next(num, level, budget)?;
+                                para.level = para.label.is_some().then_some(level);
+                                para.list = Some(numbering.list_of(num));
+                            }
                         }
                     }
                     "p" => {
@@ -4039,7 +4041,10 @@ mod tests {
             ),
         );
         let n = Numbering::new(Some(&numbering), None);
-        let list = |id: &str| -> Option<usize> { n.list_of(id) };
+        let list = |id: &str| -> Option<usize> {
+            let (num, _) = n.resolve(Some(id), None, None)?;
+            num.map(|num| n.list_of(num))
+        };
         assert!(list("1").is_some() && list("1") == list("2"));
         assert!(list("3").is_some() && list("3") != list("1"));
         assert_eq!(list("4"), None);
@@ -4082,6 +4087,35 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_copies_none_of_the_numbering_it_names() {
+        // A bullet's text, or the name of a style's base, of hundreds of
+        // characters for each of the `n` paragraphs, so that one copy of it
+        // at each costs more than reading them. One of 2 MB over 40,000
+        // empty ones, a 14 KB .docx, took 18 s.
+        let bullets = |n: usize| {
+            let numbering = numbering_xml(
+                &[("0", &[("bullet", &"A".repeat(500 * n), "")])],
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>",
+            );
+            (doc(&item("1", 0, "").repeat(n)), numbering, String::new())
+        };
+        let styled = |n: usize| {
+            let base = "S".repeat(100 * n);
+            let styles = format!(
+                "<w:styles {NS}><w:style w:type=\"paragraph\" w:styleId=\"a\"><w:basedOn w:val=\"{base}\"/></w:style>\
+                 <w:style w:type=\"paragraph\" w:styleId=\"{base}\"><w:basedOn w:val=\"b\"/></w:style></w:styles>"
+            );
+            (doc(&para(Some("a"), "").repeat(n)), String::new(), styles)
+        };
+        let read = |(x, numbering, styles): &(String, String, String)| {
+            let n = Numbering::new(Some(numbering), Some(styles));
+            parse_with_styles(x, &HashSet::new(), &TitleStyles::new(), n).unwrap();
+        };
+        assert_linear("a bullet's text", 1_000, bullets, read);
+        assert_linear("a style's base", 1_000, styled, read);
+    }
+
+    #[test]
     fn lists_drawn_from_one_numbering_count_on_unless_one_restarts() {
         let nx = numbering_xml(
             &[("0", OUTLINE)],
@@ -4101,6 +4135,31 @@ mod tests {
             numbered(&body, &nx, None),
             ["1. one", "2. carries on", "5. starts at five", "6. six"]
         );
+    }
+
+    #[test]
+    fn a_lists_own_level_stands_for_the_one_it_is_drawn_from() {
+        let nx = numbering_xml(
+            &[("0", OUTLINE)],
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">
+                 <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperLetter"/>
+                   <w:lvlText w:val="(%1)"/></w:lvl></w:lvlOverride></w:num>"#,
+        );
+        let body = [item("1", 0, "its own"), item("1", 0, "again")].concat();
+        assert_eq!(numbered(&body, &nx, None), ["(A) its own", "(B) again"]);
+    }
+
+    #[test]
+    fn an_item_of_a_list_the_file_does_not_define_keeps_its_depth() {
+        let nx = numbering_xml(&[("0", OUTLINE)], "");
+        let n = Numbering::new(Some(&nx), None);
+        let body = doc(&item("7", 2, "deep"));
+        let els = parse_with_styles(&body, &HashSet::new(), &TitleStyles::new(), n).unwrap();
+        assert_eq!(
+            (els[0].kind.as_str(), els[0].text.as_str()),
+            ("doc:ListItem", "deep")
+        );
+        assert_eq!(els[0].depth, 2);
     }
 
     #[test]
