@@ -44,6 +44,17 @@ pub(crate) fn glyphs(x: f64, y: f64, em: f64, text: &str) -> String {
     )
 }
 
+/// [`super::page`], its pictures' names unbounded.
+fn read_page(
+    xml: &str,
+    part: &str,
+    index: usize,
+    room: usize,
+) -> Result<(Page, Vec<PageImage>), XpsError> {
+    let mut names = Meter::new(u64::MAX, "bytes of part names");
+    super::page(xml, part, index, room, &mut names)
+}
+
 /// A page of these elements, US Letter.
 pub(crate) fn fixed_page(body: &str) -> String {
     format!(
@@ -160,7 +171,7 @@ fn transforms_compose_and_property_elements_set_their_owners() {
          <Glyphs.RenderTransform><MatrixTransform Matrix=\"0,-1,1,0,0,100\"/></Glyphs.RenderTransform>\
          </Glyphs></Canvas>",
     );
-    let (p, _) = super::page(&page, "Documents/1/Pages/1.fpage", 0, MAX_GLYPHS).unwrap();
+    let (p, _) = read_page(&page, "Documents/1/Pages/1.fpage", 0, MAX_GLYPHS).unwrap();
     assert_eq!(p.glyphs.len(), 2);
     let a = &p.glyphs[0];
     // (10, 20) turned: (20, 90), scaled by two, in points: (30, 135).
@@ -279,16 +290,16 @@ fn a_cluster_counts_no_more_than_the_characters_and_entries_left() {
 #[test]
 fn a_run_past_the_glyphs_left_is_refused_before_it_is_laid_out() {
     let page = fixed_page(&glyphs(10.0, 20.0, 12.0, "Eleven char"));
-    let read = |room| super::page(&page, "p.fpage", 0, room);
+    let read = |room| read_page(&page, "p.fpage", 0, room);
     assert_eq!(read(11).unwrap().0.glyphs.len(), 11);
     assert!(matches!(read(10), Err(XpsError::TooLarge(_))));
     // A picture counts as one.
     let pic = screenshot();
     assert!(matches!(
-        super::page(&pic, "p.fpage", 0, 0),
+        read_page(&pic, "p.fpage", 0, 0),
         Err(XpsError::TooLarge(_))
     ));
-    assert_eq!(super::page(&pic, "p.fpage", 0, 1).unwrap().1.len(), 1);
+    assert_eq!(read_page(&pic, "p.fpage", 0, 1).unwrap().1.len(), 1);
 }
 
 #[test]
@@ -325,7 +336,7 @@ fn text_no_page_could_show_is_left_out() {
          <Glyphs OriginX=\"10\" OriginY=\"100\" FontRenderingEmSize=\"12\" UnicodeString=\"ab\" Indices=\",1e300;,50\"/>",
         glyphs(10.0, 60.0, 12.0, "kept")
     ));
-    let (p, _) = super::page(&page, "p.fpage", 0, MAX_GLYPHS).unwrap();
+    let (p, _) = read_page(&page, "p.fpage", 0, MAX_GLYPHS).unwrap();
     let text: String = p.glyphs.iter().map(|g| g.text.as_str()).collect();
     assert_eq!(text, "keptab");
     // An advance is at most ten ems, so no box reaches far past the page.
@@ -333,7 +344,7 @@ fn text_no_page_could_show_is_left_out() {
     assert!(a.bbox.unwrap().width() <= MAX_ADVANCE_EMS * 12.0 * UNIT + 1e-9);
     // A page side is at most a PDF's.
     let wide = "<FixedPage Width=\"1e300\" Height=\"1e300\"></FixedPage>";
-    let (p, _) = super::page(wide, "p.fpage", 0, MAX_GLYPHS).unwrap();
+    let (p, _) = read_page(wide, "p.fpage", 0, MAX_GLYPHS).unwrap();
     assert_eq!((p.width, p.height), (MAX_PAGE_SIZE, MAX_PAGE_SIZE));
 }
 
@@ -492,11 +503,31 @@ fn pictures_count_against_the_documents_bound_as_glyphs_do() {
 
 #[test]
 fn a_directory_copied_into_every_name_is_bounded() {
-    // A part deep in the package, its references written from its
-    // directory: each name carries the directory again.
+    // A part deep in the package, its references and pictures written from
+    // its directory: each name carries the directory again.
     let dir = "d".repeat(60_000);
     let most = MAX_NAME_BYTES as usize / (dir.len() + 2);
     let past = |r: Result<Xps, XpsError>| matches!(r, Err(XpsError::TooLarge(ref e)) if e.to_string().contains("part names"));
+    let pictures = |n: usize, source: &str| {
+        let picture = format!(
+            "<Path Data=\"M 0,0 L 9,9\"><Path.Fill><ImageBrush ImageSource=\"{source}\" Viewport=\"0,0,9,9\"/></Path.Fill></Path>"
+        );
+        parse(&package(&[
+            (
+                "FixedDocSeq.fdseq",
+                "<S><DocumentReference Source=\"/d.fdoc\"/></S>".into(),
+            ),
+            (
+                "d.fdoc",
+                format!("<D><PageContent Source=\"/{dir}/p\"/></D>"),
+            ),
+            (&format!("{dir}/p"), fixed_page(&picture.repeat(n))),
+        ]))
+    };
+    assert_eq!(pictures(most - 1, "i").unwrap().images.len(), most - 1);
+    assert!(past(pictures(most + 1, "i")));
+    // One written from the package's root copies nothing.
+    assert_eq!(pictures(most + 1, "/i").unwrap().images.len(), most + 1);
     let fdoc = format!("<D>{}</D>", "<PageContent Source=\"p\"/>".repeat(most + 1));
     let pages = package(&[
         (

@@ -83,8 +83,9 @@ pub const MAX_GLYPHS: usize = scaled(4_000_000) as usize;
 /// glyphs' number, a little: a page of 250,000 glyphs was measured to take
 /// 0.3 s, one of two million 4.4 s.
 pub const MAX_PAGE_GLYPHS: usize = scaled(250_000) as usize;
-/// The most bytes the names of the parts a document's references name may
-/// come to: 256 MiB. Each is kept with the directory it is resolved against, up
+/// The most bytes the names of the parts a document's references and
+/// pictures name may come to: 256 MiB, the four million pictures read at 64
+/// bytes a name. Each is kept with the directory it is resolved against, up
 /// to 64 KB of it, which a reference of 31 bytes does not write: 200,000 of
 /// them, a 146 KB package, aborted at 8 GB.
 pub const MAX_NAME_BYTES: u64 = scaled(256 << 20);
@@ -291,7 +292,13 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
         // ([`MISSING_PAGE`]): read as blank, it would pass for one.
         let xml = read(&mut pkg, &part)?;
         let room = MAX_PAGE_GLYPHS.min(max_glyphs - glyphs);
-        let (mut page, imgs) = page(xml.as_deref().unwrap_or_default(), &part, index, room)?;
+        let (mut page, imgs) = page(
+            xml.as_deref().unwrap_or_default(),
+            &part,
+            index,
+            room,
+            &mut names,
+        )?;
         if xml.is_none() {
             page.warnings.push(MISSING_PAGE);
         }
@@ -434,15 +441,15 @@ struct PathFill {
 }
 
 /// Read one `FixedPage`: its glyphs and image placements, and the pictures
-/// it places by part; at most `room`
+/// it places by part, their names spent from `names`; at most `room`
 /// glyphs, refused past them.
 fn page(
     xml: &str,
     part: &str,
     index: usize,
     room: usize,
+    names: &mut Meter,
 ) -> Result<(Page, Vec<PageImage>), XpsError> {
-    let dir = part.rsplit_once('/').map_or("", |(d, _)| d);
     let base = Matrix([UNIT, 0.0, 0.0, UNIT, 0.0, 0.0]);
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -535,7 +542,7 @@ fn page(
                     .rev()
                     .find_map(|f| f.pending.as_mut().filter(|p| matches!(p, Pending::Path(_))))
                 {
-                    fill.image = source.map(|s| fluree_doc_ooxml::resolve_part(dir, &s));
+                    fill.image = source.map(|s| resolved(part, &s, names)).transpose()?;
                     fill.viewport = viewport;
                 }
             }

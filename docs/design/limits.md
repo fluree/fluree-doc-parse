@@ -345,7 +345,10 @@ that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
 - a part's relationships, each target resolved against the part's
   directory, are refused once their targets come to more than 64 MiB, the
   bound their part has: 200,000 of a part 60,000 characters deep, a 260 KB
-  `.docx`, aborted at 8 GB.
+  `.docx`, aborted at 8 GB;
+- an XPS's references and pictures, each the name of a part resolved the
+  same way, are refused once the names come to more than 256 MiB: 200,000
+  references, a 146 KB package, aborted at 8 GB.
 
 ## Renders
 
