@@ -227,6 +227,31 @@ fn text_in_an_undeclared_legacy_encoding_is_read_in_the_one_it_is_in() {
 }
 
 #[test]
+fn an_xml_file_read_as_text_is_decoded_by_its_declaration() {
+    for (label, bytes, text) in [
+        ("ISO-8859-2", &b"Za\xbf\xf3\xb3\xe6"[..], "Zażółć"),
+        ("windows-1250", b"\xa3\xf3d\x9f", "Łódź"),
+        ("Shift_JIS", b"\x93\x8c\x8b\x9e", "東京"),
+    ] {
+        let head = format!("<?xml version=\"1.0\" encoding=\"{label}\"?>\n<r><v>");
+        let xml = [head.as_bytes(), bytes, b"</v></r>\n"].concat();
+        // Named by an extension no reader takes, or named as nothing and
+        // opening with a line end. (Named `.xml`, it is a record's.)
+        for (name, xml) in [
+            ("data.xsd", xml.clone()),
+            ("data", [b"\n", &xml[..]].concat()),
+        ] {
+            let reading = read_any(xml, &Hint::named(name), &Options::default()).unwrap();
+            let read = fluree_doc_model::to_text(&reading.elements);
+            assert!(
+                read.contains(&format!("<v>{text}</v>")),
+                "{label} {name}: {read}"
+            );
+        }
+    }
+}
+
+#[test]
 fn what_a_book_leaves_out_is_handed_back() {
     // The seed's spine names a page set apart and an SVG page.
     let reading = read_any(

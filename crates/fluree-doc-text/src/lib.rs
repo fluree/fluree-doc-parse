@@ -24,17 +24,21 @@
 //! element. Past it, the text is refused ([`TooLarge`]).
 
 use fluree_doc_model::budget::{Budget, TooLarge};
-use fluree_doc_model::{outline, Element};
+use fluree_doc_model::{charset, outline, Element};
 
-/// Decode a text file's bytes. A byte-order mark decides; then UTF-8, when
-/// the bytes are valid UTF-8; then the legacy encoding they most likely are
-/// in (`fluree_doc_model::charset`), Windows-1252 where nothing is likelier.
+/// Decode a text file's bytes. A byte-order mark decides; then, for an XML
+/// document, a first tag readable as UTF-16 alone; then UTF-8, when the
+/// bytes are valid UTF-8; then the encoding an XML declaration names; then
+/// the legacy encoding they most likely are in (`fluree_doc_model::charset`),
+/// Windows-1252 where nothing is likelier.
 ///
 /// Bytes handed over owned that are UTF-8 become the string as they are,
 /// not copied: a file read whole is then held once.
 pub fn decode(bytes: impl Into<Vec<u8>>) -> String {
     let mut bytes = bytes.into();
-    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(&bytes) {
+    let marked = encoding_rs::Encoding::for_bom(&bytes)
+        .or_else(|| charset::markup_utf16(&bytes).map(|enc| (enc, 0)));
+    if let Some((enc, bom)) = marked {
         if let std::borrow::Cow::Owned(s) = enc.decode_without_bom_handling(&bytes[bom..]).0 {
             return s;
         }
@@ -43,7 +47,13 @@ pub fn decode(bytes: impl Into<Vec<u8>>) -> String {
     }
     match String::from_utf8(bytes) {
         Ok(s) => s,
-        Err(e) => fluree_doc_model::charset::decode_undeclared(e.as_bytes()),
+        Err(e) => {
+            let bytes = e.as_bytes();
+            match charset::xml_encoding(bytes) {
+                Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
+                None => charset::decode_undeclared(bytes),
+            }
+        }
     }
 }
 
@@ -94,7 +104,7 @@ pub fn is_markdown(src: &str) -> bool {
 /// of HTML's is not otherwise: a page of Markdown may be set in a `<div>` or
 /// a `<details>` whole. Nor is one most of whose lines open with words, not
 /// tags: a model's answer is Markdown in an `<answer>`.
-fn is_xml(src: &str) -> bool {
+pub fn is_xml(src: &str) -> bool {
     let rest = src.trim_start_matches('\u{feff}').trim_start();
     if rest.starts_with("<?xml") {
         return true;
@@ -778,7 +788,8 @@ mod tests {
     }
 
     #[test]
-    fn bytes_decode_by_mark_then_utf8_then_windows_1252() {
+    fn bytes_decode_by_mark_then_utf8_then_the_declaration_then_a_guess() {
+        use encoding_rs::*;
         assert_eq!(decode(b"\xef\xbb\xbfcaf\xc3\xa9"), "café");
         assert_eq!(decode("café".as_bytes()), "café");
         assert_eq!(decode(b"\x93caf\xe9\x94"), "\u{201c}café\u{201d}");
@@ -790,6 +801,26 @@ mod tests {
             assert_eq!(text.as_ptr(), at);
         }
         assert_eq!(decode(b"\xff\xfea\x00".to_vec()), "a");
+        // An XML document by its declaration, past UTF-8, and in UTF-16 by
+        // its first tag, marked or not.
+        for (label, enc, text) in [
+            ("ISO-8859-2", ISO_8859_2, "Zażółć gęślą jaźń"),
+            ("iso-8859-7", ISO_8859_7, "Ωmega Αθήνα"),
+            ("iso-8859-15", ISO_8859_15, "12 € cœur"),
+            ("Shift_JIS", SHIFT_JIS, "東京"),
+            ("windows-1250", WINDOWS_1250, "Łódź"),
+        ] {
+            let xml = format!("<?xml version=\"1.0\" encoding=\"{label}\"?>\n<r>{text}</r>");
+            assert_eq!(decode(enc.encode(&xml).0.into_owned()), xml, "{label}");
+        }
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><r>é</r>";
+        let le: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = xml.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode(le), xml);
+        assert_eq!(decode(be), xml);
+        // UTF-8 as it says, or as it is whatever it says.
+        let xml = "<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><r>é</r>";
+        assert_eq!(decode(xml.as_bytes()), xml);
         // Classic Mac line ends.
         assert_eq!(read("one\rtwo\r\rthree").len(), 2);
     }

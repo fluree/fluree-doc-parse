@@ -198,7 +198,7 @@ impl Hint<'_> {
 
     /// Whether the file has no name to say what it is: none, or `-`, the
     /// name standard input goes by.
-    fn is_unnamed(&self) -> bool {
+    pub(crate) fn is_unnamed(&self) -> bool {
         self.name.is_none_or(|n| n == Path::new("-"))
     }
 

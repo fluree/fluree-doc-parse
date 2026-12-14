@@ -663,7 +663,7 @@ charset it declares (in its `<meta>`, else in an XML declaration), resolved as
 browsers resolve labels (`iso-8859-1` reads as Windows-1252), then in the
 encoding a page that declares none most likely is in
 ([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by
-its XML declaration.
+its first tag, its XML declaration or its root.
 
 A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
 browser reads it, and so is every page of an [EPUB](epub.md): an element closed
@@ -936,7 +936,9 @@ not HTML's and most of whose lines are tags. Markdown set whole in a `<div>`,
 a `<details>` or a model's `<answer>` is Markdown.
 
 A file is decoded by its byte-order mark, then as UTF-8 when it is valid
-UTF-8, then in the legacy encoding it most likely is in ([Text
+UTF-8, then, an XML document, in the encoding its declaration names
+(`encoding="ISO-8859-2"`), then in the legacy encoding it most likely is in
+([Text
 encodings](#text-encodings)). Windows (CR LF) and classic Mac (CR) line ends
 are read as line ends.
 

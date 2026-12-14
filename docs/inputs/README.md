@@ -55,7 +55,15 @@ By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx
 text file that writes Markdown's markup is read as Markdown. A transcript, an email or a
 [web archive](mhtml.md#detection) is also recognised by its content whatever its name, because each often arrives
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
-[Email](email.md#detection). A PDF-only command given another format fails cleanly rather
+[Email](email.md#detection). An XML document whose name says nothing of
+it is read as text, its tags with it: one named as nothing, or by an
+extension no reader takes (`.svg`, `.rss`), that opens with an XML
+declaration or with a first element of XML's, or one typed
+`application/xml` under such a name (see [Text](office-and-web.md)); one
+whose root is `html` is a web page. Its encoding is its declaration's, and
+UTF-16 is told by its byte-order mark or by its first tag. An `.xml` file,
+XML on stdin and a media asset whatever its name go where
+[records](records.md#detection) do. A PDF-only command given another format fails cleanly rather
 than producing empty output.
 
 A format with no reader yet is refused by name: `convert` fails on it with

@@ -73,7 +73,7 @@ pub enum OcrEngineName {
 pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///
-    /// Reads PDF and XPS, Markdown, plain text, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
+    /// Reads PDF and XPS, Markdown, plain text and XML, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
     /// ODT, ODS and ODP, RTF, EPUB, MHTML web archives (.mht), CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg, winmail.dat) and
     /// images. PDF and XPS structure is inferred from layout; the others
     /// declare theirs and carry no geometry.
@@ -233,8 +233,8 @@ pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
     /// transcript, an email, a web archive, an image (PNG, JPEG, TIFF, GIF, BMP,
     /// WebP), a Word, Excel or PowerPoint 97-2003 file, an Excel binary
-    /// workbook, an OpenDocument file, an EPUB book, RTF, a media asset or a
-    /// record)
+    /// workbook, an OpenDocument file, an EPUB book, RTF, an XML document, a
+    /// media asset or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 

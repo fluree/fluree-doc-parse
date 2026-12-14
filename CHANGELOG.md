@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- An XML file whose name says nothing of it (none, or an extension no
+  reader takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration
+  or a first element of XML's, or one typed `application/xml` under such a
+  name, is read as text with its tags (`fluree_doc_read::detect`), in the
+  encoding its declaration names (`fluree_doc_text::decode`,
+  `fluree_doc_model::charset::xml_encoding`) and in UTF-16 by its mark or
+  its first tag; it went to the PDF reader, which refused it as a corrupt
+  PDF. One whose root is `html` is read as a web page, as before. An `.xml`
+  file, XML on standard input and a media asset are records', read as
+  before (`--reading-plan`, `fluree_doc_read::route`).
 - An XML file read as text keeps its tags throughout
   (`fluree_doc_text::is_markdown`). Two lines of path patterns
   (`**/target/**`), taken for bold, or a link in a comment had it read as

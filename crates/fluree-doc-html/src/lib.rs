@@ -44,7 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element, Link};
+use fluree_doc_model::{charset, DocumentInfo, Element, Link};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
@@ -346,8 +346,8 @@ fn number_from(before: usize, elements: &mut [Element]) {
     }
 }
 
-/// Decode an HTML or XML file's bytes. A byte-order mark decides; then an
-/// XML declaration readable as UTF-16 alone, which needs no mark to be told;
+/// Decode an HTML or XML file's bytes. A byte-order mark decides; then a
+/// first tag readable as UTF-16 alone, which needs no mark to be told;
 /// then UTF-8, when the bytes are valid UTF-8; then the charset the page
 /// declares, in its `<meta>` or else its XML declaration, as browsers read
 /// them; then Windows-1252, unless the page's text shows that it is in
@@ -360,16 +360,8 @@ fn number_from(before: usize, elements: &mut [Element]) {
 /// them, so `iso-8859-1` is read as Windows-1252, which has the curly quotes
 /// pages declared as Latin-1 actually use.
 pub fn decode(bytes: &[u8]) -> String {
-    let marked = encoding_rs::Encoding::for_bom(bytes).or_else(|| {
-        let opens = |utf16: &[u8]| bytes.starts_with(utf16);
-        if opens(b"<\0?\0x\0m\0l\0") {
-            Some((encoding_rs::UTF_16LE, 0))
-        } else if opens(b"\0<\0?\0x\0m\0l") {
-            Some((encoding_rs::UTF_16BE, 0))
-        } else {
-            None
-        }
-    });
+    let marked = encoding_rs::Encoding::for_bom(bytes)
+        .or_else(|| charset::markup_utf16(bytes).map(|enc| (enc, 0)));
     if let Some((enc, bom)) = marked {
         return enc
             .decode_without_bom_handling(&bytes[bom..])
@@ -381,26 +373,24 @@ pub fn decode(bytes: &[u8]) -> String {
     }
     let meta = declared_charset(bytes)
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    let declared = [meta, xml_encoding(bytes)]
+    let declared = [meta, charset::xml_encoding(bytes)]
         .into_iter()
         .flatten()
-        // A page cannot declare itself UTF-16 from inside its own bytes.
-        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+        // A page cannot declare itself UTF-16 from inside its own bytes, and
+        // a label read as a single U+FFFD (`replacement`, `ISO-2022-KR`)
+        // gives nothing to decode by.
+        .find(|e| {
+            ![
+                encoding_rs::UTF_16LE,
+                encoding_rs::UTF_16BE,
+                encoding_rs::REPLACEMENT,
+            ]
+            .contains(e)
+        });
     match declared {
         Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
-        None => fluree_doc_model::charset::decode_undeclared(bytes),
+        None => charset::decode_undeclared(bytes),
     }
-}
-
-/// The encoding a page's XML declaration names, where it opens with one.
-/// UTF-8, by whichever of its labels (`utf8` too), is none: the bytes were
-/// found not to be.
-fn xml_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
-    let head = &bytes[..bytes.len().min(256)];
-    let end = head.windows(2).position(|w| w == b"?>")?;
-    let declaration = head[..end].strip_prefix(b"<?xml")?;
-    let label = label_after(declaration, b"encoding")?;
-    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8)
 }
 
 /// The `charset=` a page declares near its top, as written.
@@ -5222,6 +5212,12 @@ mod tests {
         let both = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>\
             <meta charset=\"windows-1251\"><p>\xe9</p>";
         assert!(decode(both).ends_with("<p>\u{439}</p>"));
+        // A label read as a single U+FFFD names nothing to decode by.
+        for label in ["replacement", "ISO-2022-KR", "HZ-GB-2312"] {
+            let page = format!("<meta charset=\"{label}\"><p>");
+            let page = [page.as_bytes(), b"\xe9t\xe9</p>"].concat();
+            assert!(decode(&page).ends_with("<p>\u{e9}t\u{e9}</p>"), "{label}");
+        }
         // In UTF-16 the declaration can only be read as such, marked or not.
         let page = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><p>\u{e9}\u{6587}</p>";
         let units = || page.encode_utf16();

@@ -1,6 +1,7 @@
 //! Which reader a file goes to: by its content first, by its name or its
 //! declared media type only where the content cannot tell.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 /// Which reader a file goes to.
@@ -116,6 +117,12 @@ impl<'a> Hint<'a> {
             .or_else(|| self.media_type.and_then(Kind::by_media_type))
     }
 
+    /// Whether the file is declared XML: named `.xml`, or typed so where its
+    /// name names no reader.
+    fn is_xml(&self) -> bool {
+        self.declares("xml", &["application/xml", "text/xml"])
+    }
+
     /// Whether the file is declared XHTML: named `.xhtml`, or typed so where
     /// its name names no reader. A browser reads such a page as XML, and one
     /// named `.html` as HTML, whatever it opens with.
@@ -188,7 +195,7 @@ pub const EXTENSIONS: &[(Kind, &[&str])] = &[
 const MEDIA_TYPES: &[(Kind, &[&str])] = &[
     (Kind::Pdf, &["application/pdf"]),
     (Kind::Markdown, &["text/markdown", "text/x-markdown"]),
-    (Kind::Text, &["text/plain"]),
+    (Kind::Text, &["text/plain", "application/xml", "text/xml"]),
     (Kind::Html, &["text/html", "application/xhtml+xml"]),
     (
         Kind::Docx,
@@ -431,17 +438,118 @@ fn by_content(data: &[u8], delimited: bool) -> Option<Kind> {
 /// processing instruction Excel writes or the namespace of its root, within
 /// its first kilobyte. No reader reads one yet.
 fn is_spreadsheet_xml(data: &[u8]) -> bool {
-    let head = data[..data.len().min(1024)].to_ascii_lowercase();
+    let head = text_head(data, 1024).to_ascii_lowercase();
     let has = |s: &[u8]| head.windows(s.len()).any(|w| w == s);
     has(b"progid=\"excel.sheet\"")
         || (has(b"<workbook") && has(b"urn:schemas-microsoft-com:office:spreadsheet"))
+}
+
+/// The first `n` characters or so of `data` as the bytes of its text, for
+/// its markup to be looked at: past a UTF-8 byte-order mark, and decoded
+/// where it is UTF-16, by its mark or by a first tag written in it (which is
+/// otherwise half NUL bytes, and no tag).
+fn text_head(data: &[u8], n: usize) -> Cow<'_, [u8]> {
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let little = match data {
+        [0xFF, 0xFE, ..] => Some((true, 2)),
+        [0xFE, 0xFF, ..] => Some((false, 2)),
+        _ => fluree_doc_model::charset::markup_utf16(data).map(|enc| (enc.name() == "UTF-16LE", 0)),
+    };
+    let Some((little, mark)) = little else {
+        return Cow::Borrowed(&data[..data.len().min(n)]);
+    };
+    let units = data[mark..].chunks_exact(2).take(n).map(|u| {
+        let u = [u[0], u[1]];
+        if little {
+            u16::from_le_bytes(u)
+        } else {
+            u16::from_be_bytes(u)
+        }
+    });
+    let text: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    Cow::Owned(text.into_bytes())
+}
+
+/// The name of the first element of `head`, past whitespace, processing
+/// instructions, comments and a document type; `None` where `head` opens
+/// with anything else, or ends first.
+fn root(head: &[u8]) -> Option<&[u8]> {
+    let mut rest = head;
+    loop {
+        rest = rest.trim_ascii_start();
+        let close: &[u8] = if rest.starts_with(b"<?") {
+            b"?>"
+        } else if rest.starts_with(b"<!--") {
+            b"-->"
+        } else if rest.starts_with(b"<!") {
+            // A document type, its internal subset between brackets.
+            match (
+                rest.iter().position(|&b| b == b'['),
+                rest.iter().position(|&b| b == b'>'),
+            ) {
+                (Some(open), Some(end)) if open < end => b"]>",
+                _ => b">",
+            }
+        } else {
+            break;
+        };
+        let end = rest.windows(close.len()).position(|w| w == close)?;
+        rest = &rest[end + close.len()..];
+    }
+    let name = rest.strip_prefix(b"<")?;
+    let len = name
+        .iter()
+        .take_while(|&&b| !b.is_ascii_whitespace() && !matches!(b, b'>' | b'/'))
+        .count();
+    (len > 0 && len < name.len()).then(|| &name[..len])
+}
+
+/// Whether `head` is a web page's: a document type of HTML, or a root
+/// element named `html`, a prefix aside (`<xhtml:html>`).
+fn is_page(head: &[u8]) -> bool {
+    let lower = head.to_ascii_lowercase();
+    let doctype = lower.windows(14).any(|w| w == b"<!doctype html");
+    let html = root(&lower).is_some_and(|name| {
+        let local = name.rsplit(|&b| b == b':').next().unwrap_or(name);
+        local == b"html"
+    });
+    doctype || html
+}
+
+/// Whether `data` is an XML document, where nothing names it so: it opens
+/// with an XML declaration, past a byte-order mark and whitespace, or it is
+/// one by what [`fluree_doc_text::is_xml`] says of its text (a first element
+/// of XML's, closed at its end), as an SVG drawing or an RSS feed may be.
+fn opens_as_xml(data: &[u8]) -> bool {
+    let head = text_head(data, 1024);
+    let head = head.trim_ascii_start();
+    head.starts_with(b"<?xml")
+        || (head.starts_with(b"<") && fluree_doc_text::is_xml(&fluree_doc_text::decode(data)))
+}
+
+/// The reader an XML file goes to: an Excel 2003 workbook is refused; a
+/// document whose root is `html`, or whose document type is HTML's, is a
+/// web page; and any other is text, its tags kept (an SVG drawing, a feed,
+/// a stylesheet that writes a page among them). A `table` alone makes no
+/// web page here: a database's export and an article hold one too.
+fn by_xml(data: &[u8]) -> Kind {
+    if is_spreadsheet_xml(data) {
+        Kind::Unsupported
+    } else if is_page(&text_head(data, 1024)) {
+        Kind::Html
+    } else {
+        Kind::Text
+    }
 }
 
 /// Whether `data` opens as a web page: past a byte-order mark and
 /// whitespace, a doctype or an `html` element, or markup holding one, or a
 /// table, within its first kilobyte.
 fn is_html(data: &[u8]) -> bool {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let data = text_head(data, 4096);
+    let data = &data[..];
     let start = data
         .iter()
         .position(|b| !b.is_ascii_whitespace())
@@ -495,7 +603,12 @@ fn is_delimited(data: &[u8]) -> bool {
 /// the file is named as text or reads as a web page or a table; and, for a
 /// file named as an Office 97-2003 one or named as nothing, a web page or
 /// (named as an Office 97-2003 one, which spreadsheet exports are)
-/// delimited text, an Excel 2003 XML workbook being neither. Then the
+/// delimited text, an Excel 2003 XML workbook being neither. An XML file
+/// whose name says nothing of it (none, or an extension no reader takes,
+/// `.svg`, `.rss`), with an XML declaration or XML by its content
+/// ([`opens_as_xml`]), or typed as XML under such a name, is text unless it
+/// is a web page or such a workbook; an `.xml` file, XML with no name and a
+/// media asset are left to records ([`crate::route`]). Then the
 /// formats a name names, each to its own reader, which says what is wrong
 /// with a file that is not what its name says: never to the PDF reader,
 /// whose `parse: Invalid` would read as a corrupt PDF. A format no reader
@@ -529,6 +642,19 @@ pub fn detect(data: &[u8], hint: &Hint) -> Kind {
         && !is_delimited(data)
     {
         return Kind::Pdf;
+    }
+    // Before a table is looked for: an XML file's lines may well hold the
+    // same number of commas. Not an `.xml` file, nor XML with no name to
+    // say what it is (standard input), nor a media asset: those are
+    // records' ([`crate::route`]), which a reading plan reads, and which
+    // `fdoc convert` gives the PDF reader first, as it did before it read
+    // records, where no plan is given.
+    let records = hint.names_a_record()
+        || hint.names_an_asset()
+        || (hint.is_unnamed() && hint.media_type.is_none())
+        || crate::holds_an_asset(data);
+    if !records && (hint.is_xml() || (kind.is_none() && opens_as_xml(data))) {
+        return by_xml(data);
     }
     let office_97 = matches!(kind, Some(Kind::Xls | Kind::Doc | Kind::Ppt));
     // Delimited text is told by its content where the name is an Office
@@ -805,6 +931,138 @@ mod tests {
         let html = b"<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><body>\
             <table><tr><td>1</td></tr></table></body></html>";
         assert_eq!(input_kind(Path::new("a.xls"), html), Kind::Html);
+    }
+
+    #[test]
+    fn an_xml_file_is_text_not_a_corrupt_pdf() {
+        let xml = b"<?xml version=\"1.0\"?>\n<table><row>a,b</row>\n<row>c,d</row></table>";
+        let bare = b"<note><to>Ann</to></note>";
+        let typed = |data, name, media_type| {
+            detect(
+                data,
+                &Hint {
+                    name: Some(Path::new(name)),
+                    media_type: Some(media_type),
+                },
+            )
+        };
+        for name in ["a", "a.cfg", "A.XSD"] {
+            assert_eq!(input_kind(Path::new(name), xml), Kind::Text, "{name}");
+        }
+        assert_eq!(input_kind(Path::new("a"), bare), Kind::Text);
+        // Named `.xml`, `.json` or `.axf`, with no name (standard input), or
+        // a media asset by its root whatever its name: a record's, sent
+        // where `convert` sends records ([`crate::route`]).
+        let record = b"<?xml version=\"1.0\"?>\n<note><to>Ann</to></note>";
+        let asset = b"<?xml version=\"1.0\"?><AXFRoot><MAObject/></AXFRoot>";
+        for (name, data) in [
+            ("a.xml", &record[..]),
+            ("A.XML", record),
+            ("a.json", record),
+            ("a.axf", record),
+            ("-", record),
+            ("a.xml", bare),
+            ("asset", asset),
+            ("asset.cfg", asset),
+        ] {
+            assert_eq!(input_kind(Path::new(name), data), Kind::Pdf, "{name}");
+        }
+        assert_eq!(detect(record, &Hint::default()), Kind::Pdf);
+        assert_eq!(typed(bare, "upload", "text/xml; charset=utf-8"), Kind::Text);
+        // A name that names a reader wins over the type.
+        assert_eq!(typed(xml, "a.csv", "application/xml"), Kind::Csv);
+        let page = b"<?xml version=\"1.0\"?><!DOCTYPE html><html><body>x</body></html>";
+        for name in ["a", "a.xml", "-"] {
+            assert_eq!(input_kind(Path::new(name), page), Kind::Html, "{name}");
+        }
+        assert_eq!(input_kind(Path::new("a.xml"), b"%PDF-1.4\n"), Kind::Pdf);
+        // A page by its root, not by a name that starts as `html` does, nor
+        // by one set in a feed's entry.
+        for (xml, kind) in [
+            (
+                "<config><htmlOptions a='1'/><html5>yes</html5></config>",
+                Kind::Text,
+            ),
+            (
+                "<feed><entry><content type='xhtml'><html><body><p>In feed</p></body></html>\
+                 </content></entry></feed>",
+                Kind::Text,
+            ),
+            (
+                "<xhtml:html xmlns:xhtml='x'><p>a</p></xhtml:html>",
+                Kind::Html,
+            ),
+            (
+                "<!-- saved --><!DOCTYPE r [<!ENTITY a 'b'>]><html><p>a</p></html>",
+                Kind::Html,
+            ),
+        ] {
+            let declared = format!("<?xml version='1.0'?>{xml}");
+            for name in ["a", "a.cfg"] {
+                assert_eq!(
+                    input_kind(Path::new(name), declared.as_bytes()),
+                    kind,
+                    "{xml}"
+                );
+            }
+        }
+        // An SVG drawing and a feed are XML, with their declaration or
+        // without, by their first element.
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Hi</text></svg>";
+        let rss = "<rss version=\"2.0\">\n<channel>\n<title>News</title>\n</channel>\n</rss>\n";
+        for xml in [svg, rss] {
+            for name in ["a.svg", "a.rss", "a"] {
+                let declared = format!("<?xml version=\"1.0\"?>{xml}");
+                for data in [xml, &declared] {
+                    assert_eq!(input_kind(Path::new(name), data.as_bytes()), Kind::Text);
+                }
+            }
+        }
+        // Markup that is no XML document is not taken for one.
+        assert_eq!(input_kind(Path::new("-"), b"<p>Hi</p>"), Kind::Pdf);
+    }
+
+    #[test]
+    fn an_xml_file_in_utf_16_is_told_by_its_text() {
+        let utf16 = |text: &str, little: bool, mark: bool| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for u in mark
+                .then_some(0xFEFF)
+                .into_iter()
+                .chain(text.encode_utf16())
+            {
+                bytes.extend(if little {
+                    u.to_le_bytes()
+                } else {
+                    u.to_be_bytes()
+                });
+            }
+            bytes
+        };
+        let opened = |root: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n{root}");
+        let sheet = opened(
+            "<?mso-application progid=\"Excel.Sheet\"?><Workbook \
+             xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Table/></Workbook>",
+        );
+        let page =
+            opened("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>é</p></body></html>");
+        let data = opened("<r><v>Hello</v></r>");
+        for (little, mark) in [(true, true), (false, true), (true, false), (false, false)] {
+            let at = format!("little {little}, mark {mark}");
+            for (name, xml) in [
+                ("a.cfg", Kind::Text),
+                ("a.xml", Kind::Pdf),
+                ("-", Kind::Pdf),
+            ] {
+                let kind = |text: &str| input_kind(Path::new(name), &utf16(text, little, mark));
+                assert_eq!(kind(&sheet), Kind::Unsupported, "{at}");
+                assert_eq!(kind(&page), Kind::Html, "{at}");
+                // XML named `.xml` or given on stdin goes where records do.
+                assert_eq!(kind(&data), xml, "{at}");
+            }
+            let why = unsupported(None, &utf16(&sheet, little, mark)).unwrap();
+            assert!(why.contains("Excel 2003 XML"), "{why}");
+        }
     }
 
     #[test]

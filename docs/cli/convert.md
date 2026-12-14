@@ -7,9 +7,9 @@ fdoc convert <FILE|DIR|->... [options]
 ```
 
 Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, EPUB, MHTML web archives (`.mht`), WebVTT and SubRip transcripts,
-email (`.eml`, `.msg`, `winmail.dat`), media assets (AXF) and, with a reading plan, XML and JSON records.
-PDF structure is inferred from layout; the others declare theirs and carry no geometry. See
-[Input formats](../inputs/README.md).
+email (`.eml`, `.msg`, `winmail.dat`), media assets (AXF), XML and JSON records with a reading plan, and
+other XML as text. PDF structure is inferred from layout; the others declare theirs and carry no geometry.
+See [Input formats](../inputs/README.md).
 
 ```bash
 fdoc convert report.pdf                       # Markdown to stdout
@@ -269,7 +269,10 @@ archive, a transcript, an image** (PNG, JPEG, TIFF, GIF, BMP, WebP), **a Word, E
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
 TSV) or a media asset**, which are told apart by their content. A file
 whose signature names its format (a PDF, a DOCX, …) is read as that
-format whatever its name, with a plan or not.
+format whatever its name, with a plan or not. An XML file whose name says
+nothing of it (none, or an extension no reader takes: `.svg`, `.rss`) is
+read as text, its tags with it; an `.xml` file and XML on stdin go where
+records do, below.
 
 **Without `--reading-plan`, every input `convert` read before it read
 records is read as it was, with the same output and exit code** (a web
