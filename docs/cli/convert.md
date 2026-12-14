@@ -205,8 +205,8 @@ Each crop is read at the resolution of the image under it, between 2× and
 crops](../integration/escalation-tiers.md#producing-the-crops)), where a model
 gets 2×.
 
-A bare image (PNG, JPEG, TIFF, GIF, BMP or WebP) is read the same way, as one page decoded upright;
-see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
+A bare image (PNG, JPEG, TIFF, GIF, BMP or WebP) is read the same way, as one
+page decoded upright; see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
 follows their figure (see [Office files](../inputs/office-and-web.md)), the
 pictures anchored to an XLSX sheet's cells, placed by their anchor, and
 the images an e-mail shows in its body, whose text is placed where they are

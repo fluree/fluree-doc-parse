@@ -206,7 +206,8 @@ fn decodable(w: u32, h: u32, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Decode an image of a format [`Format`] names, turned upright by its EXIF orientation.
+/// Decode an image of a format [`Format`] names, turned upright by its EXIF
+/// orientation.
 /// Refused, before anything is allocated, beyond [`MAX_PIXELS`].
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     let (decoder, format) = decoder(bytes, true)?;
@@ -683,7 +684,8 @@ pub struct PlacedRead {
     pub read: Vec<(String, Vec<fluree_doc_model::Element>)>,
     /// The images not read, as `doc:unreadImages` lists them, once for each
     /// figure drawing them, with why: `Missing` (not in the file),
-    /// `UnsupportedFormat` (no [`Format`]: a drawing kept as EMF or WMF), `PastAllowance` (past what one document may have read,
+    /// `UnsupportedFormat` (no [`Format`]: a drawing kept as EMF or WMF),
+    /// `PastAllowance` (past what one document may have read,
     /// [`fluree_doc_model::Allowance::DOCUMENT`]), `PastMemoryLimit` (what its
     /// reading makes past what is left of the document's budget,
     /// [`ImageElements::past_budget`]), `Failed` (its bytes or its
@@ -1066,8 +1068,9 @@ mod tests {
 
     #[test]
     fn a_part_too_short_for_any_format_failed() {
-        // Emptied, or cut short within the bytes a format is told by: failed, as the CLI
-        // lists it; a part long enough to tell holds another format.
+        // Emptied, or cut short within the bytes a format is told by: failed,
+        // as the CLI lists it; a part long enough to tell holds another
+        // format.
         let mut parts = [&b""[..], b"\x89PNG", b"\x01\x00\x00\x00 an EMF record"].into_iter();
         let media = (1..=3)
             .map(|n| fluree_doc_model::Media {

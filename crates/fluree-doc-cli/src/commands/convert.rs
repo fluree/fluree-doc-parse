@@ -2466,7 +2466,8 @@ struct Placed {
     scores: Option<(usize, usize)>,
     /// Its bytes are no image OCR or a model reads (EMF, WMF).
     unsupported: bool,
-    /// It is to be sent to the configured model: its bytes are read again then, not held until the model reads them.
+    /// It is to be sent to the configured model: its bytes are read again
+    /// then, not held until the model reads them.
     send: bool,
 }
 

@@ -232,8 +232,9 @@ impl From<MdLinks> for fluree_doc_model::MdLinks {
 pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
     /// transcript, an email, a web archive, an image (PNG, JPEG, TIFF, GIF, BMP,
-    /// WebP), a Word, Excel or PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
-    /// file, an EPUB book, RTF, a media asset or a record)
+    /// WebP), a Word, Excel or PowerPoint 97-2003 file, an Excel binary
+    /// workbook, an OpenDocument file, an EPUB book, RTF, a media asset or a
+    /// record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 

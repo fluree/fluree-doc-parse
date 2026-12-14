@@ -172,8 +172,8 @@ what `render-routed` draws. Any resolution works: `width` and `height` scale
 the reading onto the crop, so an engine may read the same crop rendered
 finer, as `render-routed --stored-resolution` renders it. The image embedded
 in the page is not that crop: it may cover only part of the page, and a
-region crop includes its margin. For a bare image (PNG, JPEG, TIFF, GIF, BMP, WebP) the page
-is the image, so its `full` crop is the image itself, turned upright by its
+region crop includes its margin. For a bare image (PNG, JPEG, TIFF, GIF, BMP,
+WebP) the page is the image, so its `full` crop is the image itself, turned upright by its
 EXIF orientation, one pixel per unit. On a page turned to read upright
 (`/Rotate`, or text drawn sideways), a region crop is cut where the region
 shows on the page as displayed, which is where this mapping places it.
