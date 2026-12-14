@@ -82,6 +82,11 @@ pub struct Email {
     /// the body shows spends what their readings make from it, so a message
     /// and its pictures are bounded together.
     pub budget: Budget,
+    /// What the file holds that is not read, in words: an Outlook
+    /// message's attachment or recipient whose data does not read, or that
+    /// it names and does not hold (a file kept online). For a caller to say,
+    /// rather than have it lost without a word.
+    pub left_out: Vec<String>,
 }
 
 impl Email {
@@ -196,7 +201,8 @@ pub enum EmailError {
     /// A compound file that is not an Outlook message, or one that could
     /// not be read.
     Msg(String),
-    /// A body that makes more than one document may.
+    /// A body that makes more than one document may, or an Outlook message
+    /// whose streams come to more than its file holds.
     TooLarge(TooLarge),
 }
 
@@ -205,7 +211,7 @@ impl std::fmt::Display for EmailError {
         match self {
             Self::NotAnEmail => write!(f, "not an email: no message headers"),
             Self::Msg(e) => write!(f, "not a readable Outlook message: {e}"),
-            Self::TooLarge(e) => write!(f, "email too large: its HTML body, {e}"),
+            Self::TooLarge(e) => write!(f, "email too large: {e}"),
         }
     }
 }
@@ -300,6 +306,8 @@ pub(crate) struct Read {
     /// content it marks as its main: its template's (see
     /// [`fluree_doc_html::CidIds`]).
     pub around: Vec<String>,
+    /// [`Email::left_out`].
+    pub left_out: Vec<String>,
     pub provenance: &'static str,
 }
 
@@ -380,7 +388,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         }
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
-                .map_err(EmailError::TooLarge)?;
+                .map_err(|e| EmailError::TooLarge(e.within("its HTML body,")))?;
             read.shown.extend(ids.shown);
             read.around.extend(ids.around);
             // A paragraph holding nothing but a zero-width character, as
@@ -481,6 +489,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         media,
         media_at,
         budget: read.budget,
+        left_out: read.left_out,
     })
 }
 

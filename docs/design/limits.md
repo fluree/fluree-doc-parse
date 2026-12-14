@@ -348,7 +348,11 @@ that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
   `.docx`, aborted at 8 GB;
 - an XPS's references and pictures, each the name of a part resolved the
   same way, are refused once the names come to more than 256 MiB: 200,000
-  references, a 146 KB package, aborted at 8 GB.
+  references, a 146 KB package, aborted at 8 GB;
+- an Outlook message's directory may name one stream's bytes from any
+  number of entries: the message is refused once the streams read come to
+  more than twice its file. 9,000 recipients of one name of 1 MB, a 3.4 MB
+  `.msg`, aborted at 8 GB.
 
 ## Renders
 

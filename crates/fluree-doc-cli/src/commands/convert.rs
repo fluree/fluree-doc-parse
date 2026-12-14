@@ -1145,6 +1145,9 @@ fn convert_email(
 ) -> Result<Rendered, String> {
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
+    if !email.left_out.is_empty() && !quiet {
+        eprintln!("warning: {stem}: not read: {}", email.left_out.join(", "));
+    }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of
     // its budget.
