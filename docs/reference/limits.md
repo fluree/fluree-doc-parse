@@ -463,7 +463,9 @@ read: a 9 KB `.docx` whose three main parts each declared 1.3 GB for 1 MB
 was refused under a 3 GB address space as though it were that large. The parts read beside the document (relationships, core
 properties, settings, notes, comments) have a bound of their own, 64 MiB.
 A document whose relationships pass it is refused, naming the part: read
-as none, its headers, notes and pictures were left out without a word.
+as none, its headers, notes and pictures were left out without a word. So
+is one whose relationships' targets, each resolved against its part's
+directory, come to more than 64 MiB together, in any one part.
 The core properties past it are read as saying nothing.
 
 What an `.xlsx` keeps of its parts while its sheets are read is spent as
