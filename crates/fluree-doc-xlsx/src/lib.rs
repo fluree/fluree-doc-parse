@@ -243,6 +243,11 @@ pub fn parse_package_within(
     // any name, its part, its drawing and their relationships would be
     // read and laid out again for each.
     let mut read = HashSet::new();
+    // The pictures of each drawing, by its part's name, read once however
+    // many sheets name it: 100 sheets of one drawing of a million
+    // relationships, a 150 KB file, took 27 s. What is kept is spent as it
+    // is read, and each sheet's copy of it as it is made.
+    let mut drawings: HashMap<String, Vec<Drawn>> = HashMap::new();
 
     let mut out = Vec::new();
     let mut media = Vec::new();
@@ -273,26 +278,25 @@ pub fn parse_package_within(
                 .into_iter()
                 .find(|r| r.id == *rid && !r.external)
                 .map(|r| r.target);
-            let xml = match &drawing {
-                Some(d) => pkg.read_within(d, budget)?,
-                None => None,
-            };
-            if let Some((xml, part)) = xml.zip(drawing) {
-                let drawing_rels = pkg.relationships(&part).map_err(XlsxError::Zip)?;
-                let drawing_rels = Relations::new(&drawing_rels);
-                for pic in pictures(&xml, budget)? {
+            if let Some(part) = &drawing {
+                if !drawings.contains_key(part) {
+                    let drawn = read_drawing(pkg, part, &names, budget)?;
+                    drawings.insert(part.clone(), drawn);
+                }
+                for pic in &drawings[part] {
                     budget.spend_elements(1)?;
                     budget.spend_text(&pic.alt)?;
                     figure_count += 1;
                     let id = format!("figure-{page}-{figure_count}");
-                    for (index, rid) in pic.rids.iter().enumerate() {
+                    for (index, source) in pic.images.iter().enumerate() {
+                        budget.spend_text(source.name())?;
                         media.push(Media {
                             figure: id.clone(),
-                            source: names.resolve(&drawing_rels, rid, budget)?,
+                            source: source.clone(),
                             index,
                         });
                     }
-                    let mut f = element("doco:Figure", pic.alt, None, page);
+                    let mut f = element("doco:Figure", pic.alt.clone(), None, page);
                     f.figure = Some(id);
                     figures.push((pic.at, f));
                 }
@@ -417,6 +421,41 @@ struct Picture {
     /// for one linked to a file outside the package), in order: one for a
     /// picture, several for a group of them.
     rids: Vec<String>,
+}
+
+/// A [`Picture`], its images found in the package.
+struct Drawn {
+    at: (u32, u32),
+    alt: String,
+    images: Vec<MediaSource>,
+}
+
+/// The pictures of the drawing `part`, none where the package has no such
+/// part.
+fn read_drawing(
+    pkg: &mut Package<'_>,
+    part: &str,
+    names: &PartNames,
+    budget: &mut Budget,
+) -> Result<Vec<Drawn>, XlsxError> {
+    let Some(xml) = pkg.read_within(part, budget)? else {
+        return Ok(Vec::new());
+    };
+    let rels = pkg.relationships(part).map_err(XlsxError::Zip)?;
+    let rels = Relations::new(&rels);
+    let drawn = pictures(&xml, budget)?.into_iter().map(|pic| {
+        let images = pic
+            .rids
+            .iter()
+            .map(|rid| names.resolve(&rels, rid, budget))
+            .collect::<Result<_, TooLarge>>()?;
+        Ok(Drawn {
+            at: pic.at,
+            alt: pic.alt,
+            images,
+        })
+    });
+    drawn.collect()
 }
 
 /// An anchor of a drawing, as it is read.
@@ -4083,6 +4122,74 @@ mod tests {
         // One picture naming 200,000 images, each its own id, and the first
         // named again: a scan of those kept for each took 15 s in a release
         // build, and none of them was spent.
+    /// A workbook of `sheets` sheets, all drawing one drawing of `rels`
+    /// relationships to images and one picture.
+    fn one_drawing(sheets: usize, rels: usize) -> Vec<u8> {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let names: Vec<String> = (1..=sheets).map(|i| format!("S{i}")).collect();
+        let body = drawn(&[num("A1", 0, "1")]);
+        let listed: Vec<(&str, String, Option<String>)> = names
+            .iter()
+            .map(|n| (n.as_str(), body.clone(), None))
+            .collect();
+        let to_drawing = format!(
+            "<Relationships><Relationship Id=\"rIdD\" Type=\"{rel}/drawing\" \
+             Target=\"../drawings/d.xml\"/></Relationships>"
+        );
+        let images: String = (1..=rels)
+            .map(|k| {
+                format!("<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/i{k}.png\"/>")
+            })
+            .collect();
+        let sheet_rels: Vec<String> = (1..=sheets)
+            .map(|i| format!("xl/worksheets/_rels/sheet{i}.xml.rels"))
+            .collect();
+        let mut extra: Vec<(&str, Vec<u8>)> = sheet_rels
+            .iter()
+            .map(|p| (p.as_str(), to_drawing.clone().into_bytes()))
+            .collect();
+        extra.extend([
+            (
+                "xl/drawings/d.xml",
+                format!(
+                    "<xdr:wsDr {XDR}>{}</xdr:wsDr>",
+                    anchored(5, 0, "Plan", "rId1")
+                )
+                .into_bytes(),
+            ),
+            (
+                "xl/drawings/_rels/d.xml.rels",
+                format!("<Relationships>{images}</Relationships>").into_bytes(),
+            ),
+            ("xl/media/i1.png", b"1".to_vec()),
+        ]);
+        workbook(&listed, &extra)
+    }
+
+    #[test]
+    fn a_drawing_is_read_once_for_all_the_sheets_that_name_it() {
+        // Its relationships were read again for each sheet: 100 sheets of
+        // one of a million, a 150 KB file, took 27 s.
+        let make = |n: usize| one_drawing(n, 20 * n);
+        fluree_doc_model::scaling::assert_linear("sheets of one drawing", 100, make, |x| {
+            parse(x).unwrap();
+        });
+        // Each sheet has its figure all the same.
+        let (_, _, media) = parse_with_media(&one_drawing(3, 2)).unwrap();
+        let listed: Vec<(&str, Option<&str>)> = media
+            .iter()
+            .map(|m| (m.figure.as_str(), m.source.part()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("figure-0-1", Some("xl/media/i1.png")),
+                ("figure-1-2", Some("xl/media/i1.png")),
+                ("figure-2-3", Some("xl/media/i1.png")),
+            ]
+        );
+    }
+
         let blips: String = (0..200_000)
             .map(|i| format!("<a:blip r:embed=\"r{i}\"/>"))
             .collect();
