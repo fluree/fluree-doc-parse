@@ -921,6 +921,13 @@ pub(crate) mod tests {
                 Some(1033),
                 format!("{chinese}\u{fffd} end"),
             ),
+            // The language's page reads no more of it: the declared stays.
+            (
+                b"\xc3\xa9\xff\xff\xff".to_vec(),
+                65001,
+                Some(1041),
+                "é\u{fffd}\u{fffd}\u{fffd}".into(),
+            ),
             // No language stated, none to read it in: LCID 0 states none.
             (b"caf\xe9".to_vec(), 65001, None, "caf\u{fffd}".into()),
             (b"caf\xe9".to_vec(), 65001, Some(0), "caf\u{fffd}".into()),
