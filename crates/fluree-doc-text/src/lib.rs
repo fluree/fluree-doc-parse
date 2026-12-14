@@ -57,10 +57,16 @@ pub fn decode(bytes: impl Into<Vec<u8>>) -> String {
 /// written `[label](address)`. A line underlined with dashes does not:
 /// plain text underlines a label, a signature and a column's header that
 /// way, and Markdown would make each a heading.
+///
+/// An XML document is none, whatever its comments and values hold: Markdown
+/// takes a tag for one of HTML's and drops it, up to the next blank line.
 pub fn is_markdown(src: &str) -> bool {
+    if is_xml(src) {
+        return false;
+    }
     let (mut headings, mut fences, mut bold) = (0, 0, 0);
     for line in src.lines() {
-        bold += line.matches("**").count() / 2;
+        bold += bold_phrases(line);
         if link(line) {
             return true;
         }
@@ -80,6 +86,196 @@ pub fn is_markdown(src: &str) -> bool {
         }
     }
     headings >= 2 || fences >= 2 || bold >= 2
+}
+
+/// Is this text an XML document: one that opens with an XML declaration, or
+/// whose first element, past any comment and document type, closes once, at
+/// the end, and is XML's? A first element that declares a namespace is. One
+/// of HTML's is not otherwise: a page of Markdown may be set in a `<div>` or
+/// a `<details>` whole. Nor is one most of whose lines open with words, not
+/// tags: a model's answer is Markdown in an `<answer>`.
+fn is_xml(src: &str) -> bool {
+    let rest = src.trim_start_matches('\u{feff}').trim_start();
+    if rest.starts_with("<?xml") {
+        return true;
+    }
+    let Some(end) = prolog_end(rest.as_bytes()) else {
+        return false;
+    };
+    // The prolog ends on ASCII, so on a character's boundary.
+    let rest = &rest[end..];
+    let Some(tag) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let name = tag.split([' ', '\t', '\r', '\n', '>', '/']).next();
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        return false;
+    };
+    let end = format!("</{name}>");
+    let Some(at) = rest.find(&end) else {
+        return false;
+    };
+    if !rest[at + end.len()..].trim().is_empty() {
+        return false;
+    }
+    let Some(open) = tag.find('>').filter(|&o| o < at) else {
+        return false;
+    };
+    if tag[..open].contains("xmlns") {
+        return true;
+    }
+    if HTML_ELEMENTS.contains(&name.to_ascii_lowercase().as_str()) {
+        return false;
+    }
+    let lines: Vec<&str> = tag[open + 1..at - 1]
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    2 * lines.iter().filter(|l| l.starts_with('<')).count() >= lines.len()
+}
+
+/// Where the prolog of a document of markup ends, its first element's `<`
+/// or whatever else it opens with: past whitespace, processing
+/// instructions, comments and a document type, in any case (`<!doctype`),
+/// its quoted literals (`SYSTEM "a[1].dtd"`) and its internal subset
+/// between brackets (`<!DOCTYPE r [<!ENTITY a "b">] >`). `None` where one of
+/// them is not closed within `head`.
+///
+/// Each byte is looked at once, so a prolog of a million declarations costs
+/// what a million bytes of text do: [`is_xml`] asks this of a whole file.
+/// No bound on its length is needed for that, and one would refuse a
+/// document that declares its entities in its internal subset.
+pub fn prolog_end(head: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        at += space(&head[at..]);
+        match prolog_item(&head[at..])? {
+            0 => return Some(at),
+            len => at += len,
+        }
+    }
+}
+
+/// How many bytes of whitespace `rest` opens with.
+fn space(rest: &[u8]) -> usize {
+    rest.len() - rest.trim_ascii_start().len()
+}
+
+/// The length of the item of a prolog `rest` opens with, whole: a
+/// processing instruction, a comment or a declaration. `Some(0)` where it
+/// opens with none of them, `None` where the one it opens with is not
+/// closed.
+fn prolog_item(rest: &[u8]) -> Option<usize> {
+    if rest.starts_with(b"<?") {
+        closed(rest, 2, b"?>")
+    } else if rest.starts_with(b"<!--") {
+        closed(rest, 4, b"-->")
+    } else if rest.starts_with(b"<!") {
+        declaration_len(rest)
+    } else {
+        Some(0)
+    }
+}
+
+/// Where in `rest`, past `from`, the first `close` ends.
+fn closed(rest: &[u8], from: usize, close: &[u8]) -> Option<usize> {
+    let at = rest[from..].windows(close.len()).position(|w| w == close)?;
+    Some(from + at + close.len())
+}
+
+/// The length of the declaration `rest` opens with (`<!…>`): past its
+/// quoted literals, which may hold a `[` or a `>`, and its internal subset
+/// between brackets, whose own declarations, comments and processing
+/// instructions may hold a `]` or a `>`. A `>` closes it, past the
+/// subset's `]` and any whitespace after.
+fn declaration_len(rest: &[u8]) -> Option<usize> {
+    let mut at = 2;
+    let mut subset = false;
+    while let Some(&b) = rest.get(at) {
+        at = match b {
+            b'"' | b'\'' => closed(rest, at + 1, &[b])?,
+            b'<' if subset && rest[at..].starts_with(b"<!--") => closed(rest, at + 4, b"-->")?,
+            b'<' if subset && rest[at..].starts_with(b"<?") => closed(rest, at + 2, b"?>")?,
+            b'[' if !subset => {
+                subset = true;
+                at + 1
+            }
+            b']' if subset => {
+                subset = false;
+                at + 1
+            }
+            b'>' if !subset => return Some(at + 1),
+            _ => at + 1,
+        };
+    }
+    None
+}
+
+/// The elements of HTML a page of Markdown may be set in whole, and that
+/// make it no XML document.
+const HTML_ELEMENTS: &[&str] = &[
+    "a",
+    "article",
+    "aside",
+    "b",
+    "blockquote",
+    "body",
+    "center",
+    "code",
+    "details",
+    "div",
+    "dl",
+    "em",
+    "figure",
+    "font",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "html",
+    "i",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "picture",
+    "pre",
+    "section",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "ul",
+];
+
+/// How many phrases of the line are in `**bold**`. A pair of `**` is also
+/// how a path's pattern (`**/target/**`) and a power (`2**3**2`) are
+/// written: a phrase in bold opens and closes on a character of its own,
+/// and is no part of a word.
+fn bold_phrases(line: &str) -> usize {
+    let parts: Vec<&str> = line.split("**").collect();
+    let in_word = |c: char| c.is_ascii_alphanumeric();
+    let edge = |c: char| c == '/' || c.is_whitespace();
+    // Every second part is between two marks, where one follows it.
+    (1..parts.len().saturating_sub(1))
+        .step_by(2)
+        .filter(|&i| {
+            let phrase = parts[i];
+            !phrase.is_empty()
+                && !phrase.starts_with(edge)
+                && !phrase.ends_with(edge)
+                && !parts[i - 1].ends_with(in_word)
+                && !parts[i + 1].starts_with(in_word)
+        })
+        .count()
 }
 
 /// A Markdown link on the line: `[label](https://…)`, `](/path)`,
@@ -350,6 +546,164 @@ mod tests {
                 ("doco:Paragraph", "These apply, as set out in\nArticle 11."),
             ])
         );
+    }
+
+    /// A build file, its values and its comments holding what Markdown would
+    /// take for its own: patterns for bold, a link, headings.
+    const BUILD_FILE: &str = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.example</groupId>
+  <artifactId>ledger-tools</artifactId>
+
+  <!--
+## Excluded
+## See [the guide](https://example.org/guide)
+  -->
+  <excludes>
+    <exclude>**/generated/**</exclude>
+    <exclude>**/fixtures/**</exclude>
+  </excludes>
+</project>
+"#;
+
+    #[test]
+    fn an_xml_document_is_read_as_the_text_it_is_throughout() {
+        let declared = format!("<?xml version=\"1.0\"?>\n{BUILD_FILE}");
+        let commented = format!("\u{feff}<!-- a -->\n<!DOCTYPE project>\n<!-- b -->\n{BUILD_FILE}");
+        for src in [BUILD_FILE, &declared, &commented] {
+            assert!(!is_markdown(src), "{src}");
+            // Every line of it is in what is read, its tags with it.
+            let read = read(src);
+            let mut lines = read.iter().flat_map(|(_, text)| text.lines());
+            for line in src.trim_start_matches('\u{feff}').lines().map(str::trim) {
+                assert!(
+                    line.is_empty() || lines.any(|l| l.trim() == line),
+                    "{line} is lost"
+                );
+            }
+        }
+        // Markdown that opens with a tag of HTML is Markdown all the same,
+        // closing it before its text or closing others after.
+        let badge = "<p align=\"center\">Ledger</p>\n\n## Install\n\n## Use\n";
+        assert!(is_markdown(badge));
+        assert!(is_markdown(&format!(
+            "{badge}\n<p align=\"center\">End</p>\n"
+        )));
+        assert!(is_markdown("<!-- toc -->\n## Install\n\n## Use\n"));
+        // Markdown set whole in a tag of HTML, or in a model's own, opens
+        // its lines with words.
+        for wrapped in [
+            "<div align=\"center\">\n\n# Project\n\n[link](https://example.com)\n\n</div>\n",
+            "<details>\n<summary>More</summary>\n\n## A\n\n**x** and **y**\n\n</details>\n",
+            "<div>\n<img src=\"logo.png\">\n<p>Badges</p>\n\n## Install\n\n## Use\n</div>\n",
+            "<answer>\n# Findings\n\nThe **first** and **second** items.\n\n## Next\n</answer>\n",
+        ] {
+            assert!(!is_xml(wrapped), "{wrapped}");
+            assert!(is_markdown(wrapped), "{wrapped}");
+        }
+        // An element of XML's whose lines are tags is XML, a namespace or
+        // not; one of HTML's with a namespace is too.
+        let config = "<config>\n  <path>**/target/**</path>\n  <path>**/build/**</path>\n</config>";
+        assert!(is_xml(config));
+        assert!(!is_markdown(config));
+        assert!(is_xml("<note><to>Ann</to></note>"));
+        assert!(is_xml(
+            "<div xmlns=\"http://www.w3.org/1999/xhtml\">\n# Not a heading\n</div>"
+        ));
+        for opens in [
+            "<",
+            "<>",
+            "<!-- ",
+            "<!DOCTYPE",
+            "</a>",
+            "< a",
+            "<?pi",
+            "<!DOCTYPE r [",
+        ] {
+            assert!(!is_xml(opens), "{opens}");
+        }
+        // Past a document type in any case, its internal subset, and a
+        // processing instruction.
+        for prolog in [
+            "<!doctype svg>\n",
+            "<!DOCTYPE r [\n<!ENTITY co \"Example > Co\">\n]>\n",
+            "<?oxygen RNGSchema=\"r.rng\"?>\n<!-- r -->\n",
+        ] {
+            let xml = format!("{prolog}<r>\n<a>&co;</a>\n</r>\n");
+            assert!(is_xml(&xml), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_prolog_ends_where_its_last_item_closes_and_not_before() {
+        let root = |prolog: &str| Some(prolog.len());
+        for prolog in [
+            "",
+            " \n",
+            "<?xml version=\"1.0\"?>\n<?pi a=\"?\"?>\n",
+            "<!-- a > b, a -- b -->",
+            // Brackets and `>` in quoted literals, none of them a subset.
+            "<!DOCTYPE r SYSTEM \"a[1].dtd\">",
+            "<!DOCTYPE r PUBLIC '-//A//B>' \"r.dtd\">",
+            // A subset whose declarations, comments and instructions hold
+            // a `]>` or a quote, closed with whitespace before the `>`.
+            "<!DOCTYPE r [\n<!ENTITY a \"]>\">\n<!-- ]> isn't -->\n<?pi ]>?>\n] >\n",
+            "<!doctype r [ <!ENTITY b 'x'> ]\n>",
+        ] {
+            let xml = format!("{prolog}<r/>");
+            assert_eq!(prolog_end(xml.as_bytes()), root(prolog), "{xml}");
+        }
+        // An item not closed is no prolog, whatever follows it.
+        for open in [
+            "<?pi",
+            "<?>",
+            "<!-- a",
+            "<!-->",
+            "<!DOCTYPE r",
+            "<!DOCTYPE r [<!ENTITY a \"b\">",
+            "<!DOCTYPE r SYSTEM \"a.dtd>",
+            "<!DOCTYPE r [<!-- ]> ",
+        ] {
+            assert_eq!(prolog_end(open.as_bytes()), None, "{open}");
+        }
+    }
+
+    #[test]
+    fn a_long_prolog_is_read_in_time_linear_in_it() {
+        // A megabyte of declarations: each looked for a `[` up to the end
+        // of the text, and this took 24 seconds, from a `.txt` file too.
+        for item in ["<!a>", "<?a?>", "<!--a-->", "<!a [<!b>] >", "<!a 'b'>"] {
+            assert_linear(
+                &format!("a prolog of {item}"),
+                25_000,
+                |n| format!("{}<r/>", item.repeat(n)),
+                |text| {
+                    assert_eq!(prolog_end(text.as_bytes()), Some(text.len() - 4));
+                    assert!(!is_markdown(text));
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_or_a_power_is_not_bold() {
+        for line in [
+            "**/target/** and **/build/**",
+            "src/**/*.rs docs/**/*.md",
+            "x = 2**3**2 + a**b**c",
+            "call(**options, **rest)",
+            "a ** b ** c ** d",
+            "****",
+        ] {
+            assert_eq!(bold_phrases(line), 0, "{line}");
+        }
+        assert!(!is_markdown("**/target/**\n**/build/**\n"));
+        for (line, n) in [
+            ("**Source:** Reuters, **Author:** A. Park", 2),
+            ("(**one**), **two**", 2),
+            ("\u{91cd}**\u{70b9}**\u{5185}", 1),
+        ] {
+            assert_eq!(bold_phrases(line), n, "{line}");
+        }
     }
 
     #[test]

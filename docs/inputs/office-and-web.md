@@ -926,7 +926,14 @@ likely a reference wrapped onto a line of its own.
 Markdown is often saved as `.txt`, and a file that writes Markdown's markup
 is read as Markdown: two headings marked with `#`, the rule under a table's
 header (`|---|---|`), a fenced block, two phrases in `**bold**`, or a link
-written `[label](address)`.
+written `[label](address)`. A pair of `**` in a path's pattern
+(`**/target/**`) or a power (`2**3**2`) is not bold. An XML document (a build
+file, a configuration) is read as plain text, its tags with it, whatever its
+comments and values hold: read as Markdown, its tags would be taken for HTML's
+and dropped. It is told by its XML declaration, or by a first element that
+closes at the end and is XML's: one that declares a namespace, or one that is
+not HTML's and most of whose lines are tags. Markdown set whole in a `<div>`,
+a `<details>` or a model's `<answer>` is Markdown.
 
 A file is decoded by its byte-order mark, then as UTF-8 when it is valid
 UTF-8, then in the legacy encoding it most likely is in ([Text

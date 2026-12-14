@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An XML file read as text keeps its tags throughout
+  (`fluree_doc_text::is_markdown`). Two lines of path patterns
+  (`**/target/**`), taken for bold, or a link in a comment had it read as
+  Markdown, which dropped the tags of some of its blocks and ran their lines
+  together. A path's pattern or a power (`2**3**2`) is no longer taken for
+  bold in any text.
 - `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
   in rich text as, is read as a `.msg` is: its header where it has one, its
   body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
