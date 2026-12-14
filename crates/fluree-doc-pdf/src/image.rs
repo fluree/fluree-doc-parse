@@ -27,6 +27,10 @@ pub enum Format {
     Png,
     Jpeg,
     Tiff,
+    /// Its first frame: a GIF may hold an animation.
+    Gif,
+    Bmp,
+    WebP,
 }
 
 impl Format {
@@ -36,13 +40,16 @@ impl Format {
             Format::Png => "image/png",
             Format::Jpeg => "image/jpeg",
             Format::Tiff => "image/tiff",
+            Format::Gif => "image/gif",
+            Format::Bmp => "image/bmp",
+            Format::WebP => "image/webp",
         }
     }
 
-    /// The bytes a format is told by: the longest signature [`Format::sniff`]
-    /// reads, PNG's. Fewer than that is no image of any format, but a part
-    /// emptied or cut short, which failed rather than held another format.
-    pub const SNIFFED: usize = 8;
+    /// The bytes a format is told by: the most [`Format::sniff`] reads, for
+    /// a BMP. Fewer than that is no image of any format, but a part emptied
+    /// or cut short, which failed rather than held another format.
+    pub const SNIFFED: usize = 18;
 
     /// Recognise by content, not by extension: a file named `.png` holding a
     /// JPEG is common enough, and the reader must be told what it is actually
@@ -62,12 +69,28 @@ impl Format {
         {
             return Some(Format::Tiff);
         }
-        None
+        if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            return Some(Format::Gif);
+        }
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            return Some(Format::WebP);
+        }
+        is_bmp(bytes).then_some(Format::Bmp)
     }
 }
 
+/// A bitmap file: its two letters open words too (`BMW,Audi`), so the size
+/// of the header that follows, one of those the format has had, is read as
+/// well.
+fn is_bmp(bytes: &[u8]) -> bool {
+    let header = bytes
+        .get(14..18)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    bytes.starts_with(b"BM") && matches!(header, Some(12 | 40 | 52 | 56 | 64 | 108 | 124))
+}
+
 /// Extensions that name a raster image, for a caller routing by filename.
-pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff"];
+pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp"];
 
 /// The image's pixel size as stored, read from its header by hand
 /// ([`fluree_doc_model::stored_size`]), for the formats this recognises: a
@@ -199,8 +222,21 @@ mod tests {
     fn the_format_is_read_from_the_bytes_not_the_name() {
         assert_eq!(Format::sniff(&png(1, 1)), Some(Format::Png));
         assert_eq!(Format::sniff(&jpeg(1, 1)), Some(Format::Jpeg));
+        assert_eq!(Format::sniff(b"GIF89a\x01\x00\x01\x00"), Some(Format::Gif));
+        assert_eq!(Format::sniff(b"RIFF\x1a\0\0\0WEBPVP8L"), Some(Format::WebP));
+        let mut bmp = b"BM".to_vec();
+        bmp.extend([0; 12]);
+        bmp.extend(40u32.to_le_bytes());
+        assert_eq!(bmp.len(), Format::SNIFFED);
+        assert_eq!(Format::sniff(&bmp), Some(Format::Bmp));
         assert_eq!(Format::sniff(b"%PDF-1.7"), None);
         assert_eq!(Format::sniff(b""), None);
+    }
+
+    #[test]
+    fn a_text_or_a_sound_that_opens_like_an_image_is_none() {
+        assert_eq!(Format::sniff(b"BMW,Audi,Citroen,Volvo\n1,2,3,4\n"), None);
+        assert_eq!(Format::sniff(b"RIFF\x24\0\0\0WAVEfmt \0\0\0"), None);
     }
 
     #[test]

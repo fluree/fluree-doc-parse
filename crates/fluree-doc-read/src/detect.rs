@@ -43,7 +43,7 @@ pub enum Kind {
     Transcript,
     /// An `.eml` or `.msg` message.
     Email,
-    /// A PNG, JPEG or TIFF image.
+    /// A PNG, JPEG, TIFF, GIF, BMP or WebP image.
     Image,
     /// A format recognised, by its extension or its content, that no reader
     /// reads yet ([`refusal`]): refused by name rather than handed to the
@@ -255,7 +255,17 @@ const MEDIA_TYPES: &[(Kind, &[&str])] = &[
         Kind::Email,
         &["message/rfc822", "application/vnd.ms-outlook"],
     ),
-    (Kind::Image, &["image/png", "image/jpeg", "image/tiff"]),
+    (
+        Kind::Image,
+        &[
+            "image/png",
+            "image/jpeg",
+            "image/tiff",
+            "image/gif",
+            "image/bmp",
+            "image/webp",
+        ],
+    ),
 ];
 
 /// Document formats with no reader yet, by extension, with what each is.
@@ -620,6 +630,16 @@ mod tests {
             ("report.xps", &pdf, Kind::Pdf),
             ("report.md", &pdf, Kind::Pdf),
             ("shot.doc", &png, Kind::Image),
+            (
+                "shot.png",
+                &b"GIF89a\x01\0\x01\0\0\0\0;".to_vec(),
+                Kind::Image,
+            ),
+            (
+                "shot.doc",
+                &b"RIFF\x1a\0\0\0WEBPVP8L\x0d\0\0\0".to_vec(),
+                Kind::Image,
+            ),
             ("shot.csv", &png, Kind::Image),
             ("shot.key", &png, Kind::Image),
             ("book.csv", &xlsx, Kind::Xlsx),
@@ -656,6 +676,9 @@ mod tests {
         assert_eq!(input_kind(Path::new("list.csv"), quoting), Kind::Csv);
         // A header alone is no PDF: a list of signatures, one column, one
         // a line, is the table it is named as.
+        // Nor is a list whose first cell opens as a bitmap does.
+        let makes = b"BMW,Audi,Citroen\n1,2,3\n4,5,6\n";
+        assert_eq!(input_kind(Path::new("export"), makes), Kind::Csv);
         let signatures = b"Signature\n%PDF-1.7\n%PNG\nGIF89a\n";
         assert_eq!(input_kind(Path::new("magic.csv"), signatures), Kind::Csv);
         // Nor with the end-of-file marker listed too, in one column, or in

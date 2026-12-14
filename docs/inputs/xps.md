@@ -54,8 +54,7 @@ reads it). Both are read the same ways as a PDF's:
    the rest are named in a warning and left unread.
 2. **A reading someone already has**: `--tier-results`, `<stem>_p<N>_full.json`
    for a page.
-3. **The configured model**, in mode `vlm`, sent the picture's bytes as they are (PNG, JPEG
-   or TIFF), for a page OCR did not read, within `escalation.max_crops`. A
+3. **The configured model**, in mode `vlm`, sent the picture as a bare image is, for a page OCR did not read, within `escalation.max_crops`. A
    region is read by OCR only.
 
 `fdoc dev render-routed` writes each crop, decoded upright, as

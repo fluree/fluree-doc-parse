@@ -889,6 +889,36 @@ impl fluree_doc_pdf::arbiter::TierBackend for Screens<'_> {
     }
 }
 
+/// Write an image as an 8-bit PNG in the layout it was decoded in, over
+/// white where it is transparent (as the renderer draws a page). A
+/// transparent screenshot is black ink on nothing: flattened by a reader
+/// that drops the alpha channel, it would be black on black.
+pub(crate) fn write_png(
+    to: impl std::io::Write,
+    pixels: &mut fluree_doc_vision::Pixels,
+) -> Result<(), String> {
+    let color = match pixels.layout {
+        fluree_doc_vision::Layout::Luma8 => png::ColorType::Grayscale,
+        fluree_doc_vision::Layout::Rgb8 => png::ColorType::Rgb,
+        fluree_doc_vision::Layout::Rgba8 => {
+            for p in pixels.data.chunks_exact_mut(4) {
+                let a = u16::from(p[3]);
+                for c in &mut p[..3] {
+                    *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
+                }
+                p[3] = 255;
+            }
+            png::ColorType::Rgba
+        }
+    };
+    let mut enc = png::Encoder::new(to, pixels.width, pixels.height);
+    enc.set_color(color);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(&pixels.data))
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

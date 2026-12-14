@@ -1713,7 +1713,7 @@ fn convert_image(
         .collect();
     let mut elements: Vec<Element> = Vec::new();
     let page = "p0_full";
-    let readings = match image_readings(stem, page, &data, format.mime(), cfg, cfg.escalate) {
+    let readings = match image_readings(stem, page, &data, cfg, cfg.escalate) {
         Ok(readings) => readings,
         // OCR read it and took no word: the model failing leaves that
         // reading, as it leaves a placed picture's, not the conversion
@@ -1797,7 +1797,6 @@ fn image_readings(
     stem: &str,
     crop: &str,
     image: &[u8],
-    mime: &str,
     cfg: &TierConfig,
     live: bool,
 ) -> Result<Option<Box<dyn fluree_doc_pdf::arbiter::TierBackend>>, String> {
@@ -1813,7 +1812,6 @@ fn image_readings(
         std::path::Path::new(stem),
         crop,
         image,
-        mime,
         &cfg.config,
         cfg.verbose,
     )?;
@@ -2034,12 +2032,11 @@ fn read_media_with(
             );
         }
     }
-    // An image no engine decodes (a vector drawing, a GIF or BMP logo) is
-    // listed, not counted: nearly every signed e-mail carries such a logo,
-    // and a note on each message would be noise. So is one under the floor
-    // the model is sent (`Small`), as a PDF's region too small for a model
-    // is: a PNG logo is as common as a GIF one, and was left out by choice,
-    // not by a failure. `--verbose` names each, with `--ocr` to read it. So
+    // An image no engine decodes (a vector drawing) is listed, not counted:
+    // it was not left out by a failure. So is one under the floor the model
+    // is sent (`Small`), as a PDF's region too small for a model is: nearly
+    // every signed e-mail carries such a logo, and a note on each message
+    // would be noise. `--verbose` names each, with `--ocr` to read it. So
     // is one the pixel probe does not take for text, so no model was sent
     // it, or whose OCR reading was noise (`NotTexty`), as a PDF's region the
     // probe does not take for text is: a photograph is what it is as often
@@ -2121,7 +2118,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         let tag = picture.tag();
         let name = format!("{}_{tag}", self.stem);
         // An image no engine decodes and no model is sent (an EMF or WMF
-        // drawing, a GIF or BMP logo), told by its first bytes before
+        // drawing), told by its first bytes before
         // anything else, whatever reads the others: listed as what it is,
         // and nothing more of it is read. A part that cannot be read, or
         // that ends before its format could be told (empty, or cut short),
@@ -2356,19 +2353,15 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 }
                 p.failure.get_or_insert((why, e));
             } else if max == 0 || self.asked < max {
-                // Only an image a model is sent as it is (PNG, JPEG, TIFF):
-                // a drawing kept as EMF or WMF is not. Its bytes are read
-                // again when it is sent, not held until then, and charged to
-                // what the document sends.
-                if let Some(format) = fluree_doc_pdf::image::Format::sniff(b) {
-                    let size = b.len() as u64;
-                    if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
-                        self.over_bytes += 1;
-                    } else {
-                        self.sent_bytes += size;
-                        self.asked += 1;
-                        p.send = Some(format.mime());
-                    }
+                // Its bytes are read again when it is sent, not held until
+                // then, and charged to what the document sends.
+                let size = b.len() as u64;
+                if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
+                    self.over_bytes += 1;
+                } else {
+                    self.sent_bytes += size;
+                    self.asked += 1;
+                    p.send = true;
                 }
             } else {
                 self.over_budget += 1;
@@ -2473,9 +2466,8 @@ struct Placed {
     scores: Option<(usize, usize)>,
     /// Its bytes are no image OCR or a model reads (EMF, WMF).
     unsupported: bool,
-    /// The MIME type it is sent to the configured model as, where it is:
-    /// its bytes are read again then, not held until the model reads them.
-    send: Option<&'static str>,
+    /// It is to be sent to the configured model: its bytes are read again then, not held until the model reads them.
+    send: bool,
 }
 
 impl Placed {
@@ -2489,7 +2481,7 @@ impl Placed {
             ocr_read: Vec::new(),
             scores: None,
             unsupported: false,
-            send: None,
+            send: false,
         }
     }
 
@@ -2567,9 +2559,10 @@ fn read_by_model(
     cfg: &TierConfig,
     quiet: bool,
 ) {
-    let (sent, parts): (Vec<(&str, &str)>, Vec<&str>) = placed
+    let (sent, parts): (Vec<&str>, Vec<&str>) = placed
         .iter()
-        .filter_map(|(picture, p)| Some(((p.tag.as_str(), p.send?), picture.source.part()?)))
+        .filter(|(_, p)| p.send)
+        .filter_map(|(picture, p)| Some((p.tag.as_str(), picture.source.part()?)))
         .unzip();
     if sent.is_empty() {
         return;
@@ -2607,7 +2600,7 @@ fn settle<'p>(
     quiet: bool,
 ) {
     for p in placed {
-        if p.send.take().is_none() {
+        if !std::mem::take(&mut p.send) {
             continue;
         }
         match got {
@@ -3692,22 +3685,13 @@ fn convert_xps(
             .map(|u| u.index)
             .collect();
         let max = cfg.config.escalation.max_crops;
-        let mut sent: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
+        let mut sent: Vec<(String, Vec<u8>)> = Vec::new();
         for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
             if max != 0 && sent.len() >= max {
                 break;
             }
             match image(img) {
-                Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
-                    Some(f) => sent.push((format!("p{page}_full"), b, f.mime())),
-                    None => {
-                        if !quiet {
-                            eprintln!(
-                                "warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image"
-                            );
-                        }
-                    }
-                },
+                Ok(b) => sent.push((format!("p{page}_full"), b)),
                 Err(e) => {
                     if !quiet {
                         eprintln!("warning: {stem}_p{page}_full: {e}");
@@ -3716,7 +3700,7 @@ fn convert_xps(
             }
         }
         if !sent.is_empty() {
-            let crops: Vec<(&str, &str)> = sent.iter().map(|(c, _, m)| (c.as_str(), *m)).collect();
+            let crops: Vec<&str> = sent.iter().map(|(c, _)| c.as_str()).collect();
             match crate::escalate::read_images(
                 Path::new(stem),
                 &crops,
@@ -4631,7 +4615,7 @@ mod tests {
             Placed::new("m2".into(), None),
         ];
         for p in &mut placed {
-            p.send = Some("image/png");
+            p.send = true;
         }
         let got = Ok(crate::escalate::ImagesRead {
             empty: vec!["m1".into()],
@@ -4653,7 +4637,7 @@ mod tests {
         // A reading that says, in prose, that the image holds no text has
         // nothing to place, and read it all the same.
         let mut placed = [Placed::new("m1".into(), None)];
-        placed[0].send = Some("image/png");
+        placed[0].send = true;
         let mut readings = fluree_doc_pdf::escalate::Readings::default();
         readings.insert(
             "m1".into(),
@@ -4813,7 +4797,7 @@ mod tests {
             }],
         };
         let p = reader.read(&picture, &fake).unwrap();
-        assert!(p.send.is_none());
+        assert!(!p.send);
         assert_eq!(p.failure.map(|f| f.0), Some("Failed"));
         assert_eq!(reader.asked, 0);
     }
@@ -4955,7 +4939,7 @@ mod tests {
                     index: 0,
                 }],
             };
-            sent += usize::from(reader.read(&picture, &part).unwrap().send.is_some());
+            sent += usize::from(reader.read(&picture, &part).unwrap().send);
         }
         assert_eq!(sent, 8);
         assert_eq!(reader.asked, 8);
@@ -5041,7 +5025,7 @@ mod tests {
         // them; it found no text, and the probe keeps the model's call.
         assert_eq!(engine.0.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(p.read.as_ref().is_some_and(Vec::is_empty));
-        assert!(p.send.is_none());
+        assert!(!p.send);
         assert_eq!(p.failure.map(|f| f.0), Some("NotTexty"));
     }
 

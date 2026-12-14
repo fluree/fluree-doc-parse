@@ -1,6 +1,6 @@
-//! A bare image (PNG, JPEG, TIFF): its header, as `convert` reads it with
-//! no OCR; and decoded, its words read by a stand-in engine (no OCR
-//! models) and laid out as a scanned page's are.
+//! A bare image (PNG, JPEG, TIFF, GIF, BMP, WebP): its header, as `convert`
+//! reads it with no OCR; and decoded, its words read by a stand-in engine (no
+//! OCR models) and laid out as a scanned page's are.
 #![no_main]
 use fluree_doc_vision::{Coords, OcrEngine, OcrWord, Pixels, WordReading};
 use libfuzzer_sys::fuzz_target;

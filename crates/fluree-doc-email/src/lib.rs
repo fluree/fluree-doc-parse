@@ -488,9 +488,9 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
 
 /// Is this file an image: declared as one, or declared as no type in
 /// particular (`application/octet-stream`, as a client may send one, or
-/// none) and opening as a PNG, JPEG, TIFF, GIF or BMP does? A file declared
-/// as another type is that type, whatever its first bytes: a CSV whose
-/// first cell is `BMW` is no bitmap.
+/// none) and opening as a PNG, JPEG, TIFF, GIF, WebP or BMP does? A file
+/// declared as another type is that type, whatever its first bytes: a CSV
+/// whose first cell is `BMW` is no bitmap.
 fn is_image(a: &AttachedFile) -> bool {
     let b = &a.bytes;
     let declared = a.info.content_type.trim();
@@ -505,6 +505,7 @@ fn is_image(a: &AttachedFile) -> bool {
         || b.starts_with(b"II*\0")
         || b.starts_with(b"MM\0*")
         || b.starts_with(b"GIF8")
+        || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
         || b.starts_with(b"BM")
 }
 

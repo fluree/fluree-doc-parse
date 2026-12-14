@@ -205,7 +205,7 @@ Each crop is read at the resolution of the image under it, between 2× and
 crops](../integration/escalation-tiers.md#producing-the-crops)), where a model
 gets 2×.
 
-A bare PNG, JPEG or TIFF is read the same way, as one page decoded upright;
+A bare image (PNG, JPEG, TIFF, GIF, BMP or WebP) is read the same way, as one page decoded upright;
 see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
 follows their figure (see [Office files](../inputs/office-and-web.md)), the
 pictures anchored to an XLSX sheet's cells, placed by their anchor, and
@@ -264,7 +264,7 @@ whatever the page's layout.
 ## Inputs
 
 Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a web
-archive, a transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
+archive, a transcript, an image** (PNG, JPEG, TIFF, GIF, BMP, WebP), **a Word, Excel or PowerPoint
 97-2003 file, an Excel binary workbook, an OpenDocument file, an EPUB book, RTF, a DOCX,
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
 TSV) or a media asset**, which are told apart by their content. A file

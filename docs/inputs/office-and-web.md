@@ -164,7 +164,8 @@ is held to the pixel probe:
 
    A request is billed and sends the picture off the machine, so a picture
    is sent only when it is worth one:
-   - **its header reads.** Only a PNG, JPEG or TIFF is sent, and one whose
+   - **its header reads.** Only an image [a bare one is read
+     from](images.md) is sent, and one whose
      header does not parse (a part that only opens like an image) is not: it
      is listed as `Failed`, stderr saying why;
    - **it is over the floor:** at least 400 pixels on its longer side and

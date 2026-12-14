@@ -133,7 +133,7 @@ pub struct OcrParse {
     pub info: DocumentInfo,
     /// The images not read, as `doc:unreadImages` lists them, once for each
     /// figure drawing them, with why: `Missing` (not in the package),
-    /// `UnsupportedFormat` (a drawing kept as EMF or WMF, a GIF),
+    /// `UnsupportedFormat` (a drawing kept as EMF or WMF),
     /// `PastAllowance` (past [`Allowance::DOCUMENT`]), `PastMemoryLimit`
     /// (its reading past what the document left of its budget) or
     /// `Failed`. Each is

@@ -231,8 +231,8 @@ impl From<MdLinks> for fluree_doc_model::MdLinks {
 #[derive(Args, Debug, Clone)]
 pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
-    /// transcript, an email, a web archive, a PNG, JPEG or TIFF image, a Word, Excel or
-    /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
+    /// transcript, an email, a web archive, an image (PNG, JPEG, TIFF, GIF, BMP,
+    /// WebP), a Word, Excel or PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
     /// file, an EPUB book, RTF, a media asset or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
@@ -420,7 +420,7 @@ pub struct ConvertArgs {
 #[derive(Args, Debug)]
 pub struct OcrArgs {
     /// A crops directory with its `manifest.jsonl`, or image files (PNG,
-    /// JPEG, TIFF, …)
+    /// JPEG, TIFF, GIF, BMP, WebP)
     #[arg(required = true, value_name = "DIR|IMAGE")]
     pub inputs: Vec<PathBuf>,
 

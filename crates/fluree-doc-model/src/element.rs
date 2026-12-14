@@ -631,8 +631,8 @@ pub struct UnreadImage {
     ///   one document may send it (`escalation.max_crops`);
     /// - `Missing`: the file does not hold it (a link to an outside file, a
     ///   relationship it does not define);
-    /// - `UnsupportedFormat`: not a PNG, JPEG or TIFF (a vector drawing kept
-    ///   as EMF or WMF, a GIF);
+    /// - `UnsupportedFormat`: a format no engine decodes (a vector drawing
+    ///   kept as EMF or WMF);
     /// - `PastAllowance`: past the pictures, bytes or pixels one document may have
     ///   read ([`crate::Allowance::DOCUMENT`]);
     /// - `PastMemoryLimit` ([`PAST_MEMORY_LIMIT`]): read, but what its

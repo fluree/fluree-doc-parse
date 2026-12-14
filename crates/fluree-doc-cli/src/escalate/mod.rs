@@ -21,20 +21,19 @@ use std::path::Path;
 /// which is the image itself, read as a whole page, its reading keyed
 /// `crop` (`p0_full` for a bare image, `m<n>` for a placed one).
 ///
-/// No rendering step — the bytes already are the page, and re-encoding them
-/// would only lose information the reader could have used. No crop selection
-/// either: an image has no regions to choose between, because there are no
+/// No rendering step — the bytes already are the page, sent as they are
+/// where the model takes their format ([`Sent`]). No crop selection either:
+/// an image has no regions to choose between, because there are no
 /// glyphs to say where anything is.
 pub(crate) fn read_image(
     file: &Path,
     crop: &str,
     bytes: &[u8],
-    mime: &str,
     config: &Config,
     verbose: bool,
 ) -> Result<Readings, String> {
     let load = &mut |_| Ok(std::borrow::Cow::Borrowed(bytes));
-    let mut read = read_images(file, &[(crop, mime)], load, config, verbose)?;
+    let mut read = read_images(file, &[crop], load, config, verbose)?;
     match read.failures.pop() {
         Some((_, e)) => Err(e),
         None => Ok(read.readings),
@@ -56,8 +55,8 @@ pub(crate) struct ImagesRead {
 /// reads one, with one reader for them all and up to
 /// `escalation.concurrency` of them in flight, as a document's crops are
 /// read: a message of many pictures pays for one sign-in, not one each, and
-/// does not wait on each picture in turn. `images` are `(crop, mime)`;
-/// `load` reads the bytes of the `i`-th, as it is about to be sent
+/// does not wait on each picture in turn. `images` are their crops; `load`
+/// reads the bytes of the `i`-th, as it is about to be sent
 /// ([`in_batches`]), so no more of them are held at once than one batch.
 ///
 /// Returns what came of each image: its reading, keyed by crop, that it
@@ -66,7 +65,7 @@ pub(crate) struct ImagesRead {
 /// bytes are read.
 pub(crate) fn read_images<'b>(
     file: &Path,
-    images: &[(&str, &str)],
+    images: &[&str],
     load: &mut dyn FnMut(usize) -> Result<std::borrow::Cow<'b, [u8]>, String>,
     config: &Config,
     verbose: bool,
@@ -100,12 +99,13 @@ pub(crate) fn read_images<'b>(
     };
     let prompt = escalate::prompt_for_crop(&page, &[]);
     let workers = config.escalation.concurrency.clamp(1, 32);
-    let read = in_batches(images.len(), workers, HELD_BYTES, load, |batch| {
-        read_each(batch, workers, |(i, bytes)| {
-            reader.read_typed(bytes.as_ref(), images[*i].1, &prompt)
+    let mut load = |i| load(i).and_then(Sent::of);
+    let read = in_batches(images.len(), workers, HELD_BYTES, &mut load, |batch| {
+        read_each(batch, workers, |(_, image)| {
+            reader.read_typed(&image.bytes, image.mime, &prompt)
         })
     });
-    for ((crop, _), got) in images.iter().zip(read) {
+    for (crop, got) in images.iter().zip(read) {
         match got {
             Ok(Some(text)) => out.readings.insert(crop.to_string(), text),
             // An image with nothing printed on it is a real answer.
@@ -114,6 +114,40 @@ pub(crate) fn read_images<'b>(
         }
     }
     Ok(out)
+}
+
+/// An image as the model is sent it.
+struct Sent<'b> {
+    bytes: std::borrow::Cow<'b, [u8]>,
+    mime: &'static str,
+}
+
+impl<'b> Sent<'b> {
+    /// `bytes` as they are, told by what they hold: encoding them again
+    /// would spend a decode to lose what the model could have used. A GIF
+    /// and a BMP, which the model does not take, go as a PNG, which loses
+    /// nothing of either.
+    fn of(bytes: std::borrow::Cow<'b, [u8]>) -> Result<Self, String> {
+        use fluree_doc_pdf::image::Format;
+        let format = Format::sniff(&bytes).ok_or("not an image a model is sent")?;
+        if !matches!(format, Format::Gif | Format::Bmp) {
+            let mime = format.mime();
+            return Ok(Sent { bytes, mime });
+        }
+        let mut png = Vec::new();
+        let mut pixels = fluree_doc_image::decode(&bytes)?.pixels;
+        crate::commands::common::write_png(&mut png, &mut pixels)?;
+        Ok(Sent {
+            bytes: png.into(),
+            mime: Format::Png.mime(),
+        })
+    }
+}
+
+impl AsRef<[u8]> for Sent<'_> {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// The bytes of the images [`read_images`] holds to send at once, past the
@@ -360,6 +394,34 @@ fn answer(crop: &str, text: Option<String>) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gif_and_a_bmp_are_sent_as_a_png_and_the_others_as_they_are() {
+        use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+        let shown = image::RgbImage::from_fn(40, 20, |x, y| {
+            image::Rgb(if x > y { [250; 3] } else { [20; 3] })
+        });
+        for format in [Bmp, Gif, Jpeg, Png, WebP] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            shown.write_to(&mut bytes, format).unwrap();
+            let bytes = bytes.into_inner();
+            let sent = Sent::of(bytes.as_slice().into()).unwrap();
+            if matches!(format, Bmp | Gif) {
+                assert_eq!(sent.mime, "image/png", "{format:?}");
+                let png = fluree_doc_image::decode(&sent.bytes).unwrap();
+                assert_eq!(png.pixels.to_rgb(), *shown.as_raw(), "{format:?}");
+            } else {
+                assert_eq!(sent.mime, format.to_mime_type());
+                assert_eq!(sent.bytes, bytes, "{format:?}");
+            }
+        }
+        // A BMP whose pixels do not decode is said, not sent.
+        let mut bmp = b"BM".to_vec();
+        bmp.extend([0; 12]);
+        bmp.extend([40, 0, 0, 0]);
+        assert!(Sent::of(bmp.into()).is_err());
+        assert!(Sent::of(b"a WMF drawing, say".as_slice().into()).is_err());
+    }
 
     #[test]
     fn images_sent_are_held_a_batch_at_a_time() {

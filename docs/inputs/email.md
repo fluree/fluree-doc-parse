@@ -313,7 +313,7 @@ gives it one, and nothing where the plain text marks it. A signature's
 icons carry such text (`LinkedIn`, `Logo`), which would otherwise read as
 words of nearly every corporate message: the reader leaves out the
 alternative text of an image under the floor a model is sent (below), its
-size read from its PNG, JPEG, TIFF, GIF or BMP header, and keeps its
+size read from its PNG, JPEG, TIFF, GIF, BMP or WebP header, and keeps its
 figure. An image whose header gives no size keeps its text. In Markdown and
 plain text a figure with no words prints nothing; in the graph, JSON and
 XHTML it still marks where the image is shown. In Rust,
@@ -342,9 +342,9 @@ Content-ID names that part alone. Each part is one image, whatever its file
 name: two pasted images a client called `image.png` alike are read apart. An
 image nothing read is counted on stderr and listed in
 [`doc:unreadImages`](../formats/doco.md#images-nothing-read); one no engine
-decodes, such as a signature's GIF or BMP logo, is told by its first bytes
+decodes, such as a logo kept as EMF or WMF, is told by its first bytes
 whatever is configured, and listed there as `UnsupportedFormat`, but neither
-counted nor warned about, since nearly every signed message carries one.
+counted nor warned about.
 
 With a model configured and no OCR, an image the body shows is sent to it
 as a document's picture is ([the rules](office-and-web.md#docx)): when its

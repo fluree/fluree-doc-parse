@@ -6,7 +6,10 @@ fdoc convert page.jpg  -f md   --ocr-words words/
 fdoc convert fax.tiff  -f text                     # in mode vlm, set up in the config
 ```
 
-PNG, JPEG and TIFF (classic and BigTIFF), read as **one page of pixels**.
+PNG, JPEG, TIFF (classic and BigTIFF), GIF, BMP and WebP, told by their
+content whatever their name and read as **one page of pixels**. HEIC is not
+read. A 32-bit BMP whose alpha is zero throughout, as many writers leave that
+fourth byte, is read opaque, as a browser shows it, not as a blank page.
 
 ## The one input with no deterministic reading
 
@@ -74,6 +77,12 @@ others are listed in [`doc:unreadPages`](../formats/doco.md) with the reason
 `--max-pages`); a file going on past it lists the first page past it
 `PastPageLimit`, and counts no further. Some TIFF codings are not decoded and stop the image with the
 decoder's error: CCITT Group 3 fax (Group 4 is read), YCbCr and CIELab colour.
+
+Of an animated GIF, the first frame is read, and the others are neither
+counted nor listed: they are moments of one picture, not pages. An animated
+WebP is not decoded: given on its own, only a model reads it, and placed in a
+document it is listed `Failed`.
+
 A JPEG that ends before its image does is read as far as it goes, with a
 warning: the decoder fills in the rest, so part of the page may be blank.
 
@@ -92,7 +101,9 @@ rule anywhere downstream knows an image is different.
 The bytes are sent as they arrived, with their real media type. A file named
 `.png` holding a JPEG is common enough that the format is read from the
 content; re-encoding to fit one code path would spend a decode and could only
-lose detail the reader might have used.
+lose detail the reader might have used. A GIF and a BMP, which the model does
+not take, are the exception: each is sent as a PNG, which keeps every pixel,
+over white where it is transparent.
 
 ## Images inside a document
 
@@ -120,7 +131,11 @@ are dropped). An engine decodes the image, since it reads its pixels: an
 image of more than 128 million pixels, longer than 65,535 on a side, or of
 more than 512 MiB as stored (a 16-bit RGBA image of more than 64 Mi pixels)
 is refused before anything is allocated, as a file of a few kilobytes can
-declare a size that takes gigabytes to decode.
+declare a size that takes gigabytes to decode. A WebP counts twice against the
+512 MiB, for the planes its decoder holds beside the image: 89 million pixels,
+67 million with transparency. A GIF whose frame has more pixels than its screen,
+and a WebP whose frame is not of the size its header states, are refused: the
+stated size is all a document's allowance is charged by.
 
 Grey stays grey, one byte a pixel, and colour three; only an image with
 transparency is held as RGBA. Decoding peaks at about **1 GB** in the worst
