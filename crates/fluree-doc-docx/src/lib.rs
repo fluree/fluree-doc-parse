@@ -699,8 +699,11 @@ type TitleStyles = HashMap<String, &'static str>;
 fn title_styles(xml: &str) -> TitleStyles {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
-    let mut out = TitleStyles::new();
-    let mut style: Option<String> = None;
+    // Each style by its place in `kinds`, found from its id once: an id may
+    // be as long as the file makes it, and a style hold any number of names.
+    let mut ids: HashMap<String, usize> = HashMap::new();
+    let mut kinds: Vec<Option<&'static str>> = Vec::new();
+    let mut style: Option<usize> = None;
     loop {
         match r.read_event_into(&mut buf) {
             Err(_) | Ok(Event::Eof) => break,
@@ -708,7 +711,8 @@ fn title_styles(xml: &str) -> TitleStyles {
                 "style" => {
                     style = (attr(&e, "type").as_deref() == Some("paragraph"))
                         .then(|| attr(&e, "styleId"))
-                        .flatten();
+                        .flatten()
+                        .map(|id| numbering::place(&mut ids, &mut kinds, id));
                 }
                 "name" => {
                     let kind = match attr(&e, "val").map(|v| v.to_ascii_lowercase()).as_deref() {
@@ -716,8 +720,8 @@ fn title_styles(xml: &str) -> TitleStyles {
                         Some("subtitle") => Some("doco:Subtitle"),
                         _ => None,
                     };
-                    if let (Some(id), Some(kind)) = (style.clone(), kind) {
-                        out.insert(id, kind);
+                    if let (Some(s), Some(_)) = (style, kind) {
+                        kinds[s] = kind;
                     }
                 }
                 _ => {}
@@ -726,7 +730,9 @@ fn title_styles(xml: &str) -> TitleStyles {
         }
         buf.clear();
     }
-    out
+    ids.into_iter()
+        .filter_map(|(id, s)| Some((id, kinds[s]?)))
+        .collect()
 }
 
 /// The table styles that set a table's first row apart — bold or shaded
@@ -741,9 +747,12 @@ fn title_styles(xml: &str) -> TitleStyles {
 fn header_row_styles(xml: &str) -> HashSet<String> {
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
-    let mut marked: HashSet<String> = HashSet::new();
-    let mut based_on: HashMap<String, String> = HashMap::new();
-    let mut style: Option<String> = None;
+    // Each style by its place in `styles`, found from its id once, as in
+    // [`title_styles`]: whether it sets its first row apart itself, and the
+    // style it is based on.
+    let mut ids: HashMap<String, usize> = HashMap::new();
+    let mut styles: Vec<(bool, Option<usize>)> = Vec::new();
+    let mut style: Option<usize> = None;
     let mut in_first_row = false;
     loop {
         match r.read_event_into(&mut buf) {
@@ -754,23 +763,27 @@ fn header_row_styles(xml: &str) -> HashSet<String> {
                     "style" => {
                         style = (attr(&e, "type").as_deref() == Some("table"))
                             .then(|| attr(&e, "styleId"))
-                            .flatten();
+                            .flatten()
+                            .map(|id| numbering::place(&mut ids, &mut styles, id));
                     }
                     "basedOn" => {
-                        if let (Some(s), Some(v)) = (&style, attr(&e, "val")) {
-                            based_on.insert(s.clone(), v);
+                        if let (Some(s), Some(v)) = (style, attr(&e, "val")) {
+                            styles[s].1 = Some(numbering::place(&mut ids, &mut styles, v));
                         }
                     }
                     "tblStylePr" => {
                         in_first_row = attr(&e, "type").as_deref() == Some("firstRow");
                     }
                     "b" if in_first_row && !is_off(&e) => {
-                        marked.extend(style.clone());
+                        if let Some(s) = style {
+                            styles[s].0 = true;
+                        }
                     }
                     "shd" if in_first_row => {
                         let fill = attr(&e, "fill").unwrap_or_default().to_ascii_lowercase();
-                        if !fill.is_empty() && fill != "auto" && fill != "ffffff" {
-                            marked.extend(style.clone());
+                        let shaded = !fill.is_empty() && fill != "auto" && fill != "ffffff";
+                        if let (Some(s), true) = (style, shaded) {
+                            styles[s].0 = true;
                         }
                     }
                     _ => {}
@@ -787,21 +800,18 @@ fn header_row_styles(xml: &str) -> HashSet<String> {
     }
     // A style inherits its parent's first-row format. The walk is bounded
     // so a cycle in a damaged file cannot hang it.
-    let ids: Vec<String> = based_on.keys().cloned().collect();
-    for id in ids {
-        let mut at = id.clone();
-        for _ in 0..16 {
-            if marked.contains(&at) {
-                marked.insert(id.clone());
-                break;
-            }
-            match based_on.get(&at) {
-                Some(parent) => at = parent.clone(),
-                None => break,
-            }
-        }
-    }
-    marked
+    let marked = |style: usize| {
+        let mut at = Some(style);
+        (0..16).any(|_| {
+            at.is_some_and(|s| {
+                at = styles[s].1;
+                styles[s].0
+            })
+        })
+    };
+    ids.into_iter()
+        .filter_map(|(id, s)| marked(s).then_some(id))
+        .collect()
 }
 
 /// A toggle property (`w:b`, `w:tblHeader`) switched off by its value.
@@ -4111,6 +4121,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_styles_id_is_copied_for_none_of_what_the_style_says() {
+        // A style of a long id that is bold, named or based on another any
+        // number of times: 400,000 times for an id of 1 MB, a 6 KB .docx,
+        // took over a minute. Or as many styles based on one that names it.
+        let long = |n: usize| "S".repeat(100 * n);
+        let one = |kind: &str, n: usize, says: &str| {
+            format!(
+                "<w:styles {NS}><w:style w:type=\"{kind}\" w:styleId=\"{}\">\
+                 <w:tblStylePr w:type=\"firstRow\">{}</w:tblStylePr></w:style></w:styles>",
+                long(n),
+                says.repeat(n)
+            )
+        };
+        for says in [
+            "<w:b/>",
+            "<w:shd w:fill=\"D9D9D9\"/>",
+            "<w:basedOn w:val=\"q\"/>",
+        ] {
+            let make = |n: usize| one("table", n, says);
+            assert_linear(says, 2_000, make, |x| {
+                header_row_styles(x);
+            });
+        }
+        for says in ["<w:name w:val=\"title\"/>", "<w:name w:val=\"q\"/>"] {
+            let make = |n: usize| one("paragraph", n, says);
+            assert_linear(says, 2_000, make, |x| {
+                title_styles(x);
+            });
+        }
+        let chain = |n: usize| {
+            let style = |id: &str, base: &str| {
+                format!(
+                    "<w:style w:type=\"table\" w:styleId=\"{id}\">\
+                     <w:basedOn w:val=\"{base}\"/></w:style>"
+                )
+            };
+            let based: String = (0..n).map(|i| style(&format!("s{i}"), "a")).collect();
+            format!("<w:styles {NS}>{}{based}</w:styles>", style("a", &long(n)))
+        };
+        assert_linear("styles based on one", 2_000, chain, |x| {
+            header_row_styles(x);
+        });
     }
 
     #[test]

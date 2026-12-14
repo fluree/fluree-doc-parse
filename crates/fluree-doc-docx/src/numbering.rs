@@ -406,7 +406,11 @@ fn shown<'l>(
 }
 
 /// The place of `id` in `all`, a new one where it has none.
-fn place<T: Default>(ids: &mut HashMap<String, usize>, all: &mut Vec<T>, id: String) -> usize {
+pub(crate) fn place<T: Default>(
+    ids: &mut HashMap<String, usize>,
+    all: &mut Vec<T>,
+    id: String,
+) -> usize {
     *ids.entry(id).or_insert_with(|| {
         all.push(T::default());
         all.len() - 1
