@@ -172,8 +172,16 @@ impl PartNames {
     /// no relationship has, is still named, by what it was given, for a
     /// reader to say which image it could not read; a part that is not
     /// there is named as given, and fails to read.
-    pub fn resolve(&self, rels: &Relations<'_>, rid: &str) -> MediaSource {
-        match rels.get(rid) {
+    ///
+    /// The name is a copy, for each figure that draws the image, of one the
+    /// package writes once: it is spent from `budget`.
+    pub fn resolve(
+        &self,
+        rels: &Relations<'_>,
+        rid: &str,
+        budget: &mut Budget,
+    ) -> Result<MediaSource, TooLarge> {
+        let source = match rels.get(rid) {
             Some(r) if !r.external => MediaSource::Part(if self.exact.contains(&r.target) {
                 r.target.clone()
             } else {
@@ -183,7 +191,11 @@ impl PartNames {
             }),
             Some(r) => MediaSource::External(r.target.clone()),
             None => MediaSource::Missing(rid.to_string()),
-        }
+        };
+        let (MediaSource::Part(name) | MediaSource::External(name) | MediaSource::Missing(name)) =
+            &source;
+        budget.spend_text(name)?;
+        Ok(source)
     }
 }
 
@@ -546,6 +558,7 @@ pub fn attr(e: &BytesStart<'_>, want: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::budget::TEXT_BYTES;
     use std::io::Write;
 
     fn package(parts: &[(&str, &str)]) -> Vec<u8> {
@@ -666,18 +679,28 @@ mod tests {
         assert_eq!(by_id.part("c"), None);
         let bytes = package(&[("word/media/three.png", "")]);
         let names = PartNames::new(&Package::open(&bytes).unwrap());
+        let resolve = |rid: &str, budget: &mut Budget| names.resolve(&by_id, rid, budget);
+        let mut b = Budget::default();
         assert_eq!(
-            names.resolve(&by_id, "a"),
+            resolve("a", &mut b).unwrap(),
             MediaSource::External("https://example.org/".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "b"),
+            resolve("b", &mut b).unwrap(),
             MediaSource::Part("word/media/three.png".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "c"),
+            resolve("c", &mut b).unwrap(),
             MediaSource::Missing("c".to_string())
         );
+        // Each name is spent each time: one of 1 MB that 20,000 pictures
+        // drew, a 6.6 KB .docx, aborted the process at 8 GB.
+        for (rid, name) in [("a", "https://example.org/"), ("b", "word/media/Three.png")] {
+            let one = fluree_doc_model::budget::text_cost(name) * TEXT_BYTES;
+            let mut b = Budget::new(2 * one, 0);
+            assert!(resolve(rid, &mut b).is_ok() && resolve(rid, &mut b).is_ok());
+            assert!(resolve(rid, &mut b).is_err());
+        }
     }
 
     #[test]

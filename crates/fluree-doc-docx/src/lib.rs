@@ -358,14 +358,14 @@ pub fn parse_package_within(
     let media = figure_rids
         .into_iter()
         .map(|(figure, rid, index)| {
-            let source = names.resolve(&relations, &rid);
-            Media {
+            let source = names.resolve(&relations, &rid, budget)?;
+            Ok(Media {
                 figure,
                 source,
                 index,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, TooLarge>>()?;
     Ok((elements, pkg.info(), media))
 }
 
