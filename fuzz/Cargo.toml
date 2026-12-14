@@ -184,3 +184,10 @@ path = "fuzz_targets/epub.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mhtml"
+path = "fuzz_targets/mhtml.rs"
+test = false
+doc = false
+bench = false

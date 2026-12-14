@@ -39,6 +39,7 @@ mod children;
 mod date;
 mod eml;
 mod markup;
+pub mod mhtml;
 mod mime;
 mod msg;
 mod signature;
@@ -173,12 +174,13 @@ impl Format {
     /// An `.msg` is an OLE compound file with Outlook's property streams at
     /// its root; the magic number alone would take in `.doc` and `.xls`.
     /// An `.eml` has no magic number and is recognised by its opening: a
-    /// run of header fields that names a sender or a mail route.
+    /// run of header fields that names a sender or a mail route. A web
+    /// archive opens the same way and is none ([`mhtml::is_mhtml`]).
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
         if msg::is_msg(bytes) {
             return Some(Self::Msg);
         }
-        eml::looks_like(bytes).then_some(Self::Eml)
+        (eml::looks_like(bytes) && !mhtml::is_mhtml(bytes)).then_some(Self::Eml)
     }
 
     pub fn mime(self) -> &'static str {

@@ -990,9 +990,9 @@ fn read_source(
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
-    // What a Word 97-2003 document holds and its reader leaves out
-    // (headers and footers, or text boxes, whose list of stories does not
-    // read) is said, rather than lost without a word.
+    // What a document holds and its reader leaves out (a Word 97-2003
+    // one's headers and footers, whose list of stories does not read; the
+    // frames of a saved web page) is said, rather than lost without a word.
     if !read.left_out.is_empty() && !quiet {
         eprintln!(
             "warning: {}: not read: {}",

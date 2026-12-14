@@ -27,7 +27,8 @@ pub struct Reading {
     pub notes: Notes,
     /// What the file holds and its reader leaves out, named (a Word
     /// 97-2003 document's headers and footers or text boxes, where their
-    /// list of stories does not read), rather than lost without a word.
+    /// list of stories does not read; a web archive's frames), rather than
+    /// lost without a word.
     pub left_out: Vec<&'static str>,
 }
 
@@ -172,8 +173,8 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 ///
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
-/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB
-/// and transcripts. Their elements carry no geometry. The others are
+/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB,
+/// web archives and transcripts. Their elements carry no geometry. The others are
 /// [`ReadError::OwnReader`].
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
@@ -279,6 +280,15 @@ pub fn read_with(
         // page is.
         Kind::Epub => {
             let read = fluree_doc_epub::parse(&data).map_err(reader)?;
+            Reading {
+                elements: read.elements,
+                notes: declared(read.info),
+                left_out: read.left_out,
+            }
+        }
+        // A web page saved with what it draws, in one file.
+        Kind::Mhtml => {
+            let read = fluree_doc_email::mhtml::parse(&data).map_err(reader)?;
             Reading {
                 elements: read.elements,
                 notes: declared(read.info),

@@ -170,8 +170,7 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
         drop(page);
         // XML, whatever its media type says: EPUB has no other HTML.
         let src = fluree_doc_html::xhtml(&src, budget)?;
-        let mut read = fluree_doc_html::parse_within(&src, budget)?;
-        append(&mut elements, &mut read);
+        fluree_doc_html::parse_after(&mut elements, &src, budget)?;
     }
     left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
     for e in &mut elements {
@@ -256,26 +255,6 @@ fn is_html(media_type: &str) -> bool {
         media_type.trim().to_ascii_lowercase().as_str(),
         "application/xhtml+xml" | "text/html" | "text/x-oeb1-document"
     )
-}
-
-/// `read`'s elements after `elements`, their ids renumbered after the
-/// book's and each reference to one of them (`continues`) following it.
-fn append(elements: &mut Vec<Element>, read: &mut Vec<Element>) {
-    let base = elements.len();
-    let renamed: HashMap<String, String> = read
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.clone(), id(base + i)))
-        .collect();
-    for (i, e) in read.iter_mut().enumerate() {
-        e.id = id(base + i);
-        e.continues = e.continues.take().and_then(|c| renamed.get(&c).cloned());
-    }
-    elements.append(read);
-}
-
-fn id(i: usize) -> String {
-    format!("elem-{:05}", i + 1)
 }
 
 /// The package document's path, from the first `rootfile` of

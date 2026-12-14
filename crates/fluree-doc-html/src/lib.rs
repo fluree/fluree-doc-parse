@@ -313,14 +313,35 @@ fn shared<T>(
     })
 }
 
+/// [`parse_within`], the page's elements set after `elements`, those of the
+/// pages read before it: how a document of several pages (a book's spine, a
+/// web archive's frames) is read as one, its ids numbered on from theirs.
+pub fn parse_after(
+    elements: &mut Vec<Element>,
+    src: &str,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
+    let mut page = parse_within(src, budget)?;
+    number_from(elements.len(), &mut page);
+    elements.append(&mut page);
+    Ok(())
+}
+
 fn number(elements: &mut [Element]) {
+    number_from(0, elements);
+}
+
+/// Number `elements` by their place after `before` others, each reference
+/// to one of them (`continues`) following it.
+fn number_from(before: usize, elements: &mut [Element]) {
+    let id = |i: usize| format!("elem-{:05}", before + i + 1);
     let renamed: std::collections::HashMap<String, String> = elements
         .iter()
         .enumerate()
-        .map(|(i, e)| (e.id.clone(), format!("elem-{:05}", i + 1)))
+        .map(|(i, e)| (e.id.clone(), id(i)))
         .collect();
     for (i, e) in elements.iter_mut().enumerate() {
-        e.id = format!("elem-{:05}", i + 1);
+        e.id = id(i);
         e.continues = e.continues.take().and_then(|c| renamed.get(&c).cloned());
     }
 }
@@ -1634,6 +1655,24 @@ fn is_citation(h: &Handle) -> bool {
     }
 }
 
+/// Whether a page is a frameset: what it shows is its `<frame>`s, other
+/// pages, and the text it holds is for a browser that shows none. Parsed no
+/// further than its head, as [`info`] is.
+pub fn is_frameset(src: &str) -> bool {
+    build_to(src, &mut Budget::default(), true).is_ok_and(|d| page_part(&d, "frameset").is_some())
+}
+
+/// The first child of the page's `<html>` of this tag: its `head`, its
+/// `body` or its `frameset`.
+fn page_part(dom: &RcDom, tag: &str) -> Option<Handle> {
+    children_of(&dom.document)
+        .iter()
+        .find(|h| tag_of(h).as_deref() == Some("html"))
+        .iter()
+        .flat_map(|html| children_of(html))
+        .find(|h| tag_of(h).as_deref() == Some(tag))
+}
+
 /// An element node's lowercase tag name, or `None` for text and the rest.
 /// What a page declares about itself in its `<head>`: its `<title>` and a
 /// `<meta name="author">`. Read from the head alone, because a `<title>`
@@ -1646,13 +1685,7 @@ pub fn info(src: &str) -> DocumentInfo {
     let Ok(dom) = build_to(src, &mut Budget::default(), true) else {
         return info;
     };
-    let html = children_of(&dom.document)
-        .into_iter()
-        .find(|h| tag_of(h).as_deref() == Some("html"));
-    let head = html
-        .iter()
-        .flat_map(children_of)
-        .find(|h| tag_of(h).as_deref() == Some("head"));
+    let head = page_part(&dom, "head");
     for h in head.iter().flat_map(children_of) {
         match tag_of(&h).as_deref() {
             Some("title") if info.title.is_none() => {

@@ -428,6 +428,8 @@ or with no extension, still reads as one:
   and are not mistaken for mail.
 - **.eml**: header fields from the first line, among them a sender with a
   date, subject or recipient, or a mail route (`Received:`, `Message-ID:`).
+  A web page a browser saved as `.mht` opens the same way, and is read as
+  [the page it is](mhtml.md#detection).
 
 Files named `.eml` or `.msg` are read as email whatever their content, and
 need only one message header to be read. The same content check applies to

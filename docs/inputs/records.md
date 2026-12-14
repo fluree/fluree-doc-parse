@@ -440,9 +440,9 @@ as an input that failed (exit code 1).
 
 This routing is a library's, `fluree_doc_read::route`, which `fdoc` calls
 for every input `fluree_doc_read::detect` does not send to a reader of its
-own first (a transcript, a message, an image, an XPS document, a format no
-reader reads): a program reading files with the crates sends a record
-where `fdoc` does. Giving a file to the PDF reader first, with no plan, is
+own first (a transcript, a message, a web archive, an image, an XPS
+document, a format no reader reads): a program reading files with the
+crates sends a record where `fdoc` does. Giving a file to the PDF reader first, with no plan, is
 `fdoc`'s, as are the reading plan and the messages that point to
 `--reading-plan`.
 

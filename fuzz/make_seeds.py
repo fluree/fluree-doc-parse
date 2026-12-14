@@ -11,7 +11,7 @@ rather than from bytes its first check refuses.
 
 Flat OpenDocument sources are written by hand and converted by LibreOffice
 (`soffice`, or set SOFFICE) to the office formats; XPS, RTF, CSV, e-mail,
-Outlook messages, web pages, Markdown, plain text, an EPUB, and a Word and an Excel file of
+Outlook messages, web pages, Markdown, plain text, an EPUB, web archives, and a Word and an Excel file of
 merged cells are written here directly; Pillow writes the images; pypdf
 adds notes and an embedded file to a PDF. Run from the repository root:
 
@@ -28,6 +28,7 @@ DIR` adds them to the local corpus only.
 from __future__ import annotations
 
 import argparse
+import base64
 import email.message
 import email.policy
 import io
@@ -60,6 +61,7 @@ TARGET_OF = {
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf", ".eml": "email",
     ".msg": "email", ".html": "html", ".htm": "html", ".md": "markdown", ".txt": "text", ".png": "image",
     ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".epub": "epub",
+    ".mht": "mhtml",
     ".xml": "record", ".json": "record", ".axf": "record",
 }
 
@@ -355,6 +357,43 @@ def epub() -> list[tuple[str, bytes]]:
         ("OEBPS/images/cover.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
     ]
     return [("seed.epub", zipped(parts, stored_first=True))]
+
+
+def mhtml() -> list[tuple[str, bytes]]:
+    """A page as Chrome saves one, with its image and a frame; and a
+    workbook as Excel saves one, a frameset whose sheets are its frames."""
+
+    def archive(head: list[str], parts: list[tuple[list[str], str]]) -> bytes:
+        lines = [*head, "MIME-Version: 1.0",
+                 'Content-Type: multipart/related; type="text/html"; boundary="----B"', "", ""]
+        for header, body in parts:
+            lines += ["------B", *header, "", body]
+        return "\r\n".join([*lines, "------B--", ""]).encode()
+
+    page = [
+        (["Content-Type: text/html", "Content-ID: <frame-A@mhtml.blink>",
+          "Content-Transfer-Encoding: quoted-printable", "Content-Location: https://example.com/rates"],
+         "<!DOCTYPE html><html><head><title>Rates</title></head><body><h1>Caf=C3=A9 rates</h1>"
+         '<p>Opens <a href=3D"https://example.com/m=\r\nay">in May</a>.</p><ul><li>One<li>Two</ul>'
+         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
+         "</iframe></body></html>"),
+        (["Content-Type: image/png", "Content-Transfer-Encoding: base64",
+          "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
+        (["Content-Type: text/html", "Content-ID: <frame-B@mhtml.blink>"], "<p>An advertisement</p>"),
+    ]
+    book = [
+        (["Content-Location: file:///C:/A1/Book1.htm", 'Content-Type: text/html; charset="us-ascii"'],
+         '<html><frameset rows="*,39"><frame src="Book1_files/sheet001.htm">'
+         '<frame src="Book1_files/sheet002.htm"></frameset></html>'),
+        (["Content-Location: file:///C:/A1/Book1_files/sheet001.htm", "Content-Type: text/html; charset=windows-1252",
+          "Content-Transfer-Encoding: base64"],
+         base64.b64encode("<table><tr><th>Site<th>Coût<tr><td>Leeds<td>12</table>".encode("cp1252")).decode()),
+        (["Content-Location: file:///C:/A1/Book1_files/sheet002.htm", "Content-Type: text/html"],
+         "<p>Second sheet</p>"),
+    ]
+    blink = ["From: <Saved by Blink>", "Snapshot-Content-Location: https://example.com/rates",
+             "Subject: =?utf-8?Q?Rates?=", "Date: Fri, 17 Jul 2026 18:48:00 -0000"]
+    return [("seed.mht", archive(blink, page)), ("seed_frames.mht", archive([], book))]
 
 
 def rtf() -> list[tuple[str, bytes]]:
@@ -987,7 +1026,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         for target, files in office(Path(tmp)).items():
             generated.setdefault(target, []).extend(files)
-    for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("csv", csv()), ("email", eml()),
+    for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("mhtml", mhtml()), ("csv", csv()), ("email", eml()),
                           ("email", msg()), ("docx", docx()), ("xlsx", xlsx()),
                           ("html", html()), ("markdown", markdown()), ("text", text()),
                           ("record", records()),

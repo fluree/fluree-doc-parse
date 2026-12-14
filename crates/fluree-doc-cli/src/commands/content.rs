@@ -181,6 +181,14 @@ fn look_at(
                     .saturating_add(rows.saturating_mul(look.output.csv_row_bytes()))
             });
         }
+        Kind::Mhtml => {
+            let Some(bytes) = whole(src, len) else {
+                return content;
+            };
+            let mut tags = Tags::default();
+            fluree_doc_email::mhtml::for_each_page(&bytes, &mut |html| tags.read(html));
+            content.nodes = nodes_cost(look.output, kind, tags.elements, tags.cells);
+        }
         Kind::Email => {
             let Some(bytes) = whole(src, len) else {
                 return content;
@@ -379,6 +387,11 @@ struct Tags {
 }
 
 impl Tags {
+    /// Count a whole HTML page's ([`html_node`]).
+    fn read(&mut self, html: &str) {
+        html.bytes().for_each(|b| self.feed(b, html_node));
+    }
+
     fn feed(&mut self, b: u8, node: fn(&[u8]) -> Option<Node>) {
         if self.open {
             // A prefix ends: the local name starts after it.
@@ -446,8 +459,8 @@ fn package_nodes(src: &mut (impl Read + Seek)) -> Option<(u64, u64)> {
     Some((tags.elements, tags.cells))
 }
 
-/// The `len` bytes of `src`, read whole: an e-mail is looked at decoded.
-/// The look holds the message, its body and its files decoded, bytes
+/// The `len` bytes of `src`, read whole: an e-mail or a web archive is
+/// looked at decoded. The look holds the message, its body and its files decoded, bytes
 /// [`ESTIMATE_PER_FILE_BYTE`] times fewer than the whole budget at the
 /// most.
 fn whole(src: &mut (impl Read + Seek), len: u64) -> Option<Vec<u8>> {
@@ -472,7 +485,7 @@ fn body_nodes(bytes: &[u8]) -> Option<(u64, u64)> {
         }
         fluree_doc_email::Body::Html(html) => {
             let mut tags = Tags::default();
-            html.bytes().for_each(|b| tags.feed(b, html_node));
+            tags.read(&html);
             Some((tags.elements + 1, tags.cells))
         }
         fluree_doc_email::Body::None => None,
@@ -839,6 +852,27 @@ mod tests {
         assert_eq!(
             content_of(&path, &look(Output::Flat)).nodes,
             301 * ELEMENT_BYTES
+        );
+    }
+
+    #[test]
+    fn a_web_archive_is_counted_by_what_its_pages_make() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD
+            .encode(format!("<table>{}</table>", "<td>1".repeat(2000)));
+        let archive = format!(
+            "From: <Saved by Blink>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/related; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/html\r\nContent-Location: https://example.com/\r\n\r\n\
+             <p>Figures\r\n\
+             --b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+             {b64}\r\n--b--\r\n"
+        );
+        let path = scratch("figures.mht");
+        std::fs::write(&path, &archive).unwrap();
+        assert_eq!(
+            content_of(&path, &look(Output::Doco)).nodes,
+            2 * ELEMENT_BYTES + 2000 * (Output::Doco.text_cell_bytes() + CELL_BYTES)
         );
     }
 

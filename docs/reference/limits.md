@@ -570,6 +570,10 @@ What this layer takes grows with the message's size, and for a `.msg`
 with how deep the messages in it nest, and the CLI sets no bound on an
 input's size.
 
+A web archive (`.mht`) goes through the same MIME parser, but has no nested
+parts to follow: its pages are read within one budget, the archive's, each
+decoded as its turn comes, and its other parts are not decoded.
+
 ## Files an e-mail carries
 
 `--parse-attachments` converts the files an e-mail carries while the
@@ -612,7 +616,7 @@ from a look at its file before it is read:
 |---|---|
 | any | 128 MiB, and 128 bytes for each of its bytes |
 | a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
-| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, and an e-mail's body | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
+| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, an e-mail's body and a web archive's pages | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
 | an image | 8 bytes more for each pixel its header states |
 | an e-mail, with `--parse-attachments` | the largest file it carries more, each counted by this table: they are converted one at a time, while the message is held |
 

@@ -199,23 +199,24 @@ impl Params {
             };
             raw.push((name, section, extended, unquote(v.trim())));
         }
-        let mut list: Vec<(String, String)> = Vec::new();
-        let mut names: Vec<&str> = raw.iter().map(|r| r.0.as_str()).collect();
-        names.dedup();
-        for name in names {
-            let mut parts: Vec<&(String, Option<u32>, bool, String)> =
-                raw.iter().filter(|r| r.0 == name).collect();
-            let assembled = if parts.iter().any(|p| p.1.is_some() || p.2) {
-                parts.retain(|p| p.1.is_some() || p.2);
-                parts.sort_by_key(|p| p.1.unwrap_or(0));
-                rfc2231(&parts)
-            } else {
-                decode_words(&parts[0].3)
-            };
-            if !list.iter().any(|(n, _)| n == name) {
-                list.push((name.to_string(), assembled));
-            }
-        }
+        // Each parameter once, its sections together: by a sort, since a
+        // header naming a hundred thousand took a search through all of
+        // them for each.
+        raw.sort_by(|a, b| a.0.cmp(&b.0));
+        let list = raw
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|same| {
+                let mut parts: Vec<&(String, Option<u32>, bool, String)> =
+                    same.iter().filter(|p| p.1.is_some() || p.2).collect();
+                let assembled = if parts.is_empty() {
+                    decode_words(&same[0].3)
+                } else {
+                    parts.sort_by_key(|p| p.1.unwrap_or(0));
+                    rfc2231(&parts)
+                };
+                (same[0].0.clone(), assembled)
+            })
+            .collect();
         Params { value, list }
     }
 
@@ -367,6 +368,11 @@ pub fn quoted_printable(input: &[u8]) -> Vec<u8> {
 fn hex(b: Option<&u8>) -> Option<u8> {
     let b = *b?;
     (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Whether `label` names a charset there is a decoder for.
+pub fn names_charset(label: &str) -> bool {
+    Encoding::for_label(label.trim().as_bytes()).is_some()
 }
 
 /// Bytes in a declared charset as text.

@@ -1,0 +1,46 @@
+# MHTML web archives
+
+```bash
+fdoc convert saved-page.mht -f doco
+```
+
+An `.mht` or `.mhtml` file is a web page saved whole, with what it draws, in
+one file: a browser's "Webpage, Single File", Word's and Excel's "Single File
+Web Page". It is written as an e-mail is (RFC 2557): header fields, then a
+`multipart/related` body whose root part is the page's HTML and whose other
+parts are the images, style sheets and frames it names. The page is read by
+the [HTML reader](office-and-web.md#html) as any saved page is: headings,
+lists, tables and links come out as they do from its `.html`, there is no
+geometry and nothing to escalate. Provenance is `mhtml`, the evidence the
+HTML reader's.
+
+- **The page** is the part the body's `start` names, else the first that is
+  HTML.
+- **A frameset** shows other pages and holds none of its own: the archive's
+  other HTML parts are read in its place, in the archive's order. Excel saves
+  a workbook so, a sheet a frame.
+- **Frames set in a page** (`<iframe>`) are for the most part advertising and
+  widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
+  on stderr (`not read: the pages in its frames`), and a library caller finds
+  it in `Reading::left_out`.
+- **Images** are not read, by OCR or otherwise: an `<img>` is a figure, as on
+  a web page. The message's own header (who saved the page, when, from which
+  address) is no text of the page, and is not in the output.
+- **Encoding**: a part is decoded by the charset its header declares, else as
+  a web page is.
+- **Metadata**: the page's `<title>` and `<meta name="author">`. Where it has
+  no title, the archive's `Subject` is, as browsers repeat the title there.
+  The archive's date is when the page was saved, and is left out.
+
+## Detection
+
+An archive opens as a [message](email.md#detection) does, and an HTML message
+with its images is a `multipart/related` too. What tells an archive, whatever
+its name, is that no one sent it to anyone (no recipient, no mail route, and
+a sender that is no address, as in `From: <Saved by Blink>`) and that its
+page says where it was saved from (`Content-Location`). A message saved as
+`.mht` is read as the message it is.
+
+An archive with no HTML part is refused (`not a web archive: no HTML part`).
+Its pages are read within one [budget](../reference/limits.md), the
+archive's, each decoded as its turn comes.

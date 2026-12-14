@@ -1,0 +1,28 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://example.com/rates
+Subject: =?utf-8?Q?Rates?=
+Date: Fri, 17 Jul 2026 18:48:00 -0000
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html"; boundary="----B"
+
+
+------B
+Content-Type: text/html
+Content-ID: <frame-A@mhtml.blink>
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://example.com/rates
+
+<!DOCTYPE html><html><head><title>Rates</title></head><body><h1>Caf=C3=A9 rates</h1><p>Opens <a href=3D"https://example.com/m=
+ay">in May</a>.</p><ul><li>One<li>Two</ul><img alt=3D"Logo" src=3D"https://example.com/x.png"><iframe src=3D"cid:frame-B@mhtml.blink"></iframe></body></html>
+------B
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://example.com/x.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAKklEQVR4nA3HMQEAMAzDMAMriMDpaSgBUYCbPgEOLh5CnLjx8lOnbr36AOO3DflsbMvSAAAAAElFTkSuQmCC
+------B
+Content-Type: text/html
+Content-ID: <frame-B@mhtml.blink>
+
+<p>An advertisement</p>
+------B--

@@ -37,6 +37,8 @@ pub enum Kind {
     Rtf,
     /// An EPUB book.
     Epub,
+    /// An MHTML web archive: a saved web page.
+    Mhtml,
     /// A WebVTT or SubRip transcript.
     Transcript,
     /// An `.eml` or `.msg` message.
@@ -175,6 +177,7 @@ pub const EXTENSIONS: &[(Kind, &[&str])] = &[
     (Kind::Ppt, &["ppt", "pps", "pot"]),
     (Kind::Rtf, &["rtf"]),
     (Kind::Epub, &["epub"]),
+    (Kind::Mhtml, &["mht", "mhtml"]),
     (Kind::Transcript, &["vtt", "srt"]),
     (Kind::Email, &["eml", "msg"]),
     (Kind::Image, fluree_doc_pdf::image::EXTENSIONS),
@@ -240,6 +243,10 @@ const MEDIA_TYPES: &[(Kind, &[&str])] = &[
     (Kind::Ppt, &["application/vnd.ms-powerpoint"]),
     (Kind::Rtf, &["application/rtf", "text/rtf"]),
     (Kind::Epub, &["application/epub+zip"]),
+    (
+        Kind::Mhtml,
+        &["multipart/related", "application/x-mimearchive"],
+    ),
     (
         Kind::Transcript,
         &["text/vtt", "application/x-subrip", "text/srt"],
@@ -463,9 +470,10 @@ fn is_delimited(data: &[u8]) -> bool {
 ///
 /// A file's signature first ([`by_signature`]): a PDF named `.doc`, a
 /// screenshot named `.csv` or a workbook named `.csv` is what it holds, and
-/// its name is a mistake. Then text formats by their content: a transcript
-/// and an email, since `.vtt` has no registered type on most systems and a
-/// saved message is `.eml`, `.mht`, `.txt` or nothing at all, so either
+/// its name is a mistake. Then text formats by their content: a transcript,
+/// a web archive and an email, since `.vtt` has no registered type on most
+/// systems, a saved page is an `.mht` that opens as a message does, and a
+/// saved message is `.eml`, `.mht`, `.txt` or nothing at all, so each
 /// arrives renamed as often as not; a PDF by a header further in, within
 /// the first kilobyte, with a line of binary bytes after it or an
 /// end-of-file marker (beside a NUL, for a file named as a table), unless
@@ -486,6 +494,9 @@ pub fn detect(data: &[u8], hint: &Hint) -> Kind {
     let kind = hint.declared();
     if fluree_doc_transcript::Format::sniff(data).is_some() || kind == Some(Kind::Transcript) {
         return Kind::Transcript;
+    }
+    if fluree_doc_email::mhtml::is_mhtml(data) {
+        return Kind::Mhtml;
     }
     if fluree_doc_email::Format::sniff(data).is_some() || kind == Some(Kind::Email) {
         return Kind::Email;
@@ -845,5 +856,22 @@ mod tests {
                 assert_eq!(Kind::by_media_type(t), Some(*kind), "{t}");
             }
         }
+    }
+
+    #[test]
+    fn a_web_archive_and_a_message_are_told_apart_whatever_their_names() {
+        let body = "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n\
+                    --b\r\nContent-Type: text/html\r\n\
+                    Content-Location: https://example.com/\r\n\r\n<p>Text</p>\r\n--b--\r\n";
+        let page = format!("From: <Saved by Blink>\r\nSubject: Text\r\n{body}");
+        let mail = format!(
+            "From: Ada <ada@example.com>\r\nTo: sam@example.com\r\nSubject: Text\r\n{body}"
+        );
+        for name in ["f.mht", "f.mhtml", "f.eml", "f.txt", "f"] {
+            assert_eq!(input_kind(Path::new(name), page.as_bytes()), Kind::Mhtml);
+            assert_eq!(input_kind(Path::new(name), mail.as_bytes()), Kind::Email);
+        }
+        // Word's has MIME's fields and no other.
+        assert_eq!(detect(body.as_bytes(), &Hint::default()), Kind::Mhtml);
     }
 }

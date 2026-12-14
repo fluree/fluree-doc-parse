@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
+  page.mht`): the page a browser, Word or Excel saved in one file, by the
+  HTML reader, as its `.html` would be, and a frameset's frames in its
+  place. An archive used to be read as a message; it is told from one by its
+  content, whatever its name (`fluree_doc_read::Kind::Mhtml`), and
+  `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
   one budget; title, creators and dates from the package document. Pages of
