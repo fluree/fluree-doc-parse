@@ -16,6 +16,7 @@
 //! restarts when a shallower level advances, unless `w:lvlRestart` says
 //! otherwise.
 
+use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_ooxml::{attr, local};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -255,7 +256,28 @@ impl Numbering {
     /// `None` for a bullet, a level with no label, or a list the document
     /// does not define. The counters advance for every numbered paragraph,
     /// shown or not, as Word's do.
-    pub fn next(&mut self, num_id: &str, ilvl: usize) -> Option<String> {
+    ///
+    /// A label is a copy of the level's text, written once in the file and
+    /// shown on each paragraph: it is spent from `budget`.
+    pub fn next(
+        &mut self,
+        num_id: &str,
+        ilvl: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<String>, TooLarge> {
+        match self.label(num_id, ilvl) {
+            Some((label, suffix)) => {
+                budget.spend_text(&label)?;
+                let label = label.trim();
+                Ok((!label.is_empty()).then(|| format!("{label}{suffix}")))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// [`Numbering::next`]'s label, the space around it included, and what
+    /// follows it.
+    fn label(&mut self, num_id: &str, ilvl: usize) -> Option<(String, &'static str)> {
         let num = self.nums.get(num_id)?.clone();
         let levels: Vec<Option<Level>> = (0..LEVELS).map(|k| self.level(&num, k)).collect();
         let level = levels[ilvl].clone()?;
@@ -305,15 +327,7 @@ impl Numbering {
             };
             label.push_str(&format_number(n, format));
         }
-        let label = label.trim().to_string();
-        if label.is_empty() {
-            return None;
-        }
-        Some(if level.suffix_nothing {
-            label
-        } else {
-            label + " "
-        })
+        Some((label, if level.suffix_nothing { "" } else { " " }))
     }
 }
 

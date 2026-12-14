@@ -1440,7 +1440,7 @@ fn parse_body(
                             numbering.resolve(para.num_id.as_deref(), para.ilvl, style)
                         {
                             para.depth = Some(level);
-                            para.label = numbering.next(&id, level);
+                            para.label = numbering.next(&id, level, budget)?;
                             para.level = para.label.is_some().then_some(level);
                             para.list = numbering.list_of(&id);
                         }
@@ -4153,6 +4153,42 @@ mod tests {
         assert!(list("1").is_some() && list("1") == list("2"));
         assert!(list("3").is_some() && list("3") != list("1"));
         assert_eq!(list("4"), None);
+    }
+
+    #[test]
+    fn a_label_is_spent_as_it_is_made() {
+        // In a cell, a label was kept with its text, which is spent once
+        // the table ends: one of 1 MB on 10,000 paragraphs, a 4.4 KB .docx,
+        // aborted the process at 8 GB. One of spaces is made and not shown.
+        // A document cut short in its cell spends no cell at all: only the
+        // labels, as they are made, refuse it.
+        let whole = "</w:tc></w:tr></w:tbl></w:body></w:document>";
+        for text in ["A".repeat(100_000), " ".repeat(100_000)] {
+            let numbering = numbering_xml(
+                &[("0", &[("decimal", &text, "")])],
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>",
+            );
+            let read = |paragraphs: usize, end: &str| {
+                let body = item("1", 0, "").repeat(paragraphs);
+                parse_body(
+                    &format!("<w:document {NS}><w:body><w:tbl><w:tr><w:tc>{body}{end}"),
+                    &HashSet::new(),
+                    &TitleStyles::new(),
+                    Numbering::new(Some(&numbering), None),
+                    &mut Budget::new(64 << 20, 0),
+                )
+            };
+            assert!(read(1, whole).is_ok());
+            for end in [whole, ""] {
+                let refused = matches!(read(100, end), Err(DocxError::TooLarge(_)));
+                assert!(
+                    refused,
+                    "{:?} label, cut short: {}",
+                    &text[..1],
+                    end.is_empty()
+                );
+            }
+        }
     }
 
     #[test]
