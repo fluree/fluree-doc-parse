@@ -12,7 +12,7 @@
 //! else reads as its parts in order.
 
 use crate::{shifted, Vert};
-use fluree_doc_ooxml::local;
+use fluree_doc_ooxml::{attributes, local};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::borrow::Cow;
@@ -98,9 +98,7 @@ struct Node {
 
 impl Node {
     fn new(tag: String, e: &BytesStart<'_>) -> Self {
-        let val = e
-            .attributes()
-            .flatten()
+        let val = attributes(e)
             .find(|a| local(a.key.as_ref()) == "val")
             .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
         Node {
@@ -300,6 +298,7 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::scaling::assert_linear;
 
     fn eq(body: &str) -> String {
         let xml = format!(
@@ -436,6 +435,19 @@ mod tests {
             sub("x", "i")
         );
         assert_eq!(eq(&n), "∑_(i=1)^n x_i");
+    }
+
+    #[test]
+    fn an_element_of_many_attributes_is_read_in_linear_time() {
+        // Read with quick-xml's check for a name given twice, 100,000
+        // attributes (a 470 KB file) took 6 s in a release build.
+        let xml = |n: usize| {
+            let many: String = (0..n).map(|i| format!(" a{i}=\"\"")).collect();
+            format!("<m:oMath><m:r{many}><m:t>x</m:t></m:r></m:oMath>")
+        };
+        assert_linear("one element's attributes", 2_000, xml, |x| {
+            assert!(matches!(linearize(x), Cow::Owned(_)));
+        });
     }
 
     #[test]
