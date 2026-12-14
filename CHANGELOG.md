@@ -7,6 +7,8 @@
   ([Limits](docs/reference/limits.md)).
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
+- An `.xls` workbook's sheets of one name are each read for itself, where
+  the last was read for all.
 - An `.eml` header of many parameters is read in one pass, where 80,000 of
   them, in a 949 KB file, took 13 s.
 - For library callers: `fluree_doc_ooxml::relationships` and

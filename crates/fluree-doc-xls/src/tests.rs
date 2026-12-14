@@ -643,3 +643,34 @@ fn sheet_records_past_their_bound_are_refused() {
         "{r:?}"
     );
 }
+
+/// `stream`, its sheet records renamed by `name` from their place.
+fn renamed(mut stream: Vec<u8>, sheets: usize, name: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    for i in 0..sheets {
+        let was = [&[0u8, 0, 2, 0][..], format!("S{i}").as_bytes()].concat();
+        let at = stream.windows(6).position(|w| w == was).unwrap();
+        stream[at..at + 6].copy_from_slice(&name(i));
+    }
+    stream
+}
+
+#[test]
+fn sheets_of_one_name_each_keep_their_own_cells() {
+    // calamine keeps one sheet a name, the last: each was read as it.
+    let bodies: Vec<_> = (0..3)
+        .map(|i| vec![number(0, 0, PLAIN, 41.0 + f64::from(i))])
+        .collect();
+    let s = renamed(raw_stream(&[], &[0, 1, 2], &bodies), 3, |_| {
+        b"\0\0\x02\0Ab".to_vec()
+    });
+    let els = parse(&compound(&[("/Workbook", &s)])).unwrap();
+    let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["Ab", "41", "Ab", "42", "Ab", "43"]);
+    // A name is the file's own, in two bytes a character or in one.
+    let s = renamed(raw_stream(&[], &[0, 1], &bodies), 2, |i| {
+        [&b"\0\0\x01\x01"[..], &(0x65E5 + i as u16).to_le_bytes()].concat()
+    });
+    let els = parse(&compound(&[("/Workbook", &s)])).unwrap();
+    let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["\u{65E5}", "41", "\u{65E6}", "42"]);
+}
