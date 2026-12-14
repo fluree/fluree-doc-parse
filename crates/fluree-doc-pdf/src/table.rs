@@ -10054,6 +10054,15 @@ pub fn detect_aligned_read(
             spaced.push(false);
         }
     }
+    for g in headed_rows(&rows, &cells, page) {
+        let taken = out
+            .iter()
+            .any(|o| o.bbox.y0 < g.bbox.y1 && g.bbox.y0 < o.bbox.y1);
+        if !taken && heads_one_row(&g, glyphs) {
+            out.push(g);
+            spaced.push(false);
+        }
+    }
     for list in colon_field_lists(glyphs, &rows, page) {
         let taken = out
             .iter()
@@ -10610,6 +10619,118 @@ fn aligned_parts(rows: &[Vec<&crate::glyph::Glyph>], cells: &[Vec<f64>], page: u
         i = j + 1;
     }
     out
+}
+
+/// Two lines that break into the same number of cells, three or more, with
+/// no line of two cells or more over or under them: a header over the one
+/// row of a table that lists one item, as [`heads_one_row`] tells. An
+/// aligned run takes three rows ([`MIN_ALIGNED_ROWS`]); an invoice for one
+/// item has two. Its labels start where their cells do and its amounts end
+/// where theirs do, so the two lines start nowhere in common past the first
+/// cell, and the columns are placed by rank ([`grid_by_rank`]).
+fn headed_rows(rows: &[Vec<&crate::glyph::Glyph>], cells: &[Vec<f64>], page: usize) -> Vec<Grid> {
+    let mut out = Vec::new();
+    for i in 0..rows.len().saturating_sub(1) {
+        let n = cells[i].len();
+        if n < 3
+            || cells[i + 1].len() != n
+            || (i > 0 && cells[i - 1].len() >= 2)
+            || cells.get(i + 2).is_some_and(|c| c.len() >= 2)
+        {
+            continue;
+        }
+        let (rs, cs) = (&rows[i..=i + 1], &cells[i..=i + 1]);
+        if let Some(mut g) = grid_from_cells(rs, cs, page)
+            .filter(|g| g.cols() == n)
+            .or_else(|| grid_by_rank(rs, cs, page))
+        {
+            if let Some(foot) = rows
+                .get(i + 2)
+                .and_then(|l| item_detail(&g, &rows[i..=i + 1], l))
+            {
+                g.ys[2] = g.ys[2].max(foot + 1.0);
+                g.bbox.y1 = g.ys[2];
+            }
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// The foot of `line` where it details the one row of a header and its row
+/// ([`headed_rows`]): an item's reference or note set under its name in a
+/// smaller type (`Ref. PO-7781 / delivery note DN-0042` under `Widget,
+/// small`), one cell within the first column, no further under the row than
+/// the header stands over it. A line set as large as the row is the page's
+/// next line, and a line under the amounts is a total's.
+fn item_detail(
+    g: &Grid,
+    pair: &[Vec<&crate::glyph::Glyph>],
+    line: &[&crate::glyph::Glyph],
+) -> Option<f64> {
+    let size = |r: &[&crate::glyph::Glyph]| {
+        let mut s: Vec<f64> = r.iter().map(|gl| f64::from(gl.font_size)).collect();
+        s.sort_by(f64::total_cmp);
+        s.get(s.len() / 2).copied().unwrap_or(0.0)
+    };
+    let (row, detail) = (size(&pair[1]), size(line));
+    let pitch = line_baseline(&pair[1]) - line_baseline(&pair[0]);
+    let d = line_baseline(line) - line_baseline(&pair[1]);
+    let (mut x0, mut x1, mut foot) = (f64::MAX, f64::MIN, f64::MIN);
+    for b in line.iter().filter_map(|gl| gl.bbox) {
+        x0 = x0.min(b.x0);
+        x1 = x1.max(b.x1);
+        foot = foot.max(b.y1);
+    }
+    let detail_set = detail > 0.0 && detail < row * 0.9;
+    (detail_set
+        && pitch > 0.0
+        && d > 0.0
+        && d <= pitch * ROW_SPACE
+        && cell_starts(line).len() == 1
+        && x0 >= g.xs[0] - 1.0
+        && x1 < g.xs[1])
+        .then_some(foot)
+}
+
+/// Most a header stands over its one row, baseline to baseline, in the
+/// header's type sizes: the next line, or a cell's padding on each side.
+const ONE_ROW_PITCH: f64 = 2.5;
+
+/// Whether a grid of two rows ([`headed_rows`]) is a table of one row
+/// under its header: a bold label over each column, three or more, each a
+/// few words and none the same, over a plain row that fills every column,
+/// two of its cells or more figures, a line or a cell's padding under it.
+///
+/// Two lines that happen to break at the same places are common: the
+/// labels' type and the row's figures are the evidence. Prose set in
+/// columns has no line of bold labels over a line of figures; a slide's
+/// figures under bold names (`Revenue | Margin | Growth` over `4.2 | 12% |
+/// 5%`) are a table of one row too.
+fn heads_one_row(g: &Grid, glyphs: &[crate::glyph::Glyph]) -> bool {
+    let cols = g.cols();
+    if g.rows() != 2 || cols < 3 || g.layout.is_some() {
+        return false;
+    }
+    if !g.cells_are_bold(glyphs, 0) || g.row_is_bold(glyphs, 1) {
+        return false;
+    }
+    let fs = head_size(glyphs, g.ys[0], g.ys[1]);
+    if g.ys[1] - g.ys[0] > fs * ONE_ROW_PITCH {
+        return false;
+    }
+    let cells = g.cell_texts(glyphs);
+    let (head, row) = cells.split_at(cols);
+    let labels = (0..cols).all(|c| {
+        let t = head[c].trim();
+        !t.is_empty()
+            && !is_numeric_cell(t)
+            && t.split_whitespace().count() <= MAX_FIELD_LABEL_WORDS
+            && (0..c).all(|k| head[k].trim() != t)
+    });
+    let filled = row.iter().all(|t| !t.trim().is_empty());
+    let figures = row.iter().filter(|t| is_numeric_cell(t.trim())).count();
+    labels && filled && figures >= 2
 }
 
 /// A grid whose columns are placed by rank alone, for rows that all break
@@ -20128,6 +20249,72 @@ mod tests {
         let mut m = g.merges(&[], &[]);
         g.run_across_merges(&gl, &[], &mut m);
         assert!(!m.continues_left.iter().any(|x| *x));
+    }
+
+    /// An invoice's one item under its header: each label where its cell
+    /// starts (cells from 72 at widths 228, 60, 90 and 90), bold with
+    /// `bold`, on baseline 40; the item's name and figures on baseline 58,
+    /// each figure ending where its cell ends.
+    fn one_item(bold: bool, figures: [&str; 3]) -> Vec<crate::glyph::Glyph> {
+        let mut gl = Vec::new();
+        for (t, x) in [
+            ("Description", 78.0),
+            ("Qty", 306.0),
+            ("Unit price", 366.0),
+            ("Amount", 456.0),
+        ] {
+            gl.extend(set(t, x, 40.0).into_iter().map(|mut g| {
+                g.weight = bold.then_some(700);
+                g
+            }));
+        }
+        gl.extend(set("Hand pump", 78.0, 58.0));
+        for (t, right) in figures.iter().zip([354.0, 444.0, 534.0]) {
+            gl.extend(set(t, right - 5.5 * t.len() as f64, 58.0));
+        }
+        gl
+    }
+
+    #[test]
+    fn a_bold_header_over_one_row_of_figures_is_a_table() {
+        let gl = one_item(true, ["4", "2.50", "10.00"]);
+        let grids = detect_aligned_read(&gl, &[], &[], 0).grids;
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let g = &grids[0];
+        assert_eq!((g.cols(), g.rows()), (4, 2), "{g:?}");
+        assert_eq!(
+            g.cell_texts(&gl),
+            [
+                "Description",
+                "Qty",
+                "Unit price",
+                "Amount",
+                "Hand pump",
+                "4",
+                "2.50",
+                "10.00"
+            ]
+        );
+        // The item's reference under its name, a size smaller: the row's.
+        let mut gl = gl;
+        gl.extend(set("Ref. PO-1234", 78.0, 75.0).into_iter().map(|mut g| {
+            g.font_size = 8.0;
+            g
+        }));
+        let grids = detect_aligned_read(&gl, &[], &[], 0).grids;
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].cell_texts(&gl)[4], "Hand pump Ref. PO-1234");
+    }
+
+    #[test]
+    fn two_lines_that_break_alike_are_no_table_of_one_row() {
+        // Labels in the row's own weight: nothing marks the first line as
+        // the names of the columns.
+        let gl = one_item(false, ["4", "2.50", "10.00"]);
+        assert!(detect_aligned_read(&gl, &[], &[], 0).grids.is_empty());
+        // Words under bold words, no figures among them: a slide's panels.
+        let gl = one_item(true, ["four", "each", "boxed"]);
+        assert!(detect_aligned_read(&gl, &[], &[], 0).grids.is_empty());
     }
 }
 

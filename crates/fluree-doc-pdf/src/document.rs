@@ -6655,6 +6655,32 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     .filter(|g| table::typed_layout(g, &outside))
                     .map(|g| g.bbox)
                     .collect();
+                // A run of figures is read from the text no standing grid
+                // holds: a grid ruled down its columns, and read no other
+                // way, stays (below), and a reading that runs on into it is
+                // lost with all its rows. An invoice's items set over a ruled
+                // box of totals, the box's labels and amounts under the items'
+                // columns, read on into the box.
+                let standing: Vec<crate::geom::BBox> = grids
+                    .iter()
+                    .enumerate()
+                    .filter(|(gi, g)| {
+                        !seeded.contains(gi)
+                            && !withheld.contains(gi)
+                            && crate::textgrid::has_vertical(&p.rules, &g.bbox)
+                    })
+                    .map(|(_, g)| g.bbox)
+                    .collect();
+                let free_lines: Vec<crate::textgrid::Line> = if standing.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::textgrid::without_chunks_in(lines, &standing)
+                };
+                let run_lines: &[crate::textgrid::Line] = if standing.is_empty() {
+                    lines
+                } else {
+                    &free_lines
+                };
                 // Where alignment was preferred, only the seed is read again:
                 // alignment reads the runs of figures there.
                 for region in crate::textgrid::figure_runs(&lines, &p.rules, &taken)
@@ -6664,7 +6690,16 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                     if typed.iter().any(|t| overlap_area(t, &region) > 0.0) {
                         continue;
                     }
-                    let got = crate::textgrid::read(&lines, &p.rules, region, p.index);
+                    // Only a run clear of every standing grid: one set over
+                    // a grid's own text, a drawing's labels round the boxes
+                    // of a schematic, is read as before.
+                    let clear = !standing.iter().any(|b| overlap_area(b, &region) > 0.0);
+                    let got = crate::textgrid::read(
+                        if clear { run_lines } else { lines },
+                        &p.rules,
+                        region,
+                        p.index,
+                    );
                     if debug {
                         eprintln!(
                             "TEXTGRID p{} figure run {:?} -> {:?}",
