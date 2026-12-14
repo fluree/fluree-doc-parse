@@ -155,8 +155,12 @@ fn too_large(what: &'static str) -> impl FnOnce(TooLarge) -> ReadError {
     move |source| ReadError::TooLarge { what, source }
 }
 
-/// Read `data`, whatever it holds: its format told by [`detect`], then
-/// read as [`read`] reads it. A format no reader reads is
+/// Read `data` where it is of a format [`read`] reads, told by [`detect`]
+/// from the bytes and `hint`; a PDF, an XPS document, an image or an e-mail
+/// is handed back as [`ReadError::OwnReader`], not read.
+///
+/// `data` goes with it: a caller that expects one of those keeps the bytes,
+/// or calls [`detect`] itself. A format no reader reads is
 /// [`ReadError::Unsupported`], with [`refusal`]'s reason.
 pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading, ReadError> {
     let kind = detect(&data, hint);
