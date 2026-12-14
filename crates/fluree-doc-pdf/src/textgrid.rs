@@ -1878,12 +1878,13 @@ fn read_beside(
             {
                 end = band[j];
                 labels = 0;
-            } else if label_row(l) && labels < 3 {
-                labels += 1;
-            } else if label_row(l) && {
-                let chain: Vec<&Line> = band[j - labels..=j].iter().map(|&b| &clipped[b]).collect();
-                wraps_by(&clipped[end], &chain)
-            } {
+            } else if label_row(l)
+                && (labels < 3 || {
+                    let chain: Vec<&Line> =
+                        band[j - labels..=j].iter().map(|&b| &clipped[b]).collect();
+                    wraps_by(&clipped[end], &chain)
+                })
+            {
                 labels += 1;
             } else {
                 break;
