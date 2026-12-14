@@ -329,9 +329,8 @@ fn number(elements: &mut [Element]) {
 /// XML declaration readable as UTF-16 alone, which needs no mark to be told;
 /// then UTF-8, when the bytes are valid UTF-8; then the charset the page
 /// declares, in its `<meta>` or else its XML declaration, as browsers read
-/// them; then the legacy encoding the page most likely is in
-/// (`fluree_doc_model::charset`), Windows-1252 where nothing is likelier, as
-/// a browser guesses a page that declares none.
+/// them; then Windows-1252, unless the page's text shows that it is in
+/// another legacy encoding (`fluree_doc_model::charset`).
 ///
 /// Valid UTF-8 is taken before the declaration because a saved page is often
 /// re-encoded by whatever fetched it while its `<meta>` still names the old

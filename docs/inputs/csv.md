@@ -16,11 +16,10 @@ What the reader has to decide, it decides by short rules:
   otherwise bytes whose every other byte is mostly zero, and the others
   never, are UTF-16 in the byte order the zeros give (what a program may
   write as "Unicode text", no mark before it); otherwise bytes that are
-  valid UTF-8 are read as UTF-8, and anything else in the legacy encoding
-  they most likely are in, guessed as a browser guesses a page that
-  declares none ([Text encodings](office-and-web.md#text-encodings)):
-  Windows-1252, what Excel saves a CSV in on most Western systems, unless
-  the bytes read as Cyrillic, Greek, Central European or CJK text.
+  valid UTF-8 are read as UTF-8, and anything else as Windows-1252, what
+  Excel saves a CSV in on most Western systems, unless the text shows that
+  it is in another encoding, as a Cyrillic, Greek, Arabic or CJK one does
+  ([Text encodings](office-and-web.md#text-encodings)).
 - **Delimiter.** A `.tsv` is split on tabs. A `.csv` names its delimiter in
   Excel's `sep=;` first line, which is no row, or else it is sniffed: of
   comma, semicolon, tab and pipe, the one found outside quotes the same

@@ -661,7 +661,8 @@ often re-encoded while its `<meta>` still names the old charset), then by the
 charset it declares (in its `<meta>`, else in an XML declaration), resolved as
 browsers resolve labels (`iso-8859-1` reads as Windows-1252), then in the
 encoding a page that declares none most likely is in
-([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by its XML declaration.
+([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by
+its XML declaration.
 
 A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
 browser reads it, and so is every page of an [EPUB](epub.md): an element closed
@@ -944,16 +945,40 @@ file of one-letter lines, refused, peaks at 0.3 GB.
 Plain text, CSV, SubRip subtitles and a web page that declares no charset
 have nothing that says how their bytes are encoded once they have no
 byte-order mark and are not UTF-8. Read as Windows-1252, the commonest
-legacy encoding, Cyrillic, Greek, Central European or Japanese text came out
-garbled with no warning (`Протокол` as `Ïðîòîêîë`). They are decoded in the
-encoding they most likely are in instead, guessed by chardetng, the detector
-Firefox runs on such pages (`fluree_doc_model::charset`), from their first
-256 KiB: it scores the bytes against each legacy encoding a browser supports
-by how text in that encoding's languages is written. Western European text
-still reads as Windows-1252, which is also what ISO-8859-1 is read as. It is
-a guess: a short text in one of two encodings that share most of their
-letters (ISO-8859-2 and Windows-1250) may be taken for the other, and a few
-words in a legacy encoding may be taken for another script's.
+legacy encoding, Cyrillic, Greek, Arabic or Japanese text came out garbled
+with no warning (`Протокол` as `Ïðîòîêîë`). So chardetng, the detector
+Firefox runs on such pages, is asked which encoding they most likely are in
+(`fluree_doc_model::charset`), from the 256 KiB after their first byte above
+ASCII. A few accents or a `£` are too little for it, and it would read
+`£2.50` as `Ł2.50`: its answer is taken only where the text shows enough of
+the other alphabet, and the text is Windows-1252 otherwise, which is also
+what ISO-8859-1 is read as. Symbols alone, however many, show nothing.
+
+- **Cyrillic, Greek, Arabic, Hebrew, Thai, Chinese, Japanese, Korean** text
+  is told from a line or two.
+- Text in another Latin alphabet shares most of its letters with Western
+  text, and needs more of it to be told; less reads as Windows-1252 (`³` for
+  `ł`). Measured on windows of a translated text and of software strings in
+  each language, read right of those tried:
+  - **Polish, Czech, Latvian, Lithuanian, Turkish, Vietnamese**: nearly
+    always from 400 words (a page), most often from 100 (Polish 26 of 31,
+    Czech 22 to 27 of 30, Lithuanian 22 of 30, Vietnamese 27 of 40), seldom
+    from 40.
+  - **Slovak, Croatian, Slovenian**: in ISO-8859-2 from 400 words (8 of 8,
+    4 of 4, 7 of 8); in Windows-1250, Slovak half the time even then (4 of
+    8), Croatian and Slovenian never (0 of 4, 0 of 8).
+  - **Hungarian, Romanian**: mostly read as Windows-1252, a page of a
+    translated text never (0 of 8, 0 of 9); Hungarian software strings, 400
+    words of them, nearly always.
+- A text in one of two encodings that share most of their letters (ISO-8859-2
+  and Windows-1250) may be taken for the other.
+- **Western** text stays Windows-1252, Icelandic and Dutch among it, whose
+  `ð`, `þ` and `ï` the detector may score as Central European letters
+  (`miđ`, `geďnstalleerd`): another Latin alphabet is taken only where more
+  of the text's words read as one of its languages' (Polish, Czech,
+  Hungarian, Turkish...) than as one Western language's, read as
+  Windows-1252. Quotes, currencies and units at the edge of a word (`«`, `¿`,
+  `£`, `µm`), letters in Central European encodings, count for neither.
 
 ## Why convert Markdown at all
 

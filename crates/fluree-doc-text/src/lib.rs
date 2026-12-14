@@ -404,7 +404,7 @@ mod tests {
                 encoding_rs::WINDOWS_1251,
             ),
             (
-                "Příliš žluťoučký kůň úpěl ďábelské ódy u řeky.",
+                "Příliš žluťoučký kůň úpěl ďábelské ódy u řeky. Dělníci začnou v únoru, řekl ředitel.",
                 encoding_rs::WINDOWS_1250,
             ),
             (

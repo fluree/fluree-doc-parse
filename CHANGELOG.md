@@ -34,10 +34,14 @@
   it first where no plan is given.
 - Text with no byte-order mark that is not UTF-8 and declares no charset
   (plain text, CSV and TSV, SubRip, a web page without a charset) is
-  decoded in the legacy encoding it most likely is in, guessed by
+  decoded in the legacy encoding its text shows it is in, guessed by
   chardetng (`fluree_doc_model::charset::decode_undeclared`), rather than
-  always as Windows-1252: Cyrillic, Greek, Central European and CJK text
-  no longer comes out garbled. Western European text reads as before.
+  always as Windows-1252: Cyrillic, Greek, Arabic and CJK text no longer
+  comes out garbled, nor Polish or Czech text of a few paragraphs. Western
+  European text, Icelandic and Dutch among it, and text that shows too
+  little, reads as before: another Latin alphabet is taken only where more
+  of the text's words read as one of its languages' than as one Western
+  language's.
 
 ## 1.0.0 - 2026-12-04
 
