@@ -984,7 +984,7 @@ fn parse_body(
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<FigureImage>), DocxError> {
     // Equations read as the linear text they say, not their runs in a row.
-    let linear = math::linearize(xml);
+    let linear = math::linearize(xml, budget)?;
     let xml: &str = &linear;
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);

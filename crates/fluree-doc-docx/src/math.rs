@@ -12,6 +12,7 @@
 //! else reads as its parts in order.
 
 use crate::{shifted, Vert};
+use fluree_doc_model::budget::{Budget, TooLarge, CELL_BYTES};
 use fluree_doc_ooxml::{attributes, local};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
@@ -25,10 +26,14 @@ const MAX_DEPTH: usize = 256;
 /// `xml` with each `m:oMath` replaced by a `w:r` holding its linear text.
 /// Text without an equation comes back as it is, and so does an equation
 /// nested past [`MAX_DEPTH`], which the body's reader reads as its runs in a
-/// row.
-pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
+/// row, those a tracked change deleted among them.
+///
+/// An equation is held as a tree while it is read, so each node is spent
+/// from `budget` before it is made: 60 million of `<a/>`, a 234 KB .docx,
+/// aborted the process at 8 GB.
+pub(crate) fn linearize<'a>(xml: &'a str, budget: &mut Budget) -> Result<Cow<'a, str>, TooLarge> {
     if !xml.contains("oMath") {
-        return Cow::Borrowed(xml);
+        return Ok(Cow::Borrowed(xml));
     }
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
@@ -45,7 +50,7 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
         let before = r.buffer_position() as usize;
         let event = r.read_event_into(&mut buf);
         match event {
-            Err(_) => return Cow::Borrowed(xml), // the body's reader reports it
+            Err(_) => return Ok(Cow::Borrowed(xml)), // the body's reader reports it
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
                 let tag = local(e.name().as_ref()).to_string();
@@ -62,10 +67,12 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
                     buf.clear();
                     continue;
                 }
+                spend(budget, &e)?;
                 stack.push(Node::new(tag, &e));
             }
             Ok(Event::Empty(e)) => {
                 if let Some(top) = stack.last_mut() {
+                    spend(budget, &e)?;
                     top.children
                         .push(Node::new(local(e.name().as_ref()).to_string(), &e));
                 }
@@ -99,10 +106,17 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
         buf.clear();
     }
     if copied == 0 {
-        return Cow::Borrowed(xml);
+        return Ok(Cow::Borrowed(xml));
     }
     out.push_str(&xml[copied..]);
-    Cow::Owned(out)
+    Ok(Cow::Owned(out))
+}
+
+/// Spend what a node costs, its name and value no longer than its tag: one
+/// of `<a/>` was measured at about 130 bytes, its place in its parent's
+/// children included.
+fn spend(budget: &mut Budget, e: &BytesStart<'_>) -> Result<(), TooLarge> {
+    budget.spend_cells(1 + (e.len() as u64).div_ceil(CELL_BYTES))
 }
 
 struct Node {
@@ -176,7 +190,11 @@ fn lin(n: &Node) -> String {
         "d" => {
             let beg = n.prop("dPr", "begChr").unwrap_or("(");
             let end = n.prop("dPr", "endChr").unwrap_or(")");
+            // One character, as the format has it: it is written between
+            // every two parts, and one of 80 KB between 20,000 of them, a
+            // 621-byte .docx, asked for 1.6 GB.
             let sep = n.prop("dPr", "sepChr").unwrap_or(",");
+            let sep = &sep[..sep.chars().next().map_or(0, char::len_utf8)];
             let parts: Vec<String> = n
                 .children
                 .iter()
@@ -326,6 +344,10 @@ mod tests {
     use super::*;
     use fluree_doc_model::scaling::assert_linear;
 
+    fn linearize(xml: &str) -> Cow<'_, str> {
+        super::linearize(xml, &mut Budget::default()).unwrap()
+    }
+
     fn eq(body: &str) -> String {
         let xml = format!(
             "<w:p xmlns:w=\"w\" xmlns:m=\"m\"><w:r><w:t>before </w:t></w:r><m:oMath>{body}</m:oMath><w:r><w:t> after</w:t></w:r></w:p>"
@@ -466,7 +488,7 @@ mod tests {
     #[test]
     fn an_element_of_many_attributes_is_read_in_linear_time() {
         // Read with quick-xml's check for a name given twice, 100,000
-        // attributes (a 470 KB file) took 6 s in a release build.
+        // attributes (a 224 KB .docx) took 6 s in a release build.
         let xml = |n: usize| {
             let many: String = (0..n).map(|i| format!(" a{i}=\"\"")).collect();
             format!("<m:oMath><m:r{many}><m:t>x</m:t></m:r></m:oMath>")
@@ -485,20 +507,48 @@ mod tests {
 
     #[test]
     fn an_equation_nested_past_the_bound_is_left_as_it_is() {
-        // `m:oMath`, two elements a root, then `m:r` and `m:t`.
-        let most = (MAX_DEPTH - 3) / 2;
-        assert!(linearize(&nested("rad", most)).contains("√(x)"));
-        assert!(matches!(
-            linearize(&nested("rad", most + 1)),
-            Cow::Borrowed(_)
-        ));
+        // `m:oMath`, two elements a root, a box, then `m:r` and `m:t`.
+        let boxed = |n: usize| {
+            nested("rad", n)
+                .replace("<m:r>", "<m:box><m:r>")
+                .replace("</m:r>", "</m:r></m:box>")
+        };
+        let most = (MAX_DEPTH - 4) / 2;
+        assert_eq!(2 * most + 4, MAX_DEPTH);
+        assert!(linearize(&boxed(most)).contains("√(x)"));
+        let past = nested("rad", most + 1); // one element past it
+        assert!(matches!(linearize(&past), Cow::Borrowed(_)));
         // Far past it, on the 2 MiB of a spawned thread's stack.
         let deep = nested("rad", 100_000);
         assert!(matches!(linearize(&deep), Cow::Borrowed(_)));
+        // An equation inside it, after the deep part, is still inside it.
+        let inner = deep.replace("</m:oMath>", &format!("{}</m:oMath>", nested("rad", 1)));
+        assert!(matches!(linearize(&inner), Cow::Borrowed(_)));
         // The equation after it reads.
         let both = format!("{deep}{}", nested("rad", 1));
         let out = linearize(&both);
         assert!(out.starts_with(&deep) && out.ends_with(">√(x)</w:t></w:r>"));
+    }
+
+    #[test]
+    fn an_equation_is_held_within_the_budget() {
+        let xml = format!("<m:oMath>{}</m:oMath>", "<a/>".repeat(1_000));
+        let spent = 2 * 1_001 * CELL_BYTES;
+        assert!(super::linearize(&xml, &mut Budget::new(spent, 0)).is_ok());
+        assert!(super::linearize(&xml, &mut Budget::new(spent - 1, 0)).is_err());
+    }
+
+    #[test]
+    fn a_separator_is_one_character() {
+        let d = |sep: &str| {
+            let e = "<m:e><m:r><m:t>x</m:t></m:r></m:e>".repeat(3);
+            eq(&format!(
+                "<m:d><m:dPr><m:sepChr m:val=\"{sep}\"/></m:dPr>{e}</m:d>"
+            ))
+        };
+        assert_eq!(d("│"), "(x│ x│ x)");
+        assert_eq!(d(""), "(x x x)");
+        assert_eq!(d(&"│".repeat(1_000)), "(x│ x│ x)");
     }
 
     #[test]
