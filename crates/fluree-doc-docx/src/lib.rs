@@ -3783,7 +3783,7 @@ mod tests {
         ]);
             docx
         };
-        assert_linear("a header of many lines", 2_000, docx, |d| {
+        assert_linear("a header of many lines", 6_000, docx, |d| {
             parse(d).unwrap();
         });
         let n = 6_000;
