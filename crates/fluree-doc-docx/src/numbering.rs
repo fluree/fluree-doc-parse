@@ -46,6 +46,8 @@ struct Level {
 #[derive(Debug, Clone, Default)]
 struct Num {
     abstract_id: String,
+    /// Which list it counts in ([`Numbering::list_of`]).
+    list: usize,
     /// `w:lvlOverride/w:startOverride`: where a level starts in this list.
     starts: HashMap<usize, u32>,
     /// `w:lvlOverride/w:lvl`: a level this list defines for itself.
@@ -78,6 +80,13 @@ impl Numbering {
         let mut n = Numbering::default();
         if let Some(xml) = numbering_xml {
             n.read_numbering(xml);
+            // A list's name is as long as the file makes it, and each
+            // numbered paragraph keeps its list: a number, not a copy.
+            let mut lists: HashMap<&str, usize> = HashMap::new();
+            for num in n.nums.values_mut() {
+                let next = lists.len();
+                num.list = *lists.entry(&num.abstract_id).or_insert(next);
+            }
         }
         if let Some(xml) = styles_xml {
             n.styles = read_style_numbering(xml);
@@ -233,10 +242,11 @@ impl Numbering {
         })
     }
 
-    /// The list a `num_id` counts in. Lists that share an abstract
-    /// definition share its counters, so they are one list as numbered.
-    pub fn list_of(&self, num_id: &str) -> Option<&str> {
-        self.nums.get(num_id).map(|n| n.abstract_id.as_str())
+    /// The list a `num_id` counts in, by a number of its own. Lists that
+    /// share an abstract definition share its counters, so they are one
+    /// list as numbered.
+    pub fn list_of(&self, num_id: &str) -> Option<usize> {
+        self.nums.get(num_id).map(|n| n.list)
     }
 
     /// Advance the counters for a paragraph numbered in list `num_id` at

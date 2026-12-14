@@ -917,8 +917,8 @@ struct Para {
     label: Option<String>,
     /// The list level that number is counted at, from 0.
     level: Option<usize>,
-    /// The list it is counted in.
-    list: Option<String>,
+    /// The list it is counted in ([`Numbering::list_of`]).
+    list: Option<usize>,
     /// The list level it sits at, from 0, numbered or bulleted: its
     /// `w:ilvl`, or its style's. `None` off a list.
     depth: Option<usize>,
@@ -1442,7 +1442,7 @@ fn parse_body(
                             para.depth = Some(level);
                             para.label = numbering.next(&id, level);
                             para.level = para.label.is_some().then_some(level);
-                            para.list = numbering.list_of(&id).map(str::to_string);
+                            para.list = numbering.list_of(&id);
                         }
                     }
                     "p" => {
@@ -1462,7 +1462,7 @@ fn parse_body(
                         } else {
                             let at = out.len();
                             let (level, label) = (para.level, para.label.clone());
-                            let list = para.list.clone().unwrap_or_default();
+                            let list = para.list.unwrap_or_default();
                             flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
                             // Whether it reads as a title is a question about
                             // the element it became: a paragraph's lines after
@@ -1674,11 +1674,11 @@ fn promote_numbered_titles(out: &mut [Element], outline: &[Outlined]) {
     // Each item's siblings, as a run of the items in its list at its level,
     // broken where the list goes back to a shallower one.
     let mut group = vec![0usize; numbered.len()];
-    let mut open: HashMap<(&str, usize), usize> = HashMap::new();
+    let mut open: HashMap<(usize, usize), usize> = HashMap::new();
     let mut groups = 0usize;
     for (k, &(_, n)) in numbered.iter().enumerate() {
         open.retain(|&(list, level), _| list != n.list || level <= n.level);
-        group[k] = *open.entry((n.list.as_str(), n.level)).or_insert_with(|| {
+        group[k] = *open.entry((n.list, n.level)).or_insert_with(|| {
             groups += 1;
             groups - 1
         });
@@ -1832,8 +1832,8 @@ struct Anchor {
 struct Numbered {
     /// The level its number is counted at, from 0.
     level: usize,
-    /// The list it is counted in.
-    list: String,
+    /// The list it is counted in ([`Numbering::list_of`]).
+    list: usize,
     /// Reads as a title: see [`titled`].
     titled: bool,
     /// A title set in capitals.
@@ -4133,6 +4133,26 @@ mod tests {
                 "Plain text is not numbered.",
             ]
         );
+    }
+
+    #[test]
+    fn a_lists_name_is_kept_once_however_long() {
+        // Kept by each paragraph, a name of 1 MB over 10,000 of them, a 6
+        // KB .docx, aborted the process at 8 GB.
+        let name = "A".repeat(1_000);
+        let numbering = numbering_xml(
+            &[(&name, OUTLINE), ("0", OUTLINE)],
+            &format!(
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"{name}\"/></w:num>\
+                 <w:num w:numId=\"2\"><w:abstractNumId w:val=\"{name}\"/></w:num>\
+                 <w:num w:numId=\"3\"><w:abstractNumId w:val=\"0\"/></w:num>"
+            ),
+        );
+        let n = Numbering::new(Some(&numbering), None);
+        let list = |id: &str| -> Option<usize> { n.list_of(id) };
+        assert!(list("1").is_some() && list("1") == list("2"));
+        assert!(list("3").is_some() && list("3") != list("1"));
+        assert_eq!(list("4"), None);
     }
 
     #[test]
