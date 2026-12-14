@@ -5,6 +5,8 @@
 - Small hostile `.docx`, `.pptx` and `.xlsx` files that made their reader
   abort or run for seconds are read, or refused as too large
   ([Limits](docs/reference/limits.md)).
+- An `.eml` header of many parameters is read in one pass, where 80,000 of
+  them, in a 949 KB file, took 13 s.
 - For library callers: `fluree_doc_ooxml::relationships` and
   `Package::relationships` return a `Result`, and `PartNames::resolve`
   takes the document's `&mut Budget` and returns
