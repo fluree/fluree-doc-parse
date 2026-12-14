@@ -17,8 +17,15 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::borrow::Cow;
 
+/// The most elements an equation nests. One read in Word nests a few per
+/// structure, a few dozen in all; the tree is read by recursion, which a
+/// file of 5,000 nested roots, 1.2 KB of .docx, ran out of stack on.
+const MAX_DEPTH: usize = 256;
+
 /// `xml` with each `m:oMath` replaced by a `w:r` holding its linear text.
-/// Text without an equation comes back as it is.
+/// Text without an equation comes back as it is, and so does an equation
+/// nested past [`MAX_DEPTH`], which the body's reader reads as its runs in a
+/// row.
 pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
     if !xml.contains("oMath") {
         return Cow::Borrowed(xml);
@@ -31,6 +38,9 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
     // The equation being read: where it starts, and its tree so far.
     let mut start = 0usize;
     let mut stack: Vec<Node> = Vec::new();
+    // The elements open past `MAX_DEPTH`, and whether this equation had any.
+    let mut past = 0usize;
+    let mut too_deep = false;
     loop {
         let before = r.buffer_position() as usize;
         let event = r.read_event_into(&mut buf);
@@ -45,6 +55,12 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
                 }
                 if stack.is_empty() {
                     start = before;
+                }
+                if stack.len() == MAX_DEPTH {
+                    past += 1;
+                    too_deep = true;
+                    buf.clear();
+                    continue;
                 }
                 stack.push(Node::new(tag, &e));
             }
@@ -61,10 +77,12 @@ pub(crate) fn linearize(xml: &str) -> Cow<'_, str> {
                     }
                 }
             }
+            Ok(Event::End(_)) if past > 0 => past -= 1,
             Ok(Event::End(_)) => {
                 if let Some(done) = stack.pop() {
                     match stack.last_mut() {
                         Some(parent) => parent.children.push(done),
+                        None if std::mem::take(&mut too_deep) => {}
                         None => {
                             let end = r.buffer_position() as usize;
                             out.push_str(&xml[copied..start]);
@@ -193,15 +211,18 @@ fn lin(n: &Node) -> String {
         }
         // A mark over or under one character, as Unicode combines it: an
         // accent's own (a circumflex where it names none), a bar over or,
-        // where it says no place, under.
-        "acc" if part(n, "e").chars().count() == 1 => {
-            let mark = n.prop("accPr", "chr").unwrap_or("\u{0302}");
-            format!("{}{mark}", part(n, "e"))
-        }
-        "bar" if part(n, "e").chars().count() == 1 => {
-            let over = n.prop("barPr", "pos") == Some("top");
-            let mark = if over { '\u{0305}' } else { '\u{0332}' };
-            format!("{}{mark}", part(n, "e"))
+        // where it says no place, under. What it marks is read once: read
+        // again at each level, nested marks cost twice as much a level.
+        "acc" | "bar" => {
+            let mut s = children(n);
+            if s.chars().count() == 1 {
+                s.push_str(match n.tag.as_str() {
+                    "acc" => n.prop("accPr", "chr").unwrap_or("\u{0302}"),
+                    _ if n.prop("barPr", "pos") == Some("top") => "\u{0305}",
+                    _ => "\u{0332}",
+                });
+            }
+            s
         }
         "eqArr" => n
             .children
@@ -212,8 +233,13 @@ fn lin(n: &Node) -> String {
             .join("; "),
         "limLow" => format!("{}_{}", part(n, "e"), group(&part(n, "lim"))),
         "limUpp" => format!("{}^{}", part(n, "e"), group(&part(n, "lim"))),
-        _ => n.children.iter().map(lin).collect(),
+        _ => children(n),
     }
+}
+
+/// An element's children, linear, in order.
+fn children(n: &Node) -> String {
+    n.children.iter().map(lin).collect()
 }
 
 /// A structure's part by name, linear.
@@ -448,6 +474,40 @@ mod tests {
         assert_linear("one element's attributes", 2_000, xml, |x| {
             assert!(matches!(linearize(x), Cow::Owned(_)));
         });
+    }
+
+    /// `x` under `n` of `tag`, one in the other's `m:e`.
+    fn nested(tag: &str, n: usize) -> String {
+        let open = format!("<m:{tag}><m:e>").repeat(n);
+        let close = format!("</m:e></m:{tag}>").repeat(n);
+        format!("<m:oMath>{open}<m:r><m:t>x</m:t></m:r>{close}</m:oMath>")
+    }
+
+    #[test]
+    fn an_equation_nested_past_the_bound_is_left_as_it_is() {
+        // `m:oMath`, two elements a root, then `m:r` and `m:t`.
+        let most = (MAX_DEPTH - 3) / 2;
+        assert!(linearize(&nested("rad", most)).contains("√(x)"));
+        assert!(matches!(
+            linearize(&nested("rad", most + 1)),
+            Cow::Borrowed(_)
+        ));
+        // Far past it, on the 2 MiB of a spawned thread's stack.
+        let deep = nested("rad", 100_000);
+        assert!(matches!(linearize(&deep), Cow::Borrowed(_)));
+        // The equation after it reads.
+        let both = format!("{deep}{}", nested("rad", 1));
+        let out = linearize(&both);
+        assert!(out.starts_with(&deep) && out.ends_with(">√(x)</w:t></w:r>"));
+    }
+
+    #[test]
+    fn nested_marks_are_each_read_once() {
+        // Read twice a level, 120 levels would never end.
+        for (tag, marked) in [("acc", "x\u{0302}"), ("bar", "x\u{0332}")] {
+            let out = linearize(&nested(tag, 120)).into_owned();
+            assert!(out.contains(&format!(">{marked}</w:t>")), "{out}");
+        }
     }
 
     #[test]
