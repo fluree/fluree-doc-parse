@@ -1550,8 +1550,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                         {
                             let st = ctx.styles.get(style);
                             // A shared string before it is copied; any other
-                            // text, at most a format's few literals over the
-                            // value, once made.
+                            // text once made, whole: a format may put a
+                            // megabyte of spaces around each number, of which
+                            // the cell keeps none. Counted as kept, 20,000
+                            // such cells, a 100 KB file, took 20 s.
                             if let Some(s) = (kind == "s")
                                 .then(|| value.trim().parse::<usize>().ok())
                                 .flatten()
@@ -1563,6 +1565,12 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                             if kind != "s" {
                                 budget.spend_text(&text)?;
                             }
+                            // A cell's hard line breaks become spaces, as a
+                            // Word cell's do: the text projection joins a
+                            // row's cells with tabs and its rows with
+                            // newlines, and a newline inside a cell would
+                            // break that row.
+                            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             if !text.is_empty() {
                                 budget.spend_cells(1)?;
                                 sheet.cells.insert(
@@ -1642,9 +1650,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
     Ok(sheet)
 }
 
-/// A cell's display text from its type, cached value and style.
+/// A cell's display text from its type, cached value and style, its white
+/// space as it is written.
 fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> String {
-    let text = match kind {
+    match kind {
         "s" => value
             .trim()
             .parse::<usize>()
@@ -1659,11 +1668,7 @@ fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> Stri
         },
         "e" => value.trim().to_string(),
         _ => format_number(value, st, ctx.date1904),
-    };
-    // A cell's hard line breaks become spaces, as a Word cell's do: the
-    // text projection joins a row's cells with tabs and its rows with
-    // newlines, and a newline inside a cell would break that row.
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Lay a sheet's cells out as elements: islands of touching cells, each a
@@ -4117,11 +4122,6 @@ mod tests {
         assert_eq!(plain, full);
     }
 
-    #[test]
-    fn a_pictures_images_are_each_kept_once_in_one_lookup_and_spent() {
-        // One picture naming 200,000 images, each its own id, and the first
-        // named again: a scan of those kept for each took 15 s in a release
-        // build, and none of them was spent.
     /// A workbook of `sheets` sheets, all drawing one drawing of `rels`
     /// relationships to images and one picture.
     fn one_drawing(sheets: usize, rels: usize) -> Vec<u8> {
@@ -4190,6 +4190,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_numbers_text_is_spent_as_made_whatever_the_cell_keeps_of_it() {
+        // A format that puts 100,000 spaces before each number, of which
+        // the cell keeps none.
+        let styles = Styles {
+            xfs: vec![CellStyle {
+                format: Arc::new(custom_fmt(&format!("\"{}\"0", " ".repeat(100_000)))),
+                bold: false,
+                size: 11.0,
+            }],
+        };
+        let ctx = Context {
+            shared: &[],
+            styles: &styles,
+            date1904: false,
+        };
+        let read = |cells: usize| {
+            let cells: Vec<String> = (1..=cells).map(|i| num(&format!("A{i}"), 0, "7")).collect();
+            let mut budget = Budget::new(64 << 20, 0);
+            read_sheet(&sheet(&cells, ""), &ctx, &mut budget)
+        };
+        assert!(read(1).is_ok());
+        assert!(read(100).is_err());
+    }
+
+    #[test]
+    fn a_pictures_images_are_each_kept_once_in_one_lookup_and_spent() {
+        // One picture naming 200,000 images, each its own id, and the first
+        // named again: a scan of those kept for each took 15 s in a release
+        // build, and none of them was spent.
         let blips: String = (0..200_000)
             .map(|i| format!("<a:blip r:embed=\"r{i}\"/>"))
             .collect();
