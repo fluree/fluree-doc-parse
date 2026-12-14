@@ -25,10 +25,11 @@ const MAX_DEPTH: usize = 8;
 /// A message's file, and what reading it counts.
 struct File<'a> {
     cf: CompoundFile<Cursor<&'a [u8]>>,
-    /// The bytes of the streams read. A file holds each of its streams
-    /// apart, and each is read once, but two entries of its directory may
-    /// name one place: 9,000 recipients of one name of 1 MB, a 3.4 MB file,
-    /// aborted at 8 GB. Past twice the file, it is refused.
+    /// The bytes read of the streams, not those the directory says they
+    /// have, which one damaged entry puts past any bound. A file holds each
+    /// of its streams apart, and each is read once, but two entries of its
+    /// directory may name one place: 9,000 recipients of one name of 1 MB, a
+    /// 3.4 MB file, aborted at 8 GB. Past twice the file, it is refused.
     read: Meter,
     /// That bound, once passed: no stream is read after it.
     over: Option<TooLarge>,
@@ -46,19 +47,19 @@ impl File<'_> {
         if self.over.is_some() || !self.cf.is_stream(path) {
             return None;
         }
-        let read = self.cf.open_stream(path).and_then(|mut s| {
-            if let Err(e) = self.read.spend(s.len()) {
-                self.over = Some(e);
-                return Ok(None);
-            }
-            let mut out = Vec::new();
-            s.read_to_end(&mut out)?;
-            Ok(Some(out))
-        });
-        read.unwrap_or_else(|_| {
-            self.damaged = true;
-            None
-        })
+        // At most the sectors the stream names, whatever length it states,
+        // so no more than the file before it is counted.
+        let mut out = Vec::new();
+        let read = self
+            .cf
+            .open_stream(path)
+            .and_then(|mut s| s.read_to_end(&mut out));
+        if let Err(e) = self.read.spend_len(out.len()) {
+            self.over = Some(e);
+            return None;
+        }
+        self.damaged |= read.is_err();
+        read.ok().map(|_| out)
     }
 
     /// Say `what` is left out, where `lost` or a stream of it did not read.
@@ -1017,6 +1018,7 @@ pub(crate) mod tests {
             CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
         put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
         put(&mut cf, "/__substg1.0_0037001F", &unicode("Files"));
+        put(&mut cf, "/__substg1.0_1000001F", &unicode("See the files."));
         for (i, &size) in sizes.iter().enumerate() {
             let dir = format!("/__attach_version1.0_#{i:08X}");
             cf.create_storage(&dir).unwrap();
@@ -1054,6 +1056,59 @@ pub(crate) mod tests {
         let err = shared(4).map(|e| e.attachments.len()).unwrap_err();
         assert!(matches!(err, EmailError::TooLarge(_)), "{err}");
         assert!(err.to_string().contains("twice the file"), "{err}");
+    }
+
+    #[test]
+    fn a_stream_that_states_more_than_it_holds_is_left_out_alone() {
+        let clean = carrying(&[5_000, 6_000, 7_000]);
+        let file = clean.len() as u64;
+        for stated in [u64::from(u32::MAX >> 1), 3 * file, file - 1] {
+            let mut bytes = clean.clone();
+            for size in [5_000, 6_000] {
+                let at = places(&bytes, size)[0];
+                bytes[at + 4..at + 12].copy_from_slice(&stated.to_le_bytes());
+            }
+            let email = crate::parse(&bytes).unwrap();
+            assert_eq!(email.elements[1].text, "See the files.", "{stated}");
+            assert_eq!(email.attachments.len(), 1, "{stated}");
+            assert_eq!(
+                email.left_out,
+                [
+                    "attachment file0 (it does not read)",
+                    "attachment file1 (it does not read)"
+                ],
+                "{stated}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_of_the_message_not_read_is_said_as_the_messages() {
+        let message = |sender: usize, body: usize| {
+            let mut bytes = holding(&[
+                ("/__properties_version1.0", vec![0u8; 32]),
+                ("/__substg1.0_0037001F", unicode("Plan")),
+                ("/__substg1.0_0C1A001E", vec![b'L'; sender]),
+                ("/__substg1.0_1000001E", vec![b'x'; body]),
+                (
+                    "/__recip_version1.0_#00000000/__substg1.0_3001001F",
+                    unicode("Kai"),
+                ),
+            ]);
+            // Where a stream of 6,000 bytes is: past the file's end.
+            for at in places(&bytes, 6_000) {
+                bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+            }
+            crate::parse(&bytes).unwrap()
+        };
+        assert!(message(5, 10).left_out.is_empty());
+        // Its body, read after its recipients; its sender, read before them.
+        for (sender, body) in [(5, 6_000), (6_000, 10)] {
+            let email = message(sender, body);
+            assert_eq!(email.left_out, ["part of message Plan"], "{sender} {body}");
+            let head = email.elements[0].message.as_deref().unwrap();
+            assert_eq!(head.to[0].name.as_deref(), Some("Kai"));
+        }
     }
 
     #[test]
