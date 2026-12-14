@@ -563,6 +563,11 @@ size and by bounds of its own:
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
   into the outermost one, (4/3 × 78/76)^8;
+- a `winmail.dat` is read in place, each count and length in it held to the
+  bytes left; the files it carries are copied, and a message attached in it
+  is written back as a `.msg`'s is, down to 8 levels;
+- a body in compressed RTF inflates to at most nine times its size, and its
+  elements are spent from the budget, as an HTML body's are;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 

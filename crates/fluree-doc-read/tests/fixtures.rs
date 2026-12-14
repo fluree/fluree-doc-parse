@@ -55,6 +55,7 @@ const FIXTURES: &[(&str, Kind, Option<&str>)] = &[
     ("xps/seed.xps", Kind::Xps, None),
     ("email/seed.eml", Kind::Email, None),
     ("email/seed.msg", Kind::Email, None),
+    ("email/seed_winmail.dat", Kind::Email, None),
     ("image/seed.png", Kind::Image, None),
     ("image/seed_rotated.jpg", Kind::Image, None),
     ("image/seed_pages.tif", Kind::Image, None),

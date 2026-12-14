@@ -204,9 +204,9 @@ fn a_rows_definitions_are_spent_at_each_row_before_they_are_copied() {
         "x\\cell\\row ".repeat(100)
     );
     let budget = |cells: u64| Budget::new(cells * CELL_BYTES + (1 << 20), 0);
-    assert!(parse_within(doc.as_bytes(), budget(100 * 1001 + 100)).is_ok());
+    assert!(parse_within(doc.as_bytes(), &mut budget(100 * 1001 + 100)).is_ok());
     assert!(matches!(
-        parse_within(doc.as_bytes(), budget(50 * 1001)),
+        parse_within(doc.as_bytes(), &mut budget(50 * 1001)),
         Err(RtfError::TooLarge(_))
     ));
     // Paragraphs spend it too, each with its text.
@@ -214,13 +214,13 @@ fn a_rows_definitions_are_spent_at_each_row_before_they_are_copied() {
     let need =
         1000 * (fluree_doc_model::budget::ELEMENT_BYTES + 4 * fluree_doc_model::budget::TEXT_BYTES);
     assert_eq!(
-        parse_within(doc.as_bytes(), Budget::new(need, 0))
+        parse_within(doc.as_bytes(), &mut Budget::new(need, 0))
             .unwrap()
             .0
             .len(),
         1000
     );
-    assert!(parse_within(doc.as_bytes(), Budget::new(need - 1, 0)).is_err());
+    assert!(parse_within(doc.as_bytes(), &mut Budget::new(need - 1, 0)).is_err());
 }
 
 #[test]
@@ -231,7 +231,10 @@ fn a_tables_cell_costs_what_a_sheets_does() {
     // Two rows of two cells, three that hold text.
     let doc = "{\\rtf1\\trowd\\cellx1\\cellx2\\intbl ab\\cell c\\cell\\row\\trowd\\cellx1\\cellx2\\intbl d\\cell\\cell\\row\\pard\\par}";
     let read = |output, memory: u64| {
-        let (e, _) = parse_within(doc.as_bytes(), Budget::new(memory, 0).for_output(output))?;
+        let (e, _) = parse_within(
+            doc.as_bytes(),
+            &mut Budget::new(memory, 0).for_output(output),
+        )?;
         Ok::<_, RtfError>(e[0].cells.clone())
     };
     // Each row keeps its two cells and a copy of their definitions, then
@@ -279,10 +282,11 @@ fn pictures_spend_the_budget_before_they_are_made() {
     use fluree_doc_model::budget::ELEMENT_BYTES;
     // A thousand pictures of seven bytes each: a figure each.
     let doc = format!("{{\\rtf1 {}}}", "{\\pict}".repeat(1_000));
-    let (els, _) = parse_within(doc.as_bytes(), Budget::new(1_000 * ELEMENT_BYTES, 0)).unwrap();
+    let (els, _) =
+        parse_within(doc.as_bytes(), &mut Budget::new(1_000 * ELEMENT_BYTES, 0)).unwrap();
     assert_eq!(els.len(), 1_000);
     assert!(els.iter().all(|e| e.kind == "doco:Figure"));
-    assert!(parse_within(doc.as_bytes(), Budget::new(999 * ELEMENT_BYTES, 0)).is_err());
+    assert!(parse_within(doc.as_bytes(), &mut Budget::new(999 * ELEMENT_BYTES, 0)).is_err());
 }
 
 #[test]

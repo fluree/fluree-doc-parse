@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
+  in rich text as, is read as a `.msg` is: its header where it has one, its
+  body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
+  `--parse-attachments` follows it for the files it holds.
+- A `.msg` whose body is in compressed RTF alone is read from it
+  (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
+  read as having no body.
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

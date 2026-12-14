@@ -7,7 +7,7 @@ fdoc convert <FILE|DIR|->... [options]
 ```
 
 Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, EPUB, MHTML web archives (`.mht`), WebVTT and SubRip transcripts,
-email (`.eml`, `.msg`), media assets (AXF) and, with a reading plan, XML and JSON records.
+email (`.eml`, `.msg`, `winmail.dat`), media assets (AXF) and, with a reading plan, XML and JSON records.
 PDF structure is inferred from layout; the others declare theirs and carry no geometry. See
 [Input formats](../inputs/README.md).
 

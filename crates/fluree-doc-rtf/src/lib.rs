@@ -1163,11 +1163,15 @@ fn roman(mut n: u32) -> String {
 /// the footer, then its comments; with the title and author its `\info`
 /// declares.
 pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), RtfError> {
-    parse_within(bytes, Budget::default())
+    parse_within(bytes, &mut Budget::default())
 }
 
-/// [`parse_with_info`], what the document makes spent from `budget`.
-fn parse_within(bytes: &[u8], budget: Budget) -> Result<(Vec<Element>, DocumentInfo), RtfError> {
+/// [`parse_with_info`], what the document makes spent from `budget`: a part
+/// of a larger one (a message's body), which goes on from what is left.
+pub fn parse_within(
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> Result<(Vec<Element>, DocumentInfo), RtfError> {
     if !is_rtf(bytes) {
         return Err(RtfError::NotRtf);
     }
@@ -1196,7 +1200,7 @@ fn parse_within(bytes: &[u8], budget: Budget) -> Result<(Vec<Element>, DocumentI
         font_def: None,
         deff: None,
         high: None,
-        budget,
+        budget: budget.clone(),
         over: None,
     };
     r.run()?;
@@ -1224,6 +1228,7 @@ fn parse_within(bytes: &[u8], budget: Budget) -> Result<(Vec<Element>, DocumentI
     if let Some(why) = r.over.take() {
         return Err(RtfError::TooLarge(why));
     }
+    *budget = r.budget;
     let mut by = |evidence: &str| -> Vec<Element> {
         let mut out: Vec<Element> = Vec::new();
         // What the headers (or footers) read before this one said: one read

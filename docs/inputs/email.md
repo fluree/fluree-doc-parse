@@ -1,4 +1,4 @@
-# Email: .eml and .msg
+# Email: .eml, .msg and winmail.dat
 
 ```bash
 fdoc convert reply.eml -f doco
@@ -7,7 +7,8 @@ fdoc convert reply.eml --attachments ./attachments
 ```
 
 An `.eml` is a message as it travels between mail servers (RFC 5322 and
-MIME); every client can save one. A `.msg` is Outlook's own format. Both
+MIME); every client can save one. A `.msg` is Outlook's own format, and
+[`winmail.dat`](#winmaildat) what it sends a message in rich text as. All
 are read into the same elements.
 
 An email is usually a thread. A reply carries the earlier messages in its
@@ -416,7 +417,34 @@ name.
 The body is read from the plain text Outlook stores beside the formatted
 one, or from the HTML when markup was left in the plain text, as with
 `.eml`. A `.msg` whose body exists only as compressed RTF, which is rare, is
-read as having no body; its header and attachments are still read.
+read from it, by [the RTF reader](rtf.md): its paragraphs,
+lists and tables, without the pictures it draws. Rich text marks a quoted
+message by indenting it, which is not read; a header block still opens one.
+
+## winmail.dat
+
+A message sent in Outlook's rich text reaches other mail clients as a plain
+message with one attachment, `winmail.dat` (`application/ms-tnef`), that holds
+the formatted body and the files it carried. Given on its own, it is read as
+the message it is:
+
+- its subject, sender, recipients and date, where it repeats them (most leave
+  them to the message that carries it, and then the output opens on the body);
+- its body, chosen as a `.msg`'s is: in plain text or in HTML where it holds
+  one, else in compressed RTF, as most do;
+- its attachments, listed with their long names and their types. A message
+  attached whole is an `.eml` of its own. Past 8 messages deep, and for an
+  object that is no message (a sheet embedded in the text), the file listed is
+  what the stream holds.
+
+Inside an `.eml`, it is one of the message's attachments, and
+`--parse-attachments` converts it and follows it for its own, as a forwarded
+message.
+
+A stream cut short or damaged is refused (`EmailError::Msg`) rather than read
+in part, except where it ends between two of its records, which nothing tells
+from a whole one. Its checksums are not verified. Named properties, and a
+picture's preview, are not read.
 
 ## Detection
 
@@ -426,6 +454,7 @@ or with no extension, still reads as one:
 - **.msg**: an OLE compound file with Outlook's message properties at its
   root. Word, Excel and PowerPoint's old binary formats share the container
   and are not mistaken for mail.
+- **winmail.dat**: the four bytes it opens with.
 - **.eml**: header fields from the first line, among them a sender with a
   date, subject or recipient, or a mail route (`Received:`, `Message-ID:`).
   A web page a browser saved as `.mht` opens the same way, and is read as
@@ -438,8 +467,8 @@ need only one message header to be read. The same content check applies to
 ## Errors
 
 A file with no message headers is not an email: `EmailError::NotAnEmail`.
-A compound file that is not an Outlook message, or cannot be read, is
-`EmailError::Msg`. An HTML body that makes more than one document may
+A compound file that is not an Outlook message, or a `.msg` or `winmail.dat`
+that cannot be read, is `EmailError::Msg`. A formatted body that makes more than one document may
 ([limits on what one document may make](../reference/limits.md)) is
 `EmailError::TooLarge`. A message with no body is not an error; its header
 and attachments are still read.

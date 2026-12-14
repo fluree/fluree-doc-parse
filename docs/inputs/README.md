@@ -51,7 +51,7 @@ structure](../concepts/geometry-vs-declared.md).
 ## Detection
 
 By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx`, `.ppt`, `.xlsx`,
-`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.mht`/`.mhtml`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
+`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.mht`/`.mhtml`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, `winmail.dat`, and plain text, `.txt`/`.text`. A
 text file that writes Markdown's markup is read as Markdown. A transcript, an email or a
 [web archive](mhtml.md#detection) is also recognised by its content whatever its name, because each often arrives
 renamed or untyped; see [Transcripts](transcripts.md#detection) and

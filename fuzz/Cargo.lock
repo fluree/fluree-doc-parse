@@ -668,6 +668,7 @@ dependencies = [
  "encoding_rs",
  "fluree-doc-html",
  "fluree-doc-model",
+ "fluree-doc-rtf",
 ]
 
 [[package]]

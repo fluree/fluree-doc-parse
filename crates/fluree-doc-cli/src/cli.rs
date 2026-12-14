@@ -74,7 +74,7 @@ pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///
     /// Reads PDF and XPS, Markdown, plain text, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
-    /// ODT, ODS and ODP, RTF, EPUB, MHTML web archives (.mht), CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg) and
+    /// ODT, ODS and ODP, RTF, EPUB, MHTML web archives (.mht), CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg, winmail.dat) and
     /// images. PDF and XPS structure is inferred from layout; the others
     /// declare theirs and carry no geometry.
     ///
