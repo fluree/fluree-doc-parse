@@ -352,8 +352,8 @@ that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
 - an Outlook message's directory may name one stream's bytes from any
   number of entries: the message is refused once the streams read come to
   more than twice its file, counted as read: counted as the directory
-  states them, a message of one damaged size was refused whole. 9,000 recipients of one name of 1 MB, a 3.4 MB
-  `.msg`, aborted at 8 GB;
+  states them, a message of one damaged size was refused whole. 9,000
+  recipients of one name of 1 MB, a 3.4 MB `.msg`, aborted at 8 GB;
 - a number's text is spent as its format makes it, before the cell's white
   space is collapsed: a format of 1 MB of spaces over 20,000 cells, a 100
   KB `.xlsx`, took 12 s to keep none of them.

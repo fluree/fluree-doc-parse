@@ -1553,7 +1553,7 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                             // text once made, whole: a format may put a
                             // megabyte of spaces around each number, of which
                             // the cell keeps none. Counted as kept, 20,000
-                            // such cells, a 100 KB file, took 20 s.
+                            // such cells, a 100 KB file, took 12 s.
                             if let Some(s) = (kind == "s")
                                 .then(|| value.trim().parse::<usize>().ok())
                                 .flatten()
@@ -4125,6 +4125,11 @@ mod tests {
     /// A workbook of `sheets` sheets, all drawing one drawing of `rels`
     /// relationships to images and one picture.
     fn one_drawing(sheets: usize, rels: usize) -> Vec<u8> {
+        one_drawing_of(sheets, rels, "i1.png")
+    }
+
+    /// [`one_drawing`], its first image of this name.
+    fn one_drawing_of(sheets: usize, rels: usize, first: &str) -> Vec<u8> {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let names: Vec<String> = (1..=sheets).map(|i| format!("S{i}")).collect();
         let body = drawn(&[num("A1", 0, "1")]);
@@ -4138,9 +4143,17 @@ mod tests {
         );
         let images: String = (1..=rels)
             .map(|k| {
-                format!("<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/i{k}.png\"/>")
+                let name = if k == 1 {
+                    first.into()
+                } else {
+                    format!("i{k}.png")
+                };
+                format!(
+                    "<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/{name}\"/>"
+                )
             })
             .collect();
+        let image = format!("xl/media/{first}");
         let sheet_rels: Vec<String> = (1..=sheets)
             .map(|i| format!("xl/worksheets/_rels/sheet{i}.xml.rels"))
             .collect();
@@ -4161,7 +4174,7 @@ mod tests {
                 "xl/drawings/_rels/d.xml.rels",
                 format!("<Relationships>{images}</Relationships>").into_bytes(),
             ),
-            ("xl/media/i1.png", b"1".to_vec()),
+            (image.as_str(), b"1".to_vec()),
         ]);
         workbook(&listed, &extra)
     }
@@ -4213,6 +4226,20 @@ mod tests {
         };
         assert!(read(1).is_ok());
         assert!(read(100).is_err());
+    }
+
+    #[test]
+    fn an_images_name_is_spent_for_each_sheet_that_shows_it() {
+        // Each sheet's figure holds a copy of it.
+        let spent = |sheets: usize| {
+            let bytes = one_drawing_of(sheets, 1, &"i".repeat(50_000));
+            let mut pkg = Package::open(&bytes).unwrap();
+            let mut budget = Budget::default();
+            let all = budget.memory_left();
+            parse_package_within(&mut pkg, &mut budget).unwrap();
+            all - budget.memory_left()
+        };
+        assert!(spent(5) - spent(1) >= 4 * 50_000 * TEXT_BYTES);
     }
 
     #[test]

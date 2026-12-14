@@ -1644,9 +1644,12 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}\" Target=\"slides/slide1.xml\"/>\
-                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide2.xml\"/></Relationships>"
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide1.xml\" TargetMode=\"External\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide2.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"slides/slide1.xml\"/></Relationships>"
                 ),
             ),
+            // An id stated again names the first part of the package.
             ("ppt/slides/slide1.xml", slide(&shape(None, &para("moved to second")))),
             ("ppt/slides/slide2.xml", slide(&shape(None, &para("moved to first")))),
         ] {
