@@ -10,7 +10,7 @@
 use crate::mime::{self, Headers};
 use crate::{address, date, eml, markup, AttachedFile, Body, EmailError, Read};
 use cfb::CompoundFile;
-use encoding_rs::Encoding;
+use encoding_rs::{DecoderResult, Encoding};
 use fluree_doc_model::budget::{Budget, Meter, TooLarge};
 use fluree_doc_model::{Mailbox, Message};
 use std::collections::HashMap;
@@ -174,8 +174,8 @@ struct Store<'s> {
     /// For 8-bit strings, which predate Unicode in the format.
     codepage: &'static Encoding,
     /// For the 8-bit strings [`Self::codepage`] does not read: that of the
-    /// message's language.
-    locale: &'static Encoding,
+    /// message's language, where it states one.
+    locale: Option<&'static Encoding>,
 }
 
 impl<'s> Store<'s> {
@@ -197,16 +197,14 @@ impl<'s> Store<'s> {
             .map(|v| encoding(u32::from_le_bytes([v[0], v[1], v[2], v[3]])));
         let locale = fixed
             .get(&MESSAGE_LOCALE)
-            .map(|v| locale_encoding(u32::from_le_bytes([v[0], v[1], v[2], v[3]])));
+            .and_then(|v| locale_encoding(u32::from_le_bytes([v[0], v[1], v[2], v[3]])));
         Store {
             dir,
             fixed,
             codepage: own
                 .or(parent.map(|p| p.codepage))
                 .unwrap_or(encoding_rs::WINDOWS_1252),
-            locale: locale
-                .or(parent.map(|p| p.locale))
-                .unwrap_or(encoding_rs::WINDOWS_1252),
+            locale: locale.or(parent.and_then(|p| p.locale)),
         }
     }
 
@@ -216,13 +214,12 @@ impl<'s> Store<'s> {
             Some(b) => utf16le(&b),
             None => {
                 let b = file.stream(&format!("{}/__substg1.0_{id:04X}001E", self.dir))?;
-                // The code page may be the one the message was sent in (UTF-8,
-                // ISO-2022-JP), where Outlook kept the strings in the
-                // language's own.
                 let (text, damaged) = self.codepage.decode_without_bom_handling(&b);
-                match damaged {
-                    true => self.locale.decode_without_bom_handling(&b).0.into_owned(),
-                    false => text.into_owned(),
+                match self.locale {
+                    Some(page) if damaged && kept_in(page, self.codepage, &b) => {
+                        page.decode_without_bom_handling(&b).0.into_owned()
+                    }
+                    _ => text.into_owned(),
                 }
             }
         };
@@ -261,6 +258,42 @@ impl<'s> Store<'s> {
             .unwrap_or_default();
         out.sort();
         out
+    }
+}
+
+/// Whether the text `b` is in `locale`, the code page of its message's
+/// language, and not in `declared`, the one the message names: that may be
+/// the one it was sent in (UTF-8, ISO-2022-JP), where Outlook kept the
+/// strings in the language's own.
+///
+/// `declared` does not read most of what `b` holds past ASCII, and `locale`
+/// reads more of it. A text in `declared` with a damaged character, or cut
+/// inside one, stays in it: Windows-1252 reads any bytes, as other text.
+fn kept_in(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> bool {
+    let past_ascii = b.iter().filter(|c| !c.is_ascii()).count();
+    let unread = unread(declared, b);
+    2 * unread > past_ascii && self::unread(locale, b) < unread
+}
+
+/// How many of the bytes of `b` past ASCII `page` does not read.
+fn unread(page: &'static Encoding, b: &[u8]) -> usize {
+    let mut decoder = page.new_decoder_without_bom_handling();
+    let mut text = [0u8; 1024];
+    let (mut at, mut unread) = (0, 0);
+    loop {
+        let (result, read, _) =
+            decoder.decode_to_utf8_without_replacement(&b[at..], &mut text, true);
+        at += read;
+        match result {
+            DecoderResult::InputEmpty => return unread,
+            DecoderResult::OutputFull => {}
+            // Bytes not read, then bytes read past them.
+            DecoderResult::Malformed(bad, past) => {
+                let end = at - usize::from(past);
+                let bad = &b[end - usize::from(bad)..end];
+                unread += bad.iter().filter(|c| !c.is_ascii()).count();
+            }
+        }
     }
 }
 
@@ -309,9 +342,11 @@ fn encoding(cp: u32) -> &'static Encoding {
     }
 }
 
-/// The code page Windows gives a locale's 8-bit text, by its language.
-fn locale_encoding(lcid: u32) -> &'static Encoding {
+/// The code page Windows gives a locale's 8-bit text, by its language;
+/// `None` for a locale of no language (neutral, invariant, the system's).
+fn locale_encoding(lcid: u32) -> Option<&'static Encoding> {
     let cp = match (lcid & 0x3FF, lcid & 0xFFFF) {
+        (0x00 | 0x7F, _) => return None,
         // Chinese: simplified in China and Singapore, else traditional.
         (0x04, 0x0804 | 0x1004 | 0x0004) => 936,
         (0x04, _) => 950,
@@ -335,7 +370,7 @@ fn locale_encoding(lcid: u32) -> &'static Encoding {
         (0x25..=0x27, _) => 1257,
         _ => 1252,
     };
-    encoding(cp)
+    Some(encoding(cp))
 }
 
 fn message(
@@ -803,34 +838,130 @@ pub(crate) mod tests {
         cf.into_inner().into_inner()
     }
 
-    /// A message of 8-bit strings: its subject, the code page it was sent in
-    /// and its language.
-    fn eight_bit(subject: &[u8], cpid: u64, locale: u64) -> Vec<u8> {
-        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
-        let mut p = vec![0u8; 32];
-        p.extend(prop(INTERNET_CPID, 0x0003, cpid));
-        p.extend(prop(MESSAGE_LOCALE, 0x0003, locale));
-        put(&mut cf, "/__properties_version1.0", &p);
-        put(&mut cf, "/__substg1.0_0037001E", subject);
+    /// A compound file of 512-byte sectors holding `streams`, the storages
+    /// of their paths made.
+    fn holding(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut cf =
+            CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+        for (path, bytes) in streams {
+            let (dir, _) = path.rsplit_once('/').unwrap();
+            cf.create_storage_all(format!("{dir}/")).unwrap();
+            put(&mut cf, path, bytes);
+        }
         cf.flush().unwrap();
         cf.into_inner().into_inner()
     }
 
+    /// A message's property stream: the code page it was sent in and its
+    /// language, where it states one.
+    fn pages(cpid: u64, locale: Option<u64>) -> Vec<u8> {
+        let mut p = vec![0u8; 32];
+        p.extend(prop(INTERNET_CPID, 0x0003, cpid));
+        p.extend(
+            locale
+                .into_iter()
+                .flat_map(|l| prop(MESSAGE_LOCALE, 0x0003, l)),
+        );
+        p
+    }
+
     #[test]
     fn eight_bit_text_its_code_page_does_not_read_is_in_its_languages() {
+        let encoded = |page: &'static Encoding, text: &str, then: &[u8]| {
+            [&page.encode(text).0[..], then].concat()
+        };
+        let french = "Réunion déplacée à jeudi, été, café.";
+        let german = "Grüße aus Köln, bis übermorgen: Straße gesperrt";
+        let japanese = "会議は木曜日に変更されました。";
+        let chinese = "会议改到星期四。";
+        use encoding_rs::{GBK, SHIFT_JIS, UTF_8, WINDOWS_1252};
         for (subject, cpid, locale, read) in [
             // Sent as UTF-8, kept in German's code page; then really UTF-8.
-            (&b"\xf6\xe4\xfc"[..], 65001, 1031, "öäü"),
-            ("öäü".as_bytes(), 65001, 1031, "öäü"),
+            (b"\xf6\xe4\xfc".to_vec(), 65001, Some(1031), "öäü".into()),
+            ("öäü".into(), 65001, Some(1031), "öäü".into()),
+            (
+                encoded(WINDOWS_1252, german, b""),
+                65001,
+                Some(1031),
+                german.into(),
+            ),
             // Sent as ISO-2022-JP, kept in Shift_JIS.
-            (b"\x93\xfa\x96{\x8c\xea", 50220, 1041, "日本語"),
+            (
+                encoded(SHIFT_JIS, japanese, b""),
+                50220,
+                Some(1041),
+                japanese.into(),
+            ),
             // A code page that reads the text wins over the language's.
-            (b"\xe0\xe2", 1251, 1033, "ав"),
+            (b"\xe0\xe2".to_vec(), 1251, Some(1033), "ав".into()),
+            // One that reads all but a damaged character does too: other
+            // pages read its every byte, as other text.
+            (
+                encoded(UTF_8, french, b"\xe9 fin"),
+                65001,
+                Some(1036),
+                format!("{french}\u{fffd} fin"),
+            ),
+            (
+                encoded(UTF_8, french, b"\xc3"),
+                65001,
+                None,
+                format!("{french}\u{fffd}"),
+            ),
+            (
+                encoded(SHIFT_JIS, japanese, b"\x85\x40 end"),
+                932,
+                Some(1033),
+                format!("{japanese}\u{fffd}@ end"),
+            ),
+            (
+                encoded(GBK, chinese, b"\xff end"),
+                936,
+                Some(1033),
+                format!("{chinese}\u{fffd} end"),
+            ),
+            // No language stated, none to read it in: LCID 0 states none.
+            (b"caf\xe9".to_vec(), 65001, None, "caf\u{fffd}".into()),
+            (b"caf\xe9".to_vec(), 65001, Some(0), "caf\u{fffd}".into()),
         ] {
-            let email = crate::parse(&eight_bit(subject, cpid, locale)).unwrap();
-            let got = &email.elements[0].text;
-            assert!(got.contains(&format!("Subject: {read}")), "{cpid}: {got}");
+            let email = crate::parse(&holding(&[
+                ("/__properties_version1.0", pages(cpid, locale)),
+                ("/__substg1.0_0037001E", subject),
+            ]))
+            .unwrap();
+            assert_eq!(
+                email.elements[0].text,
+                format!("Subject: {read}"),
+                "{cpid} {locale:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_recipient_and_an_attachment_are_in_their_messages_language() {
+        let email = crate::parse(&holding(&[
+            ("/__properties_version1.0", pages(65001, Some(1031))),
+            ("/__substg1.0_0037001F", unicode("Files")),
+            (
+                "/__recip_version1.0_#00000000/__substg1.0_3001001E",
+                b"J\xfcrgen".to_vec(),
+            ),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                b"\xdcbersicht.txt".to_vec(),
+            ),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_37010102",
+                b"text".to_vec(),
+            ),
+        ]))
+        .unwrap();
+        let head = email.elements[0].message.as_deref().unwrap();
+        assert_eq!(head.to[0].name.as_deref(), Some("Jürgen"));
+        assert_eq!(
+            email.attachments[0].info.filename.as_deref(),
+            Some("Übersicht.txt")
+        );
     }
 
     #[test]
