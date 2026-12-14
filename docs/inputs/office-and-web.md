@@ -658,8 +658,16 @@ character it stands for: it appears when a page in Windows-1252 was decoded as
 Latin-1, which is how `l’art` becomes `l\u0092art`. A file is decoded by its
 byte-order mark, then as UTF-8 when its bytes are valid UTF-8 (a saved page is
 often re-encoded while its `<meta>` still names the old charset), then by the
-charset it declares, resolved as browsers resolve labels (`iso-8859-1` reads as
-Windows-1252), then as Windows-1252.
+charset it declares (in its `<meta>`, else in an XML declaration), resolved as
+browsers resolve labels (`iso-8859-1` reads as Windows-1252), then as
+Windows-1252. A page in UTF-16 with no mark is told by its XML declaration.
+
+A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
+browser reads it, and so is every page of an [EPUB](epub.md): an element closed
+in its own tag (`<title/>`, `<script src="…"/>`, `<a id="p4"/>`) holds nothing,
+where HTML has it take in what follows, a CDATA section is text, and an entity
+the document type declares stands for its value. One that is not well formed is
+read all the same.
 
 Nesting resolves **innermost wins**. A `<p>` inside a `<td>` inside a
 `<table>` is table content, not a paragraph — emitting both would duplicate

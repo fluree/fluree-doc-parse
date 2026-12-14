@@ -34,6 +34,9 @@
 //! What nests past [`MAX_DEPTH`] is read beside its ancestor at that depth.
 //! The walk that reads the tree is linear in it.
 
+mod xhtml;
+pub use xhtml::xhtml;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -322,9 +325,11 @@ fn number(elements: &mut [Element]) {
     }
 }
 
-/// Decode an HTML file's bytes. A byte-order mark decides; then UTF-8, when
-/// the bytes are valid UTF-8; then the charset the page declares; then
-/// Windows-1252.
+/// Decode an HTML or XML file's bytes. A byte-order mark decides; then an
+/// XML declaration readable as UTF-16 alone, which needs no mark to be told;
+/// then UTF-8, when the bytes are valid UTF-8; then the charset the page
+/// declares, in its `<meta>` or else its XML declaration, as browsers read
+/// them; then Windows-1252.
 ///
 /// Valid UTF-8 is taken before the declaration because a saved page is often
 /// re-encoded by whatever fetched it while its `<meta>` still names the old
@@ -333,7 +338,17 @@ fn number(elements: &mut [Element]) {
 /// them, so `iso-8859-1` is read as Windows-1252, which has the curly quotes
 /// pages declared as Latin-1 actually use.
 pub fn decode(bytes: &[u8]) -> String {
-    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
+    let marked = encoding_rs::Encoding::for_bom(bytes).or_else(|| {
+        let opens = |utf16: &[u8]| bytes.starts_with(utf16);
+        if opens(b"<\0?\0x\0m\0l\0") {
+            Some((encoding_rs::UTF_16LE, 0))
+        } else if opens(b"\0<\0?\0x\0m\0l") {
+            Some((encoding_rs::UTF_16BE, 0))
+        } else {
+            None
+        }
+    });
+    if let Some((enc, bom)) = marked {
         return enc
             .decode_without_bom_handling(&bytes[bom..])
             .0
@@ -342,22 +357,40 @@ pub fn decode(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
     }
-    let enc = declared_charset(bytes)
-        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+    let meta = declared_charset(bytes)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
+    let enc = [meta, xml_encoding(bytes)]
+        .into_iter()
+        .flatten()
         // A page cannot declare itself UTF-16 from inside its own bytes.
-        .filter(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
+        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
         .unwrap_or(encoding_rs::WINDOWS_1252);
     enc.decode_without_bom_handling(bytes).0.into_owned()
 }
 
+/// The encoding a page's XML declaration names, where it opens with one.
+/// UTF-8, by whichever of its labels (`utf8` too), is none: the bytes were
+/// found not to be.
+fn xml_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = &bytes[..bytes.len().min(256)];
+    let end = head.windows(2).position(|w| w == b"?>")?;
+    let declaration = head[..end].strip_prefix(b"<?xml")?;
+    let label = label_after(declaration, b"encoding")?;
+    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8)
+}
+
 /// The `charset=` a page declares near its top, as written.
 fn declared_charset(bytes: &[u8]) -> Option<String> {
-    let head = &bytes[..bytes.len().min(4096)];
-    let lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let at = lower.windows(8).position(|w| w == b"charset=")? + 8;
+    label_after(&bytes[..bytes.len().min(4096)], b"charset=")
+}
+
+/// The encoding's label after the first `key` in `head`, lowercased.
+fn label_after(head: &[u8], key: &[u8]) -> Option<String> {
+    let lower = head.to_ascii_lowercase();
+    let at = lower.windows(key.len()).position(|w| w == key)? + key.len();
     let label: String = lower[at..]
         .iter()
-        .skip_while(|b| matches!(b, b'"' | b'\'' | b' '))
+        .skip_while(|b| matches!(b, b'=' | b'"' | b'\'' | b' '))
         .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
         .map(|b| *b as char)
         .collect();
@@ -491,14 +524,7 @@ fn internal_subset(src: &str) -> Option<std::ops::Range<usize>> {
                 let name = name_len(&rest[1..]);
                 (name > 0 && rest.get(1 + name) == Some(&b';')).then_some(i + name + 2)?
             }
-            b'<' if rest.starts_with(b"<!--") => comment_end(src, i)?,
-            b'<' if rest.starts_with(b"<?") => processing_instruction_end(src, i)?,
-            b'<' => {
-                let keyword = ["<!ELEMENT", "<!ATTLIST", "<!ENTITY", "<!NOTATION"]
-                    .into_iter()
-                    .find(|k| rest.starts_with(k.as_bytes()))?;
-                declaration_end(bytes, i + keyword.len())?
-            }
+            b'<' => subset_item_end(src, i)?,
             _ => return None,
         };
     };
@@ -511,6 +537,23 @@ fn internal_subset(src: &str) -> Option<std::ops::Range<usize>> {
     // drops the text that follows it, and a `<noframes>` before the body
     // goes in the head: such a page is left as it is.
     (!names_frames(&bytes[end..])).then_some(open..close + 1)
+}
+
+/// Past the comment, processing instruction or markup declaration at `at`
+/// in an internal subset; `None` where it is none, or HTML and XML may
+/// disagree on its end.
+fn subset_item_end(src: &str, at: usize) -> Option<usize> {
+    let rest = &src.as_bytes()[at..];
+    if rest.starts_with(b"<!--") {
+        return comment_end(src, at);
+    }
+    if rest.starts_with(b"<?") {
+        return processing_instruction_end(src, at);
+    }
+    let keyword = ["<!ELEMENT", "<!ATTLIST", "<!ENTITY", "<!NOTATION"]
+        .into_iter()
+        .find(|k| rest.starts_with(k.as_bytes()))?;
+    declaration_end(src.as_bytes(), at + keyword.len())
 }
 
 /// Whether `bytes` holds `<frameset` or `<noframes`, in any case, anywhere:
@@ -5149,6 +5192,27 @@ mod tests {
         assert_eq!(decode(b"\xef\xbb\xbf<p>x</p>"), "<p>x</p>");
         // No declaration and not UTF-8: Windows-1252.
         assert_eq!(decode(b"<p>\x93q\x94</p>"), "<p>\u{201c}q\u{201d}</p>");
+        // An XML declaration's, where no `<meta>` names one; UTF-8, as it
+        // mostly says, is known to be wrong.
+        let polish = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><p>\xb3</p>";
+        assert!(decode(polish).ends_with("<p>\u{142}</p>"));
+        for label in ["UTF-8", "utf8", "unicode-1-1-utf-8"] {
+            let mislabelled = format!("<?xml version=\"1.0\" encoding=\"{label}\"?><p>");
+            let mislabelled = [mislabelled.as_bytes(), b"\xe9</p>"].concat();
+            assert!(decode(&mislabelled).ends_with("<p>\u{e9}</p>"), "{label}");
+        }
+        // A `<meta>` charset wins over the declaration, as in a browser:
+        // `\xe9` is `é` in ISO-8859-2 and `й` in Windows-1251.
+        let both = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>\
+            <meta charset=\"windows-1251\"><p>\xe9</p>";
+        assert!(decode(both).ends_with("<p>\u{439}</p>"));
+        // In UTF-16 the declaration can only be read as such, marked or not.
+        let page = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><p>\u{e9}\u{6587}</p>";
+        let units = || page.encode_utf16();
+        let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode(&little), page);
+        assert_eq!(decode(&big), page);
     }
 
     #[test]

@@ -185,3 +185,21 @@ fn a_record_s_seeds_go_to_the_record_reader() {
         assert_eq!(route(&bytes, &hint, kind, false), Route::Kind, "{name}");
     }
 }
+
+#[test]
+fn a_page_declared_xhtml_is_read_as_xml_means_it() {
+    let page = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title/></head>\
+                <body><p>Text</p></body></html>";
+    let read = |hint: &Hint| {
+        let read = fluree_doc_read::read_any(page.into(), hint, &Options::default()).unwrap();
+        fluree_doc_model::to_text(&read.elements)
+    };
+    assert_eq!(read(&Hint::named("page.xhtml")).trim(), "Text");
+    let typed = Hint {
+        media_type: Some("application/xhtml+xml; charset=utf-8"),
+        ..Hint::default()
+    };
+    assert_eq!(read(&typed).trim(), "Text");
+    // Named `.html`, it is HTML, whose `<title/>` opens a title.
+    assert_eq!(read(&Hint::named("page.html")).trim(), "");
+}

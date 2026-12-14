@@ -235,8 +235,14 @@ pub fn read_with(
             reading(elements, Notes::default())
         }
         Kind::Html => {
-            let text = fluree_doc_html::decode(&data);
-            let elements = fluree_doc_html::parse(&text).map_err(too_large("HTML"))?;
+            let mut text = fluree_doc_html::decode(&data);
+            let mut budget = Budget::default();
+            if hint.is_xhtml() {
+                let html = fluree_doc_html::xhtml(&text, &mut budget);
+                text = html.map_err(too_large("HTML"))?.into_owned();
+            }
+            let elements =
+                fluree_doc_html::parse_within(&text, &mut budget).map_err(too_large("HTML"))?;
             reading(elements, declared(fluree_doc_html::info(&text)))
         }
         Kind::Docx => read_docx(&data, options, images)?,

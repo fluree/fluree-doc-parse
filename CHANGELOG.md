@@ -9,6 +9,12 @@
   so a caller of `fluree_doc_read::read` reads it without a change.
   `fluree_doc_ooxml::Package::read_bytes_within` reads a part's bytes
   within the document's budget, as `read_within` reads its text.
+- An `.xhtml` page is read as XML means it (`fluree_doc_html::xhtml`), and so
+  are an EPUB's: `<title/>` or `<script src="…"/>` no longer takes in the rest
+  of the page, a CDATA section is text, and an entity the document type
+  declares is its value. A page in UTF-16 without a byte-order mark is decoded
+  by its XML declaration, and one in another encoding by the one that names,
+  where it has no `<meta>` charset.
 - New crate `fluree-doc-read`: a file's format told from its bytes, and
   from its name or declared media type where they cannot tell (`detect`,
   `Hint`, `Kind`, `refusal`), and every format not laid out as pages read

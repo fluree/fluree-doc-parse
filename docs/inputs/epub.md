@@ -22,6 +22,9 @@ HTML reader's.
   one the manifest does not list, and one the archive does not hold.
 - **Names** in the manifest are URLs relative to the package document:
   `text/chapter%20two.xhtml` is the part `OEBPS/text/chapter two.xhtml`.
+- **XHTML**: a page is read as the XML it is (an empty `<title/>` or
+  `<a id="p4"/>` holds nothing), as an
+  [`.xhtml` file](office-and-web.md#html) is.
 - **Encoding**: each page is decoded as a web page is, by its byte-order
   mark, then UTF-8, then the charset it declares.
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any

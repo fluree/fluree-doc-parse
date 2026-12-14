@@ -196,3 +196,35 @@ fn an_escaped_href_names_its_file() {
     // Bytes that are no UTF-8 keep the name as written.
     assert_eq!(percent_decoded("%FF.xhtml"), "%FF.xhtml");
 }
+
+/// A book of these pages, in order.
+fn book(pages: &[&str]) -> Vec<u8> {
+    let names: Vec<String> = (0..pages.len()).map(|i| format!("p{i}.xhtml")).collect();
+    let items: String = names
+        .iter()
+        .map(|n| format!("<item id=\"{n}\" href=\"{n}\" media-type=\"application/xhtml+xml\"/>"))
+        .collect();
+    let refs: String = names
+        .iter()
+        .map(|n| format!("<itemref idref=\"{n}\"/>"))
+        .collect();
+    let opf = format!("<package><manifest>{items}</manifest><spine>{refs}</spine></package>");
+    let paths: Vec<String> = names.iter().map(|n| format!("OEBPS/{n}")).collect();
+    let mut files = vec![
+        ("META-INF/container.xml", CONTAINER),
+        ("OEBPS/content.opf", opf.as_str()),
+    ];
+    files.extend(paths.iter().map(String::as_str).zip(pages.iter().copied()));
+    epub(&files)
+}
+
+#[test]
+fn a_page_is_read_as_the_xml_it_is() {
+    let page = r#"<?xml version="1.0"?>
+<!DOCTYPE html [<!ENTITY co "Acme">]>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title/><script src="a.js"/></head>
+<body><h1>One</h1><h2/><p><a id="p4"/>For &co;, <![CDATA[a < b]]>.</p></body></html>"#;
+    let els = parse(&book(&[page, "<html><body><p>Two</p></body></html>"])).unwrap();
+    let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["One", "For Acme, a < b.", "Two"]);
+}

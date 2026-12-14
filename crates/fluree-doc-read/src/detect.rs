@@ -114,6 +114,28 @@ impl<'a> Hint<'a> {
             .or_else(|| self.media_type.and_then(Kind::by_media_type))
     }
 
+    /// Whether the file is declared XHTML: named `.xhtml`, or typed so where
+    /// its name names no reader. A browser reads such a page as XML, and one
+    /// named `.html` as HTML, whatever it opens with.
+    pub(crate) fn is_xhtml(&self) -> bool {
+        self.declares("xhtml", &["application/xhtml+xml"])
+    }
+
+    /// Whether the file is named `.ext`, or typed as one of `types` where its
+    /// name names no reader.
+    fn declares(&self, ext: &str, types: &[&str]) -> bool {
+        let named = self
+            .name
+            .and_then(Path::extension)
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+        let typed = self.name.and_then(Kind::by_name).is_none()
+            && self.media_type.is_some_and(|m| {
+                let essence = m.split(';').next().unwrap_or("").trim();
+                types.iter().any(|t| essence.eq_ignore_ascii_case(t))
+            });
+        named || typed
+    }
+
     /// Whether the file is declared tab-separated: named `.tsv`, or typed
     /// `text/tab-separated-values`. A `.csv`'s delimiter is sniffed.
     pub fn tab_separated(&self) -> bool {

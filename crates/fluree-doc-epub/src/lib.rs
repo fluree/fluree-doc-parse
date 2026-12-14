@@ -139,6 +139,8 @@ pub fn parse_within(
         };
         let src = fluree_doc_html::decode(&page);
         drop(page);
+        // XML, whatever its media type says: EPUB has no other HTML.
+        let src = fluree_doc_html::xhtml(&src, budget)?;
         let mut read = fluree_doc_html::parse_within(&src, budget)?;
         append(&mut elements, &mut read);
     }
