@@ -1651,14 +1651,19 @@ fn promote_numbered_titles(out: &mut [Element], numbered: &[(usize, Numbered)]) 
     // Each item's siblings, as a run of the items in its list at its level,
     // broken where the list goes back to a shallower one.
     let mut group = vec![0usize; numbered.len()];
-    let mut open: HashMap<(usize, usize), usize> = HashMap::new();
+    // The levels open in each list, shallowest first, each with its group.
+    let mut open: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
     let mut groups = 0usize;
     for (k, (_, n)) in numbered.iter().enumerate() {
-        open.retain(|&(list, level), _| list != n.list || level <= n.level);
-        group[k] = *open.entry((n.list, n.level)).or_insert_with(|| {
+        let levels = open.entry(n.list).or_default();
+        while levels.last().is_some_and(|&(level, _)| level > n.level) {
+            levels.pop();
+        }
+        if levels.last().is_none_or(|&(level, _)| level < n.level) {
+            levels.push((n.level, groups));
             groups += 1;
-            groups - 1
-        });
+        }
+        group[k] = levels.last().map_or(0, |&(_, g)| g);
     }
     let mut sections = vec![(0usize, 0usize); groups];
     for (k, (_, n)) in numbered.iter().enumerate() {
@@ -3785,6 +3790,28 @@ mod tests {
         let els = parse(&docx(n)).unwrap();
         let header = els.iter().filter(|e| e.evidence == "header").count();
         assert_eq!(header, n + 1);
+    }
+
+    #[test]
+    fn items_of_many_lists_are_grouped_in_linear_time() {
+        // Each item was checked against every list met before it: 80,000
+        // lists, a 845 KB file, took 2.8 s.
+        let numbered = |n: usize| -> Vec<(usize, Numbered)> {
+            (0..n)
+                .map(|i| {
+                    let item = Numbered {
+                        list: i,
+                        level: 0,
+                        titled: true,
+                        capitals: true,
+                    };
+                    (i, item)
+                })
+                .collect()
+        };
+        assert_linear("items of many lists", 4_000, numbered, |items| {
+            promote_numbered_titles(&mut [], items);
+        });
     }
 
     #[test]
