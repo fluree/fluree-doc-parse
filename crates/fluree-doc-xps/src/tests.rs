@@ -489,3 +489,26 @@ fn pictures_count_against_the_documents_bound_as_glyphs_do() {
         Err(XpsError::TooLarge(_))
     ));
 }
+
+#[test]
+fn a_directory_copied_into_every_name_is_bounded() {
+    // A part deep in the package, its references written from its
+    // directory: each name carries the directory again.
+    let dir = "d".repeat(60_000);
+    let most = MAX_NAME_BYTES as usize / (dir.len() + 2);
+    let past = |r: Result<Xps, XpsError>| matches!(r, Err(XpsError::TooLarge(ref e)) if e.to_string().contains("part names"));
+    let fdoc = format!("<D>{}</D>", "<PageContent Source=\"p\"/>".repeat(most + 1));
+    let pages = package(&[
+        (
+            "FixedDocSeq.fdseq",
+            format!("<S><DocumentReference Source=\"/{dir}/d.fdoc\"/></S>"),
+        ),
+        (&format!("{dir}/d.fdoc"), fdoc),
+    ]);
+    assert!(past(parse(&pages)));
+    // The sequence's own references, to documents beside it.
+    let mut names = Meter::new(MAX_NAME_BYTES, "bytes of part names");
+    let seq = format!("{dir}/s.fdseq");
+    let kept = (0..=most).take_while(|_| resolved(&seq, "a", &mut names).is_ok());
+    assert_eq!(kept.count(), most);
+}
