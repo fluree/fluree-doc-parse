@@ -17,9 +17,11 @@
 //! * **No escalation.** There is nothing for a model tier to arbitrate: the
 //!   structure is not a hypothesis.
 
+mod fields;
 mod math;
 mod numbering;
 
+use fields::Fields;
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{symbols, DocumentInfo, Element};
 use fluree_doc_ooxml::{attr, local};
@@ -1027,11 +1029,10 @@ fn parse_body(
     // Where the paragraph being read starts in its cell's text, so a
     // numbered one's label goes at its head.
     let mut cell_para_start = 0usize;
-    // Fields being read: each one's instruction, and whether its result
-    // (the text Word last computed for it) is being read. A page number's
-    // result is the page Word last laid out, `Page 3 of 7` whatever page
-    // document, and is no part of the text.
-    let mut fields: Vec<(String, bool)> = Vec::new();
+    // Fields being read. A page number's result (the text Word last computed
+    // for it) is the page Word last laid out, `Page 3 of 7` whatever page
+    // it is shown on, and is no part of the text.
+    let mut fields = Fields::default();
     let mut in_instr = false;
     // Inside `mc:Fallback`: what Word reads in place of content it cannot,
     // a second copy of what `mc:Choice` already holds.
@@ -1106,12 +1107,6 @@ fn parse_body(
             following.extend(a.out, a.outline);
         }};
     }
-    let page_field = |instr: &str| {
-        let i = instr.trim_start().to_ascii_uppercase();
-        ["PAGE", "NUMPAGES", "SECTIONPAGES"]
-            .iter()
-            .any(|f| i.split_whitespace().next() == Some(f))
-    };
 
     loop {
         let event = r.read_event_into(&mut buf);
@@ -1205,21 +1200,15 @@ fn parse_body(
                         anchors.push(a);
                     }
                     "fldChar" => match attr(&e, "fldCharType").as_deref() {
-                        Some("begin") => fields.push((String::new(), false)),
-                        Some("separate") => {
-                            if let Some(f) = fields.last_mut() {
-                                f.1 = true;
-                            }
-                        }
-                        Some("end") => {
-                            fields.pop();
-                        }
+                        Some("begin") => fields.begin(),
+                        Some("separate") => fields.separate(),
+                        Some("end") => fields.end(),
                         _ => {}
                     },
                     // A simple field holds its result as its runs; an
                     // empty one has none to read.
                     "fldSimple" if matches!(ev_kind, Kind::Start) => {
-                        fields.push((attr(&e, "instr").unwrap_or_default(), true));
+                        fields.simple(&attr(&e, "instr").unwrap_or_default());
                     }
                     "p" => {
                         // A paragraph's properties are its own: a style or a
@@ -1343,14 +1332,9 @@ fn parse_body(
             }
             Ok(Event::Text(t)) => {
                 if in_instr {
-                    if let Some(f) = fields.last_mut() {
-                        f.0.push_str(&t.unescape().unwrap_or_default());
-                    }
+                    fields.instruct(&t.unescape().unwrap_or_default());
                 }
-                let page_number = fields
-                    .iter()
-                    .any(|(instr, result)| *result && page_field(instr));
-                if in_text && !page_number {
+                if in_text && !fields.in_page_number() {
                     let mut s = t.unescape().unwrap_or_default().to_string();
                     // Text in a symbol font is the font's codes: `m` in
                     // Symbol shows `μ`. A code the font maps to nothing
@@ -1424,9 +1408,7 @@ fn parse_body(
                             leave_box!(a);
                         }
                     }
-                    "fldSimple" => {
-                        fields.pop();
-                    }
+                    "fldSimple" => fields.end(),
                     "pPrChange" => in_ppr_change = false,
                     _ if in_ppr_change => {}
                     "rPrChange" => in_rpr_change = false,
@@ -1817,7 +1799,7 @@ struct Anchor {
     run_bold: bool,
     run_font: Option<String>,
     run_vert: Vert,
-    fields: Vec<(String, bool)>,
+    fields: Fields,
     pic_depth: usize,
     pic: Pic,
     in_pic: usize,
@@ -2607,6 +2589,32 @@ mod tests {
              <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
         );
         assert_eq!(els[0].text, "Page of the record, see step 4");
+    }
+
+    #[test]
+    fn the_fields_open_around_a_text_are_not_read_again_for_it() {
+        // Each text read every open field's instruction: 80,000 in a field
+        // of a 400 KB one, a 2.8 KB .docx, took 40 s, and 40,000 in as many
+        // fields, 5.5 KB, 22 s.
+        let one = |n: usize| {
+            doc(&format!(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>{}</w:instrText>\
+                 <w:fldChar w:fldCharType=\"separate\"/>{}</w:r></w:p>",
+                "A".repeat(5 * n),
+                "<w:t>x</w:t>".repeat(n)
+            ))
+        };
+        let nested = |n: usize| {
+            doc(&format!(
+                "<w:p>{}{}{}</w:p>",
+                "<w:fldSimple w:instr=\"A\">".repeat(n),
+                "<w:r><w:t>x</w:t></w:r>".repeat(n),
+                "</w:fldSimple>".repeat(n)
+            ))
+        };
+        let read = |x: &String| assert!(!parse_document_xml(x).unwrap().is_empty());
+        assert_linear("texts in one field", 1_000, one, read);
+        assert_linear("texts in nested fields", 1_000, nested, read);
     }
 
     #[cfg(feature = "ocr")]
