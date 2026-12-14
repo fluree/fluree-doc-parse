@@ -69,8 +69,9 @@ than producing empty output.
 A format with no reader yet is refused by name: `convert` fails on it with
 `unsupported format (.key, Apple Keynote presentation): no reader for it
 yet`, rather than reading it as a PDF and failing as a corrupt one. That holds
-for WordPerfect's `.wpd` and Apple's
-`.pages`, `.numbers` and `.key`, and for an OLE compound file that is no
+for WordPerfect's `.wpd`, Apple's
+`.pages`, `.numbers` and `.key`, flat OpenDocument's `.fodt`, `.fods` and
+`.fodp`, and for an OLE compound file that is no
 document a reader here reads nor an Outlook message, whatever its name, on
 stdin too. Word, Excel and PowerPoint 97-2003 files, and [OpenDocument](opendocument.md)
 files by their `mimetype`, [EPUB](epub.md) by its `mimetype` and [RTF](rtf.md) by its opening, are recognised by their content and read. A
@@ -99,11 +100,23 @@ content (a NUL in its first 64 KiB of text) rather than read it as a table.
 A file named as a Word, Excel or PowerPoint 97-2003 one that is no compound
 file is read as what it holds: a web page or comma-, semicolon- or
 tab-separated text (an export named `.xls`, as many systems write one), or
-an Office package or XPS document renamed. An Excel 2003 XML workbook
-(SpreadsheetML), whose `<Table>` is no web page's, is refused by name:
-`unsupported format (an Excel 2003 XML spreadsheet)`. An Office package, an XPS
-document, a web page or delimited text is recognised on stdin too, and in a
-file named with no extension. Any other file named as a
+an Office package or XPS document renamed. An Office document saved as one
+XML file (Excel's and Word's 2003 formats, a flat Office package, a flat
+OpenDocument file) is refused by name, whether it is named `.xml`, `.fodt` or
+as nothing: `unsupported format (an Excel 2003 XML spreadsheet): no reader for
+it yet; save it as .xlsx`. Read as XML, each of its words would come out in a
+thicket of tags. Each is told by the instruction Office opens it with,
+`<?mso-application progid="…"?>`, in its prolog (not one a comment there
+cites), else by its root element: Excel's `Workbook` and Word's
+`wordDocument`, in that case, each in the namespace the root declares for
+it (`urn:schemas-microsoft-com:office:spreadsheet`,
+`http://schemas.microsoft.com/office/word/2003/wordml`), whatever its
+prefix, its start tag read to its `>` (within 64 KiB, as Word declares
+many namespaces on it). What a document holds below its root says nothing,
+and a web page is none, whatever its head names: the page Word saves holds
+its settings in a `<w:WordDocument>`, and is read as a page. An Office
+package, an XPS document, a web page or delimited text is recognised on stdin
+too, and in a file named with no extension. Any other file named as a
 format a reader takes goes to that reader, which says what is wrong with it:
 never to the PDF reader, whose `parse: Invalid` would read as a corrupt
 PDF.

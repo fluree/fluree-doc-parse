@@ -290,6 +290,9 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("pages", "Apple Pages document"),
     ("numbers", "Apple Numbers spreadsheet"),
     ("key", "Apple Keynote presentation"),
+    ("fodt", "OpenDocument text saved as flat XML"),
+    ("fods", "OpenDocument spreadsheet saved as flat XML"),
+    ("fodp", "OpenDocument presentation saved as flat XML"),
 ];
 
 /// An OLE compound file's signature: Word, Excel and PowerPoint 97-2003
@@ -317,17 +320,14 @@ pub fn refusal(data: &[u8], hint: &Hint) -> Option<String> {
         Some((e, what)) => Some(format!(
             "unsupported format (.{e}, {what}): no reader for it yet"
         )),
-        None if is_spreadsheet_xml(data) => Some(
-            "unsupported format (an Excel 2003 XML spreadsheet): no reader for it yet; save it \
-             as .xlsx"
-                .into(),
-        ),
         None if data.starts_with(&COMPOUND_MAGIC) => Some(
             "unsupported format (an OLE compound file that is no Word, Excel or PowerPoint 97-2003 \
              document nor Outlook message): no reader for it yet"
                 .into(),
         ),
-        None => None,
+        None => office_xml(data).map(|(what, save)| {
+            format!("unsupported format ({what}): no reader for it yet; save it as {save}")
+        }),
     }
 }
 
@@ -366,8 +366,8 @@ fn is_pdf(data: &[u8], table: bool) -> bool {
 /// image; an OLE compound file by the stream that makes it an Outlook
 /// message, an Excel, Word or PowerPoint 97-2003 file; a zip by the part
 /// that makes it an XPS document, an OpenDocument file, an Excel binary
-/// workbook, an EPUB book or an Office package; RTF by `{\rtf`. `None` for anything
-/// else, a compound file or a zip none of them included.
+/// workbook, an EPUB book or an Office package; RTF by `{\rtf`. `None` for
+/// anything else, a compound file or a zip none of them included.
 pub(crate) fn by_signature(data: &[u8]) -> Option<Kind> {
     if data.starts_with(b"%PDF-") {
         return Some(Kind::Pdf);
@@ -411,7 +411,7 @@ pub(crate) fn by_signature(data: &[u8]) -> Option<Kind> {
 /// text.
 fn by_content(data: &[u8], delimited: bool) -> Option<Kind> {
     // Excel 2003's XML workbook holds `<Table>`, which is no web page.
-    if is_spreadsheet_xml(data) {
+    if office_xml(data).is_some() {
         return Some(Kind::Unsupported);
     }
     if data.starts_with(b"PK") {
@@ -434,14 +434,92 @@ fn by_content(data: &[u8], delimited: bool) -> Option<Kind> {
     (delimited && is_delimited(data)).then_some(Kind::Csv)
 }
 
-/// Whether `data` is an Excel 2003 XML workbook (SpreadsheetML), by the
-/// processing instruction Excel writes or the namespace of its root, within
-/// its first kilobyte. No reader reads one yet.
-fn is_spreadsheet_xml(data: &[u8]) -> bool {
-    let head = text_head(data, 1024).to_ascii_lowercase();
-    let has = |s: &[u8]| head.windows(s.len()).any(|w| w == s);
-    has(b"progid=\"excel.sheet\"")
-        || (has(b"<workbook") && has(b"urn:schemas-microsoft-com:office:spreadsheet"))
+/// What `data` is, and what to save it as to have it read, where it is an
+/// Office document saved as one XML file: Excel's and Word's of 2003, an
+/// Office package written out flat, or an OpenDocument file's flat form. By
+/// the instruction Office opens one with, in its prolog, else by the name of
+/// its root: Excel's and Word's in the namespace the root declares for it,
+/// as each writes. Both are read in its prolog and its root's start tag, as
+/// far as the tag's `>`, within [`ROOT_TAG_BOUND`]: Word declares many
+/// namespaces on its root, and may push its own past the first kilobyte.
+/// `None` for any other XML, and for a web page. What a document holds below
+/// its root, or in a comment, says nothing: Word's saved page holds a
+/// `<w:WordDocument>` of settings, a page may name `progid="Excel.Sheet"` in
+/// an `<object>`, a configuration may cite Office's instruction in a
+/// comment, and a stylesheet that writes WordML holds a `<w:wordDocument>`
+/// in a template.
+fn office_xml(data: &[u8]) -> Option<(&'static str, &'static str)> {
+    let head = text_head(data, ROOT_TAG_BOUND);
+    let head = &head[..root_tag_end(&head).unwrap_or(head.len())];
+    if is_page(head) {
+        return None;
+    }
+    let lower = head.to_ascii_lowercase();
+    let opens = fluree_doc_text::prolog_instructions(&lower).find_map(mso_application);
+    let root = root(head)?;
+    let local = root.rsplit(|&b| b == b':').next().unwrap_or(root);
+    let namespace = namespace(head, root);
+    const SPREADSHEET: &[u8] = b"urn:schemas-microsoft-com:office:spreadsheet";
+    const WORDML: &[u8] = b"http://schemas.microsoft.com/office/word/2003/wordml";
+    if opens == Some(b"excel.sheet") || (local == b"Workbook" && namespace == Some(SPREADSHEET)) {
+        return Some(("an Excel 2003 XML spreadsheet", ".xlsx"));
+    }
+    if opens == Some(b"word.document") || (local == b"wordDocument" && namespace == Some(WORDML)) {
+        return Some(("a Word document saved as XML", ".docx"));
+    }
+    if opens == Some(b"powerpoint.show") {
+        return Some(("a PowerPoint presentation saved as XML", ".pptx"));
+    }
+    if root == b"pkg:package" {
+        return Some(("an Office document saved as XML", ".docx, .xlsx or .pptx"));
+    }
+    // Its root's name whole: `office:document-content` is a part of one.
+    (root == b"office:document").then_some((
+        "an OpenDocument file saved as flat XML",
+        ".odt, .ods or .odp",
+    ))
+}
+
+/// How far into a file its prolog and its root's start tag are looked for,
+/// in characters: far past the namespaces Word declares on its root, and
+/// short of a whole document scanned for a tag never closed.
+const ROOT_TAG_BOUND: usize = 64 * 1024;
+
+/// Where the start tag of the root element of `head` ends, past its `>`:
+/// the first `>` past the prolog outside a quoted value, which may hold
+/// one. `None` where `head` opens with no element past its prolog, or ends
+/// first.
+fn root_tag_end(head: &[u8]) -> Option<usize> {
+    let start = fluree_doc_text::prolog_end(head)?;
+    if head.get(start) != Some(&b'<') {
+        return None;
+    }
+    let mut quote = None;
+    for (at, &b) in head.iter().enumerate().skip(start) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if matches!(b, b'"' | b'\'') => quote = Some(b),
+            None if b == b'>' => return Some(at + 1),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The program a processing instruction names if it is
+/// `<?mso-application progid="…"?>` (lowercased), which Office opens the
+/// file with, in either quotes.
+fn mso_application(instruction: &[u8]) -> Option<&[u8]> {
+    let rest = instruction.strip_prefix(b"<?mso-application")?;
+    let rest = rest.strip_suffix(b"?>")?;
+    if !rest.first().is_some_and(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let id = rest.windows(7).position(|w| w == b"progid=")? + 7;
+    let (quote, value) = rest[id..].split_first()?;
+    let len = value.iter().position(|b| b == quote)?;
+    matches!(quote, b'"' | b'\'').then(|| &value[..len])
 }
 
 /// The first `n` characters or so of `data` as the bytes of its text, for
@@ -476,34 +554,51 @@ fn text_head(data: &[u8], n: usize) -> Cow<'_, [u8]> {
 /// instructions, comments and a document type; `None` where `head` opens
 /// with anything else, or ends first.
 fn root(head: &[u8]) -> Option<&[u8]> {
-    let mut rest = head;
-    loop {
-        rest = rest.trim_ascii_start();
-        let close: &[u8] = if rest.starts_with(b"<?") {
-            b"?>"
-        } else if rest.starts_with(b"<!--") {
-            b"-->"
-        } else if rest.starts_with(b"<!") {
-            // A document type, its internal subset between brackets.
-            match (
-                rest.iter().position(|&b| b == b'['),
-                rest.iter().position(|&b| b == b'>'),
-            ) {
-                (Some(open), Some(end)) if open < end => b"]>",
-                _ => b">",
-            }
-        } else {
-            break;
-        };
-        let end = rest.windows(close.len()).position(|w| w == close)?;
-        rest = &rest[end + close.len()..];
-    }
-    let name = rest.strip_prefix(b"<")?;
+    let name = head[fluree_doc_text::prolog_end(head)?..].strip_prefix(b"<")?;
     let len = name
         .iter()
         .take_while(|&&b| !b.is_ascii_whitespace() && !matches!(b, b'>' | b'/'))
         .count();
     (len > 0 && len < name.len()).then(|| &name[..len])
+}
+
+/// The namespace the root element `name` of `head` is in, where the root
+/// declares it itself: `xmlns:p="…"` for a name `p:…`, `xmlns="…"` for one
+/// with no prefix. `None` where it declares none, or its start tag is not
+/// closed within `head`.
+fn namespace<'a>(head: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let prefix = name.iter().position(|&b| b == b':').map(|at| &name[..at]);
+    let start = fluree_doc_text::prolog_end(head)? + 1 + name.len();
+    let mut rest = &head[start..];
+    loop {
+        rest = rest.trim_ascii_start();
+        let len = rest
+            .iter()
+            .take_while(|&&b| !b.is_ascii_whitespace() && !matches!(b, b'=' | b'>' | b'/'))
+            .count();
+        if len == 0 {
+            return None;
+        }
+        let (attribute, after) = rest.split_at(len);
+        let after = after
+            .trim_ascii_start()
+            .strip_prefix(b"=")?
+            .trim_ascii_start();
+        let (&quote, value) = after.split_first()?;
+        if !matches!(quote, b'"' | b'\'') {
+            return None;
+        }
+        let end = value.iter().position(|&b| b == quote)?;
+        let declares = match (attribute.strip_prefix(b"xmlns"), prefix) {
+            (Some(p), None) => p.is_empty(),
+            (Some(p), Some(prefix)) => p.strip_prefix(b":") == Some(prefix),
+            (None, _) => false,
+        };
+        if declares {
+            return Some(&value[..end]);
+        }
+        rest = &value[end + 1..];
+    }
 }
 
 /// Whether `head` is a web page's: a document type of HTML, or a root
@@ -529,13 +624,14 @@ fn opens_as_xml(data: &[u8]) -> bool {
         || (head.starts_with(b"<") && fluree_doc_text::is_xml(&fluree_doc_text::decode(data)))
 }
 
-/// The reader an XML file goes to: an Excel 2003 workbook is refused; a
+/// The reader an XML file goes to: an Office document saved as XML is
+/// refused, as its tags around every run of text are no reading of it; a
 /// document whose root is `html`, or whose document type is HTML's, is a
 /// web page; and any other is text, its tags kept (an SVG drawing, a feed,
 /// a stylesheet that writes a page among them). A `table` alone makes no
 /// web page here: a database's export and an article hold one too.
 fn by_xml(data: &[u8]) -> Kind {
-    if is_spreadsheet_xml(data) {
+    if office_xml(data).is_some() {
         Kind::Unsupported
     } else if is_page(&text_head(data, 1024)) {
         Kind::Html
@@ -603,13 +699,13 @@ fn is_delimited(data: &[u8]) -> bool {
 /// the file is named as text or reads as a web page or a table; and, for a
 /// file named as an Office 97-2003 one or named as nothing, a web page or
 /// (named as an Office 97-2003 one, which spreadsheet exports are)
-/// delimited text, an Excel 2003 XML workbook being neither. An XML file
-/// whose name says nothing of it (none, or an extension no reader takes,
-/// `.svg`, `.rss`), with an XML declaration or XML by its content
+/// delimited text, an Office document saved as XML being neither. An XML
+/// file whose name says nothing of it (none, or an extension no reader
+/// takes, `.svg`, `.rss`), with an XML declaration or XML by its content
 /// ([`opens_as_xml`]), or typed as XML under such a name, is text unless it
-/// is a web page or such a workbook; an `.xml` file, XML with no name and a
-/// media asset are left to records ([`crate::route`]). Then the
-/// formats a name names, each to its own reader, which says what is wrong
+/// is a web page or such a document; an `.xml` file, XML with no name and a
+/// media asset are left to records ([`crate::route`]). Then the formats a
+/// name names, each to its own reader, which says what is wrong
 /// with a file that is not what its name says: never to the PDF reader,
 /// whose `parse: Invalid` would read as a corrupt PDF. A format no reader
 /// reads yet, by its extension or as a compound file that is not a message,
@@ -927,10 +1023,257 @@ mod tests {
         let bare =
             b"<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Table/></Workbook>";
         assert_eq!(input_kind(Path::new("a.xls"), bare), Kind::Unsupported);
+        // Under a prefix, as another writer has it.
+        let prefixed = b"<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n\
+            <ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"\n\
+            xmlns:o=\"urn:schemas-microsoft-com:office:office\">\n\
+            <ss:Worksheet ss:Name=\"Id\"><ss:Table><ss:Row><ss:Cell>\
+            <ss:Data ss:Type=\"String\">Id</ss:Data></ss:Cell></ss:Row></ss:Table>\
+            </ss:Worksheet></ss:Workbook>";
+        for name in ["a.xls", "a.xml", "-"] {
+            assert_eq!(
+                input_kind(Path::new(name), prefixed),
+                Kind::Unsupported,
+                "{name}"
+            );
+        }
+        // Not a root of that name in another namespace, in another case, or
+        // beside Excel's namespace declared for another prefix, nor one
+        // whose comments name it.
+        for xml in [
+            "<Workbook xmlns=\"urn:example:books\">\
+             <!-- urn:schemas-microsoft-com:office:spreadsheet --><Book/></Workbook>",
+            "<workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Book/></workbook>",
+            "<Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Book/></Workbook>",
+        ] {
+            assert_eq!(input_kind(Path::new("a.cfg"), xml.as_bytes()), Kind::Text, "{xml}");
+        }
         // Excel's HTML export, which names Excel's namespaces too, is a page.
         let html = b"<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><body>\
             <table><tr><td>1</td></tr></table></body></html>";
         assert_eq!(input_kind(Path::new("a.xls"), html), Kind::Html);
+    }
+
+    #[test]
+    fn an_office_document_saved_as_xml_is_refused_by_name_not_read_as_its_markup() {
+        let opened = |rest: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{rest}");
+        for (xml, what) in [
+            (
+                "<?mso-application progid=\"Word.Document\"?><w:wordDocument xmlns:w=\"x\">",
+                "a Word document saved as XML): no reader for it yet; save it as .docx",
+            ),
+            (
+                "<w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">",
+                "a Word document",
+            ),
+            (
+                "<?mso-application progid=\"PowerPoint.Show\"?><pkg:package xmlns:pkg=\"x\">",
+                "a PowerPoint presentation",
+            ),
+            ("<pkg:package xmlns:pkg=\"x\">", "an Office document"),
+            (
+                "<office:document xmlns:office=\"x\" office:version=\"1.2\">",
+                "an OpenDocument file",
+            ),
+            (
+                "<office:document\n  xmlns:office=\"x\">",
+                "an OpenDocument file",
+            ),
+        ] {
+            let xml = opened(xml);
+            for name in ["a.xml", "a.doc", "-"] {
+                let path = Path::new(name);
+                assert_eq!(input_kind(path, xml.as_bytes()), Kind::Unsupported, "{xml}");
+                let why = unsupported(Some(path), xml.as_bytes()).unwrap();
+                assert!(why.contains(what), "{why}");
+            }
+        }
+        // Without the instruction, Word's root by its name and the namespace
+        // it declares for it, whatever the prefix, with no declaration
+        // before it; not a root of that name in another namespace, or in
+        // another case, nor one beside a declaration of the namespace that
+        // is not its own.
+        const WORDML: &str = "http://schemas.microsoft.com/office/word/2003/wordml";
+        for root in [
+            format!("<ns0:wordDocument xmlns:ns0=\"{WORDML}\"><ns0:body/></ns0:wordDocument>"),
+            format!("<wordDocument\n  xmlns='{WORDML}'><body/></wordDocument>"),
+            format!("<w:wordDocument xmlns:o=\"o\" xmlns:w = \"{WORDML}\"/>"),
+        ] {
+            for name in ["a.xml", "a.doc", "-"] {
+                let kind = input_kind(Path::new(name), root.as_bytes());
+                assert_eq!(kind, Kind::Unsupported, "{name}: {root}");
+            }
+        }
+        for root in [
+            "<w:wordDocument xmlns:w=\"x\"><w:body/></w:wordDocument>".to_string(),
+            format!("<w:worddocument xmlns:w=\"{WORDML}\"><w:body/></w:worddocument>"),
+            format!(
+                "<w:wordDocument xmlns:x=\"{WORDML}\" xmlns:w=\"y\"><w:body/></w:wordDocument>"
+            ),
+            format!("<wordDocument xmlns:w=\"{WORDML}\"><body/></wordDocument>"),
+        ] {
+            assert_eq!(
+                input_kind(Path::new("a.cfg"), root.as_bytes()),
+                Kind::Text,
+                "{root}"
+            );
+        }
+        // Word's namespace among many on its root, past the first kilobyte
+        // or the eighth, past a value that holds a `>`; not past the bound,
+        // where the tag is not read to its end.
+        let declared_after = |len: usize| {
+            let filler: String = (0..)
+                .map(|i| format!(" xmlns:n{i}=\"urn:n{i}\""))
+                .scan(0, |total, ns| {
+                    *total += ns.len();
+                    (*total - ns.len() < len).then_some(ns)
+                })
+                .collect();
+            format!(
+                "<w:wordDocument a=\"x>y\"{filler} xmlns:w=\"{WORDML}\">\
+                 <w:body/></w:wordDocument>"
+            )
+        };
+        for (len, kind) in [
+            (1024, Kind::Unsupported),
+            (8 * 1024, Kind::Unsupported),
+            (64 * 1024, Kind::Text),
+        ] {
+            let root = declared_after(len);
+            let at = root.find("xmlns:w=").unwrap();
+            assert!(at > len, "{at}");
+            // Typed as XML: past the bound, its first element is not read
+            // to its end, so nothing else says it is XML.
+            let typed = Hint {
+                name: Some(Path::new("a.cfg")),
+                media_type: Some("application/xml"),
+            };
+            assert_eq!(detect(root.as_bytes(), &typed), kind, "{len}");
+        }
+        // Read to the tag's end and no further: a page's document type its
+        // body cites makes no page of it.
+        let in_body = format!(
+            "<w:wordDocument a=\"x>y\" xmlns:w=\"{WORDML}\">\
+             <!-- <!DOCTYPE html> --></w:wordDocument>"
+        );
+        assert_eq!(
+            input_kind(Path::new("a.xml"), in_body.as_bytes()),
+            Kind::Unsupported
+        );
+        // Nor one its prolog cites in a comment, in UTF-8 or UTF-16.
+        let cited = "<?xml version=\"1.0\"?>\n\
+            <!-- Excel opens <?mso-application progid=\"Excel.Sheet\"?> files -->\n\
+            <config><opt>A</opt></config>\n";
+        let own = cited
+            .replace("<!-- Excel opens ", "")
+            .replace(" files -->", "");
+        let utf16 = |s: &str| -> Vec<u8> {
+            let units = s.encode_utf16().flat_map(u16::to_le_bytes);
+            [0xFF, 0xFE].into_iter().chain(units).collect()
+        };
+        // Nor an instruction of another name that opens with its own.
+        let other = own.replace("mso-application", "mso-applications");
+        for (xml, kind) in [
+            (other.as_bytes().to_vec(), Kind::Text),
+            (cited.as_bytes().to_vec(), Kind::Text),
+            (utf16(cited), Kind::Text),
+            (own.as_bytes().to_vec(), Kind::Unsupported),
+            (utf16(&own), Kind::Unsupported),
+        ] {
+            assert_eq!(input_kind(Path::new("a.cfg"), &xml), kind, "{xml:?}");
+        }
+
+        // By its name too, whatever it opens with.
+        for name in ["a.fodt", "a.fods", "a.FODP"] {
+            let why = unsupported(Some(Path::new(name)), b"<a/>").unwrap();
+            assert!(why.contains("flat XML"), "{why}");
+            assert_eq!(input_kind(Path::new(name), b"<a/>"), Kind::Unsupported);
+        }
+        // Its instruction in either quotes.
+        let quoted = opened("<?mso-application progid='Word.Document'?><w:document/>");
+        assert_eq!(
+            input_kind(Path::new("a.xml"), quoted.as_bytes()),
+            Kind::Unsupported
+        );
+        // A page Word saved holds its settings in a `<w:WordDocument>`, and a
+        // page may name Word's program: each is the page it is, whatever
+        // its name, and none is refused.
+        let word_page = "<html xmlns:w='urn:schemas-microsoft-com:office:word'><head><title>Report\
+            </title><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View>\
+            </w:WordDocument></xml><![endif]--></head><body><h1>Sales</h1></body></html>";
+        let object = "<!DOCTYPE html><p>A sheet:</p>\
+            <object classid='clsid:x' progid=\"Word.Document\"></object>";
+        let sheet = object.replace("Word.Document", "Excel.Sheet");
+        for page in [word_page, object, &sheet] {
+            for name in ["export.doc", "export.xml", "export", "-"] {
+                let path = Path::new(name);
+                assert_eq!(
+                    input_kind(path, page.as_bytes()),
+                    Kind::Html,
+                    "{name}: {page}"
+                );
+                assert_eq!(unsupported(Some(path), page.as_bytes()), None, "{name}");
+            }
+        }
+        // Nor is the settings block taken out of such a page: Word's root
+        // is `w:wordDocument`, in that case.
+        let settings = opened("<xml><w:WordDocument><w:View>Print</w:View></w:WordDocument></xml>");
+        assert_eq!(
+            input_kind(Path::new("a.cfg"), settings.as_bytes()),
+            Kind::Text
+        );
+        // A part of an OpenDocument file taken out of it is XML.
+        let part = opened("<office:document-content xmlns:office=\"x\">");
+        assert_eq!(input_kind(Path::new("a.cfg"), part.as_bytes()), Kind::Text);
+        // What a document holds below its root, or in a comment, is no root:
+        // a fragment of a page naming Excel's program, a configuration that
+        // cites it, a stylesheet that writes WordML or SpreadsheetML.
+        let fragment = "<p>A sheet:</p>\n<object classid=\"clsid:x\" progid=\"Excel.Sheet\">\
+            </object>\n<p>More text here.</p>\n";
+        let cited = opened(
+            "<config>\n<opt>A</opt>\n<!-- progid=\"Excel.Sheet\", as \
+             <?mso-application progid=\"Word.Document\"?> opens Word -->\n</config>\n",
+        );
+        let stylesheet = |output: &str| {
+            opened(&format!(
+                "<xsl:stylesheet version=\"1.0\" \
+                 xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n\
+                 <xsl:template match=\"/\">{output}</xsl:template>\n</xsl:stylesheet>\n"
+            ))
+        };
+        let word = stylesheet("<w:wordDocument xmlns:w=\"x\"><w:body/></w:wordDocument>");
+        let sheet = stylesheet(
+            "<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Table/></Workbook>",
+        );
+        let package = stylesheet("<pkg:package xmlns:pkg=\"x\"/>");
+        let flat = stylesheet("<office:document xmlns:office=\"x\"/>");
+        // Each is read as its name says, as it was before: XML as text, a
+        // name of Office's by its reader, which says what it is not, the
+        // fragment, no XML document, by the PDF reader where no name claims
+        // it (named as nothing, or `.xsl`), as any text is, and XML named
+        // `.xml` or given on stdin where records go ([`crate::route`]).
+        use Kind::{Doc, Html, Pdf, Text, Xls};
+        let names = ["a.xml", "a.xsl", "a.doc", "a.xls", "a", "-"];
+        for (xml, kinds) in [
+            (fragment.to_string(), [Pdf, Pdf, Doc, Xls, Pdf, Pdf]),
+            (cited, [Pdf, Text, Doc, Xls, Text, Pdf]),
+            (word, [Pdf, Text, Doc, Xls, Text, Pdf]),
+            // Its `<Table>` makes a page of a file named as Office's, and of
+            // one a record's name or none leaves to its content.
+            (sheet, [Html, Text, Html, Html, Text, Html]),
+            (package, [Pdf, Text, Doc, Xls, Text, Pdf]),
+            (flat, [Pdf, Text, Doc, Xls, Text, Pdf]),
+        ] {
+            for (name, kind) in names.into_iter().zip(kinds) {
+                let path = Path::new(name);
+                assert_eq!(input_kind(path, xml.as_bytes()), kind, "{name}: {xml}");
+                assert_eq!(
+                    unsupported(Some(path), xml.as_bytes()),
+                    None,
+                    "{name}: {xml}"
+                );
+            }
+        }
     }
 
     #[test]

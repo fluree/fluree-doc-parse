@@ -79,9 +79,9 @@ others are listed in [`doc:unreadPages`](../formats/doco.md) with the reason
 decoder's error: CCITT Group 3 fax (Group 4 is read), YCbCr and CIELab colour.
 
 Of an animated GIF, the first frame is read, with a warning, and the others
-are neither counted nor listed: they are moments of one picture, not pages. An animated
-WebP is not decoded: given on its own, only a model reads it, and placed in a
-document it is listed `Failed`.
+are neither counted nor listed: they are moments of one picture, not pages.
+An animated WebP is not decoded: given on its own, only a model reads it, and
+placed in a document it is listed `Failed`.
 
 A JPEG that ends before its image does is read as far as it goes, with a
 warning: the decoder fills in the rest, so part of the page may be blank.

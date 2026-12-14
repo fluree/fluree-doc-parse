@@ -167,6 +167,23 @@ pub fn prolog_end(head: &[u8]) -> Option<usize> {
     }
 }
 
+/// The processing instructions of the prolog of `head`, each whole
+/// (`<?name …?>`), in turn, as far as [`prolog_end`] reads: those the
+/// prolog holds itself, not one a comment cites, nor one in a document
+/// type's internal subset.
+pub fn prolog_instructions(head: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut at = 0;
+    std::iter::from_fn(move || loop {
+        at += space(&head[at..]);
+        let len = prolog_item(&head[at..]).filter(|&len| len > 0)?;
+        let item = &head[at..at + len];
+        at += len;
+        if item.starts_with(b"<?") {
+            return Some(item);
+        }
+    })
+}
+
 /// How many bytes of whitespace `rest` opens with.
 fn space(rest: &[u8]) -> usize {
     rest.len() - rest.trim_ascii_start().len()
@@ -678,6 +695,18 @@ mod tests {
     }
 
     #[test]
+    fn a_prologs_instructions_are_its_own_not_those_it_cites() {
+        let xml = b"<?xml version=\"1.0\"?>\n<!-- <?cited?> -->\
+            <!DOCTYPE r [<?subset?>]>\n<?own a?><r><?body?></r>";
+        let found: Vec<&[u8]> = prolog_instructions(xml).collect();
+        assert_eq!(found, [&b"<?xml version=\"1.0\"?>"[..], b"<?own a?>"]);
+        // As far as the prolog reads.
+        assert_eq!(prolog_instructions(b"<?a?><!-- <?b?>").count(), 1);
+        // Nor past an instruction never closed, which holds no other.
+        assert_eq!(prolog_instructions(b"<?a?><?b").count(), 1);
+    }
+
+    #[test]
     fn a_long_prolog_is_read_in_time_linear_in_it() {
         // A megabyte of declarations: each looked for a `[` up to the end
         // of the text, and this took 24 seconds, from a `.txt` file too.
@@ -701,6 +730,7 @@ mod tests {
             "src/**/*.rs docs/**/*.md",
             "x = 2**3**2 + a**b**c",
             "call(**options, **rest)",
+            "f(**n**2) + g(**m**3)",
             "a ** b ** c ** d",
             "****",
         ] {
