@@ -186,6 +186,7 @@ fn read(book: &[u8], scanned: Vec<scan::Sheet>) -> Result<(Vec<Element>, Documen
                 .modified
                 .as_deref()
                 .and_then(fluree_doc_model::xsd_date_time),
+            ..Default::default()
         })
         .unwrap_or_default();
     let elements = fluree_doc_xlsx::grid_elements(sheets, "xls", &mut budget).map_err(too_large)?;

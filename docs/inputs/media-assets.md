@@ -165,6 +165,32 @@ A plan's `tracks` say which tracks to read:
 
 Segments are taken in the order they play, not the order they were logged.
 
+## Segment identity
+
+Every turn read from a track carries the track's path, and its times are
+not its identity: two voices in one caption are two turns under one timing
+([A change of voice](#a-change-of-voice)). So each turn and each section
+states the segments it was assembled from and its place among the track's
+elements:
+
+| JSON output | DoCO | value |
+|---|---|---|
+| `track_span.first_segment` | `doc:firstSegment` | integer: the segment its first words were read from |
+| `track_span.last_segment` | `doc:lastSegment` | integer: the segment its last words were read from |
+| `track_span.ordinal` | `doc:trackOrdinal` | integer: its place among the elements read from the track, from 1 |
+
+A segment's number is its place in its track, from 1: the track table's
+row `position` plus one. It is not its place among the segments that hold
+text, nor among the segments in the order they play: a segment logged late
+keeps its number, and a turn's first segment can then come after its last.
+A section is one segment, its first and its last alike. Turns are counted
+across the whole speech track, the sections that cut it into parts
+notwithstanding, and sections across the sections track. Two voices in one
+caption are two turns of the same segment, each with its own ordinal.
+
+The segments are two properties and not one list: a JSON-LD array is a
+set, and would not say which segment is the first.
+
 ## A change of voice
 
 Broadcast captions name no speaker. What they mark is the change of one: a

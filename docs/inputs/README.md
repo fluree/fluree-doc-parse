@@ -137,6 +137,8 @@ counts a directory's `.xml` and `.json` files left out. See
   in its `message` header.
 - **Media assets** — no pagination. A turn and a section are placed in
   time, by `start_ms` and `end_ms`, and every element by the track or field
-  it was read from, in its `source_path` and `source_field`.
+  it was read from, in its `source_path` and `source_field`; a turn and a
+  section by the segments of its track, in its `track_span`.
 - **Records** — no pagination. An element is placed by the field it was
-  read from, in its `source_path` and `source_field`.
+  read from, in its `source_path` and `source_field`, and by the
+  occurrence of the group the field is in, in its `group`.

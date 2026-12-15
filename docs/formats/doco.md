@@ -778,6 +778,36 @@ with the same words, not always the same spaces. An XML paragraph with markup in
 all its text, the link's included, and is read once. A media asset's turns and
 sections carry `doc:startMs` and `doc:endMs` as a transcript's do.
 
+```json
+{
+  "@type": "doco:Paragraph",
+  "doc:sourcePath": "/episodes/1/guests/0/name",
+  "doc:sourceField": "episodes/guests/name",
+  "doc:groupName": "episodes/guests",
+  "doc:position": "2.1",
+  "nif:isString": "Omar Diaz"
+}
+```
+
+An element read from a field inside a repeating group says which
+occurrence: the innermost group, as the record's tables name it
+(`doc:groupName`), and the occurrence's place (`doc:position`), counted
+from 1 within the occurrence enclosing it and prefixed by that one's
+place: `2.1` is the first guest of the second episode, in every notation,
+where the path counts from 0 in JSON and from 1, only where an element
+repeats, in XML. An occurrence holding no value is not counted, so a
+position can be less than the path's index
+([group occurrence](../inputs/records.md#group-occurrence)).
+A media asset's turn or section states the segments of its track it was
+read from (`doc:firstSegment`, `doc:lastSegment`, each its place in the
+track, from 1) and its place among the track's elements
+(`doc:trackOrdinal`): two voices in one caption are two turns of one
+segment, with two ordinals ([segment
+identity](../inputs/media-assets.md#segment-identity)). The document node
+states the record's notation (`doc:recordSyntax`: `xml`, `json`, `axf`)
+and, but for JSON, its root (`doc:recordRoot`): the root element's name,
+an asset's class.
+
 ## Emails are threads of messages
 
 ```json

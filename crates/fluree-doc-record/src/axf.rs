@@ -837,6 +837,8 @@ pub fn default_plan(record: &Record) -> ReadingPlan {
             })
             .collect(),
         tracks: speech.into_iter().map(|(_, rule)| rule).collect(),
+        // An asset shows each of its groups, held once or more.
+        groups: Vec::new(),
     }
 }
 
