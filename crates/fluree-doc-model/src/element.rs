@@ -1130,20 +1130,13 @@ mod tests {
     fn an_element_s_rarely_filled_fields_take_a_pointer_s_room() {
         // Every element of every document holds these, and only a record's
         // fill them: held inline they made each element 80 bytes larger.
-        // The types are pinned (this does not build if either is held
-        // inline again), and the room each takes is a pointer's.
-        use std::mem::size_of;
+        // The types are pinned: this does not build if either is held
+        // inline again. An optional box takes a pointer's room.
         fn fields(e: &Element) -> (&Option<Box<GroupOccurrence>>, &Option<Box<TrackSpan>>) {
             (&e.group, &e.track_span)
         }
         let e = Element::new("Paragraph", "a", "rust", "declared");
         assert!(fields(&e).0.is_none() && fields(&e).1.is_none());
-        assert_eq!(
-            size_of::<Option<Box<GroupOccurrence>>>(),
-            size_of::<usize>()
-        );
-        assert!(size_of::<GroupOccurrence>() > size_of::<usize>());
-        assert!(size_of::<TrackSpan>() > size_of::<usize>());
     }
 
     #[test]

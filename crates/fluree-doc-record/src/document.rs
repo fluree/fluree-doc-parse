@@ -223,19 +223,14 @@ fn read_into(
             // spent again as the element's text.
             spend(budget, &s.title, &s.at)?;
             sections_read += 1;
-            // The box holding where in the track it was read.
-            budget.charge(heap(size_of::<TrackSpan>()))?;
+            let span = boxed_span(budget, s.segment, s.segment, sections_read)?;
             let section = Element {
                 turn: Some(Turn {
                     speaker: None,
                     start_ms: s.start_ms,
                     end_ms: s.end_ms,
                 }),
-                track_span: Some(Box::new(TrackSpan {
-                    first_segment: s.segment,
-                    last_segment: s.segment,
-                    ordinal: sections_read,
-                })),
+                track_span: Some(span),
                 ..heading(s.title, section_level, &s.at, tag)
             };
             budget.push(&mut elements, section, &[])?;
@@ -256,15 +251,16 @@ fn read_into(
             // turns, and its text is spent again as the element's.
             spend(budget, &text, &read.speech)?;
             turns_read += 1;
-            budget.charge(heap(size_of::<TrackSpan>()))?;
             // The captions it was read from, by the segments they are.
             let segment = |caption: usize| read.segments[part.said.start + caption];
+            let span = boxed_span(
+                budget,
+                segment(from.start),
+                segment(from.end - 1),
+                turns_read,
+            )?;
             let e = Element {
-                track_span: Some(Box::new(TrackSpan {
-                    first_segment: segment(from.start),
-                    last_segment: segment(from.end - 1),
-                    ordinal: turns_read,
-                })),
+                track_span: Some(span),
                 ..paragraph(text, Some(turn), &read.speech, tag)
             };
             budget.push(&mut elements, e, &[])?;
@@ -326,6 +322,23 @@ fn read_into(
         info,
         warnings,
     })
+}
+
+/// Where in its track an element was read, in the box the element holds,
+/// the box charged to `budget` before it is made: the one way the reader
+/// makes a [`TrackSpan`].
+fn boxed_span(
+    budget: &mut Budget,
+    first_segment: usize,
+    last_segment: usize,
+    ordinal: usize,
+) -> Result<Box<TrackSpan>, RecordError> {
+    budget.charge(heap(size_of::<TrackSpan>()))?;
+    Ok(Box::new(TrackSpan {
+        first_segment,
+        last_segment,
+        ordinal,
+    }))
 }
 
 /// Spend an element read from `at` whose text is `text`, or no longer than
@@ -1195,10 +1208,11 @@ mod tests {
         assert!(doc.get("doc:recordRoot").is_none());
     }
 
-    // Each element is spent with the group occurrence it carries, at the
-    // budget's text cost, as its path and its field name are: DoCO writes
-    // them beside it. A field of many paragraphs inside a group is spent
-    // the occurrence once for each, past what stating it costs once.
+    // Each element is spent with the group occurrence it carries: the box
+    // holding it, and its strings at the budget's text cost, as its path
+    // and its field name are, since DoCO writes them beside it. A field of
+    // many paragraphs inside a group is spent the occurrence once for
+    // each, past what stating it costs once.
     #[test]
     fn an_element_is_spent_with_its_group_occurrence() {
         let lines: String = (0..1_000).map(|i| format!("Line {i}.\n")).collect();
@@ -1217,11 +1231,15 @@ mod tests {
         let (with, stated) = spent(&grouped);
         assert!(without.elements.iter().all(|e| e.group.is_none()));
         assert_eq!(with.elements.len(), 1_000);
-        // What DoCO writes of each occurrence, at the text cost.
+        // Each occurrence's box, and what DoCO writes of it at the text
+        // cost.
         let mut occurrences = Budget::unbounded();
         for e in &with.elements {
             let g = e.group.as_ref().unwrap();
             assert_eq!((g.name.as_str(), g.position.as_str()), ("g", "1"));
+            occurrences
+                .charge(heap(size_of::<GroupOccurrence>()))
+                .unwrap();
             occurrences.spend_text(&g.name).unwrap();
             occurrences.spend_text(&g.position).unwrap();
         }
@@ -1710,6 +1728,20 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn where_an_element_was_read_in_its_track_is_charged_with_its_box() {
+        let mut budget = Budget::unbounded();
+        let span = boxed_span(&mut budget, 2, 3, 1).unwrap();
+        assert_eq!(
+            (span.first_segment, span.last_segment, span.ordinal),
+            (2, 3, 1)
+        );
+        let mut expected = Budget::unbounded();
+        expected.charge(heap(size_of::<TrackSpan>())).unwrap();
+        assert_eq!(budget.spent(), expected.spent());
+        assert!(budget.spent() > 0);
     }
 
     #[test]
