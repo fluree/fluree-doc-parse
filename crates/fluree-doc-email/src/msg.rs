@@ -762,6 +762,42 @@ pub(crate) mod tests {
         assert!(email.attachments[0].info.inline);
     }
 
+    // An HTML body whose document type has an XML internal subset, and a
+    // frameset or a `<noframes>` before its body after it, is read as
+    // written: the text after the frameset and the `<noframes>` stay.
+    #[test]
+    fn an_outlook_html_body_with_a_subset_and_a_frameset_keeps_its_text() {
+        let subset = "<!DOCTYPE html [ <!ENTITY a \"x\"> ]>";
+        for (html, read) in [
+            (
+                "<frameset><frame></frameset><p>Msg after frameset</p>",
+                &["]>", "Msg after frameset"][..],
+            ),
+            (
+                "<html><head><title>T</title><noframes>Msg noframes</noframes></head>\
+                 <body><p>B</p></body></html>",
+                &["]>TMsg noframes", "B"],
+            ),
+        ] {
+            let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+            put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+            put(&mut cf, "/__substg1.0_0037001F", &unicode("Subj"));
+            put(&mut cf, "/__substg1.0_0C1A001F", &unicode("Lena Holt"));
+            put(
+                &mut cf,
+                "/__substg1.0_1013001F",
+                &unicode(&format!("{subset}{html}")),
+            );
+            cf.flush().unwrap();
+            let email = crate::parse(&cf.into_inner().into_inner()).unwrap();
+            let texts: Vec<&str> = email.elements[1..]
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect();
+            assert_eq!(texts, read, "{html}");
+        }
+    }
+
     #[test]
     fn a_compound_file_that_is_not_a_message_is_refused() {
         let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();

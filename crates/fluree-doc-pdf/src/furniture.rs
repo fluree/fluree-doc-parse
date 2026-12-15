@@ -424,6 +424,43 @@ fn detect_all(
             if !advances(&stable) && !says {
                 continue;
             }
+            // Nor is a number a page's that stands on fewer than half the
+            // pages with a title set beside it on its line on most of them:
+            // it numbers that title. A report that opens each section on a
+            // page of its own sets the section's number at the head of the
+            // page, its title beside it (`3.2.P.8.3.1` beside `Purpose`),
+            // and where a section starts a page further on than the one
+            // before, the numbers keep step with the pages. A title changes
+            // from one number to the next, though a later chapter may set it
+            // again (release tests, then the same tests on stability); a
+            // running head stays beside the numbers page after page, its
+            // chapter's (`3-12` beside `Chapter 3 Results`). A bare number is
+            // a page's: a book's odd pages close their running head with it,
+            // the page's section's too.
+            let mut on: Vec<usize> = stable.iter().map(|(pi, _)| *pi).collect();
+            on.dedup();
+            if !says && !bare_number(sig) && on.len() * 2 < n_pages {
+                let mut at: Vec<(usize, usize)> = occ
+                    .iter()
+                    .filter(|o| (o.2 - median).abs() < POSITION_TOLERANCE)
+                    .map(|o| (o.0, o.1))
+                    .collect();
+                at.sort_unstable();
+                let beside: Vec<Option<&str>> = at
+                    .iter()
+                    .map(|&(pi, li)| beside_text(pages, pi, li, &seen_on, &keys, needed))
+                    .collect();
+                let titled = (0..beside.len())
+                    .filter(|&i| {
+                        beside[i].is_some()
+                            && (i == 0 || beside[i - 1] != beside[i])
+                            && beside.get(i + 1).is_none_or(|n| *n != beside[i])
+                    })
+                    .count();
+                if titled * 2 > stable.len() {
+                    continue;
+                }
+            }
         }
 
         let kind = classify(median, digits_vary);
@@ -511,7 +548,10 @@ fn detect_all(
             let shown = occ
                 .iter()
                 .filter(|o| (o.2 - median).abs() < POSITION_TOLERANCE)
-                .filter(|o| watermark_shown(&pages[o.0].0, o.1, body))
+                .filter(|o| {
+                    let tables = drawings.get(o.0).map_or(&[][..], |d| &d.tables[..]);
+                    watermark_shown(&pages[o.0].0, o.1, body, tables)
+                })
                 .count();
             if shown < needed {
                 if let Some(later) = template_title(pages, &occ, body) {
@@ -972,6 +1012,36 @@ fn beyond_the_body(
     })
 }
 
+/// The text set beside line `li` of page `pi` on its line, if any: a line
+/// on its baseline, apart from it across, with a word in it, and of no
+/// group that runs (one seen on `needed` pages). A section's number has its
+/// title beside it; a page number stands alone, or beside the running head
+/// it closes.
+fn beside_text<'a>(
+    pages: &'a [(Vec<Line>, f64)],
+    pi: usize,
+    li: usize,
+    seen_on: &HashMap<String, usize>,
+    keys: &[Vec<String>],
+    needed: usize,
+) -> Option<&'a str> {
+    let lines = &pages[pi].0;
+    let line = &lines[li];
+    let fs = f64::from(line.font_size.max(1.0));
+    lines
+        .iter()
+        .enumerate()
+        .find(|&(lj, o)| {
+            lj != li
+                && o.rotation_bucket == line.rotation_bucket
+                && (o.bbox.y1 - line.bbox.y1).abs() <= 0.3 * fs
+                && (o.bbox.x0 >= line.bbox.x1 || o.bbox.x1 <= line.bbox.x0)
+                && o.text.chars().filter(|c| c.is_alphabetic()).count() >= 2
+                && seen_on.get(&keys[pi][lj]).copied().unwrap_or(1) < needed
+        })
+        .map(|(_, o)| o.text.trim())
+}
+
 /// Whether the page's own figures stand between line `li` and the page's
 /// edge, overlapping it across: a line holding a figure that runs on no
 /// page but its own (its group seen on fewer than `needed` pages), or a
@@ -1108,15 +1178,36 @@ const PAGE_WORDS: &[&str] = &[
 const OF_WORDS: &[&str] = &["of", "sur", "de", "von", "di", "da", "z", "van", "av"];
 
 /// Whether a line names its number a page's: `Page 3`, `p. 3`, `Pg 3`,
-/// `3 of 15`, `Página 3`, `3 sur 3`, `Seite 3`.
+/// `3 of 15`, `Página 3`, `3 sur 3`, `Seite 3`. A letter linked into a
+/// dotted number, a figure and a point before it, is part of that number
+/// and names nothing: a dossier's section `3.2.P.8.3.1`.
 fn says_page(text: &str) -> bool {
+    let mut paging = false;
+    let mut start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                let w = text[s..i].to_lowercase();
+                let linked = text[..s]
+                    .strip_suffix('.')
+                    .is_some_and(|b| b.ends_with(|c: char| c.is_ascii_digit()));
+                paging |= PAGE_WORDS.contains(&w.as_str()) && !linked;
+                start = None;
+            }
+            _ => {}
+        }
+    }
     let words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
     let number = |w: &str| w.chars().all(|c| c.is_ascii_digit());
-    words.iter().any(|w| PAGE_WORDS.contains(&w.as_str()))
+    paging
         || words
             .windows(3)
             .any(|w| number(&w[0]) && OF_WORDS.contains(&w[1].as_str()) && number(&w[2]))
@@ -1853,17 +1944,20 @@ fn folio_run(occ: &[(usize, &str)]) -> Option<(usize, Vec<(usize, String)>)> {
 /// its own labels too, at the text's size or smaller, among the page's
 /// level lines: the years under a bar chart's bars, the axis's title
 /// beside its scale (`Mt CO2eq`). Set no larger than the body (`body`),
-/// sharing the width of a level line and lying on none, a turned line is
-/// the page's, and shows nothing of a watermark.
-fn watermark_shown(lines: &[Line], li: usize, body: f64) -> bool {
+/// sharing the width of a level line or of a table read on the page
+/// (`tables`, whose cells are no lines here) and lying on none, a turned
+/// line is the page's, and shows nothing of a watermark: a country's chart
+/// over the table of its figures, page after page.
+fn watermark_shown(lines: &[Line], li: usize, body: f64, tables: &[crate::geom::BBox]) -> bool {
     let l = &lines[li];
     let others = lines.iter().enumerate().filter(|(j, _)| *j != li);
     if l.rotation_bucket != 0 {
-        let across = |o: &Line| l.bbox.x1.min(o.bbox.x1) - l.bbox.x0.max(o.bbox.x0);
+        let across = |b: &crate::geom::BBox| l.bbox.x1.min(b.x1) - l.bbox.x0.max(b.x0);
         let among = f64::from(l.font_size) <= body
-            && others
+            && (others
                 .clone()
-                .any(|(_, o)| o.rotation_bucket == 0 && across(o) > 0.0);
+                .any(|(_, o)| o.rotation_bucket == 0 && across(&o.bbox) > 0.0)
+                || tables.iter().any(|t| across(t) > 0.0));
         return !among || others.clone().any(|(_, o)| lies_on(l, o));
     }
     let (left, right) = others.clone().fold((f64::MAX, f64::MIN), |(a, b), (_, o)| {
@@ -2315,6 +2409,77 @@ mod tests {
     }
 
     #[test]
+    fn a_sections_number_beside_its_title_numbers_the_section() {
+        // A report opening each section on a page of its own, five of its
+        // twelve pages: the section's number at the head of the page, its
+        // title beside it, the sections numbered as the pages go. Two
+        // chapters each hold an `Assay`.
+        let titles = ["Purpose", "Assay", "Method", "Results", "Assay"];
+        let report = |titled: bool| {
+            doc(12, |i| {
+                let mut ls = Vec::new();
+                if (3..8).contains(&i) {
+                    let mut number = line(&format!("4.2.P.8.3.{}", i - 2), 40.0);
+                    number.bbox.x1 = 70.0;
+                    ls.push(number);
+                    if titled {
+                        let mut title = line(titles[i - 3], 40.0);
+                        title.bbox.x0 = 90.0;
+                        ls.push(title);
+                    }
+                }
+                ls.push(line(&format!("Body text of page {i}."), 400.0));
+                ls.push(line("Annual Report", 960.0));
+                ls
+            })
+        };
+        let (marks, _, _) = detect_with_heads(&report(true), &[], &[], &[]);
+        for m in &marks[3..8] {
+            assert!(!m.contains_key(&0), "the number is the section's: {m:?}");
+        }
+        // Standing alone, the numbers keep step with the pages as theirs.
+        let (marks, _, _) = detect_with_heads(&report(false), &[], &[], &[]);
+        for m in &marks[3..8] {
+            assert!(m.contains_key(&0), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_number_beside_its_running_head_is_the_pages() {
+        // A book's odd pages close their running head with the page's
+        // number, bare or dotted: the head its chapter's, page after page, or
+        // the page's own section's. Either way the number is the page's.
+        let book = |number: &dyn Fn(usize) -> String, head: &dyn Fn(usize) -> String| {
+            doc(13, |i| {
+                let mut ls = Vec::new();
+                if i % 2 == 1 {
+                    let mut h = line(&head(i), 40.0);
+                    h.bbox.x1 = 150.0;
+                    ls.push(h);
+                    let mut n = line(&number(i), 40.0);
+                    n.bbox.x0 = 170.0;
+                    ls.push(n);
+                }
+                ls.push(line(&format!("Body text of page {i}."), 400.0));
+                ls
+            })
+        };
+        let chapter = |i: usize| format!("{}. Overview of the year", 1 + i / 7);
+        let section =
+            |i: usize| ["Wages", "Prices", "Hours", "Output", "Trade", "Jobs"][i / 2].into();
+        for pages in [
+            book(&|i| (i + 1).to_string(), &chapter),
+            book(&|i| (i + 1).to_string(), &section),
+            book(&|i| format!("4.2.P.8.3.{}", i + 1), &chapter),
+        ] {
+            let (marks, _, _) = detect_with_heads(&pages, &[], &[], &[]);
+            for m in marks.iter().skip(1).step_by(2) {
+                assert!(m.contains_key(&1), "the page's number: {m:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_charts_turned_labels_among_the_text_are_no_watermark() {
         // A line set turned at `x0`, `size` points, from `y` down.
         let turned = |text: &str, x0: f64, y: f64, size: f32| {
@@ -2354,6 +2519,50 @@ mod tests {
                 "the watermark: {m:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_charts_turned_labels_over_a_table_are_no_watermark() {
+        let turned = |text: &str, x0: f64| {
+            let mut l = line_at(text, 380.0, x0, x0 + 7.0);
+            l.bbox.y1 = 405.0;
+            l.rotation_bucket = 90;
+            l
+        };
+        // Twelve country pages, each with its chart's years set turned under
+        // its bars, and under them a table of its figures: the years past
+        // the page's level lines stand over the table alone.
+        let pages = doc(12, |i| {
+            vec![
+                line(&format!("Country {i}"), 40.0),
+                turned("1990", 60.0),
+                turned("2010", 354.0),
+                line(&format!("Body text of page {i}."), 450.0),
+            ]
+        });
+        let drawings = |tables: Vec<BBox>| -> Vec<Drawing> {
+            (0..12)
+                .map(|_| Drawing {
+                    shapes: vec![],
+                    ticks: vec![],
+                    tables: tables.clone(),
+                })
+                .collect()
+        };
+        let (marks, _, _) = detect_with_heads(
+            &pages,
+            &[],
+            &[],
+            &drawings(vec![at(75.0, 500.0, 565.0, 580.0)]),
+        );
+        for m in &marks {
+            assert!(!m.contains_key(&1) && !m.contains_key(&2), "{m:?}");
+        }
+        // Read without the table, the year past the lines is a stamp's.
+        let (marks, _, _) = detect_with_heads(&pages, &[], &[], &drawings(vec![]));
+        assert!(marks
+            .iter()
+            .all(|m| m.get(&2) == Some(&Furniture::Watermark)));
     }
 
     #[test]
@@ -3154,6 +3363,10 @@ mod tests {
         assert!(!says_page("1991-1998"));
         assert!(!says_page("© Example 2012/2013 | 39"));
         assert!(!says_page("Table 3 of the report"));
+        // A letter inside a dotted section number is no page's word.
+        assert!(!says_page("3.2.P.8.3.1"));
+        assert!(says_page("3.2.P.8.3 Page 4"));
+        assert!(says_page("Report 2. p. 4"));
     }
 
     #[test]

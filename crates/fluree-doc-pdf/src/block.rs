@@ -2644,7 +2644,7 @@ fn split_entries(b: Block, edge: &Edge) -> Vec<Block> {
 
 /// Words a wrapped line may end on, or its next line open with: the phrase
 /// runs on across the break.
-const RUNS_ON: &[&str] = &[
+pub(crate) const RUNS_ON: &[&str] = &[
     "a", "an", "the", "and", "or", "nor", "but", "not", "of", "to", "in", "on", "at", "by", "for",
     "from", "with", "as", "into", "via", "among", "between", "through", "within", "without",
     "across", "over", "under", "after", "before", "during", "per", "versus", "vs", "about",

@@ -811,6 +811,41 @@ Yahoo and Proton put around a quote. A plain `<blockquote>`, as an indent
 button writes one, does not count. The [email](email.md) reader splits a
 thread by it.
 
+An XHTML page is read as HTML. Its document type may hold an internal
+subset (`<!DOCTYPE html [ <!ENTITY … > ]>`), which HTML has no notion of:
+an HTML parser ends the declaration at the subset's first `>` and reads the
+rest as the page's first words (`]>`). The subset is set aside before the
+page is parsed, its `[` kept, so the page is parsed in the mode its
+document type gives it, quirks or not, as it was with the subset. The
+entities the subset declares are not expanded. With no leftovers to open
+the body, the page's first `<title>` and its `<meta name="author">` are
+read in its head, and become `dcterms:title` and `dcterms:creator`; a
+second `<title>` is not read, as on a page with no subset. Read after the
+leftovers, every title was body text and the author was not read. An
+e-mail's HTML body, or raw HTML in Markdown, has no such metadata: its
+title is then not read, as for the same body without a subset. An e-mail
+with a plain and an HTML alternative may get the other one: the
+[email](email.md) reader reads the HTML to tell whether the plain part
+still holds markup, and a subset literal holding a `>` leaked into what the
+HTML showed. A literal `"y><!--"` hid the whole HTML in a comment, so the
+HTML was taken and the body was empty; now the HTML shows its text, and
+the plain part is read when that text holds the plain part's markup. A subset is
+set aside only where HTML and XML cannot disagree on where it ends: before
+it, only whitespace, the XML declaration, comments and processing
+instructions, each closed where both close it, and a document type of a
+name and an external identifier whose literals hold no `>`; in it, only
+`<!ELEMENT`, `<!ATTLIST`, `<!ENTITY` and `<!NOTATION` declarations, their
+literals set between whitespace as XML writes them, comments, processing
+instructions and `%name;` references. Anything else (a stray apostrophe, a
+comment HTML closes sooner, as `<!-->` or `--!>`) and the page is read as
+an HTML parser reads it, leftovers included, so it loses none of its text.
+So is a page that names a `<frameset` or a `<noframes` anywhere after its
+subset, in any case, even in a comment or an attribute: the leftovers open
+its body, so its frameset is ignored and its text after the frameset read,
+and a `<noframes>` before the body is read in the body; with no leftovers,
+the parser would drop that text after the frameset and hide the
+`<noframes>` in the head.
+
 Every byte sequence parses, as HTML defines it; what a page makes is spent
 from one budget ([limits on what one document may make](../reference/limits.md)).
 The parser's tree first, as the parser builds it: a page of empty tags
