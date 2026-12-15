@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Small hostile `.docx`, `.pptx` and `.xlsx` files that made their reader
+  abort or run for seconds are read, or refused as too large
+  ([Limits](docs/reference/limits.md)).
+- For library callers: `fluree_doc_ooxml::relationships` and
+  `Package::relationships` return a `Result`, and `PartNames::resolve`
+  takes the document's `&mut Budget` and returns
+  `Result<MediaSource, TooLarge>`.
+
 ## 1.0.0 - 2026-12-04
 
 The first tagged release of `fdoc` and the `fluree-doc-*` crates.
