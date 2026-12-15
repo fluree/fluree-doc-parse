@@ -44,7 +44,7 @@ clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hayro-syntax.workspace = true
-hayro = "0.7"
+hayro.workspace = true
 png = "0.17"
 toml = "1.1.3"
 toml_edit = { version = "0.25.13", default-features = false, features = ["display", "parse"] }

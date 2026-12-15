@@ -1,0 +1,13 @@
+# Pin the Rust toolchain so CI and local builds are deterministic instead of
+# floating to whatever "stable" is newest: a release brings new clippy lints,
+# and CI refuses warnings, so an upgrade is a deliberate, reviewed change
+# (bump the channel here and in .github/workflows/ci.yml, fix what clippy
+# finds) rather than a red CI on an unrelated pull request on release day.
+#
+# This file wins over the `rustup default` that CI's dtolnay/rust-toolchain
+# step performs, so it governs CI too. The fuzz workspace builds on a dated
+# nightly instead: fuzz/rust-toolchain.toml, the nearest file for anything
+# run from fuzz/, names it.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

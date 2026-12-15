@@ -127,7 +127,7 @@ impl<'s> Store<'s> {
     ) -> Self {
         let mut fixed = HashMap::new();
         if let Some(b) = stream(cf, &format!("{dir}/__properties_version1.0")) {
-            for rec in b.get(header_len..).unwrap_or(&[]).chunks_exact(16) {
+            for rec in b.get(header_len..).unwrap_or(&[]).as_chunks::<16>().0 {
                 let tag = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
                 let mut value = [0u8; 8];
                 value.copy_from_slice(&rec[8..16]);
@@ -200,7 +200,9 @@ fn stream(cf: &mut Cf, path: &str) -> Option<Vec<u8>> {
 
 fn utf16le(b: &[u8]) -> String {
     let units: Vec<u16> = b
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     String::from_utf16_lossy(&units)

@@ -59,9 +59,14 @@ you want to preview.
 
 ```bash
 cargo fmt --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build --release --workspace
 cargo test --workspace
 ./eval/run.sh                        # if you touched extraction or layout
 ```
 
-The first three are what CI runs.
+The first four are what CI runs, on the toolchain `rust-toolchain.toml`
+pins (rustup installs it on first use). A new Rust release brings new
+clippy lints only when the pin moves: moving it, in that file and in
+`.github/workflows/ci.yml`, means fixing what clippy then finds, or allowing
+a lint on the item with a comment saying why.

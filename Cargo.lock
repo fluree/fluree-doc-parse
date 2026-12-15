@@ -1160,7 +1160,6 @@ name = "fluree-doc-ppt"
 version = "1.0.0"
 dependencies = [
  "cfb",
- "encoding_rs",
  "fluree-doc-model",
 ]
 

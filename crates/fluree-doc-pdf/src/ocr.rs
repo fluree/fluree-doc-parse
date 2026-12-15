@@ -3870,9 +3870,9 @@ mod tests {
             &vec![(0, Some(vec![("r0".to_string(), region)]))],
             crate::escalate::CropScale::Model,
             |c| {
-                let px = c.pixels.data.chunks_exact(4);
+                let (px, _) = c.pixels.data.as_chunks::<4>();
                 let n = px.len();
-                dark = Some(px.filter(|q| q[0] < 64).count() as f64 / n as f64);
+                dark = Some(px.iter().filter(|q| q[0] < 64).count() as f64 / n as f64);
             },
         );
         let dark = dark.expect("the region is cut");

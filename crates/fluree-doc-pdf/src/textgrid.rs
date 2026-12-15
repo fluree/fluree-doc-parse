@@ -2736,7 +2736,7 @@ fn wraps_stub(cols: &[(f64, f64)], above: &Line, l: &Line, below: Option<&Line>)
 /// brackets (`(a)`, `(iv)`) starts an item; a bold line over a plain one is a
 /// heading.
 fn qualifies(a: &Chunk, b: &Chunk) -> bool {
-    !(a.bold && !b.bold)
+    (!a.bold || b.bold)
         && b.text
             .strip_prefix('(')
             .is_some_and(|r| r.starts_with(|c: char| c.is_lowercase()))
@@ -2814,8 +2814,7 @@ fn running_columns(cols: &[(f64, f64)], lines: &[&Line]) -> Vec<bool> {
                 && up
                     .chunks
                     .iter()
-                    .filter(|a| column_of(cols, a) == Some(k))
-                    .next_back()
+                    .rfind(|a| column_of(cols, a) == Some(k))
                     .is_some_and(|a| runs_on(a, c))
             {
                 ran[k] += 1;
@@ -4218,7 +4217,7 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     // is not. The labels' own head reads the piece under it, not a rule
     // across the header.
     let group_run = |row: &[&Line], l: &Line, c: &Chunk| -> Option<(f64, f64)> {
-        if !column_of(&cols, c).is_some_and(|k| k > 0) {
+        if column_of(&cols, c).is_none_or(|k| k == 0) {
             return None;
         }
         rule_at(l, c, true).filter(|&(a, b)| {
@@ -4923,7 +4922,7 @@ fn body_downs(
     // centred down a group of three rows or more stands on it.
     let centred = |a: usize, b: usize, m: usize| {
         let len = b - a;
-        len >= 3 && (m == a + len / 2 || (len % 2 == 0 && m + 1 == a + len / 2))
+        len >= 3 && (m == a + len / 2 || (len.is_multiple_of(2) && m + 1 == a + len / 2))
     };
     let mut downs = Vec::new();
     // Values set centred, (row, first row, column): read into the group's
@@ -5092,10 +5091,14 @@ pub fn unruled_grids(
 ) -> Vec<usize> {
     (0..grids.len())
         .filter(|&i| {
-            !has_vertical(rules, &grids[i].bbox)
-                && !(ruled_row_by_row(&grids[i], rules, fills, lines)
-                    && !lumped(&grids[i], lines, fills)
-                    && !labels_outside(&grids[i], lines))
+            let g = &grids[i];
+            // Its horizontals do rule its rows, one by one.
+            let rows_ruled = || {
+                ruled_row_by_row(g, rules, fills, lines)
+                    && !lumped(g, lines, fills)
+                    && !labels_outside(g, lines)
+            };
+            !has_vertical(rules, &g.bbox) && !rows_ruled()
         })
         .collect()
 }

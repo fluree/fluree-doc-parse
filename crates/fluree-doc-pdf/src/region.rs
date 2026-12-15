@@ -208,7 +208,7 @@ fn panel_after_its_sentence(out: &mut Vec<Group>, frames: &[BBox], h: f64) {
                 let end = next
                     .lines
                     .iter()
-                    .position(|l| closes(l))
+                    .position(&closes)
                     .map_or(next.lines.len(), |k| k + 1);
                 next.lines[..end]
                     .iter()
@@ -220,7 +220,7 @@ fn panel_after_its_sentence(out: &mut Vec<Group>, frames: &[BBox], h: f64) {
             let end = next
                 .lines
                 .iter()
-                .position(|l| closes(l))
+                .position(&closes)
                 .map_or(next.lines.len(), |k| k + 1);
             let rest = next.lines.split_off(end);
             let run = Group {
@@ -1489,6 +1489,10 @@ fn panel_text(lines: &[&Line]) -> bool {
     lines.iter().filter(|l| words(l) >= PANEL_WORDS).count() * 2 >= lines.len()
 }
 
+/// A stretch parted around an inset (a panel or a caption): the column's
+/// lines before it, the inset's lines, and the column's lines after.
+type Parted = (Vec<Line>, Vec<Line>, Vec<Line>);
+
 /// A drawn box, shaded or outlined, set beside the column's text and holding
 /// lines of its own: a fact sheet's `Highlights` beside its project summary.
 /// The page-wide pass sees one column where the text under the box runs the
@@ -1506,10 +1510,7 @@ fn panel_text(lines: &[&Line]) -> bool {
 /// The panel reads after the column's text that stands beside it, and after
 /// the paragraph running on past its foot: the column's lines go on until
 /// one closes a sentence (`.`, `!`, `?`, `:`).
-fn sidebar(
-    group: Vec<Line>,
-    frames: &[BBox],
-) -> Result<(Vec<Line>, Vec<Line>, Vec<Line>), Vec<Line>> {
+fn sidebar(group: Vec<Line>, frames: &[BBox]) -> Result<Parted, Vec<Line>> {
     let upright: Vec<&Line> = group.iter().filter(|l| l.rotation_bucket == 0).collect();
     if upright.len() < 4 {
         return Err(group);
@@ -1614,10 +1615,7 @@ const CAPTION_REACH: f64 = 1.5;
 /// picture's width, and every such line is larger: a caption is set a size
 /// down from its text. Captions set at their text's size are read as the
 /// region pass reads them.
-fn caption_beside(
-    group: Vec<Line>,
-    pictures: &[BBox],
-) -> Result<(Vec<Line>, Vec<Line>, Vec<Line>), Vec<Line>> {
+fn caption_beside(group: Vec<Line>, pictures: &[BBox]) -> Result<Parted, Vec<Line>> {
     let level = |a: &BBox, b: &BBox| a.y1.min(b.y1) - a.y0.max(b.y0) > 0.0;
     let mut found: Option<(Vec<usize>, BBox)> = None;
     for p in pictures {
@@ -1821,6 +1819,10 @@ fn with_labels(
     parts
 }
 
+/// A stretch parted around a row of labels: the lines over the row, each
+/// label's lines, and the rest.
+type LabelledRow = (Vec<Line>, Vec<Vec<Line>>, Vec<Line>);
+
 /// A row of icons with their labels in `group`: the boxes of `labels`
 /// ([`crate::document`]'s icon rows) holding some of its lines, two or more.
 /// Read row by row, the labels' lines took turns (`FISHERY AND ECOSYSTEM
@@ -1829,7 +1831,7 @@ fn with_labels(
 /// after. A stretch with text beside the rows has none here: the rows read
 /// in their own column once the stretch is parted. Returns the lines
 /// over the row, each label's lines, and the rest.
-fn labelled_row(group: &[Line], labels: &[BBox]) -> Option<(Vec<Line>, Vec<Vec<Line>>, Vec<Line>)> {
+fn labelled_row(group: &[Line], labels: &[BBox]) -> Option<LabelledRow> {
     if labels.len() < 2 {
         return None;
     }

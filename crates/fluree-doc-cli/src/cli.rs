@@ -83,7 +83,8 @@ pub enum Commands {
     ///   fdoc convert report.pdf --format json -o report.json
     ///   fdoc convert ./docs/ --out-dir ./out -j 8
     ///   cat report.pdf | fdoc convert -
-    Convert(ConvertArgs),
+    // Boxed: its many flags would otherwise size every variant.
+    Convert(Box<ConvertArgs>),
 
     /// Read crops or images with the built-in OCR engine into word files
     ///

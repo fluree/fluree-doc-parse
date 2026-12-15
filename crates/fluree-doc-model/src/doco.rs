@@ -306,6 +306,10 @@ pub fn projected_cells(e: &Element) -> Option<Vec<Vec<String>>> {
     Some(rows)
 }
 
+/// Each non-empty cell's `(start, end)` char span in a table projection,
+/// keyed `(row, column)` in the raw grid.
+pub type CellSpans = BTreeMap<(usize, usize), (usize, usize)>;
+
 /// A table's projection text together with each non-empty cell's char span
 /// within it.
 ///
@@ -317,12 +321,10 @@ pub fn projected_cells(e: &Element) -> Option<Vec<Vec<String>>> {
 /// the RAW grid — the same indices the cell-emission loop iterates — and
 /// exist only for cells whose trimmed text is non-empty, i.e. the cells
 /// that actually appear in the projection.
-pub fn table_projection(
-    rows: &[Vec<String>],
-) -> (String, BTreeMap<(usize, usize), (usize, usize)>) {
+pub fn table_projection(rows: &[Vec<String>]) -> (String, CellSpans) {
     let mut out = String::new();
     let mut cursor = 0usize; // chars, not bytes
-    let mut spans: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    let mut spans: CellSpans = BTreeMap::new();
     for (r, row) in rows.iter().enumerate() {
         if r > 0 {
             out.push('\n');
@@ -499,8 +501,8 @@ fn spread_across_columns(
                 if let Some(p) = group {
                     found.heads.insert((r, c), p.to_string());
                 } else if all_named && named.len() == end - c && alone {
-                    for k in c + 1..end {
-                        out[r][k] = rows[r][c].clone();
+                    for cell in &mut out[r][c + 1..end] {
+                        *cell = rows[r][c].clone();
                     }
                     changed = true;
                 }
