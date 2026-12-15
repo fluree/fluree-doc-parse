@@ -5382,10 +5382,10 @@ mod tests {
     #[test]
     fn an_element_read_from_a_group_says_which_occurrence() {
         let mut e = el("doco:Paragraph", "Lena Holt", None);
-        e.group = Some(crate::element::GroupOccurrence {
+        e.group = Some(Box::new(crate::element::GroupOccurrence {
             name: "episodes/guests".into(),
             position: "2.1".into(),
-        });
+        }));
         let g = graph(&[e, el("doco:Paragraph", "No group.", None)]);
         let ps = find(&g, "doco:Paragraph");
         // Plain strings: a position is a place, `2.1`, and no number.
@@ -5398,11 +5398,11 @@ mod tests {
     #[test]
     fn a_turn_read_from_a_track_says_its_segments_and_its_place() {
         let mut e = el("doco:Paragraph", "Sunny skies.", None);
-        e.track_span = Some(crate::element::TrackSpan {
+        e.track_span = Some(Box::new(crate::element::TrackSpan {
             first_segment: 4,
             last_segment: 6,
             ordinal: 3,
-        });
+        }));
         let g = graph(&[e, el("doco:Paragraph", "No track.", None)]);
         let ps = find(&g, "doco:Paragraph");
         // Plain integers, as a turn's times are: an `xsd:integer` each.

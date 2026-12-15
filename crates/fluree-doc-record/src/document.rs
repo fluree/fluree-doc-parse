@@ -223,17 +223,19 @@ fn read_into(
             // spent again as the element's text.
             spend(budget, &s.title, &s.at)?;
             sections_read += 1;
+            // The box holding where in the track it was read.
+            budget.charge(heap(size_of::<TrackSpan>()))?;
             let section = Element {
                 turn: Some(Turn {
                     speaker: None,
                     start_ms: s.start_ms,
                     end_ms: s.end_ms,
                 }),
-                track_span: Some(TrackSpan {
+                track_span: Some(Box::new(TrackSpan {
                     first_segment: s.segment,
                     last_segment: s.segment,
                     ordinal: sections_read,
-                }),
+                })),
                 ..heading(s.title, section_level, &s.at, tag)
             };
             budget.push(&mut elements, section, &[])?;
@@ -254,14 +256,15 @@ fn read_into(
             // turns, and its text is spent again as the element's.
             spend(budget, &text, &read.speech)?;
             turns_read += 1;
+            budget.charge(heap(size_of::<TrackSpan>()))?;
             // The captions it was read from, by the segments they are.
             let segment = |caption: usize| read.segments[part.said.start + caption];
             let e = Element {
-                track_span: Some(TrackSpan {
+                track_span: Some(Box::new(TrackSpan {
                     first_segment: segment(from.start),
                     last_segment: segment(from.end - 1),
                     ordinal: turns_read,
-                }),
+                })),
                 ..paragraph(text, Some(turn), &read.speech, tag)
             };
             budget.push(&mut elements, e, &[])?;
@@ -338,6 +341,8 @@ fn spend(budget: &mut Budget, text: &str, at: &Source) -> Result<(), RecordError
     budget.spend_text(&at.path)?;
     budget.spend_text(&at.field)?;
     if let Some(g) = &at.group {
+        // The element's box holding it, and its strings.
+        budget.charge(heap(size_of::<GroupOccurrence>()))?;
         budget.spend_text(&g.name)?;
         budget.spend_text(&g.position)?;
     }
@@ -568,7 +573,7 @@ fn element(kind: &str, text: String, at: &Source, tag: &'static str) -> Element 
     Element {
         source_path: Some(at.path.clone()),
         source_field: Some(at.field.clone()),
-        group: at.group.clone(),
+        group: at.group.clone().map(Box::new),
         // The class of every element is what the plan says its field is.
         // Nothing about it was inferred.
         ..Element::new(kind, text, tag, "declared")

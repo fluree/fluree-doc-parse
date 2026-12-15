@@ -375,13 +375,19 @@ pub struct Element {
     /// Every element read from the field carries it, each paragraph of a
     /// long value among them. Absent for a field outside any group, for
     /// what a track holds, and for every other reader.
+    ///
+    /// Boxed, as [`Element::track_span`] is: every element of every
+    /// document holds the field, and almost none fills it, so it takes a
+    /// pointer's room rather than the occurrence's (8 bytes, not 48).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<GroupOccurrence>,
+    pub group: Option<Box<GroupOccurrence>>,
     /// The segments of a track a turn or a section was assembled from, and
     /// its place among the track's elements ([`TrackSpan`]), for elements
-    /// read from a media asset's tracks. Absent everywhere else.
+    /// read from a media asset's tracks. Absent everywhere else. Boxed,
+    /// for the room it would otherwise take in every element (8 bytes, not
+    /// 32).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub track_span: Option<TrackSpan>,
+    pub track_span: Option<Box<TrackSpan>>,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -1118,6 +1124,26 @@ mod tests {
              This output is missing it."
         );
         assert!(is_past_limit(PAST_WORK_LIMIT) && !is_past_limit("LaterPage"));
+    }
+
+    #[test]
+    fn an_element_s_rarely_filled_fields_take_a_pointer_s_room() {
+        // Every element of every document holds these, and only a record's
+        // fill them: held inline they made each element 80 bytes larger.
+        // The types are pinned (this does not build if either is held
+        // inline again), and the room each takes is a pointer's.
+        use std::mem::size_of;
+        fn fields(e: &Element) -> (&Option<Box<GroupOccurrence>>, &Option<Box<TrackSpan>>) {
+            (&e.group, &e.track_span)
+        }
+        let e = Element::new("Paragraph", "a", "rust", "declared");
+        assert!(fields(&e).0.is_none() && fields(&e).1.is_none());
+        assert_eq!(
+            size_of::<Option<Box<GroupOccurrence>>>(),
+            size_of::<usize>()
+        );
+        assert!(size_of::<GroupOccurrence>() > size_of::<usize>());
+        assert!(size_of::<TrackSpan>() > size_of::<usize>());
     }
 
     #[test]
