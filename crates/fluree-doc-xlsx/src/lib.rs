@@ -746,6 +746,23 @@ fn builtin_fmt(id: u32) -> NumFmt {
     }
 }
 
+/// The most decimal places a number format shows: thirty, the most Excel's
+/// Format Cells dialog offers (whether Excel shows more under a custom code
+/// is not checked). ECMA-376 sets no limit on a format code, so a hostile
+/// file can ask for a million; it is read as asking for thirty, rather than
+/// spelling a megabyte of zeros into every cell it styles.
+const MAX_FORMAT_DECIMALS: usize = 30;
+
+/// The most integer digits a number format pads with zeros: Excel takes a
+/// format code of at most 255 characters, so no code it writes asks for
+/// more.
+const MAX_FORMAT_INT_ZEROS: usize = 255;
+
+/// The most characters of literal text a format section shows on either
+/// side of its digits, for the same 255-character bound: a format quoting a
+/// megabyte of text would otherwise write it into every cell it styles.
+const MAX_FORMAT_LITERAL: usize = 255;
+
 /// The last id [`builtin_fmt`] knows: every id past it is General.
 const LAST_BUILTIN_FMT: u32 = 58;
 
@@ -983,6 +1000,14 @@ impl NumSection {
                 c => literal(&mut s, &mut phase, &c.to_string()),
             }
         }
+        // Each placeholder and literal is read as written; what a cell
+        // shows is bounded by what an Excel format code can ask for.
+        // `dec_min` can stay above the bound: no more than `dec_max`
+        // decimals are rendered, so each one shows.
+        s.dec_max = s.dec_max.min(MAX_FORMAT_DECIMALS);
+        s.int_zeros = s.int_zeros.min(MAX_FORMAT_INT_ZEROS);
+        truncate_chars(&mut s.prefix, MAX_FORMAT_LITERAL);
+        truncate_chars(&mut s.suffix, MAX_FORMAT_LITERAL);
         Some(s)
     }
 
@@ -995,10 +1020,9 @@ impl NumSection {
         while frac.len() > self.dec_min && frac.ends_with('0') {
             frac.pop();
         }
-        let mut int = int.trim_start_matches('0').to_string();
-        while int.len() < self.int_zeros {
-            int.insert(0, '0');
-        }
+        let int = int.trim_start_matches('0');
+        let pad = self.int_zeros.saturating_sub(int.len());
+        let mut int = format!("{}{int}", "0".repeat(pad));
         if self.grouping {
             let digits: Vec<char> = int.chars().collect();
             int = digits
@@ -1012,6 +1036,16 @@ impl NumSection {
         }
         let point = if self.point { "." } else { "" };
         format!("{}{int}{point}{frac}{}", self.prefix, self.suffix)
+    }
+}
+
+/// `text` cut to its first `max` characters, never inside one. A character
+/// here is a code point, not a grapheme cluster: a cut can part a letter
+/// from its combining accent or split an emoji sequence, which only a
+/// literal past 255 code points, written by no Excel, can meet.
+fn truncate_chars(text: &mut String, max: usize) {
+    if let Some((end, _)) = text.char_indices().nth(max) {
+        text.truncate(end);
     }
 }
 
@@ -1352,7 +1386,9 @@ pub fn format_number(raw: &str, style: &CellStyle, date1904: bool) -> String {
     };
     match &*style.format {
         NumFmt::General => format_general(v),
-        NumFmt::Percent(decimals) => format!("{:.*}%", decimals, v * 100.0),
+        NumFmt::Percent(decimals) => {
+            format!("{:.*}%", (*decimals).min(MAX_FORMAT_DECIMALS), v * 100.0)
+        }
         NumFmt::Number(f) => f.format(v),
         fmt => format_serial(v, fmt.clone(), date1904),
     }
@@ -1511,8 +1547,9 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                         {
                             let st = ctx.styles.get(style);
                             // A shared string before it is copied; any other
-                            // text, at most a format's few literals over the
-                            // value, once made.
+                            // text once made: a number through its format is
+                            // at most a few hundred digits between at most
+                            // 255 literal characters on either side.
                             if let Some(s) = (kind == "s")
                                 .then(|| value.trim().parse::<usize>().ok())
                                 .flatten()
@@ -3037,6 +3074,75 @@ mod tests {
         assert_eq!(b(44, -3.0), "(3.00)");
         assert_eq!(builtin_fmt(0), NumFmt::General);
         assert_eq!(builtin_fmt(11), NumFmt::General);
+    }
+
+    /// The text of cell A1, alone on a sheet, holding `v` in the custom
+    /// format `code`.
+    fn formatted(code: &str, v: &str) -> String {
+        let code = code
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
+        let styles = format!(
+            "<styleSheet {NS}><numFmts count=\"1\"><numFmt numFmtId=\"200\" formatCode=\"{code}\"/></numFmts>\
+             <cellXfs count=\"1\"><xf numFmtId=\"200\"/></cellXfs></styleSheet>"
+        );
+        let bytes = workbook(
+            &[("Sheet", sheet(&[num("A1", 0, v)], ""), None)],
+            &[("xl/styles.xml", styles.into_bytes())],
+        );
+        let els = parse(&bytes).unwrap();
+        assert_eq!(
+            els.len(),
+            2,
+            "{:?}",
+            els.iter().map(|e| &e.text).collect::<Vec<_>>()
+        );
+        els[1].text.clone()
+    }
+
+    #[test]
+    fn a_percent_format_shows_at_most_thirty_decimals() {
+        // Seventy thousand decimals: past the 65,535 places `format!`
+        // takes, which panicked the reader.
+        let code = format!("0.{}%", "0".repeat(70_000));
+        assert_eq!(
+            formatted(&code, "0.125"),
+            format!("12.5{}%", "0".repeat(29))
+        );
+    }
+
+    #[test]
+    fn a_number_format_shows_at_most_thirty_decimals() {
+        // A million decimals spelled into every cell the format styles.
+        let code = format!("0.{}", "0".repeat(1 << 20));
+        assert_eq!(formatted(&code, "1.5"), format!("1.5{}", "0".repeat(29)));
+        // Optional decimals past the bound drop their zeros as ever.
+        let code = format!("0.0{}", "#".repeat(1 << 20));
+        assert_eq!(formatted(&code, "1.25"), "1.25");
+    }
+
+    #[test]
+    fn a_number_format_pads_at_most_255_integer_zeros() {
+        // A million integer zeros, each once inserted at the front of the
+        // digits: quadratic, and a megabyte into every cell.
+        let code = "0".repeat(1 << 20);
+        assert_eq!(formatted(&code, "7"), format!("{}7", "0".repeat(254)));
+    }
+
+    #[test]
+    fn a_number_format_shows_at_most_255_literal_characters_a_side() {
+        // A megabyte of literal text, quoted, escaped, as a currency
+        // symbol or bare, written into every cell the format styles.
+        let m = 1 << 20;
+        let quoted = format!("\"{}\"0", "x".repeat(m));
+        assert_eq!(formatted(&quoted, "7"), format!("{}7", "x".repeat(255)));
+        let escaped = format!("0{}", "\\y".repeat(m));
+        assert_eq!(formatted(&escaped, "7"), format!("7{}", "y".repeat(255)));
+        let currency = format!("[${}-407]0", "€".repeat(m));
+        assert_eq!(formatted(&currency, "7"), format!("{}7", "€".repeat(255)));
+        let bare = format!("{}0", "-".repeat(m));
+        assert_eq!(formatted(&bare, "7"), format!("{}7", "-".repeat(255)));
     }
 
     #[test]

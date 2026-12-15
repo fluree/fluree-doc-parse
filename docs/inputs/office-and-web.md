@@ -514,7 +514,12 @@ flattened out of it. So this reader measures after all, but only shape.
   not the file's. Dates and times are ISO where the cell's format says the
   number is one. A format this does not read — conditions, exponents,
   fractions — falls back to the shortest decimal that reads back to the
-  value. Colours are not rendered.
+  value. A format shows at most 30 decimals, the most Excel's Format Cells
+  dialog offers, and at most 255 integer zeros and 255 characters of text
+  on either side of its digits, the length of Excel's longest format code:
+  one that asks for more is read at that bound. Whether Excel shows more
+  decimals under a custom code than its dialog offers has not been checked.
+  Colours are not rendered.
 - **What the cell stores comes with it, typed.** A table's `datums`, and
   `doc:cellDatum` in [DoCO](../formats/doco.md#table-cells-are-nodes), hold
   each number at full precision whatever its format rounds away (`0.12345`

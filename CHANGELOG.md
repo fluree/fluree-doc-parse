@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- XLSX: a number format that asks for more decimals than the 30 Excel's
+  Format Cells dialog offers no longer panics the reader, or spells its
+  zeros into every cell it styles. Such a format is read at 30 decimals, and
+  one that pads with more than 255 integer zeros, or quotes more than 255
+  characters of text on either side of its digits, at 255, the length of
+  Excel's longest format code. A PPTX chart's cached values, shown through
+  the same number formats, are fixed with it.
+
 ## 1.0.0 - 2026-12-04
 
 The first tagged release of `fdoc` and the `fluree-doc-*` crates.
