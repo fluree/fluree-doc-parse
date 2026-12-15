@@ -11,6 +11,16 @@
   characters of text on either side of its digits, at 255, the length of
   Excel's longest format code. A PPTX chart's cached values, shown through
   the same number formats, are fixed with it.
+- XLSX: a percentage is rounded as the other number formats are, from the
+  fifteen significant digits Excel keeps and half away from zero: `0.00%`
+  shows 0.02675 as 2.68%, not the binary double's 2.67%, thirty decimals
+  show no binary noise, and a negative that rounds to zero shows 0%, not
+  -0%. A percent format with optional decimals (`0.##%`) or more than one
+  `%` is read placeholder by placeholder where the number format reads it;
+  one it does not, with a condition such as `[>0]`, shows the decimals it
+  always shows. Many `%` or scaling commas no longer overflow on their
+  multiplier alone, and a value a format scales past the largest double
+  shows as General rather than as a wrong number.
 
 ## 1.0.0 - 2026-12-04
 

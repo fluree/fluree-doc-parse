@@ -72,7 +72,7 @@ pub use fluree_doc_ooxml::{read_media, read_media_head, read_pictures, MAX_MEDIA
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Debug)]
 pub enum XlsxError {
@@ -789,11 +789,23 @@ pub fn custom_fmt(code: &str) -> NumFmt {
         }
     }
     if bare.contains('%') {
-        let decimals = bare
+        // A plain percentage, one `%` and only zeros after the point, shows
+        // that many decimals. Any other (`0.##%`, `0.?000%`, `0%%`) is read
+        // placeholder by placeholder, and where it cannot be, shows the
+        // decimals it always shows.
+        let places: String = bare
             .split_once('.')
-            .map(|(_, tail)| tail.chars().take_while(|c| *c == '0').count())
-            .unwrap_or(0);
-        return NumFmt::Percent(decimals);
+            .map(|(_, tail)| {
+                tail.chars()
+                    .take_while(|c| matches!(c, '0' | '#' | '?'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if bare.matches('%').count() == 1 && places.chars().all(|c| c == '0') {
+            return NumFmt::Percent(places.len());
+        }
+        let always = places.rfind('0').map_or(0, |i| i + 1);
+        return NumberFormat::parse(code).map_or(NumFmt::Percent(always), NumFmt::Number);
     }
     let date = bare.contains('y') || bare.contains('d');
     let time = bare.contains('h') || bare.contains('s');
@@ -867,7 +879,11 @@ impl NumberFormat {
             (false, true) if s.len() >= 3 => (&s[2], false),
             _ => (&s[0], false),
         };
-        let shown = section.render(v.abs());
+        // A value its section scales past the largest double has no digits
+        // to show: the cell shows its value, rather than a wrong one.
+        let Some(shown) = section.render(v.abs()) else {
+            return format_general(v);
+        };
         // One section serves negatives with a minus in front of everything,
         // unless the value rounds away to nothing.
         if signed && shown.chars().any(|c| c.is_ascii_digit() && c != '0') {
@@ -1011,11 +1027,19 @@ impl NumSection {
         Some(s)
     }
 
-    fn render(&self, v: f64) -> String {
+    fn render(&self, v: f64) -> Option<String> {
         if !self.digits {
-            return format!("{}{}", self.prefix, self.suffix);
+            return Some(format!("{}{}", self.prefix, self.suffix));
         }
-        let v = v * 100f64.powi(self.percent as i32) / 1000f64.powi(self.scale as i32);
+        // Each `%` multiplies by a hundred and each scaling comma divides
+        // by a thousand: the two net out to one power of ten, so a value
+        // whose result is a double reaches it however many there are. One
+        // past the largest double has no digits to show.
+        let exp = 2 * self.percent as i64 - 3 * self.scale as i64;
+        let v = times_ten_to(v, exp);
+        if !v.is_finite() {
+            return None;
+        }
         let (int, mut frac) = round_decimal(v, self.dec_max);
         while frac.len() > self.dec_min && frac.ends_with('0') {
             frac.pop();
@@ -1035,8 +1059,31 @@ impl NumSection {
                 .collect();
         }
         let point = if self.point { "." } else { "" };
-        format!("{}{int}{point}{frac}{}", self.prefix, self.suffix)
+        Some(format!("{}{int}{point}{frac}{}", self.prefix, self.suffix))
     }
+}
+
+/// `v` times ten to the `exp`, multiplied or divided at most 1e300 at a
+/// time, a power a double holds. Each step moves `v` toward the result, so
+/// no step leaves the doubles when the result is one; the steps stop once
+/// `v` is zero or past the largest double, which no further step changes.
+fn times_ten_to(mut v: f64, mut exp: i64) -> f64 {
+    const STEP: i64 = 300;
+    // Each power read as a literal is the double nearest it; `powi`
+    // multiplies its way there and drifts past 1e22, the last power of ten
+    // a double holds exactly. They are read once, not once a cell.
+    static POWERS: LazyLock<Vec<f64>> = LazyLock::new(|| {
+        (0..=STEP)
+            .map(|k| format!("1e{k}").parse().unwrap_or(f64::INFINITY))
+            .collect()
+    });
+    while exp != 0 && v != 0.0 && v.is_finite() {
+        let k = exp.clamp(-STEP, STEP);
+        let power = POWERS[k.unsigned_abs() as usize];
+        v = if k > 0 { v * power } else { v / power };
+        exp -= k;
+    }
+    v
 }
 
 /// `text` cut to its first `max` characters, never inside one. A character
@@ -1386,12 +1433,28 @@ pub fn format_number(raw: &str, style: &CellStyle, date1904: bool) -> String {
     };
     match &*style.format {
         NumFmt::General => format_general(v),
-        NumFmt::Percent(decimals) => {
-            format!("{:.*}%", (*decimals).min(MAX_FORMAT_DECIMALS), v * 100.0)
-        }
+        NumFmt::Percent(decimals) => format_percent(v, (*decimals).min(MAX_FORMAT_DECIMALS)),
         NumFmt::Number(f) => f.format(v),
         fmt => format_serial(v, fmt.clone(), date1904),
     }
+}
+
+/// `v` as a percentage at `decimals` places, rounded as a number format
+/// rounds ([`round_decimal`]): 0.02675 at two places is 2.68%, where the
+/// binary double, 2.67499…%, would show 2.67%. A value past the largest
+/// double once multiplied shows as General.
+fn format_percent(v: f64, decimals: usize) -> String {
+    let p = v * 100.0;
+    if !p.is_finite() {
+        return format_general(v);
+    }
+    let (int, frac) = round_decimal(p.abs(), decimals);
+    // A minus, as a number format writes it, only in front of a digit that
+    // is not zero: -0 and -0.001 under `0%` are 0%, not -0%.
+    let shown = int.bytes().chain(frac.bytes()).any(|b| b != b'0');
+    let sign = if p < 0.0 && shown { "-" } else { "" };
+    let point = if decimals > 0 { "." } else { "" };
+    format!("{sign}{int}{point}{frac}%")
 }
 
 /// What a cell stores, typed, where its type is not text: a number at full
@@ -3143,6 +3206,91 @@ mod tests {
         assert_eq!(formatted(&currency, "7"), format!("{}7", "€".repeat(255)));
         let bare = format!("{}0", "-".repeat(m));
         assert_eq!(formatted(&bare, "7"), format!("{}7", "-".repeat(255)));
+    }
+
+    #[test]
+    fn a_percentage_rounds_as_a_number_format_does() {
+        // Rounded from the binary double, 0.02675 at two places showed as
+        // 2.67%, and 0.1234 at thirty as 12.339999999999999857891452847980%.
+        assert_eq!(formatted("0.00%", "0.02675"), "2.68%");
+        assert_eq!(formatted("0.00%", "-0.02675"), "-2.68%");
+        assert_eq!(formatted("0.000%", "0.012345"), "1.235%");
+        let thirty = format!("0.{}%", "0".repeat(30));
+        assert_eq!(
+            formatted(&thirty, "0.1234"),
+            format!("12.34{}%", "0".repeat(28))
+        );
+        // Past its fifteenth digit a double's integer part is noise.
+        assert_eq!(
+            formatted("0.0%", "1e306"),
+            format!("1{}.0%", "0".repeat(308))
+        );
+    }
+
+    #[test]
+    fn a_percent_format_reads_every_decimal_placeholder() {
+        // Only the zeros after the point were counted, so `0.##%` showed
+        // 0.125 as 13%.
+        assert_eq!(formatted("0.##%", "0.125"), "12.5%");
+        assert_eq!(formatted("0.?000%", "0.125"), "12.5000%");
+        // Each `%` multiplies by a hundred.
+        assert_eq!(formatted("0%%", "0.5"), "5000%%");
+        // One this does not read keeps the decimals it always shows.
+        assert_eq!(custom_fmt("[>0]0.?00%"), NumFmt::Percent(3));
+        assert_eq!(custom_fmt("[>0]0.0#%"), NumFmt::Percent(1));
+    }
+
+    #[test]
+    fn a_value_scaled_past_the_largest_double_shows_as_general() {
+        // Two hundred `%` multiply any value past the largest double; the
+        // multiplier alone did, and the cell showed a 0 under all its signs.
+        let many = "%".repeat(200);
+        assert_eq!(formatted(&format!("0{many}"), "1"), "1");
+        assert_eq!(formatted(&format!("0;0{many}"), "-1"), "-1");
+        assert_eq!(formatted(&format!("0{many}"), "0"), format!("0{many}"));
+        // A value small enough to stay a double is multiplied out.
+        let some = "%".repeat(160);
+        assert_eq!(
+            formatted(&format!("0{some}"), "1e-300"),
+            format!("1{}{some}", "0".repeat(20))
+        );
+        // And divided out, past the 1e308 a thousand to the 103rd would be.
+        let code = format!("0.{}{}", "0".repeat(30), ",".repeat(103));
+        assert_eq!(
+            formatted(&code, "1e300"),
+            format!("0.000000001{}", "0".repeat(21))
+        );
+        // As does a plain percentage of a value a hundred times too large.
+        assert_eq!(formatted("0%", "1e307"), format_general(1e307));
+    }
+
+    #[test]
+    fn percents_and_scaling_commas_net_out_before_they_scale() {
+        // A hundred and fifty `%` multiplied 1e10 past the largest double
+        // before fifty commas could divide it back: the cell showed its
+        // General form, where the format asks for 1e160.
+        let code = format!("0{}{}", ",".repeat(50), "%".repeat(150));
+        assert_eq!(
+            formatted(&code, "1e10"),
+            format!("1{}{}", "0".repeat(160), "%".repeat(150))
+        );
+        let code = format!("0{}{}", ",".repeat(100), "%".repeat(200));
+        assert_eq!(
+            formatted(&code, "7"),
+            format!("7{}{}", "0".repeat(100), "%".repeat(200))
+        );
+    }
+
+    #[test]
+    fn a_percentage_is_negative_only_where_a_digit_shows() {
+        // Its sign was the double's, so -0 and any negative that rounds
+        // away showed as -0%, where a number format, and Excel, shows 0%.
+        assert_eq!(format_percent(-0.0, 0), "0%");
+        assert_eq!(format_percent(-0.001, 0), "0%");
+        assert_eq!(format_percent(-0.004, 0), "0%");
+        assert_eq!(format_percent(-1e-7, 1), "0.0%");
+        assert_eq!(format_percent(-0.005, 0), "-1%");
+        assert_eq!(format_percent(-1e-5, 3), "-0.001%");
     }
 
     #[test]
