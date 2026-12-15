@@ -21,6 +21,14 @@
   always shows. Many `%` or scaling commas no longer overflow on their
   multiplier alone, and a value a format scales past the largest double
   shows as General rather than as a wrong number.
+- XLSX: a percent format keeps its literals, sections and grouping, as any
+  other number format: `#,##0.00%` shows 12.345 as 1,234.50%, not
+  1234.50%, `0.00%;(0.00%)` a negative in parentheses, `0.00 %` its space,
+  and an accounting format's zero section its dash rather than 0%. One
+  whose first section has a `%` but which the number format does not read,
+  with a condition, an exponent or a fraction, is still shown as a bare
+  percentage at the decimals it always shows; one whose `%` is only in a
+  later section, as `[=0]?;0%`, shows as General, as before.
 
 ## 1.0.0 - 2026-12-04
 

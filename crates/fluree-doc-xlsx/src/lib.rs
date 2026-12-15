@@ -704,14 +704,19 @@ impl Styles {
 /// `1,234.50` grouped, `$` or `EUR` beside it. A cell is read for the text
 /// Excel shows, and an amount in an invoice is shown as one. What this
 /// does not read (conditions, scientific notation, fractions) falls back
-/// to the shortest decimal.
+/// to the shortest decimal, unless its first section has a `%`: that one
+/// is a [`NumFmt::Percent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NumFmt {
     General,
     Date,
     Time,
     DateTime,
-    /// Decimal places shown.
+    /// A percentage at this many decimal places, with no literal text,
+    /// other section or grouping: built-in formats 9 and 10, and a code
+    /// whose first section has a `%` but which the number format does not
+    /// read (one with a condition, an exponent or a fraction). Any other
+    /// percent code is a [`NumFmt::Number`].
     Percent(usize),
     /// Digits, grouping and the literal text around them.
     Number(NumberFormat),
@@ -789,10 +794,14 @@ pub fn custom_fmt(code: &str) -> NumFmt {
         }
     }
     if bare.contains('%') {
-        // A plain percentage, one `%` and only zeros after the point, shows
-        // that many decimals. Any other (`0.##%`, `0.?000%`, `0%%`) is read
-        // placeholder by placeholder, and where it cannot be, shows the
-        // decimals it always shows.
+        // A percentage is a number format in which each `%` multiplies by
+        // a hundred: read as one, it keeps its literals (`0.00 %`),
+        // sections (`0.00%;(0.00%)`) and grouping, and reads `0.##%`
+        // placeholder by placeholder. One the number format does not
+        // read, with a condition say, shows the decimals it always shows.
+        if let Some(format) = NumberFormat::parse(code) {
+            return NumFmt::Number(format);
+        }
         let places: String = bare
             .split_once('.')
             .map(|(_, tail)| {
@@ -801,11 +810,8 @@ pub fn custom_fmt(code: &str) -> NumFmt {
                     .collect()
             })
             .unwrap_or_default();
-        if bare.matches('%').count() == 1 && places.chars().all(|c| c == '0') {
-            return NumFmt::Percent(places.len());
-        }
         let always = places.rfind('0').map_or(0, |i| i + 1);
-        return NumberFormat::parse(code).map_or(NumFmt::Percent(always), NumFmt::Number);
+        return NumFmt::Percent(always);
     }
     let date = bare.contains('y') || bare.contains('d');
     let time = bare.contains('h') || bare.contains('s');
@@ -827,8 +833,9 @@ pub fn custom_fmt(code: &str) -> NumFmt {
 /// `#,##0.00 [$EUR]`), accounting padding (`_(` and `* ` take space and
 /// show nothing), parenthesised negatives, and scaling by trailing commas.
 /// A format outside that — a condition, an exponent, a fraction, digits on
-/// both sides of a literal, text placeholders — is not read at all, and
-/// the cell shows its General form.
+/// both sides of a literal, text placeholders — is not read at all: the
+/// cell shows its General form or, where the first section has a `%`, a
+/// bare [`NumFmt::Percent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberFormat {
     sections: Vec<NumSection>,
@@ -3070,8 +3077,8 @@ mod tests {
         assert_eq!(custom_fmt("h:mm"), NumFmt::Time);
         assert_eq!(custom_fmt("d-mmm-yy h:mm"), NumFmt::DateTime);
         assert_eq!(custom_fmt("[$-409]mmm-yy;@"), NumFmt::Date);
-        assert_eq!(custom_fmt("0.0%"), NumFmt::Percent(1));
-        assert_eq!(custom_fmt("0%"), NumFmt::Percent(0));
+        assert!(matches!(custom_fmt("0.0%"), NumFmt::Number(_)));
+        assert_eq!(custom_fmt("[<1]0.0%"), NumFmt::Percent(1));
         assert!(matches!(custom_fmt("#,##0.00"), NumFmt::Number(_)));
         assert!(matches!(custom_fmt("\"Days:\" 0"), NumFmt::Number(_)));
         assert_eq!(custom_fmt("0.00E+00"), NumFmt::General);
@@ -3171,6 +3178,12 @@ mod tests {
         let code = format!("0.{}%", "0".repeat(70_000));
         assert_eq!(
             formatted(&code, "0.125"),
+            format!("12.5{}%", "0".repeat(29))
+        );
+        // A condition keeps it out of the number format: it is shown as a
+        // count of decimals, bounded on its own path.
+        assert_eq!(
+            formatted(&format!("[>0]{code}"), "0.125"),
             format!("12.5{}%", "0".repeat(29))
         );
     }
@@ -3279,6 +3292,39 @@ mod tests {
             formatted(&code, "7"),
             format!("7{}{}", "0".repeat(100), "%".repeat(200))
         );
+    }
+
+    #[test]
+    fn a_percent_format_keeps_its_literals_sections_and_grouping() {
+        // Read as a bare count of decimals, a percent format dropped all
+        // but its digits and one `%`.
+        assert_eq!(formatted("#,##0.00%", "12.345"), "1,234.50%");
+        assert_eq!(formatted("0.00%;(0.00%)", "-0.0268"), "(2.68%)");
+        assert_eq!(formatted("0.00 %", "0.25"), "25.00 %");
+        assert_eq!(formatted("0%\\%", "0.5"), "50%%");
+        let accounting = "_-* #,##0%_-;\\-* #,##0%_-;_-* \"-\"_-;_-@_-";
+        assert_eq!(formatted(accounting, "0"), "-");
+        assert_eq!(formatted(accounting, "-12.5"), "-1,250%");
+        // One the number format does not read is a bare percentage, and a
+        // `%` only after the first section does not make one.
+        assert_eq!(formatted("[>0]#,##0.0%", "12.345"), "1234.5%");
+        assert_eq!(custom_fmt("[=0]?;0%"), NumFmt::General);
+    }
+
+    #[test]
+    fn a_custom_percentage_shows_what_a_built_in_one_does() {
+        // `0%` and `0.00%` are read as number formats; built-in ids 9 and
+        // 10 spell the same codes and are shown by `format_percent`.
+        let values = [
+            "0.02675", "-0.02675", "-0", "-0.001", "-0.004", "-1e-7", "0.5", "123.456", "1e306",
+            "1e307", "1e-300",
+        ];
+        for (code, decimals) in [("0%", 0), ("0.00%", 2)] {
+            for v in values {
+                let built_in = format_percent(v.parse().unwrap(), decimals);
+                assert_eq!(formatted(code, v), built_in, "{code} on {v}");
+            }
+        }
     }
 
     #[test]

@@ -509,19 +509,23 @@ flattened out of it. So this reader measures after all, but only shape.
 - **A cell's text is what Excel shows.** A number is rendered through its
   format: fixed decimals (`14.50`), grouping (`1,234.50`), a currency sign
   or code beside it, negatives in parentheses, thousands scaled out,
-  percentages as percentages, each rounded half away from zero from the
-  fifteen significant digits Excel keeps (`2.675` under `0.00` is `2.68`,
-  where the binary double would round down). The built-in currency formats
-  show grouping and decimals but no sign, because which sign is the reader's
-  locale and not the file's. Dates and times are ISO where the cell's format
-  says the number is one. A format this does not read — conditions,
-  exponents, fractions — falls back to the shortest decimal that reads back
-  to the value. A format shows at most 30 decimals, the most Excel's Format
-  Cells dialog offers, and at most 255 integer zeros and 255 characters of
-  text on either side of its digits, the length of Excel's longest format
-  code: one that asks for more is read at that bound. Whether Excel shows
-  more decimals under a custom code than its dialog offers has not been
-  checked. Colours are not rendered.
+  percentages as percentages with the same literals, sections and grouping,
+  each rounded half away from zero from the fifteen significant digits Excel
+  keeps (`2.675` under `0.00` is `2.68`, where the binary double would round
+  down). The built-in currency formats show grouping and decimals but no
+  sign, because which sign is the reader's locale and not the file's. Dates
+  and times are ISO where the cell's format says the number is one. A format
+  this does not read — conditions, exponents, fractions — falls back to the
+  shortest decimal that reads back to the value, unless its first section
+  has a `%`: that one is still a percentage, at the decimals it always
+  shows, but without its literals, other sections or grouping
+  (`[>0]#,##0.0%` shows 12.345 as 1234.5%). A `%` in a later section only
+  does not make one: `[=0]?;0%` falls back. A format shows at most 30
+  decimals, the most Excel's Format Cells dialog offers, and at most 255
+  integer zeros and 255 characters of text on either side of its digits, the
+  length of Excel's longest format code: one that asks for more is read at
+  that bound. Whether Excel shows more decimals under a custom code than its
+  dialog offers has not been checked. Colours are not rendered.
 - **What the cell stores comes with it, typed.** A table's `datums`, and
   `doc:cellDatum` in [DoCO](../formats/doco.md#table-cells-are-nodes), hold
   each number at full precision whatever its format rounds away (`0.12345`
