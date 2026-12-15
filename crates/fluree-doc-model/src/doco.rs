@@ -2009,6 +2009,15 @@ impl<'a, W: Write> Emitter<'a, W> {
             self.at(idx).insert("doc:startMs".into(), json!(t.start_ms));
             self.at(idx).insert("doc:endMs".into(), json!(t.end_ms));
         }
+        // A record places an element in one of its fields.
+        if let Some(path) = &e.source_path {
+            self.at(idx)
+                .insert("doc:sourcePath".into(), Value::String(path.clone()));
+        }
+        if let Some(field) = &e.source_field {
+            self.at(idx)
+                .insert("doc:sourceField".into(), Value::String(field.clone()));
+        }
     }
 
     fn set_offsets(&mut self, idx: usize, start: usize, end: usize) {
@@ -2380,6 +2389,31 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
                 let start = span.map(|(s, _)| s);
                 em.set_links(title, e, start);
                 em.attach_header(doc_idx, title);
+                let iri = em.iri_of(Kind::Element, title);
+                em.slide_nodes.entry(e.page).or_insert(iri);
+            }
+            // A heading that governs nothing (a record field's) stands
+            // where it is read, in the section open there.
+            "doco:SectionTitle" | "doco:Title" if e.in_place => {
+                let level = match e.kind.as_str() {
+                    "doco:Title" => 1,
+                    _ => e.level.unwrap_or(1).clamp(1, 6),
+                };
+                let parent = em.current_parent();
+                let title = em.node(
+                    Kind::Element,
+                    "doco:SectionTitle",
+                    Some(&format!("h{level}")),
+                );
+                let text = projection_text(e);
+                em.set_text(title, &text);
+                em.set_provenance(title, e);
+                if let Some((s, t)) = span {
+                    em.set_offsets(title, s, t);
+                }
+                let start = span.map(|(s, _)| s);
+                em.set_links(title, e, start);
+                em.attach(parent, title);
                 let iri = em.iri_of(Kind::Element, title);
                 em.slide_nodes.entry(e.page).or_insert(iri);
             }
@@ -3517,6 +3551,41 @@ mod tests {
             .max()
             .unwrap();
         assert!(by_text("Welcome")["nif:beginIndex"].as_u64().unwrap() > body_end);
+    }
+
+    #[test]
+    fn a_heading_in_place_opens_no_section_and_stands_where_it_is_read() {
+        let in_place = |text: &str, level: usize| Element {
+            in_place: true,
+            ..el("doco:SectionTitle", text, Some(level))
+        };
+        let els = vec![
+            el("doco:SectionTitle", "Chapter", Some(1)),
+            in_place("Docking", 2),
+            in_place("Storms", 2),
+            el("doco:Paragraph", "Lena Holt", None),
+        ];
+        let g = graph(&els);
+        // Only the heading that governs opens a section, and it holds the
+        // headings in place and the paragraph after them, in their order.
+        let sections = find(&g, "doco:Section");
+        assert_eq!(sections.len(), 1);
+        let text_of = |iri: &Value| {
+            g.iter()
+                .find(|n| n["@id"] == *iri)
+                .and_then(|n| n["nif:isString"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let held: Vec<String> = sections[0]["po:contains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text_of)
+            .collect();
+        assert_eq!(held, ["Chapter", "Docking", "Storms", "Lena Holt"]);
+        let titles = find(&g, "doco:SectionTitle");
+        assert_eq!(titles.len(), 3);
     }
 
     #[test]
@@ -5266,6 +5335,19 @@ mod tests {
         let link = find(&g, "doc:Link");
         assert_eq!(link[0]["nif:isString"], "ç");
         assert_eq!(link[1]["nif:isString"], "€");
+    }
+
+    #[test]
+    fn an_element_read_from_a_field_says_which() {
+        let mut e = el("doco:Paragraph", "Eight programs end.", None);
+        e.source_path = Some("/record/lead".into());
+        e.source_field = Some("lead".into());
+        let g = graph(&[e, el("doco:Paragraph", "No field.", None)]);
+        let ps = find(&g, "doco:Paragraph");
+        assert_eq!(ps[0]["doc:sourcePath"], "/record/lead");
+        assert_eq!(ps[0]["doc:sourceField"], "lead");
+        assert!(ps[1].get("doc:sourcePath").is_none());
+        assert!(ps[1].get("doc:sourceField").is_none());
     }
 
     #[test]
