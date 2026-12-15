@@ -305,6 +305,15 @@ pub struct Element {
     /// beside the field need not derive it from the path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_field: Option<String>,
+    /// A heading that names its own value and governs nothing after it: a
+    /// record field read as a title or a heading. A record's structure is
+    /// its fields and groups, not the order its plan reads them in, so the
+    /// fields read after such a heading are not its section's. DoCO writes
+    /// it as a `doco:SectionTitle` where it stands, in the section open
+    /// there, and opens no section of its own. Every other output reads it
+    /// as the heading it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -411,6 +420,7 @@ impl Element {
             notes_for: None,
             source_path: None,
             source_field: None,
+            in_place: false,
             provenance,
             evidence,
         }

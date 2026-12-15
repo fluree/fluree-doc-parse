@@ -2392,6 +2392,31 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
                 let iri = em.iri_of(Kind::Element, title);
                 em.slide_nodes.entry(e.page).or_insert(iri);
             }
+            // A heading that governs nothing (a record field's) stands
+            // where it is read, in the section open there.
+            "doco:SectionTitle" | "doco:Title" if e.in_place => {
+                let level = match e.kind.as_str() {
+                    "doco:Title" => 1,
+                    _ => e.level.unwrap_or(1).clamp(1, 6),
+                };
+                let parent = em.current_parent();
+                let title = em.node(
+                    Kind::Element,
+                    "doco:SectionTitle",
+                    Some(&format!("h{level}")),
+                );
+                let text = projection_text(e);
+                em.set_text(title, &text);
+                em.set_provenance(title, e);
+                if let Some((s, t)) = span {
+                    em.set_offsets(title, s, t);
+                }
+                let start = span.map(|(s, _)| s);
+                em.set_links(title, e, start);
+                em.attach(parent, title);
+                let iri = em.iri_of(Kind::Element, title);
+                em.slide_nodes.entry(e.page).or_insert(iri);
+            }
             "doco:SectionTitle" | "doco:Title" => {
                 let level = match e.kind.as_str() {
                     "doco:Title" => 1,
@@ -3526,6 +3551,41 @@ mod tests {
             .max()
             .unwrap();
         assert!(by_text("Welcome")["nif:beginIndex"].as_u64().unwrap() > body_end);
+    }
+
+    #[test]
+    fn a_heading_in_place_opens_no_section_and_stands_where_it_is_read() {
+        let in_place = |text: &str, level: usize| Element {
+            in_place: true,
+            ..el("doco:SectionTitle", text, Some(level))
+        };
+        let els = vec![
+            el("doco:SectionTitle", "Chapter", Some(1)),
+            in_place("Docking", 2),
+            in_place("Storms", 2),
+            el("doco:Paragraph", "Lena Holt", None),
+        ];
+        let g = graph(&els);
+        // Only the heading that governs opens a section, and it holds the
+        // headings in place and the paragraph after them, in their order.
+        let sections = find(&g, "doco:Section");
+        assert_eq!(sections.len(), 1);
+        let text_of = |iri: &Value| {
+            g.iter()
+                .find(|n| n["@id"] == *iri)
+                .and_then(|n| n["nif:isString"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let held: Vec<String> = sections[0]["po:contains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text_of)
+            .collect();
+        assert_eq!(held, ["Chapter", "Docking", "Storms", "Lena Holt"]);
+        let titles = find(&g, "doco:SectionTitle");
+        assert_eq!(titles.len(), 3);
     }
 
     #[test]

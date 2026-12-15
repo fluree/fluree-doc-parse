@@ -51,6 +51,7 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `notes_for` | [PPTX](../inputs/office-and-web.md#pptx) speaker notes | the index of the slide whose notes the element is part of; such elements come after the deck's last slide |
 | `source_path` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the path of the field or track the element was read from: `/record/body`, `/text/0`, `Stratum:SUBTITLES` |
 | `source_field` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the name of the field the text is in, shared by every value of it: `body`, `text`, `SUBTITLES` |
+| `in_place` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | `true` on a title or heading read from a field: it names its own value and governs nothing after it, so DoCO writes it where it stands and opens no `doco:Section` for it |
 
 Absent fields are **omitted**, not null. `bbox` in particular: an element with
 no geometry has no `bbox` key, and this is load-bearing — see [Measured vs

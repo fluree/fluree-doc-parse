@@ -121,7 +121,14 @@ fn read_into(
                 }
             };
             spend(budget, &f.value, &at)?;
-            let e = heading(collapse(&f.value), level, &at, tag);
+            // A field's title or heading names its own value: the fields
+            // read after it are the record's, not its section's
+            // ([`Element::in_place`]). A sections track's headings do
+            // govern what was said under them.
+            let e = Element {
+                in_place: true,
+                ..heading(collapse(&f.value), level, &at, tag)
+            };
             budget.push(&mut elements, e, &[])?;
         }
     }
@@ -807,6 +814,45 @@ mod tests {
             ]
         );
         assert!(c.elements.iter().all(|e| e.provenance == "json"));
+    }
+
+    #[test]
+    fn a_field_s_heading_governs_no_field_read_after_it() {
+        // The plan reads every episode's title, then every guest: read as
+        // sections, episode 1's guest would sit under episode 2's title.
+        let plan: ReadingPlan = serde_json::from_str(
+            r#"{"content": [
+                { "field": "title", "kind": "title" },
+                { "field": "episodes/title", "kind": "heading" },
+                { "field": "episodes/guests/name" }
+            ]}"#,
+        )
+        .unwrap();
+        let record = json::read(
+            r#"{"title": "Harbour season",
+                "episodes": [{"title": "Docking", "guests": [{"name": "Lena Holt"}]},
+                             {"title": "Storms", "guests": [{"name": "Omar Diaz"}]}]}"#,
+        )
+        .unwrap();
+        let c = read_document(&record, &plan);
+        assert!(c
+            .elements
+            .iter()
+            .filter(|e| e.kind == TITLE)
+            .all(|e| e.in_place));
+        let doco = fluree_doc_model::to_doco(&c.elements, &Default::default());
+        let v: serde_json::Value = serde_json::from_str(&doco).unwrap();
+        let graph = v["@graph"].as_array().unwrap();
+        assert!(
+            !graph.iter().any(|n| n["@type"] == "doco:Section"),
+            "a record field opened a section: {doco}"
+        );
+        // Each name is still the field it was read from.
+        let guest = graph
+            .iter()
+            .find(|n| n["nif:isString"] == "Lena Holt")
+            .unwrap();
+        assert_eq!(guest["doc:sourcePath"], "/episodes/0/guests/0/name");
     }
 
     #[test]

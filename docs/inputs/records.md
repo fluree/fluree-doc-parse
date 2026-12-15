@@ -216,7 +216,7 @@ leaves spent.
 | `nullValues` | strings | values that mean there is none (`null`, `N/A`). A field holding one is read as absent. The empty value always is |
 | `title` | a field name | the field holding the document's title (`dcterms:title`), on one line |
 | `created`, `modified` | field names | the fields holding when the document was created and last changed (`dcterms:created`, `dcterms:modified`), read as dates |
-| `content` | `[{ field, kind }]` | the fields to read, in the document's order. `kind` is `title` (a level-1 `doco:SectionTitle`), `heading` (level 2) or `text` (paragraphs, the default) |
+| `content` | `[{ field, kind }]` | the fields to read, in the document's order. `kind` is `title` (a level-1 `doco:SectionTitle`), `heading` (level 2) or `text` (paragraphs, the default). A title or a heading names its own value: it opens no `doco:Section`, and the fields read after it are not its section's (a plan reads every group's titles before their other fields as readily as after) |
 | `tracks` | `[{ track, field, role }]` | for [media assets](media-assets.md#sections-and-turns): the tracks to read, `speech` or `sections` |
 
 A plan's order is the document's and not the record's: a record that stores
