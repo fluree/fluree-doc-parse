@@ -269,8 +269,9 @@ impl<'a> Held<'a> {
     }
 
     /// Add what the parts of `body`, a multipart of this `kind`, hold, down
-    /// through `depth` more multiparts. Where the part `start` names is, or
-    /// its first page, among the pages.
+    /// through `depth` more multiparts. Where the page `start` names is among
+    /// the pages, or the first page of the multipart it names; nowhere where
+    /// it names a part that holds no page.
     fn look_into(
         &mut self,
         kind: &Params,
@@ -282,9 +283,6 @@ impl<'a> Held<'a> {
         for part in mime::multipart(body, kind.get("boundary")?) {
             let (headers, body) = opened(part);
             let before = self.pages.len();
-            if start.is_some() && headers.get("content-id").map(content_id) == start {
-                root = Some(before);
-            }
             self.attached |= headers
                 .get("content-disposition")
                 .is_some_and(|d| Params::parse(d).value == "attachment");
@@ -293,6 +291,12 @@ impl<'a> Held<'a> {
                 self.pages.extend(Page::of(&headers, body));
             } else if depth > 0 {
                 root = self.look_into(&kind, body, start, depth - 1).or(root);
+            }
+            // The part named, where it is a page or holds one: a part that
+            // is not names none, and the root is found as without `start`.
+            let named = start.is_some() && headers.get("content-id").map(content_id) == start;
+            if named && self.pages.len() > before {
+                root = Some(before);
             }
         }
         root
@@ -640,6 +644,27 @@ mod tests {
             let read = parse(&archive(BLINK, start, &[first, second])).unwrap();
             assert_eq!(texts(&read), ["Second"], "{start}");
         }
+    }
+
+    #[test]
+    fn a_start_that_names_no_page_finds_the_root_as_none_would() {
+        // `start` names the image, listed before a frame and the page that
+        // sets it: the root is the page no other frames, not the next one.
+        let image = (
+            "Content-Type: image/png\r\nContent-ID: <img>\r\n\
+             Content-Location: https://example.com/x.png",
+            "iVBORw0KGgo=",
+        );
+        let frame = (
+            "Content-Type: text/html\r\nContent-Location: https://example.com/ad",
+            "<p>An advertisement</p>",
+        );
+        let page = (
+            "Content-Type: text/html\r\nContent-Location: https://example.com/news",
+            "<h1>News</h1><iframe src=ad></iframe>",
+        );
+        let read = parse(&archive(BLINK, "; start=\"<img>\"", &[image, frame, page])).unwrap();
+        assert_eq!(texts(&read), ["News"]);
     }
 
     #[test]

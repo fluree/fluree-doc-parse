@@ -15,8 +15,8 @@ geometry and nothing to escalate. Provenance is `mhtml`, the evidence the
 HTML reader's.
 
 - **The page** is the part the body's `start` names (by its `Content-ID`,
-  with its angle brackets or without), else the first HTML part no other
-  part sets in a frame, also where it is set in a multipart of its own beside
+  with its angle brackets or without) where that part is HTML, else the
+  first HTML part no other part sets in a frame, also where it is set in a multipart of its own beside
   its text, as WizMime and Internet Explorer 8 may set it. A page in XHTML
   (`application/xhtml+xml`) is read as XML means it, as an
   [`.xhtml` page](office-and-web.md#html) is.
