@@ -38,6 +38,8 @@ HTML reader's.
   field's text is all of it, in an element of its own too (`Tom <i>and</i>
   Jerry`), and an HTML entity (`&eacute;`) or a bare `&` in it is read as a
   web page reads it.
+  A package in OEB 1's form, its fields grouped in `dc-metadata` and
+  `x-metadata` and named `dc:Title`, is read the same way.
 - **Pages**: none. `page` is `0` throughout, as for HTML; a book's chapters
   are sections, which its headings already say.
 

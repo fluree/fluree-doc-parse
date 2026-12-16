@@ -24,6 +24,7 @@
 //! * **Metadata**: the first `dc:title` is the title, each `dc:creator` a
 //!   creator, `dc:date` the creation date and `dcterms:modified` the
 //!   modification date, each date left out where it is not a real one.
+//!   OEB 1's form (`dc-metadata`, `dc:Title`) is read as well.
 //! * **Provenance** is `epub`; the evidence is the HTML reader's.
 //!
 //! No geometry and no pages: `bbox` is `None` and `page` is 0, as for HTML.
@@ -344,6 +345,8 @@ fn package(opf: &str) -> Book {
                 let name = local(e.name().as_ref()).to_string();
                 if name == "metadata" {
                     in_metadata = true;
+                } else if in_metadata && is_metadata_group(&name) {
+                    // Its fields are the metadata's own.
                 } else if in_metadata {
                     field = Some((name, attr(&e, "property"), String::new()));
                 } else {
@@ -382,6 +385,13 @@ fn package(opf: &str) -> Book {
         }
     }
     book
+}
+
+/// Whether an element of the metadata only groups its fields: an OPF 2.0
+/// package written in OEB 1's form holds its Dublin Core fields in a
+/// `dc-metadata` element and its others in an `x-metadata` one.
+fn is_metadata_group(name: &str) -> bool {
+    matches!(name, "dc-metadata" | "x-metadata")
 }
 
 /// The text of `raw`, a text node XML does not unescape, as HTML does: with
@@ -427,7 +437,8 @@ fn declare(info: &mut DocumentInfo, name: &str, property: Option<&str>, text: &s
     if text.is_empty() {
         return;
     }
-    match (name, property) {
+    // OEB 1 capitalises its Dublin Core names (`dc:Title`).
+    match (name.to_ascii_lowercase().as_str(), property) {
         ("title", _) if info.title.is_none() => info.title = Some(text),
         ("creator", _) => info.creators.push(text),
         ("date", _) if info.created.is_none() => {

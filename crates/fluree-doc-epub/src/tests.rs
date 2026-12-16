@@ -412,3 +412,17 @@ fn a_title_keeps_what_xml_alone_would_not_read() {
     let read = parse(&described(creators, PAGE_ITEM)).unwrap();
     assert_eq!(read.info.creators, ["Ada Sample", "Sam"]);
 }
+
+#[test]
+fn metadata_in_oeb_1_form_is_read_through_its_groups() {
+    for metadata in [
+        "<dc-metadata><dc:title>X</dc:title><dc:creator>Y</dc:creator></dc-metadata>",
+        // OEB 1's own names, and its other fields in a group of their own.
+        "<dc-metadata><dc:Title>X</dc:Title><dc:Creator>Y</dc:Creator></dc-metadata>\
+         <x-metadata><meta name=\"cover\" content=\"c\"/></x-metadata>",
+    ] {
+        let read = parse(&described(metadata, PAGE_ITEM)).unwrap();
+        assert_eq!(read.info.title.as_deref(), Some("X"), "{metadata}");
+        assert_eq!(read.info.creators, ["Y"], "{metadata}");
+    }
+}
