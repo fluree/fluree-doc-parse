@@ -461,8 +461,16 @@ byte no record has is read up to it, and what follows is said not to be
 (`not read: what follows a damaged attribute`): nothing in it says where the
 next one starts. One whose first record does not read, or whose properties,
 recipients or a file are damaged within a record, is refused
-(`EmailError::Msg`). Its checksums are not verified, and the last may be
-missing whole; one that ends a byte into it is cut short. Named properties,
+(`EmailError::Msg`). A property of a type whose length the format does not
+say (a server's entry id, `0x00FB`, or a type it does not define) ends what
+is read of its list, the message's properties, its recipients' or a file's:
+what comes before it is read, and the message's other lists and its files,
+and the rest is said not to be (`not read: the message's properties from one
+of type 0x00FB on (the format does not say how long a value of that type
+is)`, of a file `not read: attachment plan.docx: its properties from one of
+…`). A placeholder (`0x0001`), which holds no value, is passed over. Its
+checksums are not verified, and the last may be missing whole; one that ends
+a byte into it is cut short. Named properties,
 and a picture's preview, are not read. A stream that holds
 nothing `fdoc` reads (a read receipt's, say) is said to.
 

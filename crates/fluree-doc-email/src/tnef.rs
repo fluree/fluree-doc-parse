@@ -144,10 +144,33 @@ struct Object<'a> {
     codepage: &'static Encoding,
     /// A message's recipients, a list of properties each.
     recipients: Reader<'a>,
+    /// How many of them read, the last perhaps in part ([`End::Unknown`]).
+    recipient_rows: u32,
     /// A message's files, the attributes of each.
     files: Vec<Vec<Attribute<'a>>>,
     /// What of the stream was not read, past its last attribute that reads.
     unread: Option<&'static str>,
+    /// The properties passed over, past one of a type whose length nothing
+    /// says ([`Properties::dropped`]).
+    dropped: Vec<String>,
+}
+
+/// How a list of properties that reads ends.
+enum End {
+    /// Whole.
+    Whole,
+    /// At a property of this type, one the format does not say the length
+    /// of: those before it are read, and nothing says where those after it
+    /// start.
+    Unknown(u16),
+}
+
+/// What is said of a list of properties passed over from one of type `ty`.
+fn passed_over(what: &str, ty: u16) -> String {
+    format!(
+        "{what} from one of type {ty:#06X} on (the format does not say how long \
+         a value of that type is)"
+    )
 }
 
 impl<'a> Object<'a> {
@@ -157,8 +180,10 @@ impl<'a> Object<'a> {
             sized: HashMap::new(),
             codepage,
             recipients: Reader(&[]),
+            recipient_rows: 0,
             files: Vec::new(),
             unread: None,
+            dropped: Vec::new(),
         }
     }
 
@@ -179,15 +204,28 @@ impl<'a> Object<'a> {
         m.unread = unread;
         for (id, value) in attributes {
             match id {
-                ATT_MESSAGE_PROPS => m.properties(&mut Reader(value))?,
+                ATT_MESSAGE_PROPS => {
+                    if let End::Unknown(ty) = m.properties(&mut Reader(value))? {
+                        m.dropped.push(passed_over("the message's properties", ty));
+                    }
+                }
                 ATT_RECIPIENT_TABLE => {
                     // Read through once for the damage a later reading of
-                    // them, one at a time, could only pass over.
+                    // them, one at a time, could only pass over, and for
+                    // how many read.
                     let mut rows = Reader(value);
+                    let mut read = 0;
                     for _ in 0..rows.u32()? {
-                        Object::new(codepage).properties(&mut rows)?;
+                        read += 1;
+                        let end = Object::new(codepage).properties(&mut rows)?;
+                        if let End::Unknown(ty) = end {
+                            let what = "the recipients' properties";
+                            m.dropped.push(passed_over(what, ty));
+                            break;
+                        }
                     }
                     m.recipients = Reader(&value[4..]);
+                    m.recipient_rows = read;
                 }
                 ATT_ATTACH_REND_DATA => m.files.push(Vec::new()),
                 ATT_ATTACH_DATA | ATT_ATTACH_TITLE | ATT_ATTACHMENT_PROPS => {
@@ -222,7 +260,11 @@ impl<'a> Object<'a> {
             match id {
                 ATT_ATTACH_DATA => f.legacy(ATTACH_DATA, BINARY, value),
                 ATT_ATTACH_TITLE => f.legacy(ATTACH_FILENAME, STRING8, value),
-                _ => f.properties(&mut Reader(value))?,
+                _ => {
+                    if let End::Unknown(ty) = f.properties(&mut Reader(value))? {
+                        f.dropped.push(passed_over("its properties", ty));
+                    }
+                }
             }
         }
         Some(f)
@@ -252,11 +294,12 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// Read a list of properties. `None` where it is cut short, or holds a
-    /// type of value the format does not have, whose length nothing says.
-    fn properties(&mut self, r: &mut Reader<'a>) -> Option<()> {
+    /// Read a list of properties. `None` where it is cut short; where it
+    /// holds a type of value whose length the format does not say, read up
+    /// to it ([`End::Unknown`]).
+    fn properties(&mut self, r: &mut Reader<'a>) -> Option<End> {
         for _ in 0..r.u32()? {
-            let (ty, id) = (r.u16()?, r.u16()?);
+            let (tag, id) = (r.u16()?, r.u16()?);
             let named = id >= 0x8000;
             if named {
                 // The set it belongs to, then its number or its name.
@@ -266,8 +309,8 @@ impl<'a> Object<'a> {
                     _ => r.sized()?,
                 };
             }
-            let many = ty & 0x1000 != 0;
-            let ty = ty & !0x1000;
+            let many = tag & 0x1000 != 0;
+            let ty = tag & !0x1000;
             let size = match ty {
                 // Each value stating its length comes after their number.
                 STRING8 | UNICODE | BINARY | OBJECT => {
@@ -286,7 +329,13 @@ impl<'a> Object<'a> {
                 0x0005 | 0x0006 | 0x0007 | 0x0014 | 0x0040 => 8,
                 // A class's identifier.
                 0x0048 => 16,
-                _ => return None,
+                // A placeholder, which holds nothing ([MS-OXCDATA]); a list
+                // of them the format has not.
+                0x0001 if !many => 0,
+                // Another the format does not give a length for (a server's
+                // entry id, 0x00FB, an unspecified type, 0x0000), or none
+                // it has.
+                _ => return Some(End::Unknown(tag)),
             };
             if many {
                 for _ in 0..r.u32()? {
@@ -295,13 +344,13 @@ impl<'a> Object<'a> {
                 continue;
             }
             let value = r.take(size)?;
-            if size <= 8 && !named {
+            if (1..=8).contains(&size) && !named {
                 let mut v = [0u8; 8];
                 v[..size].copy_from_slice(value);
                 self.fixed.insert(id, v);
             }
         }
-        Some(())
+        Some(End::Whole)
     }
 }
 
@@ -334,9 +383,10 @@ impl Properties for Object<'_> {
 
     fn recipients(&self) -> impl Iterator<Item = Self> {
         let (mut rows, codepage) = (Reader(self.recipients.0), self.codepage);
-        std::iter::from_fn(move || {
+        // The last read may be read in part, and what follows it is not.
+        (0..self.recipient_rows).map_while(move |_| {
             let mut row = Object::new(codepage);
-            row.properties(&mut rows).map(|()| row)
+            row.properties(&mut rows).map(|_| row)
         })
     }
 
@@ -354,6 +404,10 @@ impl Properties for Object<'_> {
 
     fn unread(&self) -> Option<&'static str> {
         self.unread
+    }
+
+    fn dropped(&self) -> Vec<String> {
+        self.dropped.clone()
     }
 }
 
@@ -837,14 +891,163 @@ pub(crate) mod tests {
                 1, 0, 0, 0, 2, 1, 0x37, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
             ],
             &[1, 0, 0, 0, 3, 0x10, 0x37, 0, 0xFF, 0xFF, 0xFF, 0xFF],
-            // A type of value the format does not have.
-            &[1, 0, 0, 0, 0x77, 0, 0x37, 0, 0, 0, 0, 0],
         ] {
             for id in [ATT_MESSAGE_PROPS, ATT_RECIPIENT_TABLE] {
                 let bytes = stream(&[attribute(1, id, properties)]);
                 assert!(parse_tnef(&bytes).is_err(), "{properties:?}");
             }
         }
+    }
+
+    /// A property of type `ty` and a value of four bytes, which may be read
+    /// as the next property's tag.
+    fn typed(id: u16, ty: u16) -> Vec<u8> {
+        [&ty.to_le_bytes()[..], &id.to_le_bytes(), &[1, 0, 0, 0]].concat()
+    }
+
+    #[test]
+    fn a_placeholder_property_is_passed_over() {
+        let null = [1u16.to_le_bytes(), 0x6740u16.to_le_bytes()].concat();
+        let bytes = stream(&[
+            attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    null.clone(),
+                    text(SUBJECT, "Budget"),
+                    sized(RTF_COMPRESSED, BINARY, &rtf("{\\rtf1 Approved.\\par}")),
+                ]),
+            ),
+            opens_file(),
+            attribute(2, ATT_ATTACH_DATA, b"a,b\n"),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[null, text(ATTACH_LONG_FILENAME, "figures.csv")]),
+            ),
+        ]);
+        let email = parse(&bytes).unwrap();
+        assert_eq!(email.info.title.as_deref(), Some("Budget"));
+        assert_eq!(email.elements[1].text, "Approved.");
+        assert_eq!(email.attachments.len(), 1);
+        assert_eq!(
+            email.attachments[0].info.filename.as_deref(),
+            Some("figures.csv")
+        );
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        // It holds no value: a code page it stands for is none, and the
+        // HTML is read in the charset it shows.
+        let null_cpid = [1u16.to_le_bytes(), INTERNET_CPID.to_le_bytes()].concat();
+        let html = "<html><body><p>Grüße</p></body></html>";
+        let props = list(&[null_cpid, sized(HTML, BINARY, html.as_bytes())]);
+        let email = parse(&stream(&[attribute(1, ATT_MESSAGE_PROPS, &props)])).unwrap();
+        assert_eq!(email.elements[0].text, "Grüße");
+        // A list of them the format has not: four billion would be no
+        // bytes, read in no time, and are passed over as a type of no
+        // known length.
+        let many = [&[1, 0, 0, 0, 1, 0x10, 0x37, 0][..], &[0xFF; 4]].concat();
+        let email = parse(&stream(&[attribute(1, ATT_MESSAGE_PROPS, &many)])).unwrap();
+        assert_eq!(email.left_out.len(), 1);
+        assert!(
+            email.left_out[0].contains("type 0x1001"),
+            "{:?}",
+            email.left_out
+        );
+    }
+
+    #[test]
+    fn properties_past_one_of_a_type_of_no_known_length_are_said_and_the_rest_read() {
+        const SERVER_ID: u16 = 0x00FB;
+        let said = |what: &str, ty: u16| {
+            format!(
+                "{what} from one of type {ty:#06X} on (the format does not say how long \
+                 a value of that type is)"
+            )
+        };
+        let recipient = |name, more: Vec<u8>| list(&[text(DISPLAY_NAME, name), more]);
+        let bytes = stream(&[
+            attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    text(SUBJECT, "Budget"),
+                    sized(RTF_COMPRESSED, BINARY, &rtf("{\\rtf1 Approved.\\par}")),
+                    typed(0x6740, SERVER_ID),
+                    text(SENDER_NAME, "Lena Holt"),
+                ]),
+            ),
+            attribute(
+                1,
+                ATT_RECIPIENT_TABLE,
+                &[
+                    2u32.to_le_bytes().to_vec(),
+                    // Its tag alone: were the rows not counted, the next would
+                    // be read from where it stops.
+                    recipient("Kai Moreno", typed(0x0FFF, 0x0000)[..4].to_vec()),
+                    recipient("Ops Team", long(RECIPIENT_TYPE, 2)),
+                ]
+                .concat(),
+            ),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"FIGURES.CSV\0"),
+            attribute(2, ATT_ATTACH_DATA, b"a,b\n"),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[
+                    typed(0x0FF9, 0x1077),
+                    text(ATTACH_LONG_FILENAME, "figures.csv"),
+                ]),
+            ),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"plan.txt\0"),
+            attribute(2, ATT_ATTACH_DATA, b"Plan"),
+        ]);
+        let email = parse(&bytes).unwrap();
+        let head = email.elements[0].message.as_deref().unwrap();
+        // What comes before it is read, in its list, and its other lists.
+        assert_eq!(head.subject.as_deref(), Some("Budget"));
+        assert!(head.from.is_empty());
+        assert_eq!(email.elements[1].text, "Approved.");
+        // The recipient it is in is read as far as it goes, and those after
+        // it are not found.
+        let to: Vec<_> = head.to.iter().map(|m| m.name.as_deref()).collect();
+        assert_eq!(to, [Some("Kai Moreno")]);
+        assert!(head.cc.is_empty());
+        let files: Vec<_> = (email.attachments.iter())
+            .map(|a| (a.info.filename.as_deref().unwrap(), a.bytes.as_slice()))
+            .collect();
+        assert_eq!(
+            files,
+            [("FIGURES.CSV", &b"a,b\n"[..]), ("plan.txt", b"Plan")]
+        );
+        assert_eq!(
+            email.left_out,
+            [
+                said("the message's properties", SERVER_ID),
+                said("the recipients' properties", 0x0000),
+                format!("attachment FIGURES.CSV: {}", said("its properties", 0x1077)),
+            ]
+        );
+
+        // In a message attached whole, as in it, said in the outer one.
+        let object = [&IID_MESSAGE[..], &bytes].concat();
+        let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+        let outer = parse(&stream(&[
+            attribute(1, ATT_BODY, b"Forwarded."),
+            opens_file(),
+            attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+        ]))
+        .unwrap();
+        assert_eq!(outer.attachments.len(), 1);
+        assert_eq!(
+            outer.left_out[0],
+            format!(
+                "in Budget.eml: {}",
+                said("the message's properties", SERVER_ID)
+            )
+        );
+        assert_eq!(outer.left_out.len(), 3);
     }
 
     fn parse_tnef(bytes: &[u8]) -> Result<crate::Email, EmailError> {
