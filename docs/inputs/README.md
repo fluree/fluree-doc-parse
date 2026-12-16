@@ -63,8 +63,10 @@ declaration or with a first element of XML's, or one typed
 whose root is `html` is a web page. Its encoding is its declaration's, and
 UTF-16 is told by its byte-order mark or by its first tag. An `.xml` file,
 XML on stdin and a media asset whatever its name go where
-[records](records.md#detection) do. A PDF-only command given another format fails cleanly rather
-than producing empty output.
+[records](records.md#detection) do, an `.xml` file and a media asset typed as
+XML too: an XML media type says what a file is written in, as `.xml` does,
+not which reader takes it. A PDF-only command given another format fails
+cleanly rather than producing empty output.
 
 A format with no reader yet is refused by name: `convert` fails on it with
 `unsupported format (.key, Apple Keynote presentation): no reader for it

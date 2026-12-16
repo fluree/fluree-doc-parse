@@ -166,6 +166,37 @@ fn a_format_no_reader_reads_is_refused_by_name() {
     assert!(e.to_string().contains("Apple Keynote"), "{e}");
 }
 
+/// A file sent with an XML `Content-Type` is read as its name and content
+/// say, as one sent with none is: a record or a media asset is handed back
+/// for the record reader, an Office document saved as XML is refused, and
+/// an XHTML page is read as a page, not as its tags.
+#[test]
+fn an_xml_media_type_is_read_as_its_name_and_content_say() {
+    let typed = |name: &'static str| Hint {
+        name: Some(Path::new(name)),
+        media_type: Some("application/xml"),
+    };
+    let read = |data: &[u8], hint: &Hint| read_any(data.to_vec(), hint, &Options::default());
+    let asset = std::fs::read(seed("record/seed.axf")).unwrap();
+    let record = std::fs::read(seed("record/seed.xml")).unwrap();
+    for (data, name) in [(&asset, "clip.axf"), (&record, "data.xml")] {
+        let e = read(data, &typed(name)).unwrap_err();
+        assert!(matches!(e, ReadError::OwnReader(Kind::Pdf)), "{name}: {e}");
+    }
+    let word = b"<?xml version=\"1.0\"?>\n\
+        <w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\
+        <w:body/></w:wordDocument>";
+    let e = read(word, &typed("report.xml")).unwrap_err();
+    assert!(e.to_string().contains("a Word document saved as XML"), "{e}");
+    let xhtml = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Text</p></body></html>";
+    let hint = Hint {
+        name: Some(Path::new("page.xml")),
+        media_type: Some("text/xml"),
+    };
+    let text = fluree_doc_model::to_text(&read(xhtml, &hint).unwrap().elements);
+    assert_eq!(text.trim(), "Text");
+}
+
 /// The record fuzz target's seeds (`fuzz/seeds/record/`): each sent to the
 /// PDF reader by `detect`, its name naming no reader, and from there to the
 /// record reader, plan or not (with none, where the PDF reader refuses it

@@ -192,10 +192,15 @@ pub const EXTENSIONS: &[(Kind, &[&str])] = &[
 
 /// The media types each reader's formats are registered or commonly sent
 /// under, as [`EXTENSIONS`] lists their names.
+///
+/// Not XML's (`application/xml`, `text/xml`): like an `.xml` name, they say
+/// what a file is written in, not which reader takes it, so a record, a
+/// media asset, an Office document saved as XML and an XHTML page sent with
+/// one are told as they are without it ([`Hint::is_xml`], [`detect`]).
 const MEDIA_TYPES: &[(Kind, &[&str])] = &[
     (Kind::Pdf, &["application/pdf"]),
     (Kind::Markdown, &["text/markdown", "text/x-markdown"]),
-    (Kind::Text, &["text/plain", "application/xml", "text/xml"]),
+    (Kind::Text, &["text/plain"]),
     (Kind::Html, &["text/html", "application/xhtml+xml"]),
     (
         Kind::Docx,
@@ -1363,6 +1368,45 @@ mod tests {
         }
         // Markup that is no XML document is not taken for one.
         assert_eq!(input_kind(Path::new("-"), b"<p>Hi</p>"), Kind::Pdf);
+    }
+
+    #[test]
+    fn an_xml_media_type_does_not_make_text_of_a_record_an_asset_or_a_page() {
+        // An XML type says the file is XML, not that it is text: what a
+        // name or the content says of XML still holds with it.
+        let typed = |name: Option<&'static str>, media_type, data: &[u8]| {
+            let hint = Hint {
+                name: name.map(Path::new),
+                media_type: Some(media_type),
+            };
+            detect(data, &hint)
+        };
+        let asset = b"<?xml version=\"1.0\"?><AXFRoot><MAObject/></AXFRoot>";
+        let record = b"<?xml version=\"1.0\"?>\n<note><to>Ann</to></note>";
+        let word = b"<?xml version=\"1.0\"?>\n<?mso-application progid=\"Word.Document\"?>\n\
+            <w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\
+            <w:body/></w:wordDocument>";
+        let xhtml = b"<?xml version=\"1.0\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\
+            <body><p>Text</p></body></html>";
+        for media_type in ["application/xml", "text/xml; charset=utf-8"] {
+            // A media asset, by its name or its root: records'.
+            assert_eq!(typed(Some("clip.axf"), media_type, asset), Kind::Pdf);
+            assert_eq!(typed(Some("clip.axf"), media_type, record), Kind::Pdf);
+            assert_eq!(typed(None, media_type, asset), Kind::Pdf);
+            // An `.xml` file: records'.
+            assert_eq!(typed(Some("data.xml"), media_type, record), Kind::Pdf);
+            // Word 2003's XML, named `.xml` or as nothing: refused.
+            for name in [Some("report.xml"), None] {
+                assert_eq!(typed(name, media_type, word), Kind::Unsupported, "{name:?}");
+            }
+            // XHTML: a page.
+            for name in [Some("page.xml"), None] {
+                assert_eq!(typed(name, media_type, xhtml), Kind::Html, "{name:?}");
+            }
+            // XML a name says nothing of is still text.
+            assert_eq!(typed(Some("upload"), media_type, record), Kind::Text);
+            assert_eq!(typed(None, media_type, record), Kind::Text);
+        }
     }
 
     #[test]

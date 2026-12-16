@@ -11,9 +11,11 @@
   its first tag; it went to the PDF reader, which refused it as a corrupt
   PDF. One whose root is `html` is read as a web page, as before. An `.xml`
   file, XML on standard input and a media asset are records', read as
-  before (`--reading-plan`, `fluree_doc_read::route`). An Office document
-  saved as XML (Word 2003's, a flat Office package, a flat OpenDocument
-  file) is refused by name, as Excel 2003's is, wherever it is named or
+  before (`--reading-plan`, `fluree_doc_read::route`), an `.xml` file and
+  a media asset typed `application/xml` or `text/xml` too: an XML media
+  type names no reader (`fluree_doc_read::Kind::by_media_type`), as `.xml`
+  names none. An Office document saved as XML (Word 2003's, a flat Office
+  package, a flat OpenDocument file) is refused by name, as Excel 2003's is, wherever it is named or
   given, `.xml` and standard input among them, each by the instruction in
   its prolog (not one a comment cites) or the name of its root, Word's and
   Excel's in the namespace the root declares, its start tag read to its
