@@ -4,8 +4,10 @@
 
 - An XML file whose name says nothing of it (none, or an extension no
   reader takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration
-  or a first element of XML's, or one typed `application/xml` under such a
-  name, is read as text with its tags (`fluree_doc_read::detect`), in the
+  or a first element of XML's (closed at its end: told, in a file past
+  128 KiB, by its first and last 64 KiB, which are all that is decoded,
+  `fluree_doc_text::is_xml_at_ends`), or one typed `application/xml` under
+  such a name, is read as text with its tags (`fluree_doc_read::detect`), in the
   encoding its declaration names (`fluree_doc_text::decode`,
   `fluree_doc_model::charset::xml_encoding`) and in UTF-16 by its mark or
   its first tag; it went to the PDF reader, which refused it as a corrupt

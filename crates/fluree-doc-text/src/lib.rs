@@ -105,7 +105,23 @@ pub fn is_markdown(src: &str) -> bool {
 /// a `<details>` whole. Nor is one most of whose lines open with words, not
 /// tags: a model's answer is Markdown in an `<answer>`.
 pub fn is_xml(src: &str) -> bool {
-    let rest = src.trim_start_matches('\u{feff}').trim_start();
+    xml_document(src, None)
+}
+
+/// [`is_xml`] of a text too long to be looked at whole, by its first
+/// characters (`head`) and its last (`tail`), which do not overlap: its
+/// prolog and its first element's start tag within `head`, the element
+/// closed at the end of `tail` and in neither before, its lines told from
+/// those of both. What lies between is not looked at, so a first element
+/// closed there and another opened after it are not seen.
+pub fn is_xml_at_ends(head: &str, tail: &str) -> bool {
+    xml_document(head, Some(tail))
+}
+
+/// [`is_xml`] of `head` whole (`tail` `None`), or of a text that opens with
+/// `head` and ends with `tail` ([`is_xml_at_ends`]).
+fn xml_document(head: &str, tail: Option<&str>) -> bool {
+    let rest = head.trim_start_matches('\u{feff}').trim_start();
     if rest.starts_with("<?xml") {
         return true;
     }
@@ -122,23 +138,48 @@ pub fn is_xml(src: &str) -> bool {
         return false;
     };
     let end = format!("</{name}>");
-    let Some(at) = rest.find(&end) else {
-        return false;
+    // The lines inside the element: all of them, or those of each end less
+    // the one its window cuts.
+    let inside: Vec<&str> = match tail {
+        None => {
+            let Some(at) = rest.find(&end) else {
+                return false;
+            };
+            if !rest[at + end.len()..].trim().is_empty() {
+                return false;
+            }
+            let Some(open) = tag.find('>').filter(|&o| o < at) else {
+                return false;
+            };
+            if tag[..open].contains("xmlns") {
+                return true;
+            }
+            tag[open + 1..at - 1].lines().collect()
+        }
+        Some(tail) => {
+            let Some(open) = tag.find('>') else {
+                return false;
+            };
+            let Some(before) = tail.trim_end().strip_suffix(end.as_str()) else {
+                return false;
+            };
+            if rest.contains(&end) || before.contains(&end) {
+                return false;
+            }
+            if tag[..open].contains("xmlns") {
+                return true;
+            }
+            let mut first = tag[open + 1..].lines().collect::<Vec<_>>();
+            first.pop();
+            first.extend(before.lines().skip(1));
+            first
+        }
     };
-    if !rest[at + end.len()..].trim().is_empty() {
-        return false;
-    }
-    let Some(open) = tag.find('>').filter(|&o| o < at) else {
-        return false;
-    };
-    if tag[..open].contains("xmlns") {
-        return true;
-    }
     if HTML_ELEMENTS.contains(&name.to_ascii_lowercase().as_str()) {
         return false;
     }
-    let lines: Vec<&str> = tag[open + 1..at - 1]
-        .lines()
+    let lines: Vec<&str> = inside
+        .into_iter()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
@@ -155,7 +196,8 @@ pub fn is_xml(src: &str) -> bool {
 /// Each byte is looked at once, so a prolog of a million declarations costs
 /// what a million bytes of text do: [`is_xml`] asks this of a whole file.
 /// No bound on its length is needed for that, and one would refuse a
-/// document that declares its entities in its internal subset.
+/// document that declares its entities in its internal subset; a caller
+/// that bounds what it reads ([`is_xml_at_ends`]) bounds the prolog with it.
 pub fn prolog_end(head: &[u8]) -> Option<usize> {
     let mut at = 0;
     loop {
@@ -657,6 +699,42 @@ mod tests {
         ] {
             let xml = format!("{prolog}<r>\n<a>&co;</a>\n</r>\n");
             assert!(is_xml(&xml), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_long_xml_document_is_told_by_its_two_ends() {
+        // A first element of XML's opened in the head and closed once, at
+        // the end of the tail, its lines tags, the line each end cuts aside.
+        let head = "<?oxygen a?>\n<log>\n<e>1</e>\n<e>2</e>\nthe line the window cu";
+        let tail = "t short\n<e>3</e>\n<e>4</e>\n</log>\n";
+        assert!(is_xml_at_ends(head, tail));
+        assert!(is_xml_at_ends("<?xml version=\"1.0\"?>", "no end"));
+        // Its namespace makes it XML whatever its lines; HTML's element does
+        // not, nor lines of words.
+        let words = "\nSome words.\nMore words.\n";
+        let ns = format!("<answer xmlns=\"urn:a\">{words}");
+        assert!(is_xml_at_ends(&ns, &format!("x{words}</answer>")));
+        for (head, tail) in [
+            (format!("<answer>{words}"), format!("x{words}</answer>")),
+            ("<div>\n<p>a</p>\n".into(), "x\n<p>b</p>\n</div>".into()),
+            // Most lines words, the line each end cuts, a tag's part, aside.
+            ("<log>\nwords\n<e".into(), "x>\nwords\n<e/>\n</log>".into()),
+            (
+                "<log>\nwords\n<e/>\nab".into(),
+                "<cut\nwords\n</log>".into(),
+            ),
+            // Not closed at the end, or closed before it, in either end.
+            ("<log>\n<e/>\n".into(), "x\n<e/>\n</log>\n<log/>".into()),
+            ("<log>\n<e/>\n".into(), "x\n<e/>\n".into()),
+            ("<log>\n</log>\n<log>\n".into(), "x\n<e/>\n</log>".into()),
+            ("<log>\n<e/>\n".into(), "x\n</log>\n<log>\n</log>".into()),
+            // Its start tag, or its prolog, not closed within the head.
+            ("<log a=\"1\"".into(), "x\n<e/>\n</log>".into()),
+            ("<!-- a".into(), "x\n<e/>\n</log>".into()),
+            ("words".into(), "x\n</log>".into()),
+        ] {
+            assert!(!is_xml_at_ends(&head, &tail), "{head} … {tail}");
         }
     }
 

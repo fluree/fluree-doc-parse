@@ -58,7 +58,8 @@ renamed or untyped; see [Transcripts](transcripts.md#detection) and
 [Email](email.md#detection). An XML document whose name says nothing of
 it is read as text, its tags with it: one named as nothing, or by an
 extension no reader takes (`.svg`, `.rss`), that opens with an XML
-declaration or with a first element of XML's, or one typed
+declaration or with a first element of XML's (closed at its end; in a file
+past 128 KiB, told by its first and last 64 KiB alone), or one typed
 `application/xml` under such a name (see [Text](office-and-web.md)); one
 whose root is `html` is a web page. Its encoding is its declaration's, and
 UTF-16 is told by its byte-order mark or by its first tag. An `.xml` file,

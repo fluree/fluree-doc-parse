@@ -537,15 +537,28 @@ fn mso_application(instruction: &[u8]) -> Option<&[u8]> {
 /// otherwise half NUL bytes, and no tag).
 fn text_head(data: &[u8], n: usize) -> Cow<'_, [u8]> {
     let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let little = match data {
+    let Some((little, mark)) = utf16(data) else {
+        return Cow::Borrowed(&data[..data.len().min(n)]);
+    };
+    let units = &data[mark..];
+    Cow::Owned(utf16_text(&units[..units.len().min(2 * n)], little).into_bytes())
+}
+
+/// Whether `data`, past a UTF-8 byte-order mark, is UTF-16, by its mark or
+/// by a first tag written in it: little-endian or not, and the length of
+/// its mark.
+fn utf16(data: &[u8]) -> Option<(bool, usize)> {
+    match data {
         [0xFF, 0xFE, ..] => Some((true, 2)),
         [0xFE, 0xFF, ..] => Some((false, 2)),
         _ => fluree_doc_model::charset::markup_utf16(data).map(|enc| (enc.name() == "UTF-16LE", 0)),
-    };
-    let Some((little, mark)) = little else {
-        return Cow::Borrowed(&data[..data.len().min(n)]);
-    };
-    let units = data[mark..].chunks_exact(2).take(n).map(|u| {
+    }
+}
+
+/// UTF-16 `bytes` as text, an odd last byte left out and a unit a pair
+/// lacks its other half of replaced, as a window cut through one leaves it.
+fn utf16_text(bytes: &[u8], little: bool) -> String {
+    let units = bytes.chunks_exact(2).map(|u| {
         let u = [u[0], u[1]];
         if little {
             u16::from_le_bytes(u)
@@ -553,10 +566,42 @@ fn text_head(data: &[u8], n: usize) -> Cow<'_, [u8]> {
             u16::from_be_bytes(u)
         }
     });
-    let text: String = char::decode_utf16(units)
+    char::decode_utf16(units)
         .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect();
-    Cow::Owned(text.into_bytes())
+        .collect()
+}
+
+/// How much of a file, in bytes, [`opens_as_xml`] looks at at each end of
+/// it, past which it does not decode it whole: far past the namespaces and
+/// the prolog a document opens with, and short of a multi-gigabyte log
+/// copied whole to be told.
+const XML_WINDOW: usize = 64 * 1024;
+
+/// The text of the first and the last [`XML_WINDOW`] bytes of `data`, in
+/// the encoding its start says (UTF-16 by its mark or its first tag, the
+/// tail's units counted from the head's), else as UTF-8 with what is not
+/// replaced, since only the markup is looked at; `None` where `data` is no
+/// longer than both, and is looked at whole.
+fn xml_windows(data: &[u8]) -> Option<(String, String)> {
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    if data.len() <= 2 * XML_WINDOW {
+        return None;
+    }
+    let tail = data.len() - XML_WINDOW;
+    Some(match utf16(data) {
+        Some((little, mark)) => {
+            // The tail from a unit's first byte, as the head's are counted.
+            let tail = tail + (tail - mark) % 2;
+            (
+                utf16_text(&data[mark..XML_WINDOW], little),
+                utf16_text(&data[tail..], little),
+            )
+        }
+        None => (
+            String::from_utf8_lossy(&data[..XML_WINDOW]).into_owned(),
+            String::from_utf8_lossy(&data[tail..]).into_owned(),
+        ),
+    })
 }
 
 /// The name of the first element of `head`, past whitespace, processing
@@ -626,11 +671,22 @@ fn is_page(head: &[u8]) -> bool {
 /// with an XML declaration, past a byte-order mark and whitespace, or it is
 /// one by what [`fluree_doc_text::is_xml`] says of its text (a first element
 /// of XML's, closed at its end), as an SVG drawing or an RSS feed may be.
+/// A file longer than twice [`XML_WINDOW`] is told by its two ends
+/// ([`xml_windows`], [`fluree_doc_text::is_xml_at_ends`]), not decoded
+/// whole, as no other detector reads a file whole.
 fn opens_as_xml(data: &[u8]) -> bool {
     let head = text_head(data, 1024);
     let head = head.trim_ascii_start();
-    head.starts_with(b"<?xml")
-        || (head.starts_with(b"<") && fluree_doc_text::is_xml(&fluree_doc_text::decode(data)))
+    if head.starts_with(b"<?xml") {
+        return true;
+    }
+    if !head.starts_with(b"<") {
+        return false;
+    }
+    match xml_windows(data) {
+        Some((head, tail)) => fluree_doc_text::is_xml_at_ends(&head, &tail),
+        None => fluree_doc_text::is_xml(&fluree_doc_text::decode(data)),
+    }
 }
 
 /// The reader an XML file goes to: an Office document saved as XML is
@@ -1471,6 +1527,87 @@ mod tests {
             assert_eq!(typed(Some("upload"), media_type, record), Kind::Text);
             assert_eq!(typed(None, media_type, record), Kind::Text);
         }
+    }
+
+    #[test]
+    fn a_long_xml_file_is_told_by_its_ends_not_decoded_whole() {
+        let utf16 = |text: &str, little: bool, mark: bool| -> Vec<u8> {
+            let units = mark
+                .then_some(0xFEFF)
+                .into_iter()
+                .chain(text.encode_utf16());
+            units
+                .flat_map(|u| {
+                    if little {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                })
+                .collect()
+        };
+        // Some 4 MiB of a log, its lines tags.
+        let lines = |n: usize, line: &str| line.repeat(n);
+        let log = |middle: &str| {
+            let tags = lines(20_000, "<e><t>12:00</t><m>started</m></e>\n");
+            format!("<log>\n{tags}{middle}{tags}</log>\n")
+        };
+        let xml = log(&lines(60_000, "<e><t>12:01</t><m>running</m></e>\n"));
+        let bom = [&b"\xEF\xBB\xBF"[..], xml.as_bytes()].concat();
+        let encodings = [
+            xml.as_bytes().to_vec(),
+            bom,
+            utf16(&xml, true, true),
+            utf16(&xml, false, true),
+            utf16(&xml, true, false),
+            utf16(&xml, false, false),
+        ];
+        for data in &encodings {
+            assert!(data.len() > 4 * XML_WINDOW);
+            // Only the two ends are decoded, each a window long at most.
+            let (head, tail) = xml_windows(data).unwrap();
+            assert!(head.chars().count() <= XML_WINDOW, "{}", head.len());
+            assert!(tail.chars().count() <= XML_WINDOW, "{}", tail.len());
+            assert!(head.starts_with("<log>"), "{head:.20}");
+            assert!(
+                tail.ends_with("</log>\n"),
+                "{:?}",
+                tail.chars().rev().take(20).collect::<String>()
+            );
+            assert!(opens_as_xml(data));
+            assert_eq!(input_kind(Path::new("app"), data), Kind::Text);
+        }
+        // A tail window cut through a UTF-16 unit starts at the next one.
+        let odd = [&utf16(&xml, true, true)[..], b"\0"].concat();
+        let (_, tail) = xml_windows(&odd).unwrap();
+        assert!(
+            tail.ends_with("</log>\n"),
+            "{:?}",
+            tail.chars().rev().take(20).collect::<String>()
+        );
+        // What lies between the ends is not looked at: lines of words, or
+        // the root closed there, which the whole file would show.
+        for middle in [
+            lines(60_000, "Some words a line holds, and no tag.\n"),
+            format!("</log>\n<log>\n{}", lines(10, "<e/>\n")),
+        ] {
+            let data = log(&middle);
+            assert!(!fluree_doc_text::is_xml(&data));
+            assert!(opens_as_xml(data.as_bytes()));
+        }
+        // Each end still says what it says: a log cut short, or one whose
+        // first line holds its root whole, is no document.
+        let cut = &xml[..xml.len() - 10];
+        assert!(!opens_as_xml(cut.as_bytes()));
+        let lines_of_roots = lines(100_000, "<log><e>1</e></log>\n");
+        assert!(!opens_as_xml(lines_of_roots.as_bytes()));
+        let words = format!("<p>{}</p>\n", lines(100_000, "Some words.\n"));
+        assert!(!opens_as_xml(words.as_bytes()));
+        // A file no longer than both windows is looked at whole.
+        let short = log("");
+        assert!(short.len() > XML_WINDOW);
+        let short = &short[..2 * XML_WINDOW - 7];
+        assert_eq!(xml_windows(short.as_bytes()), None);
     }
 
     #[test]
