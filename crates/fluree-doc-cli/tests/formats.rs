@@ -1354,15 +1354,27 @@ fn a_screenshot_pasted_in_a_ppt_is_read_as_a_docx_ones_is() {
 #[test]
 fn a_web_archive_whose_page_holds_no_text_says_so() {
     let dir = scratch("mhtml-empty");
-    // Cut short of its page's body, as one saved by Internet Explorer 8 may
-    // be: read as a message, it showed a header.
-    let mht = "From: <Saved by Windows Internet Explorer 8>\r\nSubject: Index Pages\r\n\
-               MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
-               \tboundary=\"----=_B\"\r\n\r\n------=_B\r\n\
-               Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
-               Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+    // As Internet Explorer 8 saves a page whose charset it did not know:
+    // labelled `x-user-defined`, which declares none, the page in
+    // Windows-1252.
+    let head = "From: <Saved by Windows Internet Explorer 8>\r\nSubject: Index Pages\r\n\
+                MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+                \tboundary=\"----=_B\"\r\n\r\n------=_B\r\n\
+                Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
+                Content-Transfer-Encoding: quoted-printable\r\n\r\n";
     let input = dir.join("index.mht");
-    std::fs::write(&input, mht).unwrap();
+    std::fs::write(
+        &input,
+        format!("{head}<p>Caf=E9 cr=E8me br=FBl=E9e</p>\r\n------=_B--\r\n"),
+    )
+    .unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("Café crème brûlée"), "{text}");
+    // Cut short of its page's body, as one may be: read as a message, it
+    // showed a header.
+    std::fs::write(&input, head).unwrap();
     let o = convert(&dir, &input, "text", &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(

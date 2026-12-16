@@ -31,7 +31,8 @@ HTML reader's.
   a web page. The message's own header (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
-  a web page is.
+  a web page is. `x-user-defined`, which Internet Explorer writes of a page
+  whose charset it did not know, declares none, as browsers take it.
 - **Metadata**: the page's `<title>` and `<meta name="author">`. Where it has
   no title, the archive's `Subject` is, as browsers repeat the title there.
   The archive's date is when the page was saved, and is left out.

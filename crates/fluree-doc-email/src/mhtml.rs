@@ -557,6 +557,21 @@ mod tests {
     }
 
     #[test]
+    fn a_page_labelled_x_user_defined_is_read_as_one_that_declares_no_charset() {
+        // As Internet Explorer 8 saves a page in Windows-1252 whose charset
+        // it did not know: `<p>Café crème brûlée</p>`.
+        let page = (
+            "Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
+             Content-Transfer-Encoding: quoted-printable\r\n\
+             Content-Location: http://example.com/menu",
+            "<p>Caf=E9 cr=E8me br=FBl=E9e</p>",
+        );
+        let ie8 = "From: \"Saved by Windows Internet Explorer 8\"\r\nSubject: Menu\r\n";
+        let read = parse(&archive(ie8, "", &[page])).unwrap();
+        assert_eq!(texts(&read), ["Café crème brûlée"]);
+    }
+
+    #[test]
     fn an_xhtml_page_is_read_as_the_xml_it_is() {
         // Its `<title/>`, read as HTML, would take in the whole page.
         let page = (
