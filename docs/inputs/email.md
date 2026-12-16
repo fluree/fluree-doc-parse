@@ -432,8 +432,9 @@ or with no extension, still reads as one:
   [the page it is](mhtml.md#detection).
 
 Files named `.eml` or `.msg` are read as email whatever their content, and
-need only one message header to be read. The same content check applies to
-`fdoc convert -` on stdin.
+need only one message header to be read, but for a web archive: one named
+`.eml` is read as [the page it holds](mhtml.md#detection) all the same. The
+same content check applies to `fdoc convert -` on stdin.
 
 ## Errors
 
