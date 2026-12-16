@@ -839,7 +839,9 @@ longest side a render may take, 32767 pixels`, which no flag raises), and a
 page whose short side comes to less than a pixel at that scale is not
 drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
-Measured: [How the limits were sized](../design/limits.md#renders).
+Measured: [How the limits were sized](../design/limits.md#renders). The
+same bound holds a GIF or a BMP decoded to be sent to a model as a PNG: one
+of more pixels is refused from its header.
 
 ## Time
 

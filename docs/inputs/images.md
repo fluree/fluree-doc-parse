@@ -103,7 +103,11 @@ The bytes are sent as they arrived, with their real media type. A file named
 content; re-encoding to fit one code path would spend a decode and could only
 lose detail the reader might have used. A GIF and a BMP, which the model does
 not take, are the exception: each is sent as a PNG, which keeps every pixel,
-over white where it is transparent.
+over white where it is transparent. One of more pixels than a page is
+rendered with (64 million, `--max-render-pixels`) is refused from its
+header, before it is decoded, as a few kilobytes of GIF can state a hundred
+million pixels; and a document's images are charged to what it sends by
+the PNG, not by the file.
 
 ## Images inside a document
 

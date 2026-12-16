@@ -6,7 +6,9 @@
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
   read; an animated WebP is refused. The configured model is sent a GIF or a
-  BMP as a PNG. A GIF or BMP logo, listed `UnsupportedFormat` until now, is
+  BMP as a PNG, of no more pixels than a page is rendered with
+  (`--max-render-pixels`), and charged by that PNG's size to the 512 MiB of
+  images one document sends. A GIF or BMP logo, listed `UnsupportedFormat` until now, is
   listed, and counted on stderr, as a PNG one is. `fluree_doc_image::is_big_tiff`
   is gone: `Format::sniff` tells a BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert

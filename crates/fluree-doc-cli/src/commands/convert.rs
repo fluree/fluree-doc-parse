@@ -2354,14 +2354,27 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 p.failure.get_or_insert((why, e));
             } else if max == 0 || self.asked < max {
                 // Its bytes are read again when it is sent, not held until
-                // then, and charged to what the document sends.
-                let size = b.len() as u64;
-                if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
-                    self.over_bytes += 1;
-                } else {
-                    self.sent_bytes += size;
-                    self.asked += 1;
-                    p.send = true;
+                // then, and charged to what the document sends: the bytes
+                // that go out, a GIF's or a BMP's those of the PNG it goes
+                // as. One that cannot go as a PNG failed, and takes no place.
+                match crate::escalate::sent_size(b) {
+                    Err(e) => {
+                        if cfg.verbose {
+                            eprintln!("model: {name}: not sent (Failed)");
+                        }
+                        if p.failure.is_none() && !quiet {
+                            eprintln!("warning: {name}: {e}");
+                        }
+                        p.failure.get_or_insert(("Failed", e));
+                    }
+                    Ok(size) if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL => {
+                        self.over_bytes += 1;
+                    }
+                    Ok(size) => {
+                        self.sent_bytes += size;
+                        self.asked += 1;
+                        p.send = true;
+                    }
                 }
             } else {
                 self.over_budget += 1;
@@ -2377,7 +2390,9 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
 /// the decoder refuses), and a document can hold hundreds of them: the
 /// pixels the document may have read ([`fluree_doc_model::Allowance`]) do
 /// not bound what it sends. Charged as each image is chosen to be sent, by
-/// the bytes that go out; one past it is not sent, and counted in a note.
+/// the bytes that go out (a GIF's or a BMP's, the PNG it is sent as:
+/// [`crate::escalate::sent_size`]); one past it is not sent, and counted in
+/// a note.
 const MOST_BYTES_SENT_TO_MODEL: u64 = 512 << 20;
 
 /// Why an image a document places is not sent to the configured model, and
@@ -4979,6 +4994,62 @@ mod tests {
         // each of its bytes.
         let fake = [&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 4096]].concat();
         assert_eq!(reader.pixels(&fake), Ok(fake.len() as u64));
+    }
+
+    #[test]
+    fn a_gif_is_charged_the_png_it_is_sent_as() {
+        use fluree_doc_model::PictureReader;
+        // Lines of marks, as a capture of text holds, grey speckled so that
+        // the PNG it goes as is larger than the GIF.
+        let img = image::GrayImage::from_fn(600, 200, |x, y| {
+            let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+            let speckle = ((x * 7919 + y * 104_729) % 13) as u8;
+            image::Luma([if ink { 20 + speckle } else { 230 + speckle }])
+        });
+        let mut gif = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        assert_eq!(declined_by_model(&gif, || Some(true)), None);
+        let png = crate::escalate::sent_size(&gif).unwrap();
+        assert!(png > gif.len() as u64, "{png} <= {}", gif.len());
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
+        let mut head = |_: &str| Ok(Vec::new());
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            // Room for the GIF's bytes, not for the PNG's.
+            sent_bytes: MOST_BYTES_SENT_TO_MODEL - png + 1,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let source = fluree_doc_model::MediaSource::Part("word/media/image1.gif".into());
+        let picture = fluree_doc_model::Picture {
+            source: source.clone(),
+            uses: vec![fluree_doc_model::Media {
+                figure: "figure-0-1".into(),
+                source,
+                index: 0,
+            }],
+        };
+        let p = reader.read(&picture, &gif).unwrap();
+        assert!(!p.send);
+        assert_eq!((reader.asked, reader.over_bytes), (0, 1));
+        // With room for the PNG, it is sent, and charged it.
+        reader.sent_bytes = 0;
+        assert!(reader.read(&picture, &gif).unwrap().send);
+        assert_eq!(reader.sent_bytes, png);
     }
 
     #[test]
