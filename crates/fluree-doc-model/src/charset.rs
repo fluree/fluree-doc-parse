@@ -34,7 +34,9 @@
 //! * Western text reads as Windows-1252, Icelandic and Dutch too, whose
 //!   `ð`, `þ` and `ï` the detector may score as Central European letters:
 //!   another Latin alphabet is taken only where its text reads as one
-//!   language's words more often than in Windows-1252.
+//!   language's words more often than in Windows-1252. Portuguese and
+//!   Icelandic too, whose `ã`, `õ`, `ð` and `ý` are Windows-1258's `ă`,
+//!   `ơ`, `đ` and `ư`: Vietnamese is taken only where three of those show.
 
 use encoding_rs::{Encoding, WINDOWS_1252};
 use std::collections::HashSet;
@@ -107,10 +109,12 @@ fn sample(bytes: &[u8]) -> (Vec<u8>, bool) {
 /// misread is not.
 fn shows(sample: &[u8], enc: &'static Encoding) -> bool {
     let text = enc.decode_without_bom_handling(sample).0;
-    if LATIN.contains(&enc.name()) {
+    if enc == encoding_rs::WINDOWS_1258 {
         let western = WINDOWS_1252.decode_without_bom_handling(sample).0;
-        let listed = enc != encoding_rs::WINDOWS_1258;
-        shows_latin(&text, &western, listed)
+        shows_latin(&text, &western, false) && shows_vietnamese(&text)
+    } else if LATIN.contains(&enc.name()) {
+        let western = WINDOWS_1252.decode_without_bom_handling(sample).0;
+        shows_latin(&text, &western, true)
     } else {
         shows_script(&text)
     }
@@ -136,8 +140,9 @@ const LATIN: &[&str] = &[
 /// currency or a unit.
 ///
 /// And, where `text` is in an alphabet of [`OTHER_LATIN`] (all but
-/// Vietnamese's, `listed`), more of its words read as words of one of those
-/// languages than read as words of one Western language in Windows-1252.
+/// Vietnamese's, `listed`; [`shows_vietnamese`] checks that one), more of its
+/// words read as words of one of those languages than read as words of one
+/// Western language in Windows-1252.
 /// Icelandic read as Windows-1250 shows `đ`, `ţ` and `ć`, letters of three
 /// languages, where in Windows-1252 it is Icelandic throughout; a Hungarian
 /// text shows a Czech name here and there, and in Windows-1252 `õ` and `û`
@@ -166,6 +171,25 @@ fn shows_latin(text: &str, western: &str, listed: bool) -> bool {
     let western = most(&chars, WESTERN, western_word);
     enough && (!listed || other > western)
 }
+
+/// Whether `text`, guessed to be in Windows-1258, holds at least three of
+/// the four letters it has and Windows-1252 has not, as Vietnamese of any
+/// length does. Vietnamese is in no list of [`OTHER_LATIN`] (it writes its
+/// marks apart from its letters), so this stands in for the Western-language
+/// check the other Latin alphabets pass: those four are the bytes of
+/// Portuguese's `ã` and `õ` and Icelandic's `ð` and `ý`, and either language,
+/// misread, shows two of them.
+fn shows_vietnamese(text: &str) -> bool {
+    let own: HashSet<char> = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| VIETNAMESE.contains(*c))
+        .collect();
+    own.len() >= 3
+}
+
+/// The letters of Windows-1258 that Windows-1252 has not, lowercase.
+const VIETNAMESE: &str = "ăđơư";
 
 /// How many words of `chars`, `(guessed, western)` character by character,
 /// are words of one of `languages` by `of`: the most for any of them.
@@ -588,6 +612,29 @@ mod tests {
         // wherever the letter with it has no byte of its own.
         let text = "Hô\u{323}i đô\u{300}ng qua\u{309}n tri\u{323} đa\u{303} phê duyê\u{323}t báo cáo thươ\u{300}ng niên và ngân sách cho năm tơ\u{301}i. Hơ\u{323}p đô\u{300}ng cung câ\u{301}p có hiê\u{323}u lư\u{323}c tư\u{300} ngày mô\u{323}t tháng mô\u{323}t, và các khoa\u{309}n thanh toán se\u{303} đươ\u{323}c thư\u{323}c hiê\u{323}n hàng tháng.\nNgươ\u{300}i dân có thê\u{309} gư\u{309}i y\u{301} kiê\u{301}n đê\u{301}n cuô\u{301}i tháng chín; cuô\u{323}c ho\u{323}p se\u{303} diê\u{303}n ra vào thư\u{301} ba\u{309}y ta\u{323}i tru\u{323} sơ\u{309} u\u{309}y ban.\n";
         reads_as_written(text, WINDOWS_1258);
+    }
+
+    #[test]
+    fn windows_1258_is_taken_only_for_letters_windows_1252_has_not() {
+        // Windows-1258's `ă`, `ơ`, `đ` and `ư` are Windows-1252's `ã`, `õ`,
+        // `ð` and `ý`: Portuguese misread shows two of them, Icelandic two
+        // others, in as many words as it takes.
+        let portuguese = "não são mão pão irmão cidadão órgão chão alemão razão \
+            ações opções nações lições funções emoções relações noções questões \
+            sessões regiões estações condições informações direções eleições";
+        let icelandic = "það maður verður síðan aðeins fyrir yfir ýmsir skýrt kýr \
+            nýtt lýsa býr sýna hýsa mýri rými þýða kýli frið jörð orð borð \
+            garður norður suður";
+        for text in [portuguese, icelandic] {
+            let (sample, _) = sample(&encoded(text, WINDOWS_1252));
+            assert!(!shows(&sample, WINDOWS_1258), "{text}");
+            reads_as_written(text, WINDOWS_1252);
+        }
+        // Vietnamese of a sentence or two shows three of them or all four.
+        let text = "Hô\u{323}i đô\u{300}ng qua\u{309}n tri\u{323} đa\u{303} phê duyê\u{323}t \
+            báo cáo thươ\u{300}ng niên và ngân sách cho năm tơ\u{301}i.";
+        assert!(shows_vietnamese(text));
+        assert!(!shows_vietnamese("năm mơ\u{301}i"));
     }
 
     #[test]
