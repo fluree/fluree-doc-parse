@@ -22,7 +22,9 @@ HTML reader's.
   an OEB 1 book's `text/x-oeb1-document` is HTML, and read),
   one the manifest does not list, and one the archive does not hold. `fdoc`
   warns of what it left out (`warning: book: not read: pages that are images
-  or SVG`), and a library caller finds it in `left_out`.
+  or SVG`; a page of another media type, a DTBook or plain text, is one of
+  the `pages in a format not read`), and a library caller finds it in
+  `left_out`.
 - **Names** in the manifest are URLs relative to the package document:
   `text/chapter%20two.xhtml` is the part `OEBPS/text/chapter two.xhtml`.
 - **XHTML**: a page is read as the XML it is (an empty `<title/>` or
@@ -36,11 +38,17 @@ HTML reader's.
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any
   document, and an element's reference to another (`continues`) follows it.
 - **Metadata**: the first `dc:title` is the title, each `dc:creator` a
-  creator, `dc:date` the creation date and `dcterms:modified` the
+  creator, the first `dc:date` the creation date and `dcterms:modified` the
   modification date, each date left out where it is not a real one. A
+  `dc:date` read by the `opf:event` an EPUB 2 package gives it: `creation`,
+  `publication` or none is the creation date, `modification` the
+  modification date where no `dcterms:modified` gives one, and another
+  event is not kept. A
   field's text is all of it, in an element of its own too (`Tom <i>and</i>
   Jerry`), and an HTML entity (`&eacute;`) or a bare `&` in it is read as a
   web page reads it.
+  A package in OEB 1's form, its fields grouped in `dc-metadata` and
+  `x-metadata` and named `dc:Title`, is read the same way.
 - **Pages**: none. `page` is `0` throughout, as for HTML; a book's chapters
   are sections, which its headings already say.
 
@@ -51,7 +59,8 @@ one (`encrypted EPUB: …`), by what `META-INF/encryption.xml` lists; a book
 whose fonts alone are obfuscated, or encrypted, is read, as a font is no
 page. Every page is read within the book's one
 [budget](../reference/limits.md): each part's bytes are counted before they
-are inflated whole, and each page's elements as the HTML reader makes them.
+are inflated whole, each page's elements as the HTML reader makes them, and a
+metadata field's text where it is read as HTML.
 At most 100,000 spine items are read.
 
 A file is recognised as an EPUB by its `mimetype`, whatever its name.
