@@ -3549,6 +3549,43 @@ fn convert_pdf(
     Ok(render(a.elements, src, args, sizes, &notes))
 }
 
+/// The pictures of `pictured` an XPS document sends the configured model,
+/// each by its crop (`p<n>_full`) with its bytes: those on a page of
+/// `unread`, read by `image`, at most `max` of them (no ceiling at 0). One
+/// whose bytes cannot be read, or that is of no format a model is sent (a
+/// JPEG XR picture), is warned of and takes no place among the `max`: it
+/// would only use one up to fail when it is sent.
+fn xps_pictures_sent<T>(
+    stem: &str,
+    pictured: &[(usize, T)],
+    unread: &[usize],
+    max: usize,
+    image: impl Fn(&T) -> Result<Vec<u8>, String>,
+    quiet: bool,
+) -> Vec<(String, Vec<u8>)> {
+    let mut sent = Vec::new();
+    for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
+        if max != 0 && sent.len() >= max {
+            break;
+        }
+        let crop = format!("p{page}_full");
+        match image(img) {
+            Ok(b) if fluree_doc_pdf::image::Format::sniff(&b).is_some() => sent.push((crop, b)),
+            Ok(_) => {
+                if !quiet {
+                    eprintln!("warning: {stem}_{crop}: not an image a model is sent");
+                }
+            }
+            Err(e) => {
+                if !quiet {
+                    eprintln!("warning: {stem}_{crop}: {e}");
+                }
+            }
+        }
+    }
+    sent
+}
+
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF
 /// pipeline, as a PDF's are, with their geometry.
 ///
@@ -3686,20 +3723,7 @@ fn convert_xps(
             .map(|u| u.index)
             .collect();
         let max = cfg.config.escalation.max_crops;
-        let mut sent: Vec<(String, Vec<u8>)> = Vec::new();
-        for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
-            if max != 0 && sent.len() >= max {
-                break;
-            }
-            match image(img) {
-                Ok(b) => sent.push((format!("p{page}_full"), b)),
-                Err(e) => {
-                    if !quiet {
-                        eprintln!("warning: {stem}_p{page}_full: {e}");
-                    }
-                }
-            }
-        }
+        let sent = xps_pictures_sent(stem, &pictured, &unread, max, |img| image(img), quiet);
         if !sent.is_empty() {
             let crops: Vec<&str> = sent.iter().map(|(c, _)| c.as_str()).collect();
             match crate::escalate::read_images(
@@ -5896,6 +5920,25 @@ mod tests {
         let vetoed = splice(Some(&structure.0));
         assert_eq!(vetoed.len(), 1);
         assert_eq!(vetoed[0].provenance, "rust", "the veto keeps the grid");
+    }
+
+    #[test]
+    fn an_xps_picture_no_model_is_sent_takes_no_place_among_those_sent() {
+        // A JPEG XR picture first, then a PNG, a JPEG on a page read
+        // already, and a part that cannot be read; one picture may be sent.
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let pictured: Vec<(usize, Result<Vec<u8>, String>)> = vec![
+            (0, Ok(b"II\xbc\x01 a JPEG XR picture".to_vec())),
+            (1, Err("no such part".into())),
+            (2, Ok(vec![0xFF, 0xD8, 0xFF])),
+            (3, Ok(png.clone())),
+        ];
+        let sent = xps_pictures_sent("doc", &pictured, &[0, 1, 3], 1, Clone::clone, true);
+        assert_eq!(sent, vec![("p3_full".to_string(), png)]);
+        // No ceiling: each one a model is sent, on a page unread.
+        let sent = xps_pictures_sent("doc", &pictured, &[0, 1, 2, 3], 0, Clone::clone, true);
+        let crops: Vec<&str> = sent.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(crops, ["p2_full", "p3_full"]);
     }
 
     #[test]
