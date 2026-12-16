@@ -22,8 +22,10 @@
 //! * **Ids** are renumbered across the book (`elem-00001`, …), and an
 //!   element's reference to another (`continues`) follows its element.
 //! * **Metadata**: the first `dc:title` is the title, each `dc:creator` a
-//!   creator, `dc:date` the creation date and `dcterms:modified` the
-//!   modification date, each date left out where it is not a real one.
+//!   creator, the first `dc:date` of no event, `creation` or `publication`
+//!   the creation date, and `dcterms:modified` the modification date, or
+//!   else a `dc:date` of event `modification`; each date left out where it
+//!   is not a real one.
 //!   OEB 1's form (`dc-metadata`, `dc:Title`) is read as well.
 //! * **Provenance** is `epub`; the evidence is the HTML reader's.
 //!
@@ -348,7 +350,7 @@ fn package(opf: &str, budget: &mut Budget) -> Result<Book, TooLarge> {
                 } else if in_metadata && is_metadata_group(&name) {
                     // Its fields are the metadata's own.
                 } else if in_metadata {
-                    let slot = slot(&book.info, &name, attr(&e, "property").as_deref());
+                    let slot = slot(&book.info, &name, &e);
                     field = Some(Field {
                         slot,
                         raw: String::new(),
@@ -408,16 +410,28 @@ enum Slot {
     Modified,
 }
 
-/// Where the metadata element `name` (its local name), naming `property`,
-/// is read into, given what `info` already holds; `None` for one this
-/// reader does not keep, whose text is not even decoded.
-fn slot(info: &DocumentInfo, name: &str, property: Option<&str>) -> Option<Slot> {
+/// Where the metadata element `e`, of local name `name`, is read into,
+/// given what `info` already holds; `None` for one this reader does not
+/// keep, whose text is not even decoded.
+///
+/// A `dc:date` is the creation date unless the `opf:event` it names says it
+/// is another: a `modification` is the modification date, where EPUB 3's
+/// `dcterms:modified` does not give one, and any other event is not kept.
+fn slot(info: &DocumentInfo, name: &str, e: &quick_xml::events::BytesStart<'_>) -> Option<Slot> {
     // OEB 1 capitalises its Dublin Core names (`dc:Title`).
-    match (name.to_ascii_lowercase().as_str(), property) {
-        ("title", _) if info.title.is_none() => Some(Slot::Title),
-        ("creator", _) => Some(Slot::Creator),
-        ("date", _) if info.created.is_none() => Some(Slot::Created),
-        ("meta", Some("dcterms:modified")) => Some(Slot::Modified),
+    match name.to_ascii_lowercase().as_str() {
+        "title" if info.title.is_none() => Some(Slot::Title),
+        "creator" => Some(Slot::Creator),
+        "date" => match attr(e, "event").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "creation" | "publication") if info.created.is_none() => {
+                Some(Slot::Created)
+            }
+            Some("modification") if info.modified.is_none() => Some(Slot::Modified),
+            _ => None,
+        },
+        "meta" if attr(e, "property").as_deref() == Some("dcterms:modified") => {
+            Some(Slot::Modified)
+        }
         _ => None,
     }
 }
@@ -485,8 +499,17 @@ fn declare(info: &mut DocumentInfo, slot: Slot, text: &str) {
     match slot {
         Slot::Title => info.title = Some(text),
         Slot::Creator => info.creators.push(text),
-        Slot::Created => info.created = fluree_doc_model::xsd_date_time(&text),
-        Slot::Modified => info.modified = fluree_doc_model::xsd_date_time(&text),
+        // A date that is not a real one leaves the one read before it.
+        Slot::Created => {
+            if let Some(date) = fluree_doc_model::xsd_date_time(&text) {
+                info.created = Some(date);
+            }
+        }
+        Slot::Modified => {
+            if let Some(date) = fluree_doc_model::xsd_date_time(&text) {
+                info.modified = Some(date);
+            }
+        }
     }
 }
 

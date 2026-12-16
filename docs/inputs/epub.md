@@ -33,8 +33,12 @@ HTML reader's.
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any
   document, and an element's reference to another (`continues`) follows it.
 - **Metadata**: the first `dc:title` is the title, each `dc:creator` a
-  creator, `dc:date` the creation date and `dcterms:modified` the
+  creator, the first `dc:date` the creation date and `dcterms:modified` the
   modification date, each date left out where it is not a real one. A
+  `dc:date` read by the `opf:event` an EPUB 2 package gives it: `creation`,
+  `publication` or none is the creation date, `modification` the
+  modification date where no `dcterms:modified` gives one, and another
+  event is not kept. A
   field's text is all of it, in an element of its own too (`Tom <i>and</i>
   Jerry`), and an HTML entity (`&eacute;`) or a bare `&` in it is read as a
   web page reads it.
