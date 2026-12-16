@@ -29,7 +29,10 @@ HTML reader's.
   `<a id="p4"/>` holds nothing), as an
   [`.xhtml` file](office-and-web.md#html) is.
 - **Encoding**: each page, and the package document, is decoded as a web page
-  is, by its byte-order mark, then UTF-8, then the charset it declares.
+  is, by its byte-order mark, then UTF-8, then the charset it declares, then,
+  where it declares none, in the legacy encoding its text shows it is in,
+  Windows-1252 where it shows none
+  ([Text encodings](office-and-web.md#text-encodings)).
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any
   document, and an element's reference to another (`continues`) follows it.
 - **Metadata**: the first `dc:title` is the title, each `dc:creator` a
