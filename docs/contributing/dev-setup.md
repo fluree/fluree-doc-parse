@@ -86,3 +86,6 @@ moving the MSRV is a deliberate change, made in `Cargo.toml`
 (`[workspace.package]`) and in the `msrv` job of
 `.github/workflows/ci.yml` together, and it raises the compiler every
 downstream build needs. The MSRV never moves past the pin.
+`.cargo/config.toml` sets `incompatible-rust-versions = "fallback"`, so a
+`cargo update` on the pinned toolchain keeps to dependency releases the
+MSRV can build, where one exists.
