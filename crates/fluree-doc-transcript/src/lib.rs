@@ -51,7 +51,7 @@ impl Format {
     /// line break or nothing. SubRip has no header, so it is recognised by
     /// its first cue: a number alone on a line, then a timing line.
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        let head = decode(&bytes[..bytes.len().min(1024)]);
+        let head = decode(fluree_doc_model::charset::head(bytes, 1024));
         if is_vtt(&head) {
             return Some(Self::WebVtt);
         }

@@ -56,6 +56,19 @@ pub fn decode_undeclared(bytes: &[u8]) -> String {
         .into_owned()
 }
 
+/// The first `len` bytes of `bytes`, or all of them where there are fewer:
+/// less the start of a UTF-8 character the cut splits, where every byte
+/// before it is UTF-8. A head cut from a UTF-8 text is then UTF-8, and read
+/// as such, not taken for a legacy encoding for its last byte or two.
+pub fn head(bytes: &[u8], len: usize) -> &[u8] {
+    let head = &bytes[..bytes.len().min(len)];
+    match std::str::from_utf8(head) {
+        // Cut short, not invalid: no byte after it is wrong, it is missing.
+        Err(e) if head.len() < bytes.len() && e.error_len().is_none() => &head[..e.valid_up_to()],
+        _ => head,
+    }
+}
+
 /// The encoding [`decode_undeclared`] decodes `bytes` by.
 fn guess(bytes: &[u8]) -> &'static Encoding {
     let (sample, whole) = sample(bytes);
@@ -597,6 +610,20 @@ mod tests {
         let (bytes, _, _) = WINDOWS_1254.encode(turkish);
         let western = WINDOWS_1252.decode_without_bom_handling(&bytes).0;
         assert!(shows_latin(turkish, &western, true));
+    }
+
+    #[test]
+    fn a_head_cut_within_a_utf8_character_leaves_it_out() {
+        let text = "ab中文";
+        // Cut one and two bytes into `中`.
+        assert_eq!(head(text.as_bytes(), 3), b"ab");
+        assert_eq!(head(text.as_bytes(), 4), b"ab");
+        assert_eq!(head(text.as_bytes(), 5), "ab中".as_bytes());
+        assert_eq!(head(text.as_bytes(), 99), text.as_bytes());
+        // What is cut short of nothing is the whole, however it ends.
+        assert_eq!(head(b"ab\xe4\xb8", 4), b"ab\xe4\xb8");
+        // Bytes that are not UTF-8 before the cut are left as they are.
+        assert_eq!(head(b"\xe9t\xe9 \xe4\xb8\xad", 6), b"\xe9t\xe9 \xe4\xb8");
     }
 
     #[test]
