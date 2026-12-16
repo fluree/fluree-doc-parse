@@ -177,8 +177,9 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
 /// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF and
-/// transcripts. Their elements carry no geometry. The others are
-/// [`ReadError::OwnReader`].
+/// transcripts. Their elements carry no geometry. A PDF, an XPS document,
+/// an image and an e-mail are [`ReadError::OwnReader`]; a format no reader
+/// reads is [`ReadError::Unsupported`], with [`refusal`]'s reason.
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
 /// to an output lighter than DoCO says so around the call
