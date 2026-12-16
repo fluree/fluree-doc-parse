@@ -13,7 +13,7 @@
 //! * **Reading order** is the spine's. An item marked `linear="no"` (a
 //!   footnote page, a pop-up a book links to) is auxiliary content the
 //!   reading order skips, as reading systems skip it, and is left out. So is
-//!   a spine item that is not (X)HTML (an SVG page, an image), one the
+//!   a spine item that is not (X)HTML (an SVG page, an image, a DTBook), one the
 //!   manifest does not hold or the archive does not, and what is past
 //!   [`MAX_SPINE_ITEMS`]. [`Epub::left_out`] says which of these there were.
 //! * **Encryption**: a book whose pages `META-INF/encryption.xml` says are
@@ -158,7 +158,11 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
             continue;
         };
         if !is_html(&item.media_type) {
-            left.not_html = true;
+            if is_image(&item.media_type) {
+                left.images = true;
+            } else {
+                left.other_format = true;
+            }
             continue;
         }
         // Resolved once, however many times the spine names it.
@@ -192,7 +196,9 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
 #[derive(Default)]
 struct LeftOut {
     auxiliary: bool,
-    not_html: bool,
+    images: bool,
+    /// Neither (X)HTML nor an image: a DTBook, plain text, or no media type.
+    other_format: bool,
     missing: bool,
     past_the_cap: bool,
 }
@@ -201,7 +207,8 @@ impl LeftOut {
     fn named(&self) -> Vec<&'static str> {
         [
             (self.auxiliary, "pages set apart from the reading order"),
-            (self.not_html, "pages that are images or SVG"),
+            (self.images, "pages that are images or SVG"),
+            (self.other_format, "pages in a format not read"),
             (
                 self.missing,
                 "pages the archive does not hold, or that do not inflate",
@@ -260,6 +267,11 @@ fn is_html(media_type: &str) -> bool {
         media_type.trim().to_ascii_lowercase().as_str(),
         "application/xhtml+xml" | "text/html" | "text/x-oeb1-document"
     )
+}
+
+/// Whether a manifest item's media type is an image's, SVG's among them.
+fn is_image(media_type: &str) -> bool {
+    media_type.trim().to_ascii_lowercase().starts_with("image/")
 }
 
 /// `read`'s elements after `elements`, their ids renumbered after the

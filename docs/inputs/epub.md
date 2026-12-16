@@ -22,7 +22,9 @@ HTML reader's.
   an OEB 1 book's `text/x-oeb1-document` is HTML, and read),
   one the manifest does not list, and one the archive does not hold. `fdoc`
   warns of what it left out (`warning: book: not read: pages that are images
-  or SVG`), and a library caller finds it in `left_out`.
+  or SVG`; a page of another media type, a DTBook or plain text, is one of
+  the `pages in a format not read`), and a library caller finds it in
+  `left_out`.
 - **Names** in the manifest are URLs relative to the package document:
   `text/chapter%20two.xhtml` is the part `OEBPS/text/chapter two.xhtml`.
 - **XHTML**: a page is read as the XML it is (an empty `<title/>` or

@@ -495,3 +495,25 @@ fn a_date_is_read_by_the_event_it_names() {
     let bad = "<meta property=\"dcterms:modified\">soon</meta>";
     assert_eq!(dates(&format!("{modified}{bad}")).1, date("2026-12-01"));
 }
+
+#[test]
+fn a_page_in_another_format_is_said_to_be_one() {
+    let left_out = |media_type: &str| {
+        let item = PAGE_ITEM.replace("application/xhtml+xml", media_type);
+        let opf = format!(
+            "<package><manifest>{item}{PAGE_ITEM}</manifest>\
+             <spine><itemref idref=\"x\"/><itemref idref=\"p\"/></spine></package>"
+        )
+        .replacen("id=\"p\"", "id=\"x\"", 1);
+        let book = epub(&[
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", &opf),
+            ("OEBPS/p.xhtml", "<p>Read</p>"),
+        ]);
+        parse(&book).unwrap().left_out
+    };
+    for other in ["application/x-dtbook+xml", "text/plain", ""] {
+        assert_eq!(left_out(other), ["pages in a format not read"], "{other}");
+    }
+    assert_eq!(left_out("image/png"), ["pages that are images or SVG"]);
+}
