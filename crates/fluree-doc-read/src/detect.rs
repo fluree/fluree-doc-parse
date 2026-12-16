@@ -1137,14 +1137,30 @@ mod tests {
         const FLAT_OPC: &str = "http://schemas.microsoft.com/office/2006/xmlPackage";
         const ODF: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
         for (root, what) in [
-            (format!("<p0:package xmlns:p0=\"{FLAT_OPC}\"><p0:part/></p0:package>"), "an Office document"),
-            (format!("<package xmlns=\"{FLAT_OPC}\"><part/></package>"), "an Office document"),
-            (format!("<o:document xmlns:o=\"{ODF}\"><o:body/></o:document>"), "an OpenDocument file"),
-            (format!("<document xmlns='{ODF}'><body/></document>"), "an OpenDocument file"),
+            (
+                format!("<p0:package xmlns:p0=\"{FLAT_OPC}\"><p0:part/></p0:package>"),
+                "an Office document",
+            ),
+            (
+                format!("<package xmlns=\"{FLAT_OPC}\"><part/></package>"),
+                "an Office document",
+            ),
+            (
+                format!("<o:document xmlns:o=\"{ODF}\"><o:body/></o:document>"),
+                "an OpenDocument file",
+            ),
+            (
+                format!("<document xmlns='{ODF}'><body/></document>"),
+                "an OpenDocument file",
+            ),
         ] {
             for name in ["a.xml", "a.cfg", "-"] {
                 let path = Path::new(name);
-                assert_eq!(input_kind(path, root.as_bytes()), Kind::Unsupported, "{name}: {root}");
+                assert_eq!(
+                    input_kind(path, root.as_bytes()),
+                    Kind::Unsupported,
+                    "{name}: {root}"
+                );
                 let why = unsupported(Some(path), root.as_bytes()).unwrap();
                 assert!(why.contains(what), "{why}");
             }
@@ -1156,7 +1172,11 @@ mod tests {
             format!("<o:document-content xmlns:o=\"{ODF}\"><o:body/></o:document-content>"),
         ] {
             let data = opened(&root);
-            assert_eq!(input_kind(Path::new("a.cfg"), data.as_bytes()), Kind::Text, "{root}");
+            assert_eq!(
+                input_kind(Path::new("a.cfg"), data.as_bytes()),
+                Kind::Text,
+                "{root}"
+            );
             assert_eq!(unsupported(None, data.as_bytes()), None, "{root}");
             // Named `.xml`, a record's, which a reading plan reads.
             let hint = Hint::named("a.xml");

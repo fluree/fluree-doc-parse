@@ -187,7 +187,10 @@ fn an_xml_media_type_is_read_as_its_name_and_content_say() {
         <w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\
         <w:body/></w:wordDocument>";
     let e = read(word, &typed("report.xml")).unwrap_err();
-    assert!(e.to_string().contains("a Word document saved as XML"), "{e}");
+    assert!(
+        e.to_string().contains("a Word document saved as XML"),
+        "{e}"
+    );
     let xhtml = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Text</p></body></html>";
     let hint = Hint {
         name: Some(Path::new("page.xml")),
