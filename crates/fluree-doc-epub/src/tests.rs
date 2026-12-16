@@ -426,3 +426,38 @@ fn metadata_in_oeb_1_form_is_read_through_its_groups() {
         assert_eq!(read.info.creators, ["Y"], "{metadata}");
     }
 }
+
+#[test]
+fn a_fields_html_is_read_once_and_only_for_a_field_kept() {
+    // A title of a thousand text nodes XML does not unescape, among ten
+    // thousand fields this reader does not keep that hold the same.
+    let title = "&a;<i/>".repeat(1_000);
+    let opf = format!(
+        "<package><metadata>{}<dc:title>{title}</dc:title></metadata></package>",
+        "<dc:subject>&a;</dc:subject>".repeat(10_000)
+    );
+    let mut budget = Budget::default();
+    let book = package(&opf, &mut budget).unwrap();
+    let text = "&a;".repeat(1_000);
+    assert_eq!(book.info.title.as_deref(), Some(text.as_str()));
+    // What one parse of the whole title spends, and no more: not one for
+    // each of its nodes, and none for the fields left.
+    let mut once = Budget::default();
+    html_text(&text, &mut once).unwrap();
+    assert!(once.memory_spent() > 0);
+    assert_eq!(budget.memory_spent(), once.memory_spent());
+}
+
+#[test]
+fn a_packages_html_is_spent_from_the_books_budget() {
+    let opf = format!(
+        "<package><metadata>{}</metadata></package>",
+        "<dc:creator>&a;</dc:creator>".repeat(1_000)
+    );
+    // Each creator's parse makes an element, at 2 KiB: a thousand do not
+    // fit in 1 MiB.
+    let refused = package(&opf, &mut Budget::new(1 << 20, 1 << 20));
+    assert!(refused.is_err());
+    let read = package(&opf, &mut Budget::default()).unwrap();
+    assert_eq!(read.info.creators.len(), 1_000);
+}

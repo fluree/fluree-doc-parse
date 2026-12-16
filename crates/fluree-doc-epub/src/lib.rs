@@ -32,7 +32,8 @@
 //!
 //! **Bounds.** Every page is read within one budget, the book's
 //! ([`Budget`]): each part's bytes are spent before they are inflated whole,
-//! and each page's elements as the HTML reader makes them. The container and
+//! and each page's elements as the HTML reader makes them, as is a metadata
+//! field's text where it is read as HTML. The container and
 //! package documents are read at most [`MAX_XML_BYTES`] each, and at most
 //! [`MAX_SPINE_ITEMS`] pages are read.
 
@@ -135,7 +136,7 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
     let opf = pkg
         .read_bytes(&opf_path, MAX_XML_BYTES)
         .map_err(EpubError::Package)?;
-    let mut book = package(&fluree_doc_html::decode(&opf));
+    let mut book = package(&fluree_doc_html::decode(&opf), budget)?;
     if book.spine.is_empty() {
         return Err(EpubError::Package(format!(
             "{opf_path}: its spine names no page"
@@ -326,15 +327,14 @@ struct Book {
     info: DocumentInfo,
 }
 
-/// Read a package document. A document that stops parsing keeps what was
-/// read before it.
-fn package(opf: &str) -> Book {
+/// Read a package document, its metadata's text decoded within `budget`, the
+/// book's. A document that stops parsing keeps what was read before it.
+fn package(opf: &str, budget: &mut Budget) -> Result<Book, TooLarge> {
     let mut book = Book::default();
     let mut r = Reader::from_str(opf);
-    // The metadata element being read, by local name, and its text so far,
-    // with the `property` a `meta` names; and how many elements are open in
+    // The metadata element being read, and how many elements are open in
     // it, whose text is its own (`<dc:title>Tom <i>and</i> Jerry`).
-    let mut field: Option<(String, Option<String>, String)> = None;
+    let mut field: Option<Field> = None;
     let mut nested = 0usize;
     let mut in_metadata = false;
     loop {
@@ -348,7 +348,11 @@ fn package(opf: &str) -> Book {
                 } else if in_metadata && is_metadata_group(&name) {
                     // Its fields are the metadata's own.
                 } else if in_metadata {
-                    field = Some((name, attr(&e, "property"), String::new()));
+                    let slot = slot(&book.info, &name, attr(&e, "property").as_deref());
+                    field = Some(Field {
+                        slot,
+                        raw: String::new(),
+                    });
                 } else {
                     item(&mut book, &name, &e);
                 }
@@ -360,31 +364,71 @@ fn package(opf: &str) -> Book {
                 }
             }
             Ok(Event::Text(t)) => {
-                if let Some((_, _, text)) = field.as_mut() {
-                    match t.unescape() {
-                        Ok(t) => text.push_str(&t),
-                        Err(_) => text.push_str(&html_text(&String::from_utf8_lossy(&t))),
-                    }
+                if let Some(Field { slot: Some(_), raw }) = field.as_mut() {
+                    raw.push_str(&String::from_utf8_lossy(&t));
                 }
             }
             Ok(Event::CData(c)) => {
-                if let Some((_, _, text)) = field.as_mut() {
-                    text.push_str(&String::from_utf8_lossy(&c));
+                if let Some(Field { slot: Some(_), raw }) = field.as_mut() {
+                    raw.push_str(&quick_xml::escape::escape(&String::from_utf8_lossy(&c)));
                 }
             }
             Ok(Event::End(e)) => {
                 if local(e.name().as_ref()) == "metadata" {
                     in_metadata = false;
                 }
-                if let Some((name, property, text)) = field.take() {
-                    declare(&mut book.info, &name, property.as_deref(), &text);
+                if let Some(Field {
+                    slot: Some(slot),
+                    raw,
+                }) = field.take()
+                {
+                    declare(&mut book.info, slot, &field_text(&raw, budget)?);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
-    book
+    Ok(book)
+}
+
+/// A metadata element being read: where its text goes, if it is a field
+/// this reader keeps, and that text so far, as written, escapes and all.
+struct Field {
+    slot: Option<Slot>,
+    raw: String,
+}
+
+/// A field of [`DocumentInfo`] a metadata element is read into.
+#[derive(Clone, Copy)]
+enum Slot {
+    Title,
+    Creator,
+    Created,
+    Modified,
+}
+
+/// Where the metadata element `name` (its local name), naming `property`,
+/// is read into, given what `info` already holds; `None` for one this
+/// reader does not keep, whose text is not even decoded.
+fn slot(info: &DocumentInfo, name: &str, property: Option<&str>) -> Option<Slot> {
+    // OEB 1 capitalises its Dublin Core names (`dc:Title`).
+    match (name.to_ascii_lowercase().as_str(), property) {
+        ("title", _) if info.title.is_none() => Some(Slot::Title),
+        ("creator", _) => Some(Slot::Creator),
+        ("date", _) if info.created.is_none() => Some(Slot::Created),
+        ("meta", Some("dcterms:modified")) => Some(Slot::Modified),
+        _ => None,
+    }
+}
+
+/// The text of a field written `raw`: unescaped as XML, or where XML does
+/// not unescape it, as HTML does, once for the whole field.
+fn field_text(raw: &str, budget: &mut Budget) -> Result<String, TooLarge> {
+    match quick_xml::escape::unescape(raw) {
+        Ok(text) => Ok(text.into_owned()),
+        Err(_) => html_text(raw, budget),
+    }
 }
 
 /// Whether an element of the metadata only groups its fields: an OPF 2.0
@@ -394,14 +438,15 @@ fn is_metadata_group(name: &str) -> bool {
     matches!(name, "dc-metadata" | "x-metadata")
 }
 
-/// The text of `raw`, a text node XML does not unescape, as HTML does: with
+/// The text of `raw`, which XML does not unescape, as HTML does: with
 /// HTML's named entities (`&eacute;`, which a package written by hand may
-/// use), and an `&` that starts none kept as written (`T & C`).
-fn html_text(raw: &str) -> String {
+/// use), and an `&` that starts none kept as written (`T & C`). The parse is
+/// spent from `budget`, as a page's is: a package may hold millions of
+/// fields.
+fn html_text(raw: &str, budget: &mut Budget) -> Result<String, TooLarge> {
     let page = format!("<p>{}</p>", raw.replace('<', "&lt;"));
-    fluree_doc_html::parse(&page)
-        .map(|elements| fluree_doc_model::to_text(&elements))
-        .unwrap_or_else(|_| raw.to_string())
+    let elements = fluree_doc_html::parse_within(&page, budget)?;
+    Ok(fluree_doc_model::to_text(&elements))
 }
 
 /// A manifest `item` or a spine `itemref`, taken into `book`.
@@ -431,23 +476,17 @@ fn item(book: &mut Book, name: &str, e: &quick_xml::events::BytesStart<'_>) {
     }
 }
 
-/// One metadata element's text, taken into `info`.
-fn declare(info: &mut DocumentInfo, name: &str, property: Option<&str>, text: &str) {
+/// One metadata element's text, taken into `info`'s `slot`.
+fn declare(info: &mut DocumentInfo, slot: Slot, text: &str) {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return;
     }
-    // OEB 1 capitalises its Dublin Core names (`dc:Title`).
-    match (name.to_ascii_lowercase().as_str(), property) {
-        ("title", _) if info.title.is_none() => info.title = Some(text),
-        ("creator", _) => info.creators.push(text),
-        ("date", _) if info.created.is_none() => {
-            info.created = fluree_doc_model::xsd_date_time(&text)
-        }
-        ("meta", Some("dcterms:modified")) => {
-            info.modified = fluree_doc_model::xsd_date_time(&text)
-        }
-        _ => {}
+    match slot {
+        Slot::Title => info.title = Some(text),
+        Slot::Creator => info.creators.push(text),
+        Slot::Created => info.created = fluree_doc_model::xsd_date_time(&text),
+        Slot::Modified => info.modified = fluree_doc_model::xsd_date_time(&text),
     }
 }
 

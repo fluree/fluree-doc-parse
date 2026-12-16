@@ -50,7 +50,8 @@ one (`encrypted EPUB: …`), by what `META-INF/encryption.xml` lists; a book
 whose fonts alone are obfuscated, or encrypted, is read, as a font is no
 page. Every page is read within the book's one
 [budget](../reference/limits.md): each part's bytes are counted before they
-are inflated whole, and each page's elements as the HTML reader makes them.
+are inflated whole, each page's elements as the HTML reader makes them, and a
+metadata field's text where it is read as HTML.
 At most 100,000 spine items are read.
 
 A file is recognised as an EPUB by its `mimetype`, whatever its name.
