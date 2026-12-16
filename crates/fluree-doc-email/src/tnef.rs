@@ -1050,6 +1050,46 @@ pub(crate) mod tests {
         assert_eq!(outer.left_out.len(), 3);
     }
 
+    #[test]
+    fn messages_attached_in_rich_text_leave_the_budget_to_the_body() {
+        // Twenty paragraphs, about 45 KB of the budget read.
+        let body = |what: &str| {
+            let paragraphs = format!("{what}\\par ").repeat(20);
+            sized(
+                RTF_COMPRESSED,
+                BINARY,
+                &rtf(&format!("{{\\rtf1 {paragraphs}}}")),
+            )
+        };
+        let forwarded = |n: usize| {
+            let inner = stream(&[attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[text(SUBJECT, &format!("Report {n}")), body("Figures.")]),
+            )]);
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            [
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]
+            .concat()
+        };
+        let mut attributes = vec![attribute(1, ATT_MESSAGE_PROPS, &list(&[body("Approved.")]))];
+        attributes.extend((0..10).map(forwarded));
+        let bytes = stream(&attributes);
+        // Room for two bodies at once, not for eleven.
+        let email = fluree_doc_model::budget::within(128 << 10, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        assert_eq!(email.elements.len(), 20);
+        assert!(email.elements.iter().all(|e| e.text == "Approved."));
+        assert_eq!(email.attachments.len(), 10);
+        for a in &email.attachments {
+            let inner = parse(&a.bytes).unwrap();
+            assert_eq!(inner.elements.last().unwrap().text, "Figures.");
+        }
+    }
+
     fn parse_tnef(bytes: &[u8]) -> Result<crate::Email, EmailError> {
         crate::assemble(read(bytes)?)
     }

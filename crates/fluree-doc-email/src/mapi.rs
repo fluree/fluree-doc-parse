@@ -308,8 +308,16 @@ fn attachments(
             // so it reaches its reader as any forwarded message does.
             let mut inner = message(&embedded, depth + 1, budget);
             if let Body::Rtf(b) = &inner.body {
-                inner.body = match fluree_doc_rtf::parse_within(b, budget) {
-                    Ok((els, _)) => Body::Plain(fluree_doc_model::to_text(&els)),
+                // Its elements are let go once their text is taken, so what
+                // they spent is given back: a message forwarding many in
+                // rich text keeps the budget for its own body. The text is
+                // kept, in the `.eml`, as an attachment's bytes are.
+                let text = budget.released(|budget| {
+                    let (els, _) = fluree_doc_rtf::parse_within(b, budget)?;
+                    Ok(fluree_doc_model::to_text(&els))
+                });
+                inner.body = match text {
+                    Ok(text) => Body::Plain(text),
                     Err(e) => {
                         inner.left_out.push(unread_body(&e));
                         Body::None
