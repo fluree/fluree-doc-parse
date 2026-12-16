@@ -980,9 +980,7 @@ fn read_source(
     // declares what a PDF makes us infer. The images a DOCX, an XLSX or a
     // PowerPoint 97-2003 deck places in its flow are read as a bare
     // image's are, their text placed after their figures.
-    let options = fluree_doc_read::Options {
-        comments: args.comments,
-    };
+    let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {
         stem: src.stem,
         cfg,

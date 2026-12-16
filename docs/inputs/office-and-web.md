@@ -979,6 +979,10 @@ what ISO-8859-1 is read as. Symbols alone, however many, show nothing.
   Hungarian, Turkish...) than as one Western language's, read as
   Windows-1252. Quotes, currencies and units at the edge of a word (`«`, `¿`,
   `£`, `µm`), letters in Central European encodings, count for neither.
+  Portuguese and Icelandic stay Windows-1252 too: their `ã`, `õ`, `ð` and
+  `ý` are Windows-1258's `ă`, `ơ`, `đ` and `ư`, and Vietnamese is taken
+  only where at least three of those four show, as it does within a
+  sentence or two; either language, misread, shows two.
 
 ## Why convert Markdown at all
 
