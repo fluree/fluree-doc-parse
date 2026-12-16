@@ -2,6 +2,7 @@
 name = "fluree-doc-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "fdoc: PDF, Office, HTML, e-mail, images and more to Markdown, DoCO, JSON, XHTML or text"

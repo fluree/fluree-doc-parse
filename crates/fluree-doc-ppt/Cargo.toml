@@ -2,6 +2,7 @@
 name = "fluree-doc-ppt"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "PowerPoint 97-2003 (.ppt) slide text to Fluree document elements (DoCO-typed)"
