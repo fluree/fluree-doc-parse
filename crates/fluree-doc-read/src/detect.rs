@@ -443,8 +443,9 @@ fn by_content(data: &[u8], delimited: bool) -> Option<Kind> {
 /// Office document saved as one XML file: Excel's and Word's of 2003, an
 /// Office package written out flat, or an OpenDocument file's flat form. By
 /// the instruction Office opens one with, in its prolog, else by the name of
-/// its root: Excel's and Word's in the namespace the root declares for it,
-/// as each writes. Both are read in its prolog and its root's start tag, as
+/// its root in the namespace the root declares for it, whatever its prefix:
+/// Excel's `Workbook`, Word's `wordDocument`, a flat package's `package`
+/// and a flat OpenDocument file's `document`, each in its own namespace. Both are read in its prolog and its root's start tag, as
 /// far as the tag's `>`, within [`ROOT_TAG_BOUND`]: Word declares many
 /// namespaces on its root, and may push its own past the first kilobyte.
 /// `None` for any other XML, and for a web page. What a document holds below
@@ -464,22 +465,25 @@ fn office_xml(data: &[u8]) -> Option<(&'static str, &'static str)> {
     let root = root(head)?;
     let local = root.rsplit(|&b| b == b':').next().unwrap_or(root);
     let namespace = namespace(head, root);
+    let is = |name: &[u8], ns: &[u8]| local == name && namespace == Some(ns);
     const SPREADSHEET: &[u8] = b"urn:schemas-microsoft-com:office:spreadsheet";
     const WORDML: &[u8] = b"http://schemas.microsoft.com/office/word/2003/wordml";
-    if opens == Some(b"excel.sheet") || (local == b"Workbook" && namespace == Some(SPREADSHEET)) {
+    const FLAT_OPC: &[u8] = b"http://schemas.microsoft.com/office/2006/xmlPackage";
+    const ODF_OFFICE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+    if opens == Some(b"excel.sheet") || is(b"Workbook", SPREADSHEET) {
         return Some(("an Excel 2003 XML spreadsheet", ".xlsx"));
     }
-    if opens == Some(b"word.document") || (local == b"wordDocument" && namespace == Some(WORDML)) {
+    if opens == Some(b"word.document") || is(b"wordDocument", WORDML) {
         return Some(("a Word document saved as XML", ".docx"));
     }
     if opens == Some(b"powerpoint.show") {
         return Some(("a PowerPoint presentation saved as XML", ".pptx"));
     }
-    if root == b"pkg:package" {
+    if is(b"package", FLAT_OPC) {
         return Some(("an Office document saved as XML", ".docx, .xlsx or .pptx"));
     }
-    // Its root's name whole: `office:document-content` is a part of one.
-    (root == b"office:document").then_some((
+    // Its root's local name whole: `document-content` is a part of one.
+    is(b"document", ODF_OFFICE).then_some((
         "an OpenDocument file saved as flat XML",
         ".odt, .ods or .odp",
     ))
@@ -1075,13 +1079,17 @@ mod tests {
                 "<?mso-application progid=\"PowerPoint.Show\"?><pkg:package xmlns:pkg=\"x\">",
                 "a PowerPoint presentation",
             ),
-            ("<pkg:package xmlns:pkg=\"x\">", "an Office document"),
             (
-                "<office:document xmlns:office=\"x\" office:version=\"1.2\">",
+                "<pkg:package xmlns:pkg=\"http://schemas.microsoft.com/office/2006/xmlPackage\">",
+                "an Office document",
+            ),
+            (
+                "<office:document xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+                 office:version=\"1.2\">",
                 "an OpenDocument file",
             ),
             (
-                "<office:document\n  xmlns:office=\"x\">",
+                "<office:document\n  xmlns:office='urn:oasis:names:tc:opendocument:xmlns:office:1.0'>",
                 "an OpenDocument file",
             ),
         ] {
@@ -1122,6 +1130,42 @@ mod tests {
                 Kind::Text,
                 "{root}"
             );
+        }
+        // A flat package's and a flat OpenDocument file's root likewise, by
+        // its local name in its namespace: under any prefix, or none, but
+        // not in a namespace of another's, which is a record's or text.
+        const FLAT_OPC: &str = "http://schemas.microsoft.com/office/2006/xmlPackage";
+        const ODF: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+        for (root, what) in [
+            (format!("<p0:package xmlns:p0=\"{FLAT_OPC}\"><p0:part/></p0:package>"), "an Office document"),
+            (format!("<package xmlns=\"{FLAT_OPC}\"><part/></package>"), "an Office document"),
+            (format!("<o:document xmlns:o=\"{ODF}\"><o:body/></o:document>"), "an OpenDocument file"),
+            (format!("<document xmlns='{ODF}'><body/></document>"), "an OpenDocument file"),
+        ] {
+            for name in ["a.xml", "a.cfg", "-"] {
+                let path = Path::new(name);
+                assert_eq!(input_kind(path, root.as_bytes()), Kind::Unsupported, "{name}: {root}");
+                let why = unsupported(Some(path), root.as_bytes()).unwrap();
+                assert!(why.contains(what), "{why}");
+            }
+        }
+        for root in [
+            "<pkg:package xmlns:pkg=\"urn:acme\"><pkg:item/></pkg:package>".to_string(),
+            "<office:document xmlns:office=\"urn:acme\"><office:body/></office:document>".into(),
+            format!("<pkg:package xmlns:p=\"{FLAT_OPC}\"><pkg:item/></pkg:package>"),
+            format!("<o:document-content xmlns:o=\"{ODF}\"><o:body/></o:document-content>"),
+        ] {
+            let data = opened(&root);
+            assert_eq!(input_kind(Path::new("a.cfg"), data.as_bytes()), Kind::Text, "{root}");
+            assert_eq!(unsupported(None, data.as_bytes()), None, "{root}");
+            // Named `.xml`, a record's, which a reading plan reads.
+            let hint = Hint::named("a.xml");
+            let kind = detect(data.as_bytes(), &hint);
+            assert_eq!(kind, Kind::Pdf, "{root}");
+            if root.contains("urn:acme") {
+                let routed = crate::route(data.as_bytes(), &hint, kind, true);
+                assert_eq!(routed, crate::Route::Record, "{root}");
+            }
         }
         // Word's namespace among many on its root, past the first kilobyte
         // or the eighth, past a value that holds a `>`; not past the bound,

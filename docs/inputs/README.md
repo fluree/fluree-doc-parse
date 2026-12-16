@@ -109,10 +109,13 @@ as nothing: `unsupported format (an Excel 2003 XML spreadsheet): no reader for
 it yet; save it as .xlsx`. Read as XML, each of its words would come out in a
 thicket of tags. Each is told by the instruction Office opens it with,
 `<?mso-application progid="…"?>`, in its prolog (not one a comment there
-cites), else by its root element: Excel's `Workbook` and Word's
-`wordDocument`, in that case, each in the namespace the root declares for
+cites), else by its root element: Excel's `Workbook`, Word's
+`wordDocument`, a flat Office package's `package` and a flat OpenDocument
+file's `document`, in that case, each in the namespace the root declares for
 it (`urn:schemas-microsoft-com:office:spreadsheet`,
-`http://schemas.microsoft.com/office/word/2003/wordml`), whatever its
+`http://schemas.microsoft.com/office/word/2003/wordml`,
+`http://schemas.microsoft.com/office/2006/xmlPackage`,
+`urn:oasis:names:tc:opendocument:xmlns:office:1.0`), whatever its
 prefix, its start tag read to its `>` (within 64 KiB, as Word declares
 many namespaces on it). What a document holds below its root says nothing,
 and a web page is none, whatever its head names: the page Word saves holds

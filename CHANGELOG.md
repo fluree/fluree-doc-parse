@@ -17,9 +17,10 @@
   names none. An Office document saved as XML (Word 2003's, a flat Office
   package, a flat OpenDocument file) is refused by name, as Excel 2003's is, wherever it is named or
   given, `.xml` and standard input among them, each by the instruction in
-  its prolog (not one a comment cites) or the name of its root, Word's and
-  Excel's in the namespace the root declares, its start tag read to its
-  end, within 64 KiB; a web page Word saved, whose head holds a
+  its prolog (not one a comment cites) or the name of its root in the
+  namespace the root declares, whatever its prefix (a `package` or a
+  `document` of another namespace is a record's or text), its start tag
+  read to its end, within 64 KiB; a web page Word saved, whose head holds a
   `<w:WordDocument>` of settings, is read as a page, as before, and neither
   a stylesheet that writes WordML nor a page that names
   `progid="Excel.Sheet"` is refused.
