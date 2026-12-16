@@ -1,0 +1,101 @@
+{
+  "document": {
+    "path": "../fixtures/invoice-line-items.pdf",
+    "sha256": "384ac904c1c96cde02124e89737d51c01097c36917e126b3e65acd043398767c",
+    "about": "Six invented invoice pages (fixtures/invoice-line-items.py), each a ruled address table, a block of line items printed as aligned columns with no rules, and a ruled totals table. The items differ by page: two columns; details on a second line in smaller type; a single item with a reference line under it; a ruled header over items of two lines with their figures at the row's foot; items of four to six lines; and one description run on across the next column's space."
+  },
+  "notes": [
+    "Remake with: python3 eval/tough/fixtures/invoice-line-items.py, then update the sha256.",
+    "2026-12-14: every page but the last read its items as paragraphs, one per cell, or (figures at the foot) with the first item's lines in the header (#701). The two-column block ran into the totals table and its reading was dropped with it; the single item was too few rows for any reader; details lines set a row's gap under their item, and names of four lines or more, broke the run of rows.",
+    "The last page stays open: the long description leaves no gap between the first two column names, and the header reads `Description Qty` over one column."
+  ],
+  "checks": [
+    {
+      "id": "two-columns-item-row",
+      "found": "2026-12-14",
+      "issue": "A description and an amount, two columns over the ruled totals, came out as paragraphs.",
+      "row": {
+        "Description": "Site visit, two days",
+        "Amount": "980.00"
+      }
+    },
+    {
+      "id": "details-line-joins-its-item",
+      "found": "2026-12-14",
+      "issue": "An item's details, a line in smaller type under its name, came out as a paragraph of their own and the items as paragraphs.",
+      "row": {
+        "Description": "Bracket, angled with screws and plugs",
+        "Qty": "3",
+        "Unit price": "7.10",
+        "Amount": "21.30"
+      }
+    },
+    {
+      "id": "one-item-is-a-table",
+      "found": "2026-12-14",
+      "issue": "A bold header over a single item, and its reference line, came out as paragraphs.",
+      "row": {
+        "Description": "Cable reel, 50 m Ref. PO-5512 / delivery note DN-0310",
+        "Qty": "2",
+        "Unit price": "18.40",
+        "Amount": "36.80"
+      }
+    },
+    {
+      "id": "figures-at-foot-first-item",
+      "found": "2026-12-14",
+      "issue": "Figures set at the foot of the row: the first item's two lines read into the header, its figures a row with no name.",
+      "row": {
+        "Description": "Lamp, desk LED, warm white",
+        "Qty": "5",
+        "Unit price": "12.00",
+        "Amount": "60.00"
+      }
+    },
+    {
+      "id": "figures-at-foot-next-item",
+      "found": "2026-12-14",
+      "issue": "As above, the later items' names apart from their figures.",
+      "row": {
+        "Description": "Shade, linen fits lamps above",
+        "Qty": "5",
+        "Unit price": "6.50",
+        "Amount": "32.50"
+      }
+    },
+    {
+      "id": "many-lines-item-row",
+      "found": "2026-12-14",
+      "issue": "Names of four lines or more, the figures on the first, broke the run of rows: the names came out as paragraphs, the column names and figures as paragraphs after them.",
+      "row": {
+        "Description": "Filter set with spare cartridges and housing clips (4) includes seals size: medium",
+        "Qty": "3",
+        "Unit price": "9.50",
+        "Amount": "28.50"
+      }
+    },
+    {
+      "id": "many-lines-last-item",
+      "found": "2026-12-14",
+      "issue": "As above, the longest name, six lines.",
+      "row": {
+        "Description": "Commissioning on site, full day one engineer includes travel within zone 2 certificate by post within 10 days",
+        "Qty": "1",
+        "Unit price": "120.00",
+        "Amount": "120.00"
+      }
+    },
+    {
+      "id": "overwide-description-keeps-columns",
+      "found": "2026-12-14",
+      "status": "open",
+      "issue": "A description run on across the Qty column's space: the header reads `Description Qty` over one column.",
+      "row": {
+        "Description": "Quarterly inspection of all fire doors, inclusive of reports",
+        "Qty": "1",
+        "Unit price": "640.00",
+        "Amount": "640.00"
+      }
+    }
+  ]
+}

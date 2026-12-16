@@ -3,8 +3,10 @@
 Many sources, one [element model](../concepts/element-model.md). The format is
 detected from the file extension, and a transcript, an email, an Office
 97-2003 file, an OpenDocument file, an Excel binary workbook, RTF, an
-Office package, an XPS document or a web page from its content as well;
-`-` reads any of those, or a PDF, from stdin.
+Office package, an XPS document, a web page or a media asset from its
+content as well; `-` reads any of those, or a PDF, from stdin. An XML or
+JSON record is read when a [reading plan](records.md#the-reading-plan) says
+which of its fields are text, from a file or, with the plan, from stdin.
 
 ```bash
 fdoc convert report.pdf
@@ -20,22 +22,25 @@ fdoc convert old-deck.ppt
 fdoc convert printed.xps
 fdoc convert call.vtt
 fdoc convert reply.eml
+fdoc convert episode.axf
+fdoc convert article.xml --reading-plan plan.json
 ```
 
 ## What each reader knows
 
-|  | [PDF, XPS](pdf.md) | [DOCX](office-and-web.md#docx) | [DOC](office-and-web.md#word-97-2003-doc) | [PPTX](office-and-web.md#pptx) | [PPT](office-and-web.md#powerpoint-97-2003-ppt) | [XLSX, XLS](office-and-web.md#xlsx) | [ODT, ODS, ODP](opendocument.md) | [CSV, TSV](csv.md) | [RTF](rtf.md) | [HTML](office-and-web.md) | [Markdown](office-and-web.md) | [WebVTT, SubRip](transcripts.md) | [Email](email.md) | [Plain text](office-and-web.md#plain-text) |
-| --- | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | — |
-| structure is | measured | declared | declared | declared | declared | measured from the grid | declared; sheets measured from the grid | declared, one table | declared | declared | declared | declared, turns decided | declared, thread split | lines, headings shown |
-| bounding boxes | ✅ | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| pages | ✅ | — | — | slides | slides | sheets | slides, sheets | — | — | — | — | — | — | — |
-| headings | inferred | ✅ | — | ✅ | slide titles | sheet names, titled blocks | ✅ | — | ✅ | ✅ | ✅ | — | HTML bodies | by keyword |
-| tables | inferred | ✅ | ✅ | ✅ + charts | ✅ rebuilt | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | HTML bodies | — |
-| lists | inferred | ✅ | — | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| forms | ✅ AcroForm | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| speakers and times | — | — | — | — | — | — | — | — | — | — | — | ✅ | senders and dates | — |
-| can escalate | ✅ | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| can fail | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
+|  | [PDF, XPS](pdf.md) | [DOCX](office-and-web.md#docx) | [DOC](office-and-web.md#word-97-2003-doc) | [PPTX](office-and-web.md#pptx) | [PPT](office-and-web.md#powerpoint-97-2003-ppt) | [XLSX, XLS](office-and-web.md#xlsx) | [ODT, ODS, ODP](opendocument.md) | [CSV, TSV](csv.md) | [RTF](rtf.md) | [HTML](office-and-web.md) | [Markdown](office-and-web.md) | [WebVTT, SubRip](transcripts.md) | [Email](email.md) | [Plain text](office-and-web.md#plain-text) | [AXF](media-assets.md) | [XML, JSON records](records.md) |
+| --- | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | — | :--: | :--: |
+| structure is | measured | declared | declared | declared | declared | measured from the grid | declared; sheets measured from the grid | declared, one table | declared | declared | declared | declared, turns decided | declared, thread split | lines, headings shown | by a reading plan, turns decided | by a reading plan |
+| bounding boxes | ✅ | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| pages | ✅ | — | — | slides | slides | sheets | slides, sheets | — | — | — | — | — | — | — | — | — |
+| headings | inferred | ✅ | — | ✅ | slide titles | sheet names, titled blocks | ✅ | — | ✅ | ✅ | ✅ | — | HTML bodies | by keyword | the title, section tracks | fields read as title or heading |
+| tables | inferred | ✅ | ✅ | ✅ + charts | ✅ rebuilt | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | HTML bodies | — | — | — |
+| lists | inferred | ✅ | — | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | — | — |
+| forms | ✅ AcroForm | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| speakers and times | — | — | — | — | — | — | — | — | — | — | — | ✅ | senders and dates | — | times, changes of voice | — |
+| source field | — | — | — | — | — | — | — | — | — | — | — | — | — | — | ✅ | ✅ |
+| can escalate | ✅ | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| can fail | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — | ✅ | ✅ |
 
 The two axes that matter are **geometry** and **certainty**, and they trade
 against each other. PDF is the only source with coordinates, and the only one
@@ -95,6 +100,28 @@ format a reader takes goes to that reader, which says what is wrong with it:
 never to the PDF reader, whose `parse: Invalid` would read as a corrupt
 PDF.
 
+A media asset is recognised by its content, its root element `AXFRoot`:
+whatever its name with `--reading-plan`; without one, only in a file sent
+to the PDF reader (named `.axf` or `.pdf`, named as no format a reader
+takes, or standard input) that the reader refuses as no PDF. Named as a
+format another reader takes (`.html`, `.txt`, `.md`, `.csv`, …), it goes
+to that reader, as it did before records were. `.axf` is what a
+directory is scanned for, plan or not. An `.xml` or `.json` file is read as a record only with
+`--reading-plan`: those extensions name data of every kind, and only a
+plan says which fields of it are text. A file whose signature names its
+format (a PDF, a DOCX, …) is read as that format whatever its name, plan
+or not. Without a plan, every input `convert` read before records is read
+as it was, with the same output and exit code: a web page or delimited
+text named `.xml` or `.json` is read as one, and a file sent to the PDF
+reader is given to it first. Only what that reader refuses as no PDF is
+looked at as a record (an asset is read, a record is an error); a PDF it
+refuses past one of its limits is refused as before, with the flag that
+raises the limit (`--max-pages`, `--max-memory`). What changed is
+listed in [`convert`'s inputs](../cli/convert.md#inputs): a directory
+scan lists `.axf` files, an e-mail's media asset is read, and a note
+counts a directory's `.xml` and `.json` files left out. See
+[Records](records.md#detection).
+
 ## Pages
 
 - **PDF, XPS** — real pages, 0-based. An [XPS](xps.md) document is read by
@@ -108,3 +135,8 @@ PDF.
   by its `start_ms` and `end_ms`.
 - **Email** — no pagination. A message is placed by its sender and date,
   in its `message` header.
+- **Media assets** — no pagination. A turn and a section are placed in
+  time, by `start_ms` and `end_ms`, and every element by the track or field
+  it was read from, in its `source_path` and `source_field`.
+- **Records** — no pagination. An element is placed by the field it was
+  read from, in its `source_path` and `source_field`.

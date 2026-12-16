@@ -2,8 +2,9 @@
 
 Adaptive document parsing: a deterministic Rust engine first, with OCR and a
 model reader a document uses only as far as it needs. PDF, Markdown, plain
-text, HTML, DOCX, PPTX, XLSX, a raster image, a meeting transcript or an
-email in; Markdown, XHTML, JSON, plain text or a DoCO JSON-LD graph out.
+text, HTML, DOCX, PPTX, XLSX, a raster image, a meeting transcript, an email,
+a media asset (AXF) or an XML or JSON record in; Markdown, XHTML, JSON, plain
+text or a DoCO JSON-LD graph out.
 
 A run reads in one of three [modes](docs/getting-started/modes.md), each
 building on the one before:
@@ -61,6 +62,11 @@ fdoc convert call.vtt   -f doco              # WebVTT or SubRip in, one paragrap
                                              #   per speaker turn, with who and when
 fdoc convert reply.eml  -f doco              # .eml or .msg in, the thread split
                                              #   into its messages
+fdoc convert episode.axf -f doco             # a media asset in: its title, dates
+                                             #   and what was said, with when
+fdoc convert article.xml -f doco \
+     --reading-plan plan.json                # an XML or JSON record in, its text
+                                             #   fields read in the plan's order
 fdoc convert document.pdf -f xhtml           # XHTML
 fdoc convert document.pdf -f json            # DoCO-typed elements + bboxes
 fdoc convert document.pdf -f doco            # DoCO JSON-LD graph (sections,
@@ -139,12 +145,16 @@ measured and rejected are in [the scoreboard](docs/contributing/scoreboard.md).
 
 ## One element model, five outputs
 
-PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, transcripts, email and raster images all converge on one element
+PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, transcripts, email, media
+assets, records and raster images all converge on one element
 model, so every source produces the same DoCO graph. PDF is the geometric
 path: structure inferred from glyph and rule positions, with OCR and a model
 reader where the page's text is pixels or the inference is weak. The others declare their structure,
 so those readers map rather than measure, and carry no geometry: their
-elements have no `bbox` rather than a zeroed one.
+elements have no `bbox` rather than a zeroed one. A record exported by a
+content system says what it holds and not what it is for, so it is read by a
+[reading plan](docs/inputs/records.md) that says which fields are text, and
+every element says which field it was read from.
 
 The `doco` output is insertable into a [Fluree](https://flur.ee) ledger as-is:
 the JSON-LD context carries the DoCO/NIF/pattern ontologies, containment edges
@@ -186,6 +196,8 @@ Full documentation is in [`docs/`](docs/README.md) — an mdBook, so
 - `crates/fluree-doc-vision` — reading pixels: the OCR word format shared by the readers of images
 - `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF) read by OCR as one-page documents
 - `crates/fluree-doc-email` — email reader (`.eml`, `.msg`)
+- `crates/fluree-doc-record` — records: XML, JSON and AXF media assets,
+  decoded into fields and tables, read by a reading plan
 - `crates/fluree-doc-pdf` — extraction, layout, routing, arbitration
 - `crates/fluree-doc-cli` — the `fdoc` binary
 - `bench-adapter/` — opendataloader-bench engine adapters (incl. hybrid tiers)

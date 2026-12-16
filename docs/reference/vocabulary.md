@@ -82,6 +82,8 @@ A consumer should therefore not branch on either type expecting to see it.
 | `doc:pageIndex` | all | 0-based physical page, slide, or sheet — see below |
 | `doc:bbox` | PDF elements | `"x0,y0,x1,y1"`, PDF units, top-left origin |
 | `doc:evidence` | all | [which signal classified it](../concepts/provenance.md) |
+| `doc:sourcePath` | elements read from a [record](../inputs/records.md) or a [media asset](../inputs/media-assets.md) | the field or track the element was read from: `/record/body`, `/text/0`, `Meta:MAINTITLE`, `Stratum:SUBTITLES` |
+| `doc:sourceField` | the same elements | the name of the field the text is in, the same for every value of it: `body`, `text`, `MAINTITLE`, `SUBTITLES` |
 | `doc:sourceDocument` | all but table cells, with `--doc-iri` | the document IRI to retract by |
 | `doc:sha256` | `foaf:Document` | the input's bytes as lowercase hex SHA-256 |
 | `doc:sourceName` | `foaf:Document` | what the caller calls the input: its file name, or `--source-name` |
@@ -146,8 +148,8 @@ clears the entry, an empty one too, except an OCR reading set aside
 | property | on | value |
 |---|---|---|
 | `doc:speaker` | [transcript](../inputs/transcripts.md) turns that name one | the speaker as the file names them, unresolved |
-| `doc:startMs` | transcript turns | integer, milliseconds from the start of the recording to the turn's start |
-| `doc:endMs` | transcript turns | integer, milliseconds from the start of the recording to the turn's end |
+| `doc:startMs` | transcript turns, a media asset's turns and sections | integer, milliseconds from the start of the recording to the turn's start |
+| `doc:endMs` | transcript turns, a media asset's turns and sections | integer, milliseconds from the start of the recording to the turn's end |
 
 **Structure**
 

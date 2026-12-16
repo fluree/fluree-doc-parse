@@ -75,9 +75,11 @@ pub(crate) struct Content {
     /// where its attachments are converted with it: one at a time, while
     /// the message is held.
     pub carried: u64,
-    /// A zip container whose parts cannot be counted from its directory: a
-    /// ZIP64 archive, or a directory that does not read. Counted at the
-    /// whole budget.
+    /// A zip container whose parts cannot be counted from its directory (a
+    /// ZIP64 archive, or a directory that does not read), or a media asset
+    /// (`.axf`), whose segments may each copy one object they share, so
+    /// that a small file reads to its whole budget. Counted at the whole
+    /// budget.
     pub unknown: bool,
 }
 
@@ -122,8 +124,21 @@ pub(crate) fn content_of(path: &Path, look: &Look) -> Content {
     {
         return Content::default();
     }
+    if is_media_asset(path, &head) {
+        return Content {
+            unknown: true,
+            ..Content::default()
+        };
+    }
     let kind = common::input_kind(path, &head);
     look_at(&mut file, len, &head, kind, look)
+}
+
+/// Whether the file at `path`, opening with `head`, is a media asset: named
+/// one, or written as one whatever its name, as `convert` routes it
+/// ([`common::route`]).
+fn is_media_asset(path: &Path, head: &[u8]) -> bool {
+    common::named_an_asset(path) || common::holds_an_asset(head)
 }
 
 /// [`content_of`] for `src`, of `len` bytes, which opens with `head` and
@@ -614,6 +629,24 @@ mod tests {
         // Cut before its end record: none found.
         std::fs::write(&path, &bytes[..bytes.len() - 10]).unwrap();
         assert!(content_of(&path, &look(Output::Doco)).unknown);
+    }
+
+    // A media asset whose segments share one caption copies it once each:
+    // its bytes say nothing of what it reads to, so it is counted at its
+    // whole budget, by its name or by its content under another.
+    #[test]
+    fn a_media_asset_is_counted_at_its_whole_budget() {
+        let asset = "<AXFRoot><MAObject mdclass='PROGRAM'><GUID>a</GUID>\
+                     </MAObject></AXFRoot>";
+        for name in ["asset.axf", "asset.xml"] {
+            let path = scratch(name);
+            std::fs::write(&path, asset).unwrap();
+            assert!(content_of(&path, &look(Output::Doco)).unknown, "{name}");
+        }
+        // A record of another kind is counted as stored.
+        let path = scratch("record.xml");
+        std::fs::write(&path, "<record><title>T</title></record>").unwrap();
+        assert!(!content_of(&path, &look(Output::Doco)).unknown);
     }
 
     #[test]
