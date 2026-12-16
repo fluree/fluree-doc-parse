@@ -319,8 +319,9 @@ The DOCX reader holds an equation (`m:oMath`) as a tree while it writes it
 as linear text, and walks the tree by recursion:
 
 - it nests at most 256 elements: 5,000 nested roots, a 1.2 KB `.docx`,
-  overflowed a 2 MiB stack. An equation past that is not refused; it reads
-  as its runs in a row;
+  overflowed a batch worker's 2 MiB stack, and 35,000, 2.9 KB, one of 16
+  MiB. An equation past that is not refused; it reads as its runs in a
+  row;
 - each node is spent from the document's memory budget before it is made:
   60 million of `<a/>`, a 234 KB `.docx`, aborted at 8 GB;
 - a delimiter's separator is one character, as the format has it: one of 80
