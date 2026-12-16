@@ -8,6 +8,14 @@
 # step performs, so it governs CI too. The fuzz workspace builds on a dated
 # nightly instead: fuzz/rust-toolchain.toml, the nearest file for anything
 # run from fuzz/, names it.
+#
+# It governs the release workflow as well: `dist build` on each of
+# release.yml's four runners calls cargo, so rustup installs this toolchain
+# there first. Every runner builds for its own host (see dist-workspace.toml
+# and the runners dist picks), so no `targets` are listed. `minimal` leaves
+# out the offline docs, the one part of rustup's default profile that no
+# build here uses; the components named are installed with it.
 [toolchain]
 channel = "1.100.1"
+profile = "minimal"
 components = ["rustfmt", "clippy"]
