@@ -80,13 +80,16 @@ impl Format {
 }
 
 /// A bitmap file: its two letters open words too (`BMW,Audi`), so the size
-/// of the header that follows, one of those the format has had, is read as
-/// well.
+/// of the header that follows is read as well, one of those the decoder
+/// reads: the core header, the info header and its versions 2 to 5. An
+/// OS/2 2.x bitmap (a header of 64 bytes) is not decoded: it is told as no
+/// format of these, as an EMF drawing is, rather than failing once its
+/// pixels are asked for.
 fn is_bmp(bytes: &[u8]) -> bool {
     let header = bytes
         .get(14..18)
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    bytes.starts_with(b"BM") && matches!(header, Some(12 | 40 | 52 | 56 | 64 | 108 | 124))
+    bytes.starts_with(b"BM") && matches!(header, Some(12 | 40 | 52 | 56 | 108 | 124))
 }
 
 /// Extensions that name a raster image, for a caller routing by filename.
@@ -229,6 +232,9 @@ mod tests {
         bmp.extend(40u32.to_le_bytes());
         assert_eq!(bmp.len(), Format::SNIFFED);
         assert_eq!(Format::sniff(&bmp), Some(Format::Bmp));
+        // An OS/2 2.x bitmap's header, which the decoder does not read.
+        bmp[14..18].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(Format::sniff(&bmp), None);
         assert_eq!(Format::sniff(b"%PDF-1.7"), None);
         assert_eq!(Format::sniff(b""), None);
     }
