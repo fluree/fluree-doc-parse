@@ -20,13 +20,22 @@ HTML reader's.
   its text, as WizMime and Internet Explorer 8 may set it. A page in XHTML
   (`application/xhtml+xml`) is read as XML means it, as an
   [`.xhtml` page](office-and-web.md#html) is.
-- **A frameset** shows other pages and holds none of its own: the archive's
-  other HTML parts are read in its place, in the archive's order. Excel saves
-  a workbook so, a sheet a frame.
+- **A frameset** shows other pages and holds none of its own: the pages its
+  frames show are read in its place, in the order it sets them (by
+  `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
+  in turn as its own frames. Excel saves a workbook so, a sheet a frame. A
+  frame whose links open pages in another frame is the frameset's navigation,
+  as Excel's sheet tabs and a site's menu are: the pages it opens that the
+  archive holds are read in its place (each sheet of the workbook), and its
+  links are not. A frameset none of whose frames the archive holds is read as
+  the page it is.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
   on stderr (`not read: the pages in its frames`), and a library caller finds
   it in `Reading::left_out`.
+- **Other HTML parts**, which no frame names, are not read and not said:
+  Word saves a document's page header and footer so (`header.htm`), drawn in
+  through the page's style sheet.
 - **Images** are not read, by OCR or otherwise: an `<img>` is a figure, as on
   a web page. The message's own header (who saved the page, when, from which
   address) is no text of the page, and is not in the output.

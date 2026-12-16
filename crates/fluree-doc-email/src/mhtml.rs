@@ -10,12 +10,14 @@
 //!
 //! * **The page** is the part the body's `start` names, else the first that
 //!   is HTML. Some savers set it in a multipart of its own, beside its text
-//!   (`multipart/alternative`), and it is looked for there too. Where it is a
-//!   frameset (Excel saves a workbook so, a sheet a frame), the archive's
-//!   other HTML parts are read in its place, in the archive's order.
-//!   Otherwise those are the frames set in the page, for the most part a
-//!   site's advertising and widgets: they are left out, and
-//!   [`Archive::left_out`] says so.
+//!   (`multipart/alternative`), and it is looked for there too.
+//! * **A frameset** (Excel saves a workbook so, a sheet a frame) is read as
+//!   the pages its frames show, in the order it sets them. A frame whose
+//!   links open pages in another frame (Excel's sheet tabs, a site's menu)
+//!   is navigation: the pages it opens are read in its place. Frames set in
+//!   a page (`<iframe>`), for the most part a site's advertising and
+//!   widgets, are left out, and [`Archive::left_out`] says so. An HTML part
+//!   no frame names (Word's `header.htm`) is not read.
 //! * **Images** are not read: an `<img>` is a figure, as on a web page.
 //! * **Metadata** is the page's `<title>` and author, else the archive's
 //!   `Subject`, where a browser repeats the title. Its `Date` is when the
@@ -143,7 +145,7 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Archive, MhtmlE
             pages[..=root].rotate_right(1);
         }
     }
-    let (root, frames) = pages.split_first().ok_or(MhtmlError::NoPage)?;
+    let root = pages.first().ok_or(MhtmlError::NoPage)?;
     let html = root.read(budget)?;
     let mut info = fluree_doc_html::info(&html);
     if info.title.is_none() {
@@ -151,16 +153,8 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Archive, MhtmlE
     }
     let mut elements = Vec::new();
     let mut left_out = Vec::new();
-    if !frames.is_empty() && fluree_doc_html::is_frameset(&html) {
-        drop(html);
-        for frame in frames {
-            fluree_doc_html::parse_after(&mut elements, &frame.read(budget)?, budget)?;
-        }
-    } else {
-        fluree_doc_html::parse_after(&mut elements, &html, budget)?;
-        if !frames.is_empty() {
-            left_out.push("the pages in its frames");
-        }
+    if show(&pages, html, &mut elements, budget)? {
+        left_out.push("the pages in its frames");
     }
     for e in &mut elements {
         e.provenance = "mhtml";
@@ -170,6 +164,83 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Archive, MhtmlE
         info,
         left_out,
     })
+}
+
+/// Read into `elements` what the archive shows, from its root, `html`:
+/// the root, or where it is a frameset, the pages its frames show, in the
+/// order it sets them, a frame that is a frameset in turn read as its own.
+/// A frame whose links open pages in another frame (Excel's sheet tabs, a
+/// site's menu) is the frameset's navigation: what it opens, where the
+/// archive holds it, is read in its place, and its links are not. A
+/// frameset none of whose frames the archive holds is read as the page it
+/// is, for the text it holds for a browser that shows no frames. A part no
+/// frame names (Word's `header.htm`, whose header and footer a page draws
+/// through its style sheet) is not read. Whether a page read sets in a
+/// frame a page the archive holds that is not read.
+fn show(
+    pages: &[Page],
+    html: String,
+    elements: &mut Vec<Element>,
+    budget: &mut Budget,
+) -> Result<bool, MhtmlError> {
+    let index = Index::of(pages);
+    let mut seen = vec![false; pages.len()];
+    // The name of the frame each page is set in, and every frame's.
+    let mut frame_of: Vec<Option<String>> = vec![None; pages.len()];
+    let mut names = std::collections::HashSet::new();
+    let mut framed = Vec::new();
+    let mut root = Some(html);
+    let mut next = vec![0];
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let page = &pages[i];
+        let html = match root.take() {
+            Some(html) => html,
+            None => page.read(budget)?,
+        };
+        let base = page.location.as_deref();
+        if fluree_doc_html::is_frameset(&html) {
+            let frames: Vec<(usize, Option<String>)> = tags(&html, &["frame"], &["src", "name"])
+                .into_iter()
+                .filter_map(|mut a| {
+                    let at = index.find(base, a[0].as_deref()?).filter(|&f| f != i)?;
+                    Some((at, a[1].take()))
+                })
+                .collect();
+            if !frames.is_empty() {
+                for (at, name) in frames.into_iter().rev() {
+                    names.extend(name.clone());
+                    frame_of[at] = frame_of[at].take().or(name);
+                    next.push(at);
+                }
+                continue;
+            }
+        }
+        let own = frame_of[i].as_deref();
+        let elsewhere: Vec<_> = tags(&html, &["a"], &["href", "target"])
+            .into_iter()
+            .filter(|a| {
+                a[1].as_deref()
+                    .is_some_and(|t| names.contains(t) && own != Some(t))
+            })
+            .collect();
+        if !elsewhere.is_empty() {
+            let opens = elsewhere
+                .iter()
+                .filter_map(|a| index.find(base, a[0].as_deref()?));
+            next.extend(opens.collect::<Vec<_>>().into_iter().rev());
+            continue;
+        }
+        framed.extend(
+            tags(&html, &["frame", "iframe"], &["src"])
+                .iter()
+                .filter_map(|a| index.find(base, a[0].as_deref()?)),
+        );
+        fluree_doc_html::parse_after(elements, &html, budget)?;
+    }
+    Ok(framed.into_iter().any(|i| !seen[i]))
 }
 
 /// The HTML of each page in the archive, the root first, decoded one at a
@@ -195,6 +266,8 @@ struct Page<'a> {
     charset: Option<String>,
     /// Where it says it was saved from.
     location: Option<String>,
+    /// Its `Content-ID`, by which a `cid:` address names it.
+    id: Option<String>,
     /// Whether it is XHTML (`application/xhtml+xml`), which is XML.
     xhtml: bool,
 }
@@ -211,6 +284,7 @@ impl<'a> Page<'a> {
             location: headers
                 .get("content-location")
                 .map(|l| l.trim().to_string()),
+            id: headers.get("content-id").map(|i| content_id(i).to_string()),
             xhtml,
         })
     }
@@ -314,20 +388,17 @@ fn content_id(id: &str) -> &str {
 }
 
 /// Which of `pages` another of them sets in a frame (`<frame src>`,
-/// `<iframe src>`), by where each says it was saved from: each page decoded
-/// once, one at a time, and each frame looked up once.
+/// `<iframe src>`): each page decoded once, one at a time, and each frame
+/// looked up once.
 fn framed(pages: &[Page]) -> Vec<bool> {
-    let at: std::collections::HashMap<&str, usize> = pages
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| Some((p.location.as_deref()?, i)))
-        .collect();
+    let index = Index::of(pages);
     let mut framed = vec![false; pages.len()];
     for (j, page) in pages.iter().enumerate() {
-        let html = page.html();
-        for src in frame_sources(&html) {
-            let target = resolve(page.location.as_deref(), &src);
-            if let Some(&i) = at.get(target.as_str()).filter(|&&i| i != j) {
+        for a in tags(&page.html(), &["frame", "iframe"], &["src"]) {
+            let at = a[0]
+                .as_deref()
+                .and_then(|src| index.find(page.location.as_deref(), src));
+            if let Some(i) = at.filter(|&i| i != j) {
                 framed[i] = true;
             }
         }
@@ -335,27 +406,65 @@ fn framed(pages: &[Page]) -> Vec<bool> {
     framed
 }
 
-/// The `src` of each `<frame>` and `<iframe>` of `html`, as written.
-fn frame_sources(html: &str) -> Vec<String> {
-    let lower = html.to_ascii_lowercase();
-    let mut out = Vec::new();
-    let mut rest = &lower[..];
-    let mut offset = 0;
-    while let Some(at) = rest.find('<') {
-        let tag = &rest[at + 1..];
-        let end = tag.find('>').unwrap_or(tag.len());
-        let named = |n: &str| {
-            tag.strip_prefix(n)
-                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_whitespace()))
+/// The pages of an archive by what names them: where each says it was
+/// saved from, and its `Content-ID`. The first of two that say the same.
+struct Index<'p> {
+    located: std::collections::HashMap<&'p str, usize>,
+    identified: std::collections::HashMap<&'p str, usize>,
+}
+
+impl<'p> Index<'p> {
+    fn of(pages: &'p [Page]) -> Self {
+        let mut index = Index {
+            located: Default::default(),
+            identified: Default::default(),
         };
-        if named("frame") || named("iframe") {
-            if let Some(src) = attribute(&tag[..end], "src") {
-                let from = offset + at + 1 + src.start;
-                out.push(html[from..from + src.len()].to_string());
+        for (i, p) in pages.iter().enumerate() {
+            if let Some(l) = p.location.as_deref() {
+                index.located.entry(l).or_insert(i);
+            }
+            if let Some(id) = p.id.as_deref() {
+                index.identified.entry(id).or_insert(i);
             }
         }
-        offset += at + 1 + end;
-        rest = &rest[at + 1 + end..];
+        index
+    }
+
+    /// The page `src` names from a page saved from `base`, by its address
+    /// ([`resolve`]) or, as `cid:`, its `Content-ID`.
+    fn find(&self, base: Option<&str>, src: &str) -> Option<usize> {
+        let src = src.trim();
+        match src.get(..4) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("cid:") => {
+                self.identified.get(content_id(&src[4..])).copied()
+            }
+            _ => self.located.get(resolve(base, src).as_str()).copied(),
+        }
+    }
+}
+
+/// The start tags of `html` named one of `names` (lowercase), each as the
+/// value, as written, of each of `attrs` (lowercase) it sets.
+fn tags(html: &str, names: &[&str], attrs: &[&str]) -> Vec<Vec<Option<String>>> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(lt) = lower[at..].find('<') {
+        let open = at + lt + 1;
+        let tag = &lower[open..];
+        let end = tag.find('>').unwrap_or(tag.len());
+        let named = names.iter().any(|n| {
+            tag.strip_prefix(n)
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_whitespace()))
+        });
+        if named {
+            let value = |a: &&str| {
+                let r = attribute(&tag[..end], a)?;
+                Some(html[open + r.start..open + r.end].to_string())
+            };
+            out.push(attrs.iter().map(value).collect());
+        }
+        at = open + end;
     }
     out
 }
@@ -513,21 +622,131 @@ mod tests {
     }
 
     #[test]
-    fn the_root_is_the_part_start_names_and_its_frames_are_said_left_out() {
-        let frame = (
+    fn the_root_is_the_part_start_names() {
+        let other = (
             "Content-Type: text/html\r\nContent-Location: https://example.com/ad",
             "<p>An advertisement</p>",
         );
-        // Named as the root, though it is the second.
+        // Named as the root, though it is the second. The other page it
+        // sets in no frame: it is not read, and no frame is said left out.
         let bytes = archive(
             BLINK,
             ";\r\n\tstart=\"<frame-A@mhtml.blink>\"",
-            &[frame, PAGE],
+            &[other, PAGE],
         );
         let read = parse(&bytes).unwrap();
         assert_eq!(read.elements[0].text, "Café rates");
         assert!(!texts(&read).contains(&"An advertisement"));
-        assert_eq!(read.left_out, ["the pages in its frames"]);
+        assert!(read.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_page_with_a_part_no_frame_names_reads_the_page_alone() {
+        // As Word saves a document with a header: `header.htm`, which the
+        // page's style sheet draws in, is no frame of it.
+        let page = (
+            "Content-Location: file:///C:/D/Report.htm\r\nContent-Type: text/html",
+            "<html><head><style>@page S1 {mso-header: url(\"Report_files/header.htm\") h1;}</style>\
+             </head><body><p>The report</p></body></html>",
+        );
+        let header = (
+            "Content-Location: file:///C:/D/Report_files/header.htm\r\nContent-Type: text/html",
+            "<html><body><div style='mso-element:header' id=h1><p>Page header</p></div></body></html>",
+        );
+        let read = parse(&archive("", "", &[page, header])).unwrap();
+        assert_eq!(texts(&read), ["The report"]);
+        assert!(read.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_workbook_is_read_as_its_sheets_and_not_its_sheet_tabs() {
+        // As Excel saves a workbook of three sheets: the frameset sets the
+        // first sheet and the tab bar, whose links open each sheet in the
+        // sheet's frame. The tab bar is navigation: the sheets it opens are
+        // read, its tabs are not.
+        let located = |path: &str| {
+            format!("Content-Location: file:///C:/A1/{path}\r\nContent-Type: text/html")
+        };
+        let book = located("Book1.htm");
+        let tabs = located("Book1_files/tabstrip.htm");
+        let sheets: Vec<String> = (1..=3)
+            .map(|n| located(&format!("Book1_files/sheet00{n}.htm")))
+            .collect();
+        let parts = [
+            (
+                book.as_str(),
+                "<html><head><title>Plan</title></head><frameset rows=\"*,39\">\
+                 <frame src=\"Book1_files/sheet001.htm\" name=\"frSheet\">\
+                 <frame src=\"Book1_files/tabstrip.htm\" name=\"frTabs\">\
+                 <noframes><body><p>This page uses frames</p></body></noframes></frameset></html>",
+            ),
+            (sheets[0].as_str(), "<p>Sheet one</p>"),
+            (sheets[1].as_str(), "<p>Sheet two</p>"),
+            (sheets[2].as_str(), "<p>Sheet three</p>"),
+            (
+                tabs.as_str(),
+                "<table><tr><td><a href=\"sheet001.htm\" target=\"frSheet\">Sheet1</a></td>\
+                 <td><a href=\"sheet002.htm\" target=\"frSheet\">Sheet2</a></td>\
+                 <td><a href=sheet003.htm target=frSheet>Sheet3</a></td></tr></table>",
+            ),
+        ];
+        let read = parse(&archive("", "", &parts)).unwrap();
+        assert_eq!(texts(&read), ["Sheet one", "Sheet two", "Sheet three"]);
+        assert_eq!(read.info.title.as_deref(), Some("Plan"));
+        assert!(read.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_frameset_reads_the_frames_it_names_wherever_they_are_set() {
+        // A frameset in a frame of a frameset, a frame named by its
+        // `Content-ID`, and a page none of them names.
+        let part = |head: &str, text: &str| (head.to_string(), text.to_string());
+        let parts = [
+            part(
+                "Content-Type: text/html\r\nContent-Location: http://x/",
+                "<frameset><frame src=\"left\"><frame src=\"cid:main@x\"></frameset>",
+            ),
+            part(
+                "Content-Type: text/html\r\nContent-Location: http://x/other",
+                "<p>Other</p>",
+            ),
+            part(
+                "Content-Type: text/html\r\nContent-Location: http://x/left",
+                "<frameset><frame src=\"top\"><frame src=\"bottom\"></frameset>",
+            ),
+            part(
+                "Content-Type: text/html\r\nContent-ID: <main@x>",
+                "<p>Main</p>",
+            ),
+            part(
+                "Content-Type: text/html\r\nContent-Location: http://x/bottom",
+                "<p>Bottom</p>",
+            ),
+            part(
+                "Content-Type: text/html\r\nContent-Location: http://x/top",
+                "<p>Top</p>",
+            ),
+        ];
+        let parts: Vec<(&str, &str)> = parts
+            .iter()
+            .map(|(h, b)| (h.as_str(), b.as_str()))
+            .collect();
+        let read = parse(&archive("", "", &parts)).unwrap();
+        assert_eq!(texts(&read), ["Top", "Bottom", "Main"]);
+        assert!(read.left_out.is_empty());
+        // A frameset the archive holds none of the frames of is read as the
+        // page it is.
+        let alone = (
+            "Content-Type: text/html\r\nContent-Location: http://x/",
+            "<frameset><frame src=\"gone\"><noframes><body><p>No frames</p></body></noframes></frameset>",
+        );
+        let read = parse(&archive(BLINK, "", &[alone, parts[1]])).unwrap();
+        assert!(
+            texts(&read).concat().contains("No frames"),
+            "{:?}",
+            texts(&read)
+        );
+        assert!(!texts(&read).contains(&"Other"));
     }
 
     #[test]
@@ -682,9 +901,14 @@ mod tests {
             assert_eq!(resolve(base, src), to, "{src}");
         }
         assert_eq!(resolve(None, "ad"), "ad");
+        let html =
+            "<FRAME SRC=\"A.htm\" Name=Main><iframe data-src=x src=b><frameset src=c><frame>";
         assert_eq!(
-            frame_sources("<FRAME SRC=\"A.htm\"><iframe data-src=x src=b><frameset src=c><frame>"),
-            ["A.htm", "b"]
+            tags(html, &["frame", "iframe"], &["src", "name"]),
+            [
+                vec![Some("A.htm".to_string()), Some("Main".to_string())],
+                vec![Some("b".to_string()), None]
+            ]
         );
     }
 
@@ -843,11 +1067,16 @@ mod tests {
     fn the_pages_share_one_budget() {
         // Each frame within the budget, all of them past it.
         let sheet = format!("<p>{}</p>", "word ".repeat(400));
-        let root = (PAGE.0, "<frameset><frame src=\"a\"></frameset>");
-        let frame = ("Content-Type: text/html", sheet.as_str());
         let bytes = |n: usize| {
-            let mut parts = vec![root];
-            parts.extend(std::iter::repeat_n(frame, n));
+            let frames: String = (0..n).map(|i| format!("<frame src=\"f{i}\">")).collect();
+            let root = format!("<frameset>{frames}</frameset>");
+            let heads: Vec<String> = (0..n)
+                .map(|i| {
+                    format!("Content-Type: text/html\r\nContent-Location: https://example.com/f{i}")
+                })
+                .collect();
+            let mut parts = vec![(PAGE.0, root.as_str())];
+            parts.extend(heads.iter().map(|h| (h.as_str(), sheet.as_str())));
             archive(BLINK, "", &parts)
         };
         let budget = || Budget::new(64 << 10, 1 << 20);
