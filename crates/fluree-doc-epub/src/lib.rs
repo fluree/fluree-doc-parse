@@ -434,7 +434,10 @@ fn slot(info: &DocumentInfo, name: &str, e: &quick_xml::events::BytesStart<'_>) 
     match name.to_ascii_lowercase().as_str() {
         "title" if info.title.is_none() => Some(Slot::Title),
         "creator" => Some(Slot::Creator),
-        "date" => match attr(e, "event").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        "date" => match attr(e, "event")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
             None | Some("" | "creation" | "publication") if info.created.is_none() => {
                 Some(Slot::Created)
             }

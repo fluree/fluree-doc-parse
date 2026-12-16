@@ -489,7 +489,11 @@ fn a_date_is_read_by_the_event_it_names() {
     // EPUB 3's own modification date is the one, wherever it is listed.
     let meta = "<meta property=\"dcterms:modified\">2026-12-15T00:00:00Z</meta>";
     for metadata in [format!("{modified}{meta}"), format!("{meta}{modified}")] {
-        assert_eq!(dates(&metadata).1, date("2026-12-15T00:00:00Z"), "{metadata}");
+        assert_eq!(
+            dates(&metadata).1,
+            date("2026-12-15T00:00:00Z"),
+            "{metadata}"
+        );
     }
     // One that is no real date leaves the date read before it.
     let bad = "<meta property=\"dcterms:modified\">soon</meta>";
