@@ -129,7 +129,7 @@ fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    let mut held = decoder.total_bytes();
+    let held = decoder.total_bytes();
     match format {
         // A frame is decoded apart from the screen it is laid on. One of
         // more pixels than the screen, which is all a caller is told of, is
@@ -138,14 +138,12 @@ fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format
             limits.max_alloc = Some(held);
             decoder.set_limits(limits).map_err(|e| e.to_string())?;
         }
-        Format::WebP => {
-            if lossy_webp_size(bytes).is_some_and(|size| size != (w, h)) {
-                return Err("the WebP image is not of the size its header states".into());
-            }
+        Format::WebP if lossy_webp_size(bytes).is_some_and(|size| size != (w, h)) => {
+            return Err("the WebP image is not of the size its header states".into());
         }
         _ => {}
     }
-    held = held_to_decode(format, (w, h), held);
+    let held = held_to_decode(format, (w, h), held);
     if capped {
         decodable(w, h, held)?;
     }
@@ -2093,7 +2091,11 @@ mod tests {
         let side = 9_000u32;
         let px = u64::from(side) * u64::from(side);
         assert!(6 * px <= MAX_DECODED_BYTES && 7 * px > MAX_DECODED_BYTES);
-        let e = decodable(side, side, held_to_decode(Format::WebP, (side, side), 3 * px));
+        let e = decodable(
+            side,
+            side,
+            held_to_decode(Format::WebP, (side, side), 3 * px),
+        );
         assert!(e.is_err_and(|e| e.contains("too large to decode")));
     }
 
