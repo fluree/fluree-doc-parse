@@ -27,7 +27,10 @@
   too (`route`, `Route`): where a file goes once records are looked for,
   to the record reader, to an XML document vocabulary's, or to its kind's,
   with a reading plan given or not; the reading plan and the reading of a
-  record stay the caller's. `fdoc`'s behaviour is unchanged.
+  record stay the caller's. `fdoc`'s behaviour is unchanged. `Kind`,
+  `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
+  `#[non_exhaustive]`: a hint is built by `Hint::named` and
+  `with_media_type`, options by `Options::default().with_comments(…)`.
 - `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
