@@ -5,7 +5,11 @@ use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{Element, Media, Notes, OcrReading, UnreadImage};
 
 /// How a file is read.
+///
+/// `#[non_exhaustive]`, so that an option is added without a break: built
+/// from `Options::default()` and its `with_*` methods.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Keep the comments reviewers left in a DOCX, OpenDocument, RTF or
     /// Word 97-2003 document (`evidence` `comment`). Off by default, as
@@ -15,9 +19,20 @@ pub struct Options {
     pub comments: bool,
 }
 
+impl Options {
+    /// The same, the comments kept or not ([`Options::comments`]).
+    pub fn with_comments(self, comments: bool) -> Self {
+        Options { comments, ..self }
+    }
+}
+
 /// What reading a file made: its elements, and what it declares and left
 /// unread beside them.
+///
+/// `#[non_exhaustive]`, so that what a reading says gains a field without
+/// a break: [`read`] makes it, a caller reads its fields.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Reading {
     pub elements: Vec<Element>,
     /// The file's title, author and dates as it declares them
@@ -32,7 +47,12 @@ pub struct Reading {
 }
 
 /// What came of the images a document places in its flow.
+///
+/// `#[non_exhaustive]`, so that it gains a field without a break: an
+/// [`ImagesReader`] starts from `ImagesRead::default()` and fills its
+/// fields.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ImagesRead {
     /// The text read in each image, once after each figure drawing it, as
     /// `fluree_doc_image::place_after_figures` takes it.

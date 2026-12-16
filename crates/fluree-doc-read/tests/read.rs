@@ -74,3 +74,20 @@ fn a_reader_past_its_budget_has_the_bound_among_its_sources() {
     }
     assert!(found, "{chain:?}");
 }
+
+#[test]
+fn a_hint_and_options_are_built_from_outside_the_crate() {
+    use fluree_doc_read::detect;
+    // Known by its type only: the type says what the content cannot.
+    let typed = Hint::default().with_media_type("text/csv; charset=utf-8");
+    assert_eq!(typed.name, None);
+    assert_eq!(typed.media_type, Some("text/csv; charset=utf-8"));
+    assert_eq!(detect(b"a,b\n1,2\n", &typed), Kind::Csv);
+    // Named and typed: the name is kept, and wins.
+    let both = Hint::named("notes.md").with_media_type("text/plain");
+    assert_eq!(both.name, Some(Path::new("notes.md")));
+    assert_eq!(both.media_type, Some("text/plain"));
+    assert_eq!(detect(b"words", &both), Kind::Markdown);
+    assert!(Options::default().with_comments(true).comments);
+    assert!(!Options::default().with_comments(true).with_comments(false).comments);
+}

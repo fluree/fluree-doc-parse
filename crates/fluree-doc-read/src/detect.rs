@@ -89,7 +89,13 @@ impl Kind {
 /// What a caller knows of a file besides its bytes: its name, and the media
 /// type it was declared with (an upload's `Content-Type`, an attachment's).
 /// Either may be missing, or wrong: the content wins where it tells.
+///
+/// `#[non_exhaustive]`, so that what a caller may know gains a field
+/// without a break: built by [`Hint::named`], [`Hint::with_media_type`]
+/// and `Hint::default()` (nothing known), its fields read and set as they
+/// are.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct Hint<'a> {
     pub name: Option<&'a Path>,
     pub media_type: Option<&'a str>,
@@ -101,6 +107,16 @@ impl<'a> Hint<'a> {
         Hint {
             name: Some(name.as_ref()),
             media_type: None,
+        }
+    }
+
+    /// The same, declared with `media_type` too (an upload's
+    /// `Content-Type`): `Hint::default().with_media_type(…)` for a file
+    /// known by its type only.
+    pub fn with_media_type(self, media_type: &'a str) -> Self {
+        Hint {
+            media_type: Some(media_type),
+            ..self
         }
     }
 
