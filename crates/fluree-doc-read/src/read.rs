@@ -104,16 +104,21 @@ pub enum ReadError {
     /// laid out as pages by its own crate; an e-mail, which carries
     /// documents of its own ([`Kind::is_read_here`]).
     OwnReader(Kind),
-    /// A Markdown file that is not UTF-8.
+    /// A Markdown file that is not UTF-8. Its message says where; it is no
+    /// source, as no reader's malformed input is.
     NotUtf8(std::string::FromUtf8Error),
     /// A Markdown, text or HTML document past its budget (`what` names it:
-    /// `"Markdown"`, `"text"`, `"HTML"`).
+    /// `"Markdown"`, `"text"`, `"HTML"`). The bound passed is its source,
+    /// and in its message, as every reader's is.
     TooLarge {
         what: &'static str,
         source: TooLarge,
     },
     /// What the format's reader says: a file that is not what it was taken
-    /// for, or one past its budget ([`TooLarge`] among its sources).
+    /// for, or one past its budget. It stands for the reader's error: its
+    /// message is that error's, and its source that error's source (the
+    /// [`TooLarge`] of a reader past its budget), so a chain of sources says
+    /// each once.
     Reader(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -137,12 +142,11 @@ impl std::fmt::Display for ReadError {
 impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ReadError::NotUtf8(e) => Some(e),
             ReadError::TooLarge { source, .. } => Some(source),
-            // Its message is the reader's own; its source is the reader's
-            // error, so that a caller finds a limit passed among them.
-            ReadError::Reader(e) => Some(e.as_ref()),
-            ReadError::Unsupported(_) | ReadError::OwnReader(_) => None,
+            // Its message is the reader's own, so the reader's error is not
+            // its source too: what is after it, a limit passed, is.
+            ReadError::Reader(e) => e.source(),
+            ReadError::NotUtf8(_) | ReadError::Unsupported(_) | ReadError::OwnReader(_) => None,
         }
     }
 }
