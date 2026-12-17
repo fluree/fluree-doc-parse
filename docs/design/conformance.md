@@ -103,6 +103,12 @@ Kinds:
 
 Markdown only:
 
+- A label before a description (`Description:`, `Description (01:05–01:12):`)
+  and before text a recording places in time (`(01:05, on screen)`,
+  `(01:05)`): the reference reads it as part of the element's text, as the
+  writer sets it (`fluree_doc_model::emit::md_label`). XHTML carries the same
+  facts on attributes and adds no text.
+
 - A link's target where the writer was asked for anchor text only
   (`--md-links text`).
 - A list item's own ordinal is part of its text (`3. FAQ`).

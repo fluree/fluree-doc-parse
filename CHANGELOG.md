@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The element model can say what a model wrote about a picture or a stretch
+  of a recording, and place more than speech in time, for the readers that
+  will describe images and read audio and video. A `doc:Description`
+  element (`Element::description`, `Element::describes`) holds a model's
+  description of a figure or a shot: in the text projection as its own block
+  at its place, with no marker, told apart by its kind, its provenance and a
+  `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
+  sent, why an answer was dropped). DoCO writes it as a `doc:Description`
+  node with `doc:describes` to the figure's nodes and `doc:provenance`, and
+  the readings as `doc:descriptionReadings`; Markdown as a quote labelled
+  `*Description:*`; XHTML as `<p class="doc-description">`. Time is one
+  `TimeSpan`, which a `Turn` holds and `Element::time` holds for what is not
+  speech, with `Element::on_screen` for text shown on the screen
+  (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
+  `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
+  output of a document without these elements. No reader produces them yet.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's one
   budget; title, creators (at most 256) and dates from the package document.

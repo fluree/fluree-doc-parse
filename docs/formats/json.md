@@ -29,7 +29,7 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `type` | yes | DoCO class, or `doc:ListItem` for a member of a list — in the [DoCO graph](doco.md), a `doco:Paragraph` its `doco:List` contains |
 | `page` | yes | 0-based; `0` for formats without pages |
 | `text` | yes | the characters as printed; a PDF's ligatures read as letters (see [normalization](text.md#normalization)) |
-| `provenance` | yes | which reader: `rust`, `vlm`, `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, `xls`, `xlsb`, `doc`, `ppt`, `odt`, `ods`, `odp`, `rtf`, `csv`, `vtt`, `srt`, `eml`, `msg` |
+| `provenance` | yes | which reader: `rust`, `vlm` (a model's reading; every `doc:Description` is one), `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, `xls`, `xlsb`, `doc`, `ppt`, `odt`, `ods`, `odp`, `rtf`, `csv`, `vtt`, `srt`, `eml`, `msg` |
 | `evidence` | yes | which signal classified it |
 | `bbox` | **PDF only** | omitted entirely otherwise |
 | `level` | headings | 1–6 |
@@ -45,6 +45,9 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `datums` | workbook tables | same shape as `cells`: each cell's stored value as `{type, value}` (`xsd:decimal`, `xsd:date`, …), or `null` for text |
 | `links` | where the source has any | hyperlinks over this element's text |
 | `turn` | [transcripts](../inputs/transcripts.md), [media assets](../inputs/media-assets.md) | `{speaker?, start_ms, end_ms}`: who spoke and when |
+| `time` | what a recording places in time that is not speech | `{start_ms, end_ms}`: text on the screen, a description of a shot, a still of the video; speech keeps its span in `turn` |
+| `on_screen` | text shown on a recording's screen | `true`: seen, not said |
+| `describes` | `doc:Description` elements | the `figure` id of the figure the description is about |
 | `message` | [email](../inputs/email.md), on the element opening each message | the message's header: `from`, `to`, `cc`, `date`, `subject`, … |
 | `resumes` | email, where a message goes on after a quote nested in it | the `id` of the element that opened that message |
 | `signature` | email | `true` on each element of a message's signature |
@@ -52,6 +55,12 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `source_path` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the path of the field or track the element was read from: `/record/body`, `/text/0`, `Stratum:SUBTITLES` |
 | `source_field` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the name of the field the text is in, shared by every value of it: `body`, `text`, `SUBTITLES` |
 | `in_place` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | `true` on a title or heading read from a field: it names its own value and governs nothing after it, so DoCO writes it where it stands and opens no `doco:Section` for it |
+
+A `doc:Description` element's `text` is a model's words about a figure or a
+stretch of a recording, not the document's, and it is in the [text
+projection](text.md#descriptions-are-in-it-unmarked) as any element's text
+is. A consumer that wants the document's own words alone leaves out the
+elements of that type.
 
 Absent fields are **omitted**, not null. `bbox` in particular: an element with
 no geometry has no `bbox` key, and this is load-bearing — see [Measured vs

@@ -223,8 +223,10 @@ fn clock_span(t: TimeSpan) -> String {
 /// The label Markdown sets before the text of an element that is not a
 /// turn but has one of its own: `Description` (or `Description (01:05–01:12)`,
 /// timed) over a model's description, `(01:05, on screen)` before text
-/// shown on the screen, `(01:05)` before anything else a recording places
-/// in time. `None` for every other element.
+/// shown on the screen, `(01:05)` before any other text a recording places
+/// in time. `None` for every other element. The writer sets it before a
+/// description, a paragraph and a figure's text; a heading, a list item and
+/// a table keep their own form.
 ///
 /// A turn's time is the start alone, where to scrub to; a description's is
 /// its whole span, since it says what a shot shows from its start to its

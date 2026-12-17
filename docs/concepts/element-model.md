@@ -25,7 +25,10 @@ pub struct Element {
     pub datums: Option<Vec<Vec<Option<Datum>>>>, // each cell's stored value, typed, where declared
     pub figure: Option<String>,           // shared id for fragments of one drawing
     pub links: Option<Vec<Link>>,         // hyperlinks over this element's text
-    pub turn: Option<Turn>,               // transcripts: speaker, start_ms, end_ms
+    pub describes: Option<String>,        // doc:Description: the figure id it describes
+    pub turn: Option<Turn>,               // speech: speaker, and its TimeSpan
+    pub time: Option<TimeSpan>,           // a recording's time for what is not speech
+    pub on_screen: bool,                  // text shown on a recording's screen
     pub message: Option<Box<Message>>,    // email: the header of the message this opens
     pub resumes: Option<String>,          // email: id of the element opening the message this goes back to
     pub signature: bool,                  // email: part of a message's signature
@@ -56,9 +59,11 @@ Fluree's `doc:` namespace where no standard ontology has a class:
 | `doco:List` / `doc:ListItem` | a list, and the mark on each of its items |
 | `doco:Table` | a table, with `cells` |
 | `doco:Figure` | text inside a drawing, or an [anchor](../integration/anchors.md) for an escalated region |
+| `doc:Description` | what a model wrote about a figure or a stretch of a recording, where a caller asked for one |
 
 Readers emit seven of these — `Title`, `Subtitle`, `SectionTitle`,
-`Paragraph`, `ListItem`, `Table` and `Figure`. `Document`, `BodyMatter`, `Section`, `List` and
+`Paragraph`, `ListItem`, `Table` and `Figure` — and a caller that asks a
+model to describe a picture or a shot places a `doc:Description`. `Document`, `BodyMatter`, `Section`, `List` and
 `doc:TableCell` are minted by the [DoCO emitter](../formats/doco.md) when the
 flat list becomes a graph.
 
@@ -136,6 +141,39 @@ photo's callouts when photographs lie under most of it and everything it
 holds is a callout's mark, a number of one or two figures or a single
 letter. A chart drawn over a picture sets values and years on it, and
 gathers its legend and axis labels as any chart does.
+
+## Time
+
+A recording places its elements in time rather than on a page. `TimeSpan
+{start_ms, end_ms}` is the one notion of time: speech carries it in its
+`Turn` (`{speaker?, start_ms, end_ms}` in the JSON, as it always was), and
+everything else a recording shows carries it as `time` — text on the screen
+(`on_screen: true`), a description of a shot, a still of the video.
+`Element::time_span()` reads either, and every writer writes either as
+`doc:startMs`/`doc:endMs`. A reader sets one or the other; where both are
+set, the turn's is read.
+`start_ms == end_ms` is an instant.
+
+One field per notion, and not a `time` on every timed element with the
+speaker left in `turn`: that would have changed every transcript's JSON for
+no gain. Nor a second pair of fields on `Turn` for what is not speech: a
+title card has no speaker.
+
+## Descriptions
+
+A `doc:Description` holds what a model wrote about a figure or a stretch of
+a recording: not the document's text, but in the text projection, as its own
+block at the place of what it describes, because every consumer downstream
+(search chunks, chat, entity occurrences) works from the projection and its
+offsets. It is told apart by its kind, its provenance (`vlm`, and a
+`DescriptionReading` in `Notes::descriptions`: the model as the caller
+reports it, the prompt's name and version, what was sent), and what it
+describes: `describes`, the `figure` id of a `doco:Figure`, or its `time`, or
+both for a still of a video. `Element::description(text, describes,
+provenance)` makes one. A reader places it right after the figure it
+describes, or at its time on a timeline. How each format writes it is on the
+format's page; [DoCO](../formats/doco.md#a-models-description-is-told-apart-not-hidden)
+gives the contract.
 
 ## Tables
 

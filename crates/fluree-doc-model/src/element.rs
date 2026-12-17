@@ -104,8 +104,9 @@ impl Link {
 /// and 5 finds them all by the same two numbers.
 ///
 /// `start_ms == end_ms` is an instant: a frame, a caption flashed for less
-/// than the source can time. `start_ms > end_ms` is no span; a reader does
-/// not make one (`fluree-doc-conform` reports it).
+/// than the source can time. `start_ms > end_ms` is no span: a reader
+/// orders or drops what it was given before it makes one, and the writers
+/// write what they are given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct TimeSpan {
     /// Milliseconds from the start of the recording to where it begins.
@@ -324,7 +325,8 @@ pub struct Element {
     /// Where in a recording an element that is not speech sits: text shown
     /// on the screen ([`Element::on_screen`]), a description of a shot, a
     /// still of the video. Speech carries its span in its [`Turn`] and
-    /// leaves this absent; [`Element::time_span`] reads either.
+    /// leaves this absent; [`Element::time_span`] reads either, the turn's
+    /// where a reader set both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<TimeSpan>,
     /// Text shown on the screen during [`Element::time`] (a title card, a
