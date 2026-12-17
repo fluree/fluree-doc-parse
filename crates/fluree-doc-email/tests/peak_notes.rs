@@ -67,8 +67,9 @@ const ATT_ATTACHMENT_PROPS: u16 = 0x9005;
 
 /// A stream of about `size` bytes: a body, then `id`, at `level`, over and
 /// over, each a list of one property of a server's entry id (0x00FB), a
-/// type nothing says the length of. A file's are set in one file.
-fn repeated(level: u8, id: u16, size: usize) -> Vec<u8> {
+/// type nothing says the length of. A file's are set in one file. With
+/// how many lists it holds.
+fn repeated(level: u8, id: u16, size: usize) -> (Vec<u8>, usize) {
     let mut v = vec![0x78, 0x9F, 0x3E, 0x22, 0x01, 0x00];
     v.extend(attribute(1, ATT_BODY, b"Body text."));
     if level == 2 {
@@ -76,25 +77,28 @@ fn repeated(level: u8, id: u16, size: usize) -> Vec<u8> {
     }
     let list = [1u32.to_le_bytes(), [0xFB, 0x00, 0x00, 0x37]].concat();
     let one = attribute(level, id, &list);
+    let mut lists = 0;
     while v.len() < size {
         v.extend(&one);
+        lists += 1;
     }
-    v
+    (v, lists)
 }
 
 #[test]
 fn properties_passed_over_by_the_hundred_thousand_are_held_at_the_streams_size() {
     const SIZE: usize = 5_000_000;
-    for (level, id, of) in [
-        (1, ATT_MESSAGE_PROPS, "the message's properties"),
+    // A note a list; the file, which holds no bytes, one more for that.
+    for (level, id, of, others) in [
+        (1, ATT_MESSAGE_PROPS, "the message's properties", 0),
         (
             2,
             ATT_ATTACHMENT_PROPS,
             "attachment with no name: its properties",
+            1,
         ),
     ] {
-        let bytes = repeated(level, id, SIZE);
-        let lists = (bytes.len() - 30) / 19;
+        let (bytes, lists) = repeated(level, id, SIZE);
 
         let base = HELD.load(Relaxed);
         PEAK.store(base, Relaxed);
@@ -109,7 +113,7 @@ fn properties_passed_over_by_the_hundred_thousand_are_held_at_the_streams_size()
             .and_then(|n| n.strip_suffix(" more"))
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("{}", notes[20]));
-        assert!(more + 20 >= lists - 1, "{more} more of {lists}");
+        assert_eq!(more + 20, lists + others, "{more} more of {lists}");
         // A note each, some 95 bytes per 19 of the stream, then cloned,
         // was 18 times its size; a file's attributes copied out of the
         // stream's list, 5 times. What is held now is that list, 24 bytes

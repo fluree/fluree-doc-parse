@@ -723,6 +723,103 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_is_the_attributes_from_its_own_opening_to_the_next() {
+        const SERVER_ID: u16 = 0x00FB;
+        let passed_over = |what: &str| {
+            format!(
+                "{what} from one of type 0x00FB on (the format does not say how long \
+                 a value of that type is)"
+            )
+        };
+        let files = |email: &crate::Email| -> Vec<(String, Vec<u8>)> {
+            (email.attachments.iter())
+                .map(|a| (a.info.filename.clone().unwrap(), a.bytes.clone()))
+                .collect()
+        };
+        let file = |name: &str, bytes: &[u8]| (name.to_string(), bytes.to_vec());
+
+        // The message's attributes between a file's: read as the message's,
+        // and none of them the file's.
+        let bytes = stream(&[
+            attribute(1, ATT_BODY, b"Body."),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"a.txt\0"),
+            attribute(1, ATT_SUBJECT, b"Subject mid-file\0"),
+            attribute(2, ATT_ATTACH_DATA, b"file one"),
+            attribute(1, ATT_MESSAGE_PROPS, &list(&[typed(0x6740, SERVER_ID)])),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"b.txt\0"),
+            attribute(
+                1,
+                ATT_FROM,
+                b"\0\0\0\0\x0a\0\x15\0Lena Holt\0SMTP:lena@example.com",
+            ),
+            attribute(2, ATT_ATTACH_DATA, b"file two"),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[
+                    text(ATTACH_LONG_FILENAME, "b-long.txt"),
+                    typed(0x6740, SERVER_ID),
+                ]),
+            ),
+        ]);
+        let email = parse(&bytes).unwrap();
+        let head = email.elements[0].message.as_deref().unwrap();
+        assert_eq!(head.subject.as_deref(), Some("Subject mid-file"));
+        assert_eq!(head.from[0].display(), "Lena Holt <lena@example.com>");
+        assert_eq!(
+            files(&email),
+            [file("a.txt", b"file one"), file("b-long.txt", b"file two")]
+        );
+        assert_eq!(
+            email.left_out,
+            [
+                passed_over("the message's properties"),
+                format!("attachment b-long.txt: {}", passed_over("its properties")),
+            ]
+        );
+
+        // A file's attributes before the first opens one: of no file.
+        let bytes = stream(&[
+            attribute(1, ATT_BODY, b"Body."),
+            attribute(2, ATT_ATTACH_DATA, b"orphan data"),
+            attribute(2, ATT_ATTACH_TITLE, b"orphan.txt\0"),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[
+                    text(ATTACH_LONG_FILENAME, "orph.txt"),
+                    typed(0x6740, SERVER_ID),
+                ]),
+            ),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"real.txt\0"),
+            attribute(2, ATT_ATTACH_DATA, b"real data"),
+        ]);
+        let email = parse(&bytes).unwrap();
+        assert_eq!(email.info.title, None);
+        assert_eq!(files(&email), [file("real.txt", b"real data")]);
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+
+        // A file opened and closed at once, between two, and one opened
+        // last with nothing after it: each a file with nothing in it.
+        let bytes = stream(&[
+            attribute(1, ATT_SUBJECT, b"Two\0"),
+            opens_file(),
+            opens_file(),
+            attribute(2, ATT_ATTACH_TITLE, b"second.txt\0"),
+            attribute(2, ATT_ATTACH_DATA, b"second"),
+            opens_file(),
+        ]);
+        let email = parse(&bytes).unwrap();
+        assert_eq!(email.info.title.as_deref(), Some("Two"));
+        assert_eq!(files(&email), [file("second.txt", b"second")]);
+        let empty = "attachment with no name (the message does not hold it)";
+        assert_eq!(email.left_out, [empty, empty]);
+    }
+
+    #[test]
     fn an_attribute_is_told_by_its_number_whatever_type_it_states() {
         let mut bytes = stream(&[opens_file(), attribute(2, ATT_ATTACH_DATA, b"a,b\n")]);
         let at = bytes
