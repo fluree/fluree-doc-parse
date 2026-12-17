@@ -69,8 +69,9 @@ XML on stdin and a media asset whatever its name go where
 [records](records.md#detection) do, an `.xml` file and a media asset typed as
 XML too: an XML media type says what a file is written in, as `.xml` does,
 not which reader takes it. So does `application/xhtml+xml`, which makes a
-web page of neither, nor of an Office document saved as XML. A PDF-only command given another format fails
-cleanly rather than producing empty output.
+web page of neither, nor of an Office document saved as XML. A PDF-only
+command given another format fails cleanly rather than producing empty
+output.
 
 A format with no reader yet is refused by name: `convert` fails on it with
 `unsupported format (.key, Apple Keynote presentation): no reader for it
