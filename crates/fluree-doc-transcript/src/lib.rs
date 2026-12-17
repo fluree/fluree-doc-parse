@@ -51,7 +51,7 @@ impl Format {
     /// line break or nothing. SubRip has no header, so it is recognised by
     /// its first cue: a number alone on a line, then a timing line.
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        let head = decode(fluree_doc_model::charset::head(bytes, 1024));
+        let head = sniffed_text(bytes);
         if is_vtt(&head) {
             return Some(Self::WebVtt);
         }
@@ -1290,6 +1290,13 @@ fn decode(bytes: &[u8]) -> String {
     }
 }
 
+/// The text [`Format::sniff`] reads: the file's first kilobyte, less a UTF-8
+/// character the cut splits, so that a UTF-8 head is read as UTF-8 and not
+/// taken for a legacy encoding for its last byte or two.
+fn sniffed_text(bytes: &[u8]) -> String {
+    decode(fluree_doc_model::charset::head(bytes, 1024))
+}
+
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
     let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
     String::from_utf16_lossy(&units)
@@ -1663,6 +1670,22 @@ mod tests {
         );
         assert_eq!(Format::sniff(b"%PDF-1.7"), None);
         assert_eq!(Format::sniff(b"Meeting notes\n12:00 lunch"), None);
+    }
+
+    #[test]
+    fn a_utf8_head_cut_within_a_character_is_read_as_utf8() {
+        // Chinese captions whose first kilobyte ends inside a character: on
+        // its own that head is not UTF-8, and the legacy-encoding guess
+        // would read it as GBK or Shift_JIS mojibake.
+        let mut text = String::from("1\n00:00:01,000 --> 00:00:02,000\n");
+        while text.len() <= 1024 {
+            text.push_str("今天的会议讨论预算。");
+        }
+        assert!(!text.is_char_boundary(1024));
+        let head = sniffed_text(text.as_bytes());
+        assert!(text.starts_with(&head), "{head:?}");
+        assert!(head.len() > 1020);
+        assert_eq!(Format::sniff(text.as_bytes()), Some(Format::Srt));
     }
 
     #[test]
