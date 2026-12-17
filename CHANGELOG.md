@@ -32,6 +32,8 @@
   `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
   `#[non_exhaustive]`: a hint is built by `Hint::named` and
   `with_media_type`, options by `Options::default().with_comments(…)`.
+  A `ReadError` has no source (its message says its cause);
+  `ReadError::limit_passed` gives the bound a document passed.
 - `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given

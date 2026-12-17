@@ -2,7 +2,6 @@
 //! refuse a file with, the pictures they list unread or have read, and the
 //! comments they keep when asked.
 
-use fluree_doc_model::budget::TooLarge;
 use fluree_doc_read::{read, Hint, Kind, Options, ReadError};
 use std::path::Path;
 
@@ -50,29 +49,51 @@ fn a_reader_s_error_is_said_once_in_a_chain_of_sources() {
 }
 
 #[test]
-fn a_reader_past_its_budget_has_the_bound_among_its_sources() {
-    // The `.xlsb` seed is a workbook past what a document may take: the
-    // bound is found by its sources, as `fdoc` finds the flag to raise.
+fn a_document_past_its_budget_says_the_bound_once_and_gives_it() {
+    use fluree_doc_model::budget::within;
+    let refused = |data: Vec<u8>, kind: Kind| {
+        within(64 << 10, || {
+            read(data, kind, &Hint::default(), &Options::default()).unwrap_err()
+        })
+    };
+    let markdown = "A paragraph of words.\n\n".repeat(20_000).into_bytes();
+    for (e, reader) in [
+        // The `.xlsb` seed is a workbook past what a document may take
+        // even at the default budget.
+        (
+            read(
+                seed("xlsb/xlsb_text_near.xlsb"),
+                Kind::Xlsb,
+                &Hint::default(),
+                &Options::default(),
+            )
+            .unwrap_err(),
+            true,
+        ),
+        (refused(seed(DOCX), Kind::Docx), true),
+        (refused(markdown, Kind::Markdown), false),
+    ] {
+        assert_eq!(matches!(e, ReadError::Reader(_)), reader, "{e}");
+        assert_eq!(matches!(e, ReadError::TooLarge { .. }), !reader, "{e}");
+        // The message says the bound, and nothing after it says it again.
+        let bound = e.limit_passed().unwrap_or_else(|| panic!("{e}"));
+        assert_eq!(e.to_string().matches(&bound.to_string()).count(), 1, "{e}");
+        assert_eq!(chain(&e), [e.to_string()]);
+    }
+}
+
+#[test]
+fn a_document_refused_for_another_reason_passed_no_bound() {
     let e = read(
-        seed("xlsb/xlsb_text_near.xlsb"),
-        Kind::Xlsb,
+        b"PK\x03\x04 not a zip".to_vec(),
+        Kind::Docx,
         &Hint::default(),
         &Options::default(),
     )
     .unwrap_err();
-    assert!(matches!(e, ReadError::Reader(_)), "{e}");
-    let chain = chain(&e);
-    // The reader's message, then the bound it names: the reader's error is
-    // not said a second time between them.
-    assert_eq!(chain.len(), 2, "{chain:?}");
-    assert_ne!(chain[0], chain[1], "{chain:?}");
-    let mut cause = std::error::Error::source(&e);
-    let mut found = false;
-    while let Some(c) = cause {
-        found |= c.downcast_ref::<TooLarge>().is_some();
-        cause = c.source();
-    }
-    assert!(found, "{chain:?}");
+    assert!(e.limit_passed().is_none(), "{e}");
+    let e = read(Vec::new(), Kind::Pdf, &Hint::default(), &Options::default()).unwrap_err();
+    assert!(e.limit_passed().is_none(), "{e}");
 }
 
 #[test]
