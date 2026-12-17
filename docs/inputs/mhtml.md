@@ -31,11 +31,12 @@ HTML reader's.
   links open no page the archive holds (a browser saves the pages shown, not
   the others a menu names) is read as a page. A page so opened is read as a
   page whatever it links to, never taken for navigation in turn: a news page
-  linking to a sub-menu keeps its text, and only the sub-menu is not read. The
-  pages it opens in its own frame that nothing else does (a sheet's link to
-  the next, a table of contents' chapters) are read once the rest is, as pages
-  too. A frameset none of whose frames the archive holds is read
-  as the page it is.
+  linking to a sub-menu keeps its text. The pages it opens that nothing else
+  does, in its own frame (a sheet's link to the next, a table of contents'
+  chapters) or in another (the sub-menu, and the articles that opens), are
+  read once the rest is, as pages too: a menu so read gives the text of its
+  links, and no page it opens is lost. A frameset none of whose frames the
+  archive holds is read as the page it is.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
   on stderr (`not read: the pages in its frames`), and a library caller finds
