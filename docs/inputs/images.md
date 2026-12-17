@@ -104,15 +104,26 @@ content; re-encoding to fit one code path would spend a decode and could only
 lose detail the reader might have used. A GIF and a BMP, which the model does
 not take, are the exception: each is sent as a PNG, which keeps every pixel,
 over white where it is transparent. One of more pixels than a page is rendered
-with (64 million, `--max-render-pixels`) is refused from its header, before it
-is decoded, as a few kilobytes of GIF can state a hundred million pixels; and
-a document's images are charged to what it sends by the PNG, not by the file.
-Making the PNG holds up to 24 bytes a pixel, some 1.5 GB at 64 million
-(measured: 1.1 to 1.3 GB for one of noise, the more when it is kept to be
-sent, 0.8 GB of it resident), as the encoder builds the whole compressed image
-in memory before it writes it. That is charged to the document's memory
-(`--max-memory`) while the PNG is made, and given back after: a picture the
-document has no room left for is not sent, and is listed `PastMemoryLimit`.
+with (64 million, `--max-render-pixels`) is reduced to fit them, its sides in
+the same ratio, each pixel the average of the area it covers, as a page that
+would render larger is drawn at the scale that fits; `--verbose` says so, in
+the words `fdoc render` says a page drawn smaller in (`photo.gif: p0_full sent
+at 0.8x (8000x8000 px), the most 64000000 pixels allow (--max-render-pixels)`).
+A few kilobytes of GIF can state a hundred million pixels: one past what any
+image may hold to be decoded (128 million pixels, see below) is refused from
+its header. A document's images are charged to what it sends by the PNG, not by
+the file. Making the PNG holds up to 24 bytes a pixel, some 1.5 GB at 64
+million (measured: 1.1 to 1.3 GB for one of noise, the more when it is kept to
+be sent, 0.8 GB of it resident), as the encoder builds the whole compressed
+image in memory before it writes it. Decoding an image to reduce it holds up to
+7 bytes a pixel of it, and the reduced copy beside the decoded one 4 bytes a
+pixel of each: under the PNG's cost unless `--max-render-pixels` is set far
+below the default (measured, sending one of 100 million pixels of noise at 64
+million: 0.94 GB resident at the most for a 24-bit BMP, its 300 MB file
+included, 0.92 GB for a GIF, against the 1.5 GB charged). The most of these is
+charged to the document's memory (`--max-memory`) before anything is decoded,
+and given back once the PNG is made: a picture the document has no room left
+for is not sent, and is listed `PastMemoryLimit`.
 
 ## Images inside a document
 

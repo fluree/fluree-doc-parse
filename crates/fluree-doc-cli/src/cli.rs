@@ -56,7 +56,8 @@ pub struct LimitArgs {
     pub max_pages: Option<usize>,
 
     /// Pixels a page is rendered with; a larger page is drawn at the scale
-    /// that fits (default 64000000) [env: FDOC_MAX_RENDER_PIXELS]
+    /// that fits, a larger GIF or BMP sent to a model reduced to fit
+    /// (default 64000000) [env: FDOC_MAX_RENDER_PIXELS]
     #[arg(long, global = true, value_name = "N")]
     pub max_render_pixels: Option<u64>,
 }
