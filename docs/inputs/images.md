@@ -109,16 +109,21 @@ the same ratio, each pixel the average of the area it covers, as a page that
 would render larger is drawn at the scale that fits; `--verbose` says so, in
 the words `fdoc render` says a page drawn smaller in (`photo.gif: p0_full sent
 at 0.8x (8000x8000 px), the most 64000000 pixels allow (--max-render-pixels)`).
+However low that is set, an image is not reduced so far that one pixel sent
+averages more than 16 million of it: it is sent with more pixels instead.
 A few kilobytes of GIF can state a hundred million pixels: one past what any
 image may hold to be decoded (128 million pixels, see below) is refused from
 its header. A document's images are charged to what it sends by the PNG, not by
 the file. Making the PNG holds up to 24 bytes a pixel, some 1.5 GB at 64
 million (measured: 1.1 to 1.3 GB for one of noise, the more when it is kept to
 be sent, 0.8 GB of it resident), as the encoder builds the whole compressed
-image in memory before it writes it. Decoding an image to reduce it holds up to
-7 bytes a pixel of it, and the reduced copy beside the decoded one 4 bytes a
-pixel of each: under the PNG's cost unless `--max-render-pixels` is set far
-below the default (measured, sending one of 100 million pixels of noise at 64
+image in memory before it writes it. Decoding an image holds up to 9 bytes a
+pixel of it (a GIF whose frame does not span its screen's width is read into a
+copy of its own beside the screen; measured, 9.0 bytes a pixel, and some 40 KB
+of the decoder's tables at any size), and reducing it no more: the decoded
+pixels and the reduced copy beside them, 4 bytes a pixel of each. That is under
+the PNG's cost unless `--max-render-pixels` is set far below the default
+(measured, sending one of 100 million pixels of noise at 64
 million: 0.94 GB resident at the most for a 24-bit BMP, its 300 MB file
 included, 0.92 GB for a GIF, against the 1.5 GB charged). The most of these is
 charged to the document's memory (`--max-memory`) before anything is decoded,
