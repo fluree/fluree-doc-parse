@@ -109,6 +109,8 @@ the same ratio, each pixel the average of the area it covers, as a page that
 would render larger is drawn at the scale that fits; `--verbose` says so, in
 the words `fdoc render` says a page drawn smaller in (`photo.gif: p0_full sent
 at 0.8x (8000x8000 px), the most 64000000 pixels allow (--max-render-pixels)`).
+However low that is set, an image is not reduced so far that one pixel sent
+averages more than 16 million of it: it is sent with more pixels instead.
 A few kilobytes of GIF can state a hundred million pixels: one past what any
 image may hold to be decoded (128 million pixels, see below) is refused from
 its header. A document's images are charged to what it sends by the PNG, not by

@@ -841,7 +841,8 @@ drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
 Measured: [How the limits were sized](../design/limits.md#renders). The
 same bound holds a GIF or a BMP decoded to be sent to a model as a PNG: one
-of more pixels is reduced to fit it, its sides in the same ratio, as a page
+of more pixels is reduced to fit it, its sides in the same ratio (never so
+far that one pixel sent averages more than 16 million of it), as a page
 is drawn at the scale that fits, and `--verbose` says so in the same words
 (`p0_full sent at 0.8x (8000x8000 px), the most 64000000 pixels allow
 (--max-render-pixels)`); one past what may be decoded at all (128 million
