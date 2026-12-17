@@ -348,6 +348,57 @@ pub fn upright_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     header(bytes).map(|h| (h.width, h.height))
 }
 
+/// Whether [`decode`] would take `bytes` on: refused, as it refuses them,
+/// beyond [`MAX_PIXELS`], [`MAX_SIDE`] or the bytes a decode may produce,
+/// from the header alone. For a caller that charges a decode before it
+/// makes it, so an image no decode may hold is refused for what it is, not
+/// for the memory charged for it.
+pub fn may_decode(bytes: &[u8]) -> Result<(), String> {
+    decoder(bytes, true).map(|_| ())
+}
+
+/// The size an image of `w` × `h` pixels is reduced to so it holds no
+/// more than `most` pixels, its sides in the same ratio, rounded down, a
+/// pixel at least each: `(w, h)` where it already does. A side that would
+/// come to less than a pixel is one, and the other takes what `most` leaves
+/// it.
+pub fn fitted_size(w: u32, h: u32, most: u64) -> (u32, u32) {
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels <= most {
+        return (w, h);
+    }
+    let most = most.max(1);
+    let ratio = (most as f64 / pixels as f64).sqrt();
+    let side = |n: u32| ((f64::from(n) * ratio).floor() as u32).clamp(1, n);
+    let (mut fw, mut fh) = (side(w), side(h));
+    // Within a pixel of the ratio, float rounding can still overshoot; and
+    // a side held to one pixel leaves the other all of `most`.
+    let cap = |n: u32, other: u32| n.min(u32::try_from(most / u64::from(other)).unwrap_or(n));
+    fw = cap(fw, fh).max(1);
+    fh = cap(fh, fw).max(1);
+    (fw, fh)
+}
+
+/// `pixels` reduced to `width` × `height`, each pixel the average of the
+/// area of the image it covers (`image`'s `thumbnail`): a box filter, fair
+/// to text when the image is shrunk, as nearest-neighbour is not. Holds
+/// nothing but what it gives beside `pixels`. Averaged as stored, so an
+/// image with transparency is best laid over its background first. `None`
+/// where `pixels` does not hold the pixels its size and layout say.
+pub fn reduced(pixels: &Pixels, width: u32, height: u32) -> Option<Pixels> {
+    use image::{ImageBuffer, Luma, Pixel, Rgb, Rgba};
+    fn fit<P: Pixel<Subpixel = u8> + 'static>(p: &Pixels, w: u32, h: u32) -> Option<Vec<u8>> {
+        let view = ImageBuffer::<P, &[u8]>::from_raw(p.width, p.height, &p.data[..])?;
+        Some(image::imageops::thumbnail(&view, w, h).into_raw())
+    }
+    let data = match pixels.layout {
+        Layout::Luma8 => fit::<Luma<u8>>(pixels, width, height),
+        Layout::Rgb8 => fit::<Rgb<u8>>(pixels, width, height),
+        Layout::Rgba8 => fit::<Rgba<u8>>(pixels, width, height),
+    }?;
+    Pixels::new(width, height, pixels.layout, data)
+}
+
 /// One bit per pixel as stored. A PNG decoder states a one-bit image's
 /// colour as the eight bits it expands it to; its header says what is
 /// stored.
@@ -981,6 +1032,41 @@ pub fn place_after_figures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_fitted_to_the_pixels_given_in_its_own_ratio() {
+        // Within them, as it is.
+        assert_eq!(fitted_size(20, 10, 200), (20, 10));
+        // Past them, both sides by the same ratio, rounded down.
+        assert_eq!(fitted_size(400, 100, 200), (28, 7));
+        assert_eq!(fitted_size(12_000, 9_000, 64_000_000), (9_237, 6_928));
+        // A side that would be under a pixel is one; the other takes the rest.
+        assert_eq!(fitted_size(65_535, 1, 200), (200, 1));
+        assert_eq!(fitted_size(1, 65_535, 200), (1, 200));
+        for (w, h, most) in [(65_535, 65_535, 64_000_000), (3, 3, 1), (7, 5, 0)] {
+            let (fw, fh) = fitted_size(w, h, most);
+            assert!(
+                u64::from(fw) * u64::from(fh) <= most.max(1),
+                "{w} {h} {most}"
+            );
+            assert!(fw >= 1 && fh >= 1);
+        }
+    }
+
+    #[test]
+    fn an_image_reduced_averages_the_area_each_pixel_covers() {
+        // Two dark columns and two light ones, halved: one of each.
+        let grey = Pixels::new(4, 2, Layout::Luma8, vec![0, 0, 200, 200, 0, 0, 200, 200]).unwrap();
+        let half = reduced(&grey, 2, 1).unwrap();
+        assert_eq!((half.width, half.height, half.data), (2, 1, vec![0, 200]));
+        // Alternating columns, halved: their average.
+        let rgb = Pixels::new(2, 1, Layout::Rgb8, vec![0, 0, 0, 200, 100, 50]).unwrap();
+        assert_eq!(reduced(&rgb, 1, 1).unwrap().data, vec![100, 50, 25]);
+        // Pixels that do not hold their size are not reduced.
+        let mut short = grey.clone();
+        short.data.pop();
+        assert!(reduced(&short, 2, 1).is_none());
+    }
     use fluree_doc_vision::{Coords, OcrWord, WordReading};
 
     /// A PNG of `w` × `h` grey pixels.
