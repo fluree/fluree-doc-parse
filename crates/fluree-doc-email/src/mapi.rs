@@ -16,7 +16,7 @@ use std::ops::Range;
 pub const MAX_DEPTH: usize = 8;
 
 /// The most notes [`crate::Email::left_out`] keeps of an Outlook message,
-/// the rest counted in one more ([`Notes`]). A file can name far more that
+/// the rest counted in one more ([`LeftOut`]). A file can name far more that
 /// it does not hold than anyone reads, and each message attached whole
 /// lifts its notes into those of the message it is in.
 pub const MAX_NOTES: usize = 20;
@@ -143,7 +143,7 @@ pub struct Msg {
     pub body: Body,
     pub attachments: Vec<AttachedFile>,
     /// [`crate::Email::left_out`].
-    pub left_out: Notes,
+    pub left_out: LeftOut,
     /// The messages attached whole in it, in the order of
     /// [`Msg::attachments`].
     pub nested: Vec<Nested>,
@@ -154,12 +154,12 @@ pub struct Msg {
 /// message attached whole in it count as its own, so however many and
 /// however deep, a message says at most [`MAX_NOTES`] and one more.
 #[derive(Debug, Default)]
-pub struct Notes {
+pub struct LeftOut {
     said: Vec<String>,
     more: usize,
 }
 
-impl Notes {
+impl LeftOut {
     pub fn push(&mut self, note: String) {
         self.push_with(|| note);
     }
@@ -175,7 +175,7 @@ impl Notes {
 
     /// The notes of a message attached whole in this one, each said with
     /// `of`, and those it counts.
-    fn lift(&mut self, inner: Notes, of: impl Fn(&str) -> String) {
+    fn lift(&mut self, inner: LeftOut, of: impl Fn(&str) -> String) {
         for note in &inner.said {
             self.push_with(|| of(note));
         }
@@ -192,13 +192,13 @@ impl Notes {
     }
 }
 
-impl Extend<String> for Notes {
+impl Extend<String> for LeftOut {
     fn extend<I: IntoIterator<Item = String>>(&mut self, notes: I) {
         notes.into_iter().for_each(|n| self.push(n));
     }
 }
 
-impl std::ops::Deref for Notes {
+impl std::ops::Deref for LeftOut {
     type Target = [String];
 
     /// The notes kept.
@@ -280,7 +280,7 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
     let shown = raw_date.or_else(|| own.date.as_deref().and_then(date::to_rfc5322));
     let header = crate::header_text(&own, shown.as_deref());
 
-    let mut left_out = Notes::default();
+    let mut left_out = LeftOut::default();
     // The plain text, unless a sender's converter left markup in it.
     let body = match (
         props.string(BODY).map(|b| b.replace("\r\n", "\n")),
@@ -389,7 +389,7 @@ pub fn files(
     props: &impl Properties,
     depth: usize,
     budget: &mut Budget,
-    left_out: &mut Notes,
+    left_out: &mut LeftOut,
     nested: &mut Vec<Nested>,
     ahead: &mut usize,
 ) -> Vec<AttachedFile> {
@@ -1086,7 +1086,7 @@ mod tests {
             header: String::new(),
             body: Body::Plain("b".repeat(body)),
             attachments: Vec::new(),
-            left_out: Notes::default(),
+            left_out: LeftOut::default(),
             nested: Vec::new(),
         };
         m.left_out.push("the sender's address".into());
