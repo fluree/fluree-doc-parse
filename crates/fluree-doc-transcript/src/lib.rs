@@ -843,14 +843,7 @@ impl Open {
             }
             None => self.words,
         };
-        Ok(Some((
-            Turn {
-                speaker: self.speaker,
-                start_ms: self.start,
-                end_ms: self.end,
-            },
-            text,
-        )))
+        Ok(Some((Turn::new(self.speaker, self.start, self.end), text)))
     }
 }
 
@@ -1320,7 +1313,7 @@ mod tests {
                         .to_string(),
                     None => e.text.clone(),
                 };
-                Some((t.speaker.clone(), words, t.start_ms, t.end_ms))
+                Some((t.speaker.clone(), words, t.span.start_ms, t.span.end_ms))
             })
             .collect()
     }
@@ -1482,7 +1475,7 @@ mod tests {
             said(&els),
             vec![(Some("Ada Park"), "Ready?"), (Some("Ben Ortiz"), "Ready.")]
         );
-        assert_eq!(els[1].turn.as_ref().unwrap().start_ms, 1000);
+        assert_eq!(els[1].turn.as_ref().unwrap().span.start_ms, 1000);
     }
 
     #[test]
@@ -1619,7 +1612,7 @@ mod tests {
             ]
         );
         assert_eq!((els[0].provenance, els[0].evidence), ("srt", "srt"));
-        assert_eq!(els[0].turn.as_ref().unwrap().start_ms, 1000);
+        assert_eq!(els[0].turn.as_ref().unwrap().span.start_ms, 1000);
     }
 
     #[test]
@@ -1754,9 +1747,15 @@ mod tests {
         ]);
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].1, "Good evening, here is the late news in brief:");
-        assert_eq!((turns[0].0.start_ms, turns[0].0.end_ms), (3_120, 9_630));
+        assert_eq!(
+            (turns[0].0.span.start_ms, turns[0].0.span.end_ms),
+            (3_120, 9_630)
+        );
         assert_eq!(turns[0].0.speaker, None);
-        assert_eq!((turns[1].0.start_ms, turns[1].0.end_ms), (20_000, 21_000));
+        assert_eq!(
+            (turns[1].0.span.start_ms, turns[1].0.span.end_ms),
+            (20_000, 21_000)
+        );
     }
 
     #[test]
@@ -1776,7 +1775,7 @@ mod tests {
                 "Thanks."
             ]
         );
-        assert_eq!(turns[1].0.start_ms, 1_000);
+        assert_eq!(turns[1].0.span.start_ms, 1_000);
     }
 
     #[test]
@@ -1811,7 +1810,7 @@ mod tests {
         ]);
         let said: Vec<(&str, u64, u64)> = turns
             .iter()
-            .map(|(t, text)| (text.as_str(), t.start_ms, t.end_ms))
+            .map(|(t, text)| (text.as_str(), t.span.start_ms, t.span.end_ms))
             .collect();
         assert_eq!(
             said,

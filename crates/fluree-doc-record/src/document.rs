@@ -172,11 +172,7 @@ fn read_into(
             // spent again as the element's text.
             spend(budget, &s.title, &s.at)?;
             let section = Element {
-                turn: Some(Turn {
-                    speaker: None,
-                    start_ms: s.start_ms,
-                    end_ms: s.end_ms,
-                }),
+                turn: Some(Turn::new(None, s.start_ms, s.end_ms)),
                 ..heading(s.title, section_level, &s.at, tag)
             };
             budget.push(&mut elements, section, &[])?;
@@ -1207,7 +1203,7 @@ mod tests {
                     e.kind.as_str(),
                     e.level,
                     e.text.as_str(),
-                    e.turn.as_ref().map(|t| (t.start_ms, t.end_ms)),
+                    e.turn.as_ref().map(|t| (t.span.start_ms, t.span.end_ms)),
                 )
             })
             .collect();

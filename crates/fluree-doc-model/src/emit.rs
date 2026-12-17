@@ -220,7 +220,7 @@ fn speaker_and_words<'a>(e: &'a Element, t: &'a Turn) -> Option<(&'a str, &'a st
 /// the speaker mentioned; Markdown is for people, and a person wants to know
 /// where to scrub to.
 fn md_turn(e: &Element, t: &Turn) -> String {
-    let at = clock(t.start_ms);
+    let at = clock(t.span.start_ms);
     match speaker_and_words(e, t) {
         Some((s, words)) => format!(
             "**{}** ({at}): {}",
@@ -338,7 +338,7 @@ fn html_turn(e: &Element, t: &Turn) -> String {
     }
     attrs.push_str(&format!(
         " data-start-ms=\"{}\" data-end-ms=\"{}\"",
-        t.start_ms, t.end_ms
+        t.span.start_ms, t.span.end_ms
     ));
     let body = match speaker_and_words(e, t) {
         Some((s, words)) => format!("<b>{}</b>: {}", esc(s), esc(words)),
@@ -1847,11 +1847,11 @@ mod tests {
 
     fn turn(text: &str, speaker: Option<&str>, start_ms: u64) -> Element {
         let mut e = para(text, vec![]);
-        e.turn = Some(Turn {
-            speaker: speaker.map(Into::into),
+        e.turn = Some(Turn::new(
+            speaker.map(Into::into),
             start_ms,
-            end_ms: start_ms + 4000,
-        });
+            start_ms + 4000,
+        ));
         e
     }
 

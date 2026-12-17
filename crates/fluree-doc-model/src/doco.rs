@@ -2006,8 +2006,10 @@ impl<'a, W: Write> Emitter<'a, W> {
                 self.at(idx)
                     .insert("doc:speaker".into(), Value::String(s.clone()));
             }
-            self.at(idx).insert("doc:startMs".into(), json!(t.start_ms));
-            self.at(idx).insert("doc:endMs".into(), json!(t.end_ms));
+            self.at(idx)
+                .insert("doc:startMs".into(), json!(t.span.start_ms));
+            self.at(idx)
+                .insert("doc:endMs".into(), json!(t.span.end_ms));
         }
         // A record places an element in one of its fields.
         if let Some(path) = &e.source_path {
@@ -5311,11 +5313,11 @@ mod tests {
     fn a_turn_carries_its_speaker_and_times_and_its_text_carries_no_time() {
         let mut e = el("doco:Paragraph", "Ada Park: Renewal is at risk.", None);
         e.bbox = None;
-        e.turn = Some(crate::element::Turn {
-            speaker: Some("Ada Park".into()),
-            start_ms: 272_404,
-            end_ms: 279_000,
-        });
+        e.turn = Some(crate::element::Turn::new(
+            Some("Ada Park".into()),
+            272_404,
+            279_000,
+        ));
         let g = graph(std::slice::from_ref(&e));
         let p = &find(&g, "doco:Paragraph")[0];
         assert_eq!(p["doc:speaker"], "Ada Park");

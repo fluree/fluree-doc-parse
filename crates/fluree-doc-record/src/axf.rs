@@ -1337,7 +1337,7 @@ mod tests {
                 (
                     e.kind.as_str(),
                     e.text.as_str(),
-                    e.turn.as_ref().map(|t| (t.start_ms, t.end_ms)),
+                    e.turn.as_ref().map(|t| (t.span.start_ms, t.span.end_ms)),
                 )
             })
             .collect();
