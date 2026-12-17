@@ -580,8 +580,10 @@ size and by bounds of its own:
   attached whole has its RTF body read into elements for their text alone:
   they are held to what the budget leaves while they are read, and given
   back once their text is taken, so that many such messages do not leave
-  the outer body refused (the text, written into the `.eml`, is kept as an
-  attachment's bytes are);
+  the outer body refused. The text, written into the `.eml`, is kept as an
+  attachment's bytes are, outside the budget; it is not bounded by the
+  RTF's size either, as a value merged down a table (`\clvmgf`, `\clvmrg`)
+  is copied on every row it covers;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 
