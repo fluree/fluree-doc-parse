@@ -679,6 +679,44 @@ pub(crate) fn refused(e: &(dyn std::error::Error + 'static)) -> String {
     }
 }
 
+/// The most items [`listed`] gives of a list.
+const LISTED: usize = 20;
+
+/// `items` as a message lists them, between `sep`: the first [`LISTED`] of
+/// them, each cut as a part's name is (`short_name`), then how many more
+/// there are. How many an input makes, and how long, is the input's choice.
+pub(crate) fn listed(items: &[String], sep: &str) -> String {
+    let mut shown: Vec<String> = items
+        .iter()
+        .take(LISTED)
+        .map(|item| fluree_doc_ooxml::short_name(item).into_owned())
+        .collect();
+    if items.len() > LISTED {
+        shown.push(format!("and {} more", items.len() - LISTED));
+    }
+    shown.join(sep)
+}
+
+/// Each of `items` once, in the order first met, with how many times it is
+/// there where that is more than one.
+pub(crate) fn counted(items: &[String]) -> Vec<String> {
+    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let i = *at.entry(item).or_insert(out.len());
+        match out.get_mut(i) {
+            Some((_, n)) => *n += 1,
+            None => out.push((item, 1)),
+        }
+    }
+    out.into_iter()
+        .map(|(item, n)| match n {
+            1 => item.to_string(),
+            n => format!("{item} ({n} times)"),
+        })
+        .collect()
+}
+
 /// The limit `e` says was passed, where it is the error itself or one of
 /// its sources: none where the reader refused for another reason.
 pub(crate) fn limit_passed<'a>(
@@ -1412,6 +1450,22 @@ impl fluree_doc_pdf::arbiter::TierBackend for Screens<'_> {
 mod tests {
     use super::*;
     use fluree_doc_model::element::Element;
+
+    #[test]
+    fn a_message_lists_the_first_of_many_items_and_counts_the_rest() {
+        let item = |s: &str| s.to_string();
+        assert_eq!(listed(&[item("a"), item("b")], ", "), "a, b");
+        let many: Vec<String> = (0..50_000).map(|i| format!("file{i}")).collect();
+        let said = listed(&many, "; ");
+        assert!(said.starts_with("file0; file1; "), "{said}");
+        assert!(said.ends_with("file19; and 49980 more"), "{said}");
+        let long = listed(&["é".repeat(100_000)], ", ");
+        assert_eq!(long.chars().count(), 121);
+        assert_eq!(
+            counted(&[item("a"), item("b"), item("a"), item("a")]),
+            ["a (3 times)", "b"]
+        );
+    }
 
     /// [`route`] for a file of the kind [`input_kind`] tells, as `convert`
     /// calls it.
