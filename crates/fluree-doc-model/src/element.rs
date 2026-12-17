@@ -99,9 +99,10 @@ impl Link {
 /// The one notion of time the model has. Speech carries it in its
 /// [`Turn`]; anything else a recording shows, text on the screen, a
 /// description of a shot, a still of the video, carries it as
-/// [`Element::time`]. Every writer reads either through
-/// [`Element::time_span`], so a query for what happened between minute 4
-/// and 5 finds them all by the same two numbers.
+/// [`Element::time`]. DoCO writes either, read through
+/// [`Element::time_span`], as the same `doc:startMs` and `doc:endMs`, so a
+/// query for what happened between minute 4 and 5 finds them all by the
+/// same two numbers.
 ///
 /// `start_ms == end_ms` is an instant: a frame, a caption flashed for less
 /// than the source can time. `start_ms > end_ms` is no span: a reader
