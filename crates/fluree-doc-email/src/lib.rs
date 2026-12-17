@@ -323,8 +323,8 @@ pub(crate) struct Read {
     /// content it marks as its main: its template's (see
     /// [`fluree_doc_html::CidIds`]).
     pub around: Vec<String>,
-    /// [`Email::left_out`].
-    pub left_out: Vec<String>,
+    /// [`Email::left_out`], bounded as an Outlook message's is.
+    pub left_out: mapi::LeftOut,
     pub provenance: &'static str,
 }
 
@@ -345,7 +345,7 @@ impl Read {
             shown_unread: false,
             budget,
             around: Vec::new(),
-            left_out: m.left_out.into_vec(),
+            left_out: m.left_out,
             provenance,
         }
     }
@@ -554,7 +554,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         media,
         media_at,
         budget: read.budget,
-        left_out: read.left_out,
+        left_out: read.left_out.into_vec(),
     })
 }
 

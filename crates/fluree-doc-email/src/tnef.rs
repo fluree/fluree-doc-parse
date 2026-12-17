@@ -704,6 +704,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_body_that_does_not_read_is_noted_within_the_bound() {
+        // Twenty-five files named and not held, then a body whose RTF does
+        // not read: the body's note, made last, is counted with the files'
+        // past the first 20, not said as a 22nd.
+        let mut attributes = vec![attribute(
+            1,
+            ATT_MESSAGE_PROPS,
+            &list(&[sized(RTF_COMPRESSED, BINARY, &rtf("not rich text"))]),
+        )];
+        for _ in 0..25 {
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACH_TITLE, b"plan.docx\0"));
+        }
+        let email = parse(&stream(&attributes)).unwrap();
+        assert_eq!(email.left_out.len(), mapi::MAX_NOTES + 1);
+        assert_eq!(
+            email.left_out[0],
+            "attachment plan.docx (the message does not hold it)"
+        );
+        assert_eq!(email.left_out[mapi::MAX_NOTES], "and 6 more");
+    }
+
+    #[test]
     fn a_file_named_and_not_held_is_said() {
         let bytes = stream(&[
             attribute(1, ATT_BODY, b"See the plan."),
