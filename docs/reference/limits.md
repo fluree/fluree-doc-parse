@@ -858,7 +858,9 @@ drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
 Measured: [How the limits were sized](../design/limits.md#renders). The
 same bound holds a GIF or a BMP decoded to be sent to a model as a PNG: one
-of more pixels is refused from its header.
+of more pixels is refused from its header. What making the PNG holds, up to
+24 bytes a pixel, is spent from the document's memory while it is made, and
+given back after ([Read by a model](../inputs/images.md#read-by-a-model)).
 
 ## Time
 

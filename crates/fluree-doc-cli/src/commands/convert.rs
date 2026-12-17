@@ -1809,10 +1809,13 @@ fn image_readings(
     if !live {
         return Ok(None);
     }
+    // The image is the document: the GIF or BMP made a PNG to be sent is
+    // charged to a budget of its own.
     let readings = crate::escalate::read_image(
         std::path::Path::new(stem),
         crop,
         image,
+        &mut fluree_doc_model::budget::Budget::default(),
         &cfg.config,
         cfg.verbose,
     )?;
@@ -2358,8 +2361,19 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 // then, and charged to what the document sends: the bytes
                 // that go out, a GIF's or a BMP's those of the PNG it goes
                 // as. One that cannot go as a PNG failed, and takes no place.
-                match crate::escalate::sent_size(b) {
-                    Err(e) => {
+                // Making that PNG is charged to what the document has left,
+                // and given back once it is counted: one past it is not
+                // sent, and is listed past the memory limit, as a picture
+                // OCR had no room left to read is.
+                match crate::escalate::sent_size(b, self.budget) {
+                    Err(crate::escalate::NotPng::PastBudget(e)) => {
+                        let why = fluree_doc_model::past_limit_reason(e.limit());
+                        if cfg.verbose {
+                            eprintln!("model: {name}: not sent ({why}): {e}");
+                        }
+                        p.failure.get_or_insert((why, e.to_string()));
+                    }
+                    Err(crate::escalate::NotPng::Failed(e)) => {
                         if cfg.verbose {
                             eprintln!("model: {name}: not sent (Failed)");
                         }
@@ -2588,6 +2602,7 @@ fn read_by_model(
         std::path::Path::new(stem),
         &sent,
         &mut |i| bytes(parts[i]).map(std::borrow::Cow::Owned),
+        budget,
         &cfg.config,
         cfg.verbose,
     );
@@ -3746,6 +3761,10 @@ fn convert_xps(
                 Path::new(stem),
                 &crops,
                 &mut |i| Ok(std::borrow::Cow::Borrowed(sent[i].1.as_slice())),
+                // Nothing else of the package is spent from a budget
+                // (`spend_table_copies` below): a picture made a PNG to be
+                // sent is charged to one of its own.
+                &mut fluree_doc_model::budget::Budget::default(),
                 &cfg.config,
                 cfg.verbose,
             ) {
@@ -5013,7 +5032,7 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
             .unwrap();
         assert_eq!(declined_by_model(&gif, || Some(true)), None);
-        let png = crate::escalate::sent_size(&gif).unwrap();
+        let png = crate::escalate::sent_size(&gif, &mut Default::default()).unwrap();
         assert!(png > gif.len() as u64, "{png} <= {}", gif.len());
         let cfg = TierConfig {
             escalate: true,
@@ -5051,6 +5070,67 @@ mod tests {
         reader.sent_bytes = 0;
         assert!(reader.read(&picture, &gif).unwrap().send);
         assert_eq!(reader.sent_bytes, png);
+        // Making the PNG was charged to the document and given back.
+        assert_eq!(reader.budget.memory_spent(), 0);
+    }
+
+    #[test]
+    fn a_gif_the_document_has_no_memory_left_to_make_a_png_of_is_not_sent() {
+        use fluree_doc_model::PictureReader;
+        // Lines of marks, as a capture of text holds: the probe sends it.
+        let img = image::GrayImage::from_fn(600, 200, |x, y| {
+            let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+            image::Luma([if ink { 20 } else { 230 }])
+        });
+        let mut gif = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        let probe = || fluree_doc_image::looks_like_text(&gif);
+        assert_eq!(declined_by_model(&gif, probe), None);
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
+        let mut head = |_: &str| Ok(Vec::new());
+        // What the document has spent leaves less than the 2.9 MB making
+        // a PNG of 600 × 200 pixels may hold.
+        let mut budget = fluree_doc_model::budget::Budget::new(4 << 20, 1 << 20);
+        budget.spend_blocks(2 << 20).unwrap();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let source = fluree_doc_model::MediaSource::Part("word/media/image1.gif".into());
+        let picture = fluree_doc_model::Picture {
+            source: source.clone(),
+            uses: vec![fluree_doc_model::Media {
+                figure: "figure-0-1".into(),
+                source,
+                index: 0,
+            }],
+        };
+        let p = reader.read(&picture, &gif).unwrap();
+        assert!(!p.send);
+        let (why, e) = p.failure.expect("not sent, and why");
+        assert_eq!(
+            why,
+            fluree_doc_model::past_limit_reason(fluree_doc_model::budget::Limit::Memory)
+        );
+        assert!(e.contains("sending it as a PNG"), "{e}");
+        assert_eq!((reader.asked, reader.sent_bytes), (0, 0));
+        // Nothing of the refused PNG stays spent.
+        assert_eq!(reader.budget.memory_spent(), 2 << 20);
     }
 
     #[test]

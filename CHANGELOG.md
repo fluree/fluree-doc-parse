@@ -29,10 +29,12 @@
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
   read; an animated WebP is refused. The configured model is sent a GIF or a
   BMP as a PNG, of no more pixels than a page is rendered with
-  (`--max-render-pixels`), and charged by that PNG's size to the 512 MiB of
-  images one document sends. A GIF or BMP logo, listed `UnsupportedFormat` until now, is
-  listed, and counted on stderr, as a PNG one is. `fluree_doc_image::is_big_tiff`
-  is gone: `Format::sniff` tells a BigTIFF.
+  (`--max-render-pixels`). What making that PNG holds, up to 24 bytes a
+  pixel, is charged to the document's memory (`--max-memory`) while it is
+  made, and the PNG's size to the 512 MiB of images one document sends. A
+  GIF or BMP logo, listed `UnsupportedFormat` until now, is listed, and
+  counted on stderr, as a PNG one is. `fluree_doc_image::is_big_tiff` is
+  gone: `Format::sniff` tells a BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
   page.mht`): the page a browser, Word or Excel saved in one file, by the
   HTML reader, as its `.html` would be, and a frameset's frames in its
@@ -41,10 +43,13 @@
   `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
   page is the part `start` names, else the first HTML part no other sets in a
   frame; one in XHTML is read as XML means it, and one that holds no text is
-  said to on stderr.
+  said to on stderr. A page, in an archive or not, whose `<meta>` declares
+  `x-user-defined` is read as Windows-1252, as a browser reads it, not as
+  private-use characters.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators and dates from the package document. Pages of
+  one budget; title, creators (at most 256) and dates from the package
+  document. Pages of
   the spine that are not read (an SVG page, one the archive does not hold)
   are said in a warning, and a book whose pages are encrypted is refused as
   such. It is
@@ -71,6 +76,8 @@
   `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
   `#[non_exhaustive]`: a hint is built by `Hint::named` and
   `with_media_type`, options by `Options::default().with_comments(…)`.
+  A `ReadError` has no source (its message says its cause);
+  `ReadError::limit_passed` gives the bound a document passed.
 - `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
@@ -84,8 +91,8 @@
   European text, Icelandic and Dutch among it, and text that shows too
   little, reads as before: another Latin alphabet is taken only where more
   of the text's words read as one of its languages' than as one Western
-  language's, and Vietnamese only where three of its letters Windows-1252
-  lacks (`ă`, `đ`, `ơ`, `ư`) show.
+  language's, and Vietnamese only where three of the four letters
+  Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 
 ## 1.0.0 - 2026-12-04
 
