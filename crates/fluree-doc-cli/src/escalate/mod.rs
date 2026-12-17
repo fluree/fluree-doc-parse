@@ -298,7 +298,10 @@ impl Reduced {
     /// render` says a page drawn smaller in: the scale it is sent at, its
     /// size, and the bound that held it.
     fn said(&self, crop: &str) -> String {
-        let scale = self.to.0 as f32 / self.from.0.max(1) as f32;
+        // Of the two sides, the one reduced the more: a side held to one
+        // pixel is reduced less than the other, or not at all.
+        let ratio = |to: u32, from: u32| to as f32 / from.max(1) as f32;
+        let scale = ratio(self.to.0, self.from.0).min(ratio(self.to.1, self.from.1));
         format!(
             "{crop} sent at {scale}x ({}x{} px), the most {} pixels allow (--max-render-pixels)",
             self.to.0,
@@ -310,31 +313,48 @@ impl Reduced {
 
 /// What sending a GIF or a BMP of `size` pixels as a PNG of `fitted`
 /// ([`write_as_png`]) holds at its peak, in bytes, at most, counted as the
-/// allocator's blocks are: the most of its three steps, each over once the
-/// next is under way.
+/// allocator's blocks are: the more of its two costly steps, each over
+/// once the next is under way.
 ///
-/// - Decoding it: seven bytes a pixel of `size` at most, a 32-bit BMP
-///   whose alpha is unset (RGBA, then the RGB it is made); a GIF holds
-///   five (its frame's indices beside its RGBA).
-/// - Reducing it, where `fitted` is smaller: the decoded pixels, four
-///   bytes each at most, and the reduced ones beside them; the box filter
-///   holds nothing else.
+/// - Decoding it ([`decode_peak`]): nine bytes a pixel of `size` at most.
 /// - Making the PNG of `fitted` ([`png_peak`]).
 ///
-/// Unreduced, making the PNG is the most (24 bytes a pixel against
-/// seven). Reduced to the default 64 million from the 128 million a decode
-/// may hold, it still is: 1.5 GB against 0.9.
+/// Reducing it, where `fitted` is smaller, holds the decoded pixels, four
+/// bytes each at most, and the reduced ones beside them (the box filter
+/// holds nothing else): eight bytes a pixel of `size` at most, as `fitted`
+/// is no larger, so never more than the decode before it. It is not
+/// counted apart.
+///
+/// Unreduced, making the PNG is the most (24 bytes a pixel against nine).
+/// Reduced to the default 64 million from the 128 million a decode may
+/// hold, it still is: 1.5 GB against 1.2.
 fn sent_peak(size: (u32, u32), fitted: (u32, u32)) -> usize {
-    let pixels = |(w, h): (u32, u32)| u64::from(w).saturating_mul(u64::from(h));
-    let (whole, sent) = (pixels(size), pixels(fitted));
-    let decode = whole.saturating_mul(7);
-    let reduce = if fitted == size {
-        0
-    } else {
-        whole.saturating_add(sent).saturating_mul(4)
-    };
-    let held = usize::try_from(decode.max(reduce)).unwrap_or(usize::MAX);
-    held.max(png_peak(fitted.0, fitted.1))
+    decode_peak(size.0, size.1).max(png_peak(fitted.0, fitted.1))
+}
+
+/// What decoding a GIF or a BMP of `w` × `h` pixels holds at its peak, in
+/// bytes, at most: nine bytes a pixel, and 64 KiB for the GIF decoder's own
+/// tables, whatever the image's size.
+///
+/// - A GIF whose frame is narrower than its screen or set off its left
+///   edge (one of a single frame, `left` 1, will do) is read into a frame
+///   of its own, RGBA, beside the screen's RGBA, and the frame's indices,
+///   a byte a pixel, beside both (`image` 0.25): nine bytes a pixel. A
+///   frame laid on the whole width of its screen is read into it: five.
+/// - A 32-bit BMP whose alpha is unset: its RGBA, then the RGB it is
+///   made, seven.
+///
+/// Measured, a frame set a pixel off the left of its screen: 9.0 bytes a
+/// pixel at 4096 × 4096 and 8000 × 8000; 9.29 at 65,535 × 2, where the
+/// tables, some 38 KB over the nine bytes a pixel at every size measured
+/// (16 × 16 up), weigh the most.
+fn decode_peak(w: u32, h: u32) -> usize {
+    const DECODER_TABLES: u64 = 64 << 10;
+    let held = u64::from(w)
+        .saturating_mul(u64::from(h))
+        .saturating_mul(9)
+        .saturating_add(DECODER_TABLES);
+    usize::try_from(held).unwrap_or(usize::MAX)
 }
 
 /// What decoding a GIF or a BMP of `w` × `h` pixels and encoding it as a
@@ -343,9 +363,8 @@ fn sent_peak(size: (u32, u32), fitted: (u32, u32)) -> usize {
 /// 24 bytes a pixel, some 1.5 GB at the default 64 million pixels.
 ///
 /// - The decoded pixels, four bytes each at most (RGBA). While it is
-///   decoded, a GIF holds five (its frame's indices beside them), and a
-///   32-bit BMP whose alpha is unset seven (RGBA, then the RGB it is
-///   made): what is past the four is freed before the PNG is made.
+///   decoded, it holds more ([`decode_peak`]): what is past the four is
+///   freed before the PNG is made.
 /// - png 0.17, at its default (fast) compression, builds the whole
 ///   compressed stream in a list before it writes any of it: for rows of
 ///   `4w + 1` bytes, up to half again their bytes (literals of up to 12
@@ -718,6 +737,46 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_reduced_on_one_side_only_is_said_at_the_scale_of_the_other() {
+        // One pixel wide, 65,535 high, sent at 1 × 200: its height is
+        // what was reduced.
+        let reduced = Reduced {
+            from: (1, 65_535),
+            to: (1, 200),
+        };
+        let said = reduced.said("p0_full");
+        assert!(said.starts_with("p0_full sent at 0.00305"), "{said}");
+        let reduced = Reduced {
+            from: (65_535, 1),
+            to: (200, 1),
+        };
+        assert!(reduced
+            .said("p0_full")
+            .starts_with("p0_full sent at 0.00305"));
+    }
+
+    #[test]
+    fn decoding_a_gif_whose_frame_is_set_off_its_screen_is_charged_what_it_holds() {
+        // The peaks counted by an allocator decoding a GIF of one frame set a
+        // pixel off the left of its screen (`image` 0.25): its own RGBA
+        // beside the screen's, and its indices. Each within what is charged.
+        for ((w, h), measured) in [
+            ((256, 256), 627_032),
+            ((1_024, 1_024), 9_470_552),
+            ((4_096, 4_096), 151_012_952),
+            ((8_000, 8_000), 575_998_488),
+            ((65_535, 1), 628_298),
+            ((65_535, 2), 1_218_108),
+            ((65_535, 16), 9_475_448),
+        ] {
+            // Reduced to a few pixels, so the decode is the most it holds.
+            let fitted = fluree_doc_image::fitted_size(w, h, 1_000);
+            assert!(decode_peak(w, h) >= measured, "{w} × {h}");
+            assert!(sent_peak((w, h), fitted) >= measured, "{w} × {h}");
+        }
+    }
+
+    #[test]
     fn a_transparent_gif_is_laid_over_white_before_it_is_reduced() {
         // A pixel left transparent and one white, reduced to one: white,
         // as the page they are laid on is, not the grey the transparent
@@ -740,10 +799,11 @@ mod tests {
         let mut limits = fluree_doc_model::budget::Limits::default();
         limits.render_pixels = 200;
         fluree_doc_model::budget::limited_to(limits, || {
-            // Decoding 400 × 100 pixels, seven bytes each at most, is the
-            // most it holds: more than the reduced image's PNG.
+            // Decoding 400 × 100 pixels, nine bytes each at most and the
+            // decoder's tables, is the most it holds: more than the reduced
+            // image's PNG.
             let held = sent_peak((400, 100), (28, 7));
-            assert_eq!(held, 7 * 400 * 100);
+            assert_eq!(held, 9 * 400 * 100 + (64 << 10));
             assert!(held > png_peak(28, 7));
             let gif = gif_stating(400, 100);
             let mut budget = Budget::new(held as u64 - 1, 1 << 20);
