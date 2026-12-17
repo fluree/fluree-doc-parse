@@ -2,30 +2,33 @@
 
 ## Unreleased
 
-- An XML file whose name says nothing of it (none, or an extension no
-  reader takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration
-  or a first element of XML's (closed at its end: told, in a file past
-  128 KiB, by its first and last 64 KiB, which are all that is decoded,
-  `fluree_doc_text::is_xml_at_ends`), or one typed `application/xml` under
-  such a name, is read as text with its tags (`fluree_doc_read::detect`), in the
-  encoding its declaration names (`fluree_doc_text::decode`,
-  `fluree_doc_model::charset::xml_encoding`) and in UTF-16 by its mark or
-  its first tag; it went to the PDF reader, which refused it as a corrupt
-  PDF. One whose root is `html` is read as a web page, as before. An `.xml`
-  file, XML on standard input and a media asset are records', read as
-  before (`--reading-plan`, `fluree_doc_read::route`), an `.xml` file and
-  a media asset typed `application/xml` or `text/xml` too: an XML media
-  type names no reader (`fluree_doc_read::Kind::by_media_type`), as `.xml`
-  names none. An Office document saved as XML (Word 2003's, a flat Office
-  package, a flat OpenDocument file) is refused by name, as Excel 2003's is, wherever it is named or
-  given, `.xml` and standard input among them, each by the instruction in
-  its prolog (not one a comment cites) or the name of its root in the
-  namespace the root declares, whatever its prefix (a `package` or a
-  `document` of another namespace is a record's or text), its start tag
-  read to its end, within 64 KiB; a web page Word saved, whose head holds a
-  `<w:WordDocument>` of settings, is read as a page, as before, and neither
-  a stylesheet that writes WordML nor a page that names
-  `progid="Excel.Sheet"` is refused.
+- An XML file whose name says nothing of it (none, or an extension no reader
+  takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration or a
+  first element of XML's (closed at its end: told, in a file past 128 KiB,
+  by its first and last 64 KiB, which are all that is decoded,
+  `fluree_doc_text::is_xml_at_ends`, so that one with no declaration whose
+  prolog or first start tag runs past 64 KiB is not taken for XML), or one
+  typed `application/xml` under such a name, is read as text with its tags
+  (`fluree_doc_read::detect`), in the encoding its declaration names
+  (`fluree_doc_text::decode`, `fluree_doc_model::charset::xml_encoding`) and
+  in UTF-16 by its mark or its first tag; it went to the PDF reader, which
+  refused it as a corrupt PDF. One whose root is `html` is read as a web
+  page, as before. An `.xml` file, XML on standard input and a media asset
+  are records', read as before (`--reading-plan`, `fluree_doc_read::route`),
+  an `.xml` file and a media asset typed `application/xml` or `text/xml`
+  too: an XML media type names no reader
+  (`fluree_doc_read::Kind::by_media_type`), as `.xml` names none, and
+  `application/xhtml+xml` makes a web page of neither, nor of an Office
+  document saved as XML. An Office document saved as XML (Word 2003's, a
+  flat Office package, a flat OpenDocument file) is refused by name, as
+  Excel 2003's is, wherever it is named or given, `.xml`, standard input and
+  an XML or XHTML type among them, each by the instruction in its prolog
+  (not one a comment cites) or the name of its root in the namespace the
+  root declares, whatever its prefix (a `package` or a `document` of another
+  namespace is a record's or text), its start tag read to its end, within
+  64 KiB; a web page Word saved, whose head holds a `<w:WordDocument>` of
+  settings, is read as a page, as before, and neither a stylesheet that
+  writes WordML nor a page that names `progid="Excel.Sheet"` is refused.
 - An XML file read as text keeps its tags throughout
   (`fluree_doc_text::is_markdown`). Two lines of path patterns
   (`**/target/**`), taken for bold, or a link in a comment had it read as

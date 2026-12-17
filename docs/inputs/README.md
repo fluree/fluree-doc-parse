@@ -59,14 +59,17 @@ renamed or untyped; see [Transcripts](transcripts.md#detection) and
 it is read as text, its tags with it: one named as nothing, or by an
 extension no reader takes (`.svg`, `.rss`), that opens with an XML
 declaration or with a first element of XML's (closed at its end; in a file
-past 128 KiB, told by its first and last 64 KiB alone), or one typed
+past 128 KiB, told by its first and last 64 KiB alone, so that one with no
+declaration whose prolog or first start tag runs past 64 KiB is not taken
+for XML), or one typed
 `application/xml` under such a name (see [Text](office-and-web.md)); one
 whose root is `html` is a web page. Its encoding is its declaration's, and
 UTF-16 is told by its byte-order mark or by its first tag. An `.xml` file,
 XML on stdin and a media asset whatever its name go where
 [records](records.md#detection) do, an `.xml` file and a media asset typed as
 XML too: an XML media type says what a file is written in, as `.xml` does,
-not which reader takes it. A PDF-only command given another format fails
+not which reader takes it. So does `application/xhtml+xml`, which makes a
+web page of neither, nor of an Office document saved as XML. A PDF-only command given another format fails
 cleanly rather than producing empty output.
 
 A format with no reader yet is refused by name: `convert` fails on it with

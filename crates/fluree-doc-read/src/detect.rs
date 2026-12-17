@@ -467,9 +467,10 @@ fn by_content(data: &[u8], delimited: bool) -> Option<Kind> {
 /// the instruction Office opens one with, in its prolog, else by the name of
 /// its root in the namespace the root declares for it, whatever its prefix:
 /// Excel's `Workbook`, Word's `wordDocument`, a flat package's `package`
-/// and a flat OpenDocument file's `document`, each in its own namespace. Both are read in its prolog and its root's start tag, as
-/// far as the tag's `>`, within [`ROOT_TAG_BOUND`]: Word declares many
-/// namespaces on its root, and may push its own past the first kilobyte.
+/// and a flat OpenDocument file's `document`, each in its own namespace.
+/// Both are read in its prolog and its root's start tag, as far as the
+/// tag's `>`, within [`ROOT_TAG_BOUND`]: Word declares many namespaces on
+/// its root, and may push its own past the first kilobyte.
 /// `None` for any other XML, and for a web page. What a document holds below
 /// its root, or in a comment, says nothing: Word's saved page holds a
 /// `<w:WordDocument>` of settings, a page may name `progid="Excel.Sheet"` in
