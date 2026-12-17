@@ -17,7 +17,8 @@
   and the rest of the list is said, not the message refused; in a recipient,
   every recipient after it is said lost with it. Of a message, with what the
   messages attached whole in it leave out, the first 20 things are said and
-  the rest counted (`and 980 more`), each message attached whole named by the
+  the rest counted (`and 980 more`), its own body that does not read first,
+  each message attached whole named by the
   first 100 characters of its subject.
 - A message attached whole in a `.msg` or a `winmail.dat` whose body is in
   RTF alone gives back what its elements spent once their text is taken

@@ -169,6 +169,17 @@ impl LeftOut {
         }
     }
 
+    /// A note said before all the others, however many there are: the one
+    /// on the message's own body, made once its files are listed. Past the
+    /// bound, the last kept is counted instead.
+    pub(crate) fn push_first(&mut self, note: String) {
+        if self.said.len() == MAX_NOTES {
+            self.said.pop();
+            self.more = self.more.saturating_add(1);
+        }
+        self.said.insert(0, note);
+    }
+
     /// The notes of a message attached whole in this one, or of a list of
     /// properties passed over, each said with `of`, and those it counts.
     fn lift(&mut self, inner: &LeftOut, of: impl Fn(&str) -> String) {

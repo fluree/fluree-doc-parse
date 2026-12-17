@@ -388,7 +388,9 @@ fn formatted(body: Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), 
                 Ok((els, _)) => els,
                 Err(fluree_doc_rtf::RtfError::TooLarge(e)) => return Err(EmailError::TooLarge(e)),
                 Err(e) => {
-                    read.left_out.push(mapi::unread_body(&e));
+                    // Read once the files are listed, the body is said
+                    // first all the same: it is what matters most.
+                    read.left_out.push_first(mapi::unread_body(&e));
                     Vec::new()
                 }
             };
