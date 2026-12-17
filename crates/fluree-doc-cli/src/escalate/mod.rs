@@ -298,7 +298,10 @@ impl Reduced {
     /// render` says a page drawn smaller in: the scale it is sent at, its
     /// size, and the bound that held it.
     fn said(&self, crop: &str) -> String {
-        let scale = self.to.0 as f32 / self.from.0.max(1) as f32;
+        // Of the two sides, the one reduced the more: a side held to one
+        // pixel is reduced less than the other, or not at all.
+        let ratio = |to: u32, from: u32| to as f32 / from.max(1) as f32;
+        let scale = ratio(self.to.0, self.from.0).min(ratio(self.to.1, self.from.1));
         format!(
             "{crop} sent at {scale}x ({}x{} px), the most {} pixels allow (--max-render-pixels)",
             self.to.0,
@@ -731,6 +734,25 @@ mod tests {
             // Nothing stays spent.
             assert_eq!(budget.memory_spent(), 0);
         });
+    }
+
+    #[test]
+    fn a_gif_reduced_on_one_side_only_is_said_at_the_scale_of_the_other() {
+        // One pixel wide, 65,535 high, sent at 1 × 200: its height is
+        // what was reduced.
+        let reduced = Reduced {
+            from: (1, 65_535),
+            to: (1, 200),
+        };
+        let said = reduced.said("p0_full");
+        assert!(said.starts_with("p0_full sent at 0.00305"), "{said}");
+        let reduced = Reduced {
+            from: (65_535, 1),
+            to: (200, 1),
+        };
+        assert!(reduced
+            .said("p0_full")
+            .starts_with("p0_full sent at 0.00305"));
     }
 
     #[test]
