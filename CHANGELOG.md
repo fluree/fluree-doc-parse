@@ -50,13 +50,15 @@
   and the rest of the list is said, not the message refused; in a recipient,
   every recipient after it is said lost with it.
 - A message attached whole in a `.msg` or a `winmail.dat` is spent from the
-  message's budget as the `.eml` it is written into, before it is written:
-  one that does not fit is attached without its body, said in
-  `Email::left_out`. An RTF body read for its text gives back what its
-  elements spent once the text is made
-  (`fluree_doc_model::budget::Budget::released`), and the text is spent
-  before it is made (`fluree_doc_model::doco::text_len`, the length of
-  `to_text`'s string without making it).
+  message's budget as it is read, at what it comes to in the `.eml`s it is
+  written into: its body, a file, or the message itself, that does not fit is
+  left out, said in `Email::left_out`, before more of it is read. A message's
+  own body is read before the files it carries, so what it forwards takes what
+  the body leaves. An RTF body read for its text gives back what its elements
+  spent once the text is made (`fluree_doc_model::budget::Budget::released`),
+  and the text is spent before it is made (`fluree_doc_model::doco::text_len`,
+  the length of `to_text`'s string without making it), then made in a string
+  of that length (`fluree_doc_model::to_text_into`).
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
@@ -80,16 +82,15 @@
   `x-user-defined` is read as Windows-1252, as a browser reads it, not as
   private-use characters.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
-  XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators (at most 256) and dates from the package
-  document. Pages of
-  the spine that are not read (an SVG page, one the archive does not hold)
-  are said in a warning, and a book whose pages are encrypted is refused as
-  such. It is
-  recognised by its `mimetype` whatever its name (`fluree_doc_read::Kind::Epub`),
-  so a caller of `fluree_doc_read::read` reads it without a change.
-  `fluree_doc_ooxml::Package::read_bytes_within` reads a part's bytes
-  within the document's budget, as `read_within` reads its text.
+  XHTML pages in reading order, each by the HTML reader, within the book's one
+  budget; title, creators (at most 256) and dates from the package document.
+  Pages of the spine that are not read (an SVG page, one the archive does not
+  hold) are said in a warning, and a book whose pages are encrypted is refused
+  as such. It is recognised by its `mimetype` whatever its name
+  (`fluree_doc_read::Kind::Epub`), so a caller of `fluree_doc_read::read`
+  reads it without a change. `fluree_doc_ooxml::Package::read_bytes_within`
+  reads a part's bytes within the document's budget, as `read_within` reads
+  its text.
 - An `.xhtml` page is read as XML means it (`fluree_doc_html::xhtml`), and so
   are an EPUB's: `<title/>` or `<script src="…"/>` no longer takes in the rest
   of the page, a CDATA section is text, and an entity the document type

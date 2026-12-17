@@ -108,9 +108,9 @@ rendered with (64 million, `--max-render-pixels`) is refused from its
 header, before it is decoded, as a few kilobytes of GIF can state a hundred
 million pixels; and a document's images are charged to what it sends by
 the PNG, not by the file. Making the PNG holds up to 24 bytes a pixel, some
-1.5 GB at 64 million (measured: 1.1 GB for one of noise, 0.8 GB of it
-resident), as the encoder builds the whole compressed image in memory
-before it writes it. That is charged to the document's memory
+1.5 GB at 64 million (measured: 1.1 to 1.3 GB for one of noise, the more
+when it is kept to be sent, 0.8 GB of it resident), as the encoder builds
+the whole compressed image in memory before it writes it. That is charged to the document's memory
 (`--max-memory`) while the PNG is made, and given back after: a picture the
 document has no room left for is not sent, and is listed `PastMemoryLimit`.
 

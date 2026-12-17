@@ -2578,6 +2578,18 @@ impl Placed {
             self.failure = Some(("Failed", e));
         }
     }
+
+    /// It was not sent, the document having no memory left to make the PNG
+    /// it goes as (filled up since it was counted): listed past the limit,
+    /// as one refused when counted is, unless OCR read it.
+    fn past_budget_for_model(&mut self, e: &fluree_doc_model::budget::TooLarge) {
+        if self.read.is_none() {
+            self.failure = Some((
+                fluree_doc_model::past_limit_reason(e.limit()),
+                e.to_string(),
+            ));
+        }
+    }
 }
 
 /// Send the images of `placed` that are to go to the configured model
@@ -2640,7 +2652,16 @@ fn settle<'p>(
         }
         match got {
             Ok(read) => match read.failures.iter().find(|(crop, _)| *crop == p.tag) {
-                Some((_, e)) => {
+                // Sent past what the document had left: listed past the
+                // limit, as it would be had it been refused when counted.
+                Some((_, crate::escalate::NotPng::PastBudget(e))) => {
+                    if verbose {
+                        let why = fluree_doc_model::past_limit_reason(e.limit());
+                        eprintln!("model: {stem}_{}: not sent ({why}): {e}", p.tag);
+                    }
+                    p.past_budget_for_model(e);
+                }
+                Some((_, crate::escalate::NotPng::Failed(e))) => {
                     if !quiet {
                         eprintln!("warning: {stem}_{}: the configured model: {e}", p.tag);
                     }
@@ -4682,7 +4703,10 @@ mod tests {
         }
         let got = Ok(crate::escalate::ImagesRead {
             empty: vec!["m1".into()],
-            failures: vec![("m2".into(), "refused".into())],
+            failures: vec![(
+                "m2".into(),
+                crate::escalate::NotPng::Failed("refused".into()),
+            )],
             ..Default::default()
         });
         settle(
@@ -4720,6 +4744,46 @@ mod tests {
         );
         assert!(placed[0].read.as_ref().is_some_and(Vec::is_empty));
         assert!(placed[0].failure.is_none());
+    }
+
+    #[test]
+    fn an_image_refused_as_sent_for_the_budget_is_listed_past_the_memory_limit() {
+        // Counted with room for its PNG, then refused when sent, the budget
+        // having filled up meanwhile: past the memory limit, not Failed,
+        // unless OCR read it.
+        use crate::escalate::NotPng;
+        use fluree_doc_model::budget::{Limit, TooLarge};
+        let past = || TooLarge::new(Limit::Memory, 1, "memory").within("sending it as a PNG:");
+        let mut placed = vec![
+            Placed::new("m1".into(), Some(("NotTexty", String::new()))),
+            Placed::new("m2".into(), None),
+        ];
+        placed[1].read = Some(Vec::new());
+        for p in &mut placed {
+            p.send = true;
+        }
+        let got = Ok(crate::escalate::ImagesRead {
+            failures: vec![
+                ("m1".into(), NotPng::PastBudget(past())),
+                ("m2".into(), NotPng::PastBudget(past())),
+            ],
+            ..Default::default()
+        });
+        settle(
+            "report",
+            placed.iter_mut(),
+            &got,
+            &mut fluree_doc_model::budget::Budget::default(),
+            false,
+            true,
+        );
+        let (why, e) = placed[0].failure.clone().expect("not read, and why");
+        assert_eq!(why, fluree_doc_model::past_limit_reason(Limit::Memory));
+        assert!(e.starts_with("sending it as a PNG:"), "{e}");
+        assert!(placed[0].read.is_none());
+        // What OCR read of it stands.
+        assert!(placed[1].read.is_some());
+        assert!(placed[1].failure.is_none());
     }
 
     #[cfg(unix)]

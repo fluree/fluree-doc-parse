@@ -239,15 +239,27 @@ impl std::error::Error for EmailError {
 
 /// Parse an email, `.eml`, `.msg` or `winmail.dat`, by its content.
 pub fn parse(bytes: &[u8]) -> Result<Email, EmailError> {
-    assemble(read(bytes)?)
+    assemble(read(bytes, Reading::Elements)?)
+}
+
+/// What a reader makes of an Outlook message's formatted body as it reads
+/// the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// The body as it is: for a caller after the files the message carries,
+    /// or after its body to size it.
+    Files,
+    /// The body made into elements before the files are read, so that
+    /// those take what it leaves of the budget: for [`assemble`].
+    Elements,
 }
 
 /// Read the message `bytes` hold, by the reader of what they open as.
-fn read(bytes: &[u8]) -> Result<Read, EmailError> {
+fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
     if msg::is_compound(bytes) {
-        msg::read(bytes)
+        msg::read(bytes, reading)
     } else if tnef::is_tnef(bytes) {
-        tnef::read(bytes)
+        tnef::read(bytes, reading)
     } else {
         eml::read(bytes)
     }
@@ -260,7 +272,7 @@ pub fn parse_eml(bytes: &[u8]) -> Result<Email, EmailError> {
 
 /// Parse an Outlook `.msg` file.
 pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
-    assemble(msg::read(bytes)?)
+    assemble(msg::read(bytes, Reading::Elements)?)
 }
 
 /// The files a message carries, whatever its format: what
@@ -268,7 +280,7 @@ pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
 /// body is read for the images it shows, and those are inline, as
 /// [`parse`] marks them: a logo the body draws is not a file to read.
 pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailError> {
-    let mut read = read(bytes)?;
+    let mut read = read(bytes, Reading::Files)?;
     if let Body::Html(html) = &read.body {
         match fluree_doc_html::cid_ids_within(html, &mut read.budget) {
             Ok(ids) => read.shown.extend(ids.shown),
@@ -323,20 +335,26 @@ pub(crate) struct Read {
     /// [`Email::left_out`].
     pub left_out: Vec<String>,
     pub provenance: &'static str,
+    /// The elements of a formatted body, and how many cited quotations
+    /// enclose each, where the reader made them before reading the files
+    /// ([`Reading::Elements`]): [`assemble`] takes them rather than make
+    /// them from the body.
+    pub formatted: Option<Result<Formatted, EmailError>>,
 }
 
 impl Read {
     /// The message Outlook holds as `properties`.
-    fn of(properties: &impl mapi::Properties, provenance: &'static str) -> Self {
+    fn of(properties: &impl mapi::Properties, provenance: &'static str, reading: Reading) -> Self {
         // One budget for the message and those embedded in it, spent by each
-        // HTML body read to choose the text, then by the body.
+        // HTML body read to choose the text, then by the body, then by the
+        // messages attached whole in it, each written into an `.eml`.
         let mut budget = Budget::default();
-        let m = mapi::message(properties, 0, &mut budget);
-        Read {
+        let m = mapi::message(properties, &mut budget);
+        let mut read = Read {
             own: m.own,
             header: m.header,
             body: m.body,
-            attachments: m.attachments,
+            attachments: Vec::new(),
             set_aside: Vec::new(),
             shown: Vec::new(),
             shown_unread: false,
@@ -344,7 +362,36 @@ impl Read {
             around: Vec::new(),
             left_out: m.left_out,
             provenance,
+            formatted: None,
+        };
+        // The body is made into elements before the files are read: the
+        // `.eml`s written of the messages attached whole in it stay spent
+        // while they are held, and take what the body leaves, rather than
+        // leave it no room and the message refused for what it forwards.
+        if reading == Reading::Elements && matches!(read.body, Body::Html(_) | Body::Rtf(_)) {
+            let body = std::mem::replace(&mut read.body, Body::None);
+            let made = formatted(&body, &mut read);
+            read.body = body;
+            // A body that does not fit on its own refuses the message: its
+            // files are not read for nothing.
+            let refused = made.is_err();
+            read.formatted = Some(made);
+            if refused {
+                return read;
+            }
         }
+        // Held with the message, the `.eml`s stay spent.
+        let (mut nested, mut ahead) = (Vec::new(), 0);
+        read.attachments = mapi::files(
+            properties,
+            0,
+            &mut read.budget,
+            &mut read.left_out,
+            &mut nested,
+            &mut ahead,
+        );
+        read.left_out.extend(properties.unread().map(String::from));
+        read
     }
 }
 
@@ -366,22 +413,26 @@ pub enum Body {
 /// would make into elements, decoded, without making it into them. For a
 /// caller that sizes what reading the message takes before reading it.
 pub fn body_of(bytes: &[u8]) -> Result<Body, EmailError> {
-    Ok(read(bytes)?.body)
+    Ok(read(bytes, Reading::Files)?.body)
 }
+
+/// The elements of a formatted body, and how many cited quotations
+/// enclose each.
+type Formatted = (Vec<Element>, Vec<usize>);
 
 /// The elements of a formatted `body` of the message `read`, and how many
 /// cited quotations enclose each.
-fn formatted(body: Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), EmailError> {
+fn formatted(body: &Body, read: &mut Read) -> Result<Formatted, EmailError> {
     match body {
         Body::Html(html) => {
-            let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
+            let (els, depths, ids) = fluree_doc_html::parse_message_within(html, &mut read.budget)
                 .map_err(EmailError::TooLarge)?;
             read.shown.extend(ids.shown);
             read.around.extend(ids.around);
             Ok((els, depths))
         }
         Body::Rtf(rtf) => {
-            let mut els = match fluree_doc_rtf::parse_within(&rtf, &mut read.budget) {
+            let mut els = match fluree_doc_rtf::parse_within(rtf, &mut read.budget) {
                 Ok((els, _)) => els,
                 Err(fluree_doc_rtf::RtfError::TooLarge(e)) => return Err(EmailError::TooLarge(e)),
                 Err(e) => {
@@ -452,7 +503,10 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
             }
         }
         body @ (Body::Html(_) | Body::Rtf(_)) => {
-            let (els, depths) = formatted(body, &mut read)?;
+            let (els, depths) = match read.formatted.take() {
+                Some(made) => made?,
+                None => formatted(&body, &mut read)?,
+            };
             // A paragraph holding nothing but a zero-width character, as
             // Apple Mail and Outlook leave, is not text.
             let (els, depths): (Vec<Element>, Vec<usize>) = els
