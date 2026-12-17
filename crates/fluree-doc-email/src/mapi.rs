@@ -86,6 +86,14 @@ pub trait Properties: Sized {
         None
     }
 
+    /// The properties its container holds and that were passed over, each
+    /// list from one whose value nothing says the length of, said in
+    /// [`Msg::left_out`]: of a file as of it, prefixed with the file's name.
+    /// What else it holds is read all the same.
+    fn dropped(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// A string property, from its UTF-16 value or its 8-bit one.
     fn string(&self, id: u16) -> Option<String> {
         let s = match self.sized(id, UNICODE) {
@@ -200,6 +208,7 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
             None => Body::None,
         },
     };
+    left_out.extend(props.dropped());
     let attachments = attachments(props, depth, budget, &mut left_out);
     left_out.extend(props.unread().map(String::from));
     Msg {
@@ -291,13 +300,24 @@ fn attachments(
             .iter()
             .find_map(|&id| a.string(id))
             .and_then(|n| crate::base_name(&n));
+        let name = filename.as_deref().unwrap_or("with no name");
+        let of = |what| format!("attachment {name}: {what}");
+        left_out.extend(a.dropped().into_iter().map(of));
         if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
             let mut inner = message(&embedded, depth + 1, budget);
             if let Body::Rtf(b) = &inner.body {
-                inner.body = match fluree_doc_rtf::parse_within(b, budget) {
-                    Ok((els, _)) => Body::Plain(fluree_doc_model::to_text(&els)),
+                // Its elements are let go once their text is taken, so what
+                // they spent is given back: a message forwarding many in
+                // rich text keeps the budget for its own body. The text is
+                // kept, in the `.eml`, as an attachment's bytes are.
+                let text = budget.released(|budget| {
+                    let (els, _) = fluree_doc_rtf::parse_within(b, budget)?;
+                    Ok(fluree_doc_model::to_text(&els))
+                });
+                inner.body = match text {
+                    Ok(text) => Body::Plain(text),
                     Err(e) => {
                         inner.left_out.push(unread_body(&e));
                         Body::None
@@ -333,7 +353,6 @@ fn attachments(
                 Some(_) => format!("messages attached more than {MAX_DEPTH} deep"),
                 None => "the message does not hold it".into(),
             };
-            let name = filename.as_deref().unwrap_or("with no name");
             left_out.push(format!("attachment {name} ({why})"));
             continue;
         };

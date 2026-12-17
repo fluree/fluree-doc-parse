@@ -203,9 +203,13 @@ the zero-width characters clients leave at the ends of lines.
 
 Bodies are decoded from base64 and quoted-printable, and from their declared
 charset. Text labelled `us-ascii` or `iso-8859-1` that is valid UTF-8 is
-read as UTF-8, since that mislabelling is common. Headers encoded as
-`=?utf-8?Q?…?=`, and attachment names encoded as `filename*=utf-8''…`,
-are decoded.
+read as UTF-8, since that mislabelling is common. A body that names no
+charset and is not valid UTF-8 is read as Windows-1252, not guessed at as
+an undeclared [text file](office-and-web.md#text-encodings) is: the mail
+standard (RFC 2045) gives such a body US-ASCII, which is read, as browsers
+read the label, as Windows-1252, the same as a body labelled `us-ascii`.
+Headers encoded as `=?utf-8?Q?…?=`, and attachment names encoded as
+`filename*=utf-8''…`, are decoded.
 
 ## Attachments
 
@@ -461,8 +465,16 @@ byte no record has is read up to it, and what follows is said not to be
 (`not read: what follows a damaged attribute`): nothing in it says where the
 next one starts. One whose first record does not read, or whose properties,
 recipients or a file are damaged within a record, is refused
-(`EmailError::Msg`). Its checksums are not verified, and the last may be
-missing whole; one that ends a byte into it is cut short. Named properties,
+(`EmailError::Msg`). A property of a type whose length the format does not
+say (a server's entry id, `0x00FB`, or a type it does not define) ends what
+is read of its list, the message's properties, its recipients' or a file's:
+what comes before it is read, and the message's other lists and its files,
+and the rest is said not to be (`not read: the message's properties from one
+of type 0x00FB on (the format does not say how long a value of that type
+is)`, of a file `not read: attachment plan.docx: its properties from one of
+…`). A placeholder (`0x0001`), which holds no value, is passed over. Its
+checksums are not verified, and the last may be missing whole; one that ends
+a byte into it is cut short. Named properties,
 and a picture's preview, are not read. A stream that holds
 nothing `fdoc` reads (a read receipt's, say) is said to.
 
@@ -481,8 +493,9 @@ or with no extension, still reads as one:
   [the page it is](mhtml.md#detection).
 
 Files named `.eml` or `.msg` are read as email whatever their content, and
-need only one message header to be read. The same content check applies to
-`fdoc convert -` on stdin.
+need only one message header to be read, but for a web archive: one named
+`.eml` is read as [the page it holds](mhtml.md#detection) all the same. The
+same content check applies to `fdoc convert -` on stdin.
 
 ## Errors
 

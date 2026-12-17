@@ -208,7 +208,7 @@ out as pages:
 ```rust
 use fluree_doc_read::{detect, read, Hint, Kind, Options};
 
-let hint = Hint { name: Some(Path::new("minutes.odt")), media_type: Some("application/octet-stream") };
+let hint = Hint::named("minutes.odt").with_media_type("application/octet-stream");
 match detect(&bytes, &hint) {
     // Pages, with their geometry: fluree-doc-pdf, -xps, -image.
     // A message and its attachments: fluree-doc-email.
@@ -224,7 +224,11 @@ match detect(&bytes, &hint) {
 
 `Kind` is `#[non_exhaustive]`: a format gains a variant when its reader
 lands, and a caller that hands `read` whatever it does not read itself
-reads it without a change. `fluree_doc_read::read_any` is `detect` then
+reads it without a change. `Hint`, `Options`, `Reading` and `ImagesRead`
+are too, so a field is added without a break: their fields are read and
+set as they are, and they are built by `Hint::named(…)`,
+`.with_media_type(…)`, `Options::default().with_comments(true)` and
+`ImagesRead::default()`. `fluree_doc_read::read_any` is `detect` then
 `read`. The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in
 its flow are listed unread (`notes.unread_images`, `NotRead`) unless an
 `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.

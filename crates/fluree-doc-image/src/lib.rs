@@ -79,9 +79,9 @@ pub const MAX_PIXELS: u64 = fluree_doc_model::budget::scaled(128_000_000);
 
 /// The most bytes the decoder may produce, in the image's own colour type:
 /// an 8-bit image keeps all of [`MAX_PIXELS`], one stored wider gets fewer
-/// pixels (64 Mi for 16-bit RGBA). A WebP is counted twice, for what its
-/// decoder holds beside it: 89 million pixels, 67 with transparency. Scaled
-/// as it is.
+/// pixels (64 Mi for 16-bit RGBA). A WebP is counted with what its decoder
+/// holds beside it ([`held_to_decode`]): 76 million pixels, 67 with
+/// transparency. Scaled as it is.
 const MAX_DECODED_BYTES: u64 = fluree_doc_model::budget::scaled(512 << 20);
 
 /// The longest side an image may have to be decoded, in pixels: what bounds
@@ -130,7 +130,7 @@ fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    let mut held = decoder.total_bytes();
+    let held = decoder.total_bytes();
     match format {
         // A frame is decoded apart from the screen it is laid on. One of
         // more pixels than the screen, which is all a caller is told of, is
@@ -139,16 +139,12 @@ fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format
             limits.max_alloc = Some(held);
             decoder.set_limits(limits).map_err(|e| e.to_string())?;
         }
-        Format::WebP => {
-            if lossy_webp_size(bytes).is_some_and(|size| size != (w, h)) {
-                return Err("the WebP image is not of the size its header states".into());
-            }
-            // Its planes, and its transparency, are decoded beside the
-            // image, and take as much again.
-            held = held.saturating_mul(2);
+        Format::WebP if lossy_webp_size(bytes).is_some_and(|size| size != (w, h)) => {
+            return Err("the WebP image is not of the size its header states".into());
         }
         _ => {}
     }
+    let held = held_to_decode(format, (w, h), held);
     if capped {
         decodable(w, h, held)?;
     }
@@ -186,6 +182,19 @@ pub fn is_animated_gif(b: &[u8]) -> bool {
         }
     };
     walk().unwrap_or(false)
+}
+
+/// The bytes held at once to decode an image of `w` × `h` pixels in
+/// `format`, `output` of them the image decoded. A WebP's decoder works in
+/// a buffer of its own beside it, of four bytes a pixel at most: an opaque
+/// lossless image is decoded as RGBA and copied out as RGB (seven bytes a
+/// pixel held in all), a lossy one's colour planes and its transparency
+/// take less. The other decoders write into the image itself.
+fn held_to_decode(format: Format, (w, h): (u32, u32), output: u64) -> u64 {
+    match format {
+        Format::WebP => output.saturating_add(u64::from(w) * u64::from(h) * 4),
+        _ => output,
+    }
 }
 
 /// Whether a WebP says it is animated (the flag of its extended header).
@@ -2109,6 +2118,28 @@ mod tests {
     fn an_animated_webp_is_refused() {
         let e = decode(&webp(2, (8, 8), b"ANIM\x06\0\0\0\0\0\0\0\0\0")).unwrap_err();
         assert!(e.contains("animated WebP"), "{e}");
+    }
+
+    #[test]
+    fn a_webp_is_charged_what_its_decoder_holds_beside_the_image() {
+        // An opaque lossless WebP is decoded as RGBA beside its RGB output:
+        // seven bytes a pixel. With transparency, eight.
+        let (w, h) = (1_000, 1_000);
+        let px = u64::from(w) * u64::from(h);
+        assert_eq!(held_to_decode(Format::WebP, (w, h), 3 * px), 7 * px);
+        assert_eq!(held_to_decode(Format::WebP, (w, h), 4 * px), 8 * px);
+        assert_eq!(held_to_decode(Format::Png, (w, h), 3 * px), 3 * px);
+        // An opaque one just past the bytes at seven a pixel, within them at
+        // six, is refused.
+        let side = 9_000u32;
+        let px = u64::from(side) * u64::from(side);
+        assert!(6 * px <= MAX_DECODED_BYTES && 7 * px > MAX_DECODED_BYTES);
+        let e = decodable(
+            side,
+            side,
+            held_to_decode(Format::WebP, (side, side), 3 * px),
+        );
+        assert!(e.is_err_and(|e| e.contains("too large to decode")));
     }
 
     #[test]

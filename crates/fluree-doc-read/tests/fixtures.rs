@@ -172,10 +172,7 @@ fn a_format_no_reader_reads_is_refused_by_name() {
 /// an XHTML page is read as a page, not as its tags.
 #[test]
 fn an_xml_media_type_is_read_as_its_name_and_content_say() {
-    let typed = |name: &'static str| Hint {
-        name: Some(Path::new(name)),
-        media_type: Some("application/xml"),
-    };
+    let typed = |name: &'static str| Hint::named(name).with_media_type("application/xml");
     let read = |data: &[u8], hint: &Hint| read_any(data.to_vec(), hint, &Options::default());
     let asset = std::fs::read(seed("record/seed.axf")).unwrap();
     let record = std::fs::read(seed("record/seed.xml")).unwrap();
@@ -192,10 +189,7 @@ fn an_xml_media_type_is_read_as_its_name_and_content_say() {
         "{e}"
     );
     let xhtml = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Text</p></body></html>";
-    let hint = Hint {
-        name: Some(Path::new("page.xml")),
-        media_type: Some("text/xml"),
-    };
+    let hint = Hint::named("page.xml").with_media_type("text/xml");
     let text = fluree_doc_model::to_text(&read(xhtml, &hint).unwrap().elements);
     assert_eq!(text.trim(), "Text");
 }
@@ -233,10 +227,7 @@ fn a_page_declared_xhtml_is_read_as_xml_means_it() {
         fluree_doc_model::to_text(&read.elements)
     };
     assert_eq!(read(&Hint::named("page.xhtml")).trim(), "Text");
-    let typed = Hint {
-        media_type: Some("application/xhtml+xml; charset=utf-8"),
-        ..Hint::default()
-    };
+    let typed = Hint::default().with_media_type("application/xhtml+xml; charset=utf-8");
     assert_eq!(read(&typed).trim(), "Text");
     // Named `.html`, it is HTML, whose `<title/>` opens a title.
     assert_eq!(read(&Hint::named("page.html")).trim(), "");

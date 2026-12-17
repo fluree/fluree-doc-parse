@@ -567,7 +567,12 @@ size and by bounds of its own:
   bytes left; the files it carries are copied, and a message attached in it
   is written back as a `.msg`'s is, down to 8 levels;
 - a body in compressed RTF inflates to at most nine times its size, and its
-  elements are spent from the budget, as an HTML body's are;
+  elements are spent from the budget, as an HTML body's are. A message
+  attached whole has its RTF body read into elements for their text alone:
+  they are held to what the budget leaves while they are read, and given
+  back once their text is taken, so that many such messages do not leave
+  the outer body refused (the text, written into the `.eml`, is kept as an
+  attachment's bytes are);
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 
@@ -844,7 +849,9 @@ longest side a render may take, 32767 pixels`, which no flag raises), and a
 page whose short side comes to less than a pixel at that scale is not
 drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
-Measured: [How the limits were sized](../design/limits.md#renders).
+Measured: [How the limits were sized](../design/limits.md#renders). The
+same bound holds a GIF or a BMP decoded to be sent to a model as a PNG: one
+of more pixels is refused from its header.
 
 ## Time
 
