@@ -5,7 +5,7 @@
 use crate::mime::{self, Headers};
 use crate::{address, date, eml, markup, rtf, AttachedFile, Body};
 use encoding_rs::Encoding;
-use fluree_doc_model::budget::Budget;
+use fluree_doc_model::budget::{block_footprint, Budget, TooLarge};
 use fluree_doc_model::{Mailbox, Message};
 use fluree_doc_rtf::RtfError;
 use std::borrow::Cow;
@@ -131,6 +131,10 @@ pub struct Msg {
     pub attachments: Vec<AttachedFile>,
     /// [`crate::Email::left_out`].
     pub left_out: Vec<String>,
+    /// The memory spent on the `.eml`s written of the messages attached
+    /// whole in it, which stay spent while they are held: given back once
+    /// this message is itself written into an `.eml` and let go.
+    pub held: usize,
 }
 
 /// The message `props` holds: its header, its body and the files it
@@ -209,7 +213,8 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
         },
     };
     left_out.extend(props.dropped());
-    let attachments = attachments(props, depth, budget, &mut left_out);
+    let mut held = 0;
+    let attachments = attachments(props, depth, budget, &mut left_out, &mut held);
     left_out.extend(props.unread().map(String::from));
     Msg {
         own,
@@ -217,6 +222,7 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
         body,
         attachments,
         left_out,
+        held,
     }
 }
 
@@ -293,6 +299,7 @@ fn attachments(
     depth: usize,
     budget: &mut Budget,
     left_out: &mut Vec<String>,
+    held: &mut usize,
 ) -> Vec<AttachedFile> {
     let mut out = Vec::new();
     for a in props.attachments() {
@@ -307,24 +314,45 @@ fn attachments(
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
             let mut inner = message(&embedded, depth + 1, budget);
+            // The text read of an RTF body, spent while it is held.
+            let mut text_held = 0;
             if let Body::Rtf(b) = &inner.body {
-                // Its elements are let go once their text is taken, so what
-                // they spent is given back: a message forwarding many in
-                // rich text keeps the budget for its own body. The text is
-                // kept, in the `.eml`, as an attachment's bytes are.
-                let text = budget.released(|budget| {
-                    let (els, _) = fluree_doc_rtf::parse_within(b, budget)?;
-                    Ok(fluree_doc_model::to_text(&els))
-                });
-                inner.body = match text {
-                    Ok(text) => Body::Plain(text),
+                inner.body = match rtf_text(b, budget) {
+                    Ok(text) => {
+                        text_held = block_footprint(text.len());
+                        Body::Plain(text)
+                    }
                     Err(e) => {
                         inner.left_out.push(unread_body(&e));
                         Body::None
                     }
                 };
             }
-            let bytes = write_eml(&inner);
+            // Its `.eml` is spent before it is written, and stays spent:
+            // its text, a value merged down in a table copied on every row,
+            // can be far more than the file holds. Without its body when
+            // that does not fit, and not at all when even that does not.
+            let mut written = write_eml(&inner, budget);
+            if let Err(e) = &written {
+                if !matches!(inner.body, Body::None) {
+                    inner.left_out.push(format!("the body ({e})"));
+                    inner.body = Body::None;
+                    budget.free_blocks(text_held);
+                    text_held = 0;
+                    written = write_eml(&inner, budget);
+                }
+            }
+            budget.free_blocks(text_held);
+            // What it holds is let go with it, written into its own.
+            budget.free_blocks(inner.held);
+            let bytes = match written {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    left_out.push(format!("attachment {name} ({e})"));
+                    continue;
+                }
+            };
+            *held = held.saturating_add(block_footprint(bytes.len()));
             let stem = inner
                 .own
                 .subject
@@ -371,6 +399,27 @@ fn attachments(
     out
 }
 
+/// The text of an attached message's RTF `body`, for its `.eml`, spent
+/// from `budget` and kept spent. Its elements are let go once their text is
+/// made, so what they spent is given back ([`Budget::released`]): a message
+/// forwarding many in rich text keeps the budget for its own body. The text
+/// is spent while they are still counted, so the peak checked is both.
+fn rtf_text(body: &[u8], budget: &mut Budget) -> Result<String, RtfError> {
+    let text = budget.released(|budget| {
+        let (els, _) = fluree_doc_rtf::parse_within(body, budget)?;
+        let len = fluree_doc_model::doco::text_len(&els);
+        budget.spend_block(len).map_err(RtfError::TooLarge)?;
+        let mut text = fluree_doc_model::to_text(&els);
+        text.shrink_to_fit();
+        Ok(text)
+    })?;
+    // Given back with the elements, the text is spent again as it is kept.
+    budget
+        .attempt(|b| b.spend_block(text.len()))
+        .map_err(RtfError::TooLarge)?;
+    Ok(text)
+}
+
 /// A type for an attachment that does not declare one, by its extension.
 fn guess_type(filename: Option<&str>) -> &'static str {
     let ext = filename
@@ -409,77 +458,121 @@ fn guess_type(filename: Option<&str>) -> &'static str {
 }
 
 /// An embedded message as RFC 5322 bytes: its header, its body, and its own
-/// attachments base64-encoded in a `multipart/mixed`.
-fn write_eml(m: &Msg) -> Vec<u8> {
+/// attachments base64-encoded in a `multipart/mixed`. Its size is spent
+/// from `budget` before it is made, and stays spent: base64 makes a body or
+/// a file 4/3 as large, and a message attached in it, written so before,
+/// 4/3 again.
+fn write_eml(m: &Msg, budget: &mut Budget) -> Result<Vec<u8>, TooLarge> {
+    const BOUNDARY: &str = "=_fluree-doc-email-embedded";
     let list = |b: &[Mailbox]| {
         b.iter()
             .map(Mailbox::display)
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut out = String::new();
+    let mut head = String::new();
     for (name, boxes) in [("From", &m.own.from), ("To", &m.own.to), ("Cc", &m.own.cc)] {
         if !boxes.is_empty() {
-            out.push_str(&format!("{name}: {}\r\n", list(boxes)));
+            head.push_str(&format!("{name}: {}\r\n", list(boxes)));
         }
     }
     if let Some(d) = m.own.date.as_deref().and_then(date::to_rfc5322) {
-        out.push_str(&format!("Date: {d}\r\n"));
+        head.push_str(&format!("Date: {d}\r\n"));
     }
     if let Some(s) = &m.own.subject {
-        out.push_str(&format!("Subject: {s}\r\n"));
+        head.push_str(&format!("Subject: {s}\r\n"));
     }
     if let Some(id) = &m.own.message_id {
-        out.push_str(&format!("Message-ID: <{id}>\r\n"));
+        head.push_str(&format!("Message-ID: <{id}>\r\n"));
     }
-    out.push_str("MIME-Version: 1.0\r\n");
+    head.push_str("MIME-Version: 1.0\r\n");
     let (kind, text) = match &m.body {
         Body::Plain(t) => ("text/plain", t.as_str()),
         Body::Html(h) => ("text/html", h.as_str()),
         // An embedded message's RTF was read into its text as it was met.
         Body::Rtf(_) | Body::None => ("text/plain", ""),
     };
-    let body_part = format!(
-        "Content-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-        base64_lines(text.as_bytes())
-    );
-    if m.attachments.is_empty() {
-        out.push_str(&body_part);
-        return out.into_bytes();
-    }
-    let boundary = "=_fluree-doc-email-embedded";
-    out.push_str(&format!(
-        "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n{body_part}"
-    ));
-    for a in &m.attachments {
-        let name = a
-            .info
-            .filename
-            .as_deref()
-            .unwrap_or("attachment")
-            .replace('"', "'");
-        // The id its body shows it by, so the message written keeps its
-        // images where they are drawn. A line break would end the header.
-        let cid = a
-            .content_id
-            .as_deref()
-            .filter(|id| !id.contains(['\r', '\n']))
-            .map(|id| format!("Content-ID: <{id}>\r\n"))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "--{boundary}\r\nContent-Type: {}\r\n{cid}Content-Disposition: {}; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-            a.info.content_type,
-            if a.info.inline { "inline" } else { "attachment" },
-            base64_lines(&a.bytes)
+    let body_head =
+        format!("Content-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
+    let multipart = !m.attachments.is_empty();
+    if multipart {
+        head.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{BOUNDARY}\"\r\n\r\n--{BOUNDARY}\r\n"
         ));
     }
-    out.push_str(&format!("--{boundary}--\r\n"));
-    out.into_bytes()
+    let parts: Vec<(String, &[u8])> = m
+        .attachments
+        .iter()
+        .map(|a| {
+            let name = a
+                .info
+                .filename
+                .as_deref()
+                .unwrap_or("attachment")
+                .replace('"', "'");
+            // The id its body shows it by, so the message written keeps its
+            // images where they are drawn. A line break would end the header.
+            let cid = a
+                .content_id
+                .as_deref()
+                .filter(|id| !id.contains(['\r', '\n']))
+                .map(|id| format!("Content-ID: <{id}>\r\n"))
+                .unwrap_or_default();
+            let part_head = format!(
+                "--{BOUNDARY}\r\nContent-Type: {}\r\n{cid}Content-Disposition: {}; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+                a.info.content_type,
+                if a.info.inline { "inline" } else { "attachment" },
+            );
+            (part_head, a.bytes.as_slice())
+        })
+        .collect();
+    let close = format!("--{BOUNDARY}--\r\n");
+    let part_len = |head: &str, bytes: &[u8]| head.len() + base64_lines_len(bytes.len()) + 2;
+    let mut size = head.len() + part_len(&body_head, text.as_bytes());
+    for (part_head, bytes) in &parts {
+        size = size.saturating_add(part_len(part_head, bytes));
+    }
+    if multipart {
+        size += close.len();
+    }
+    budget
+        .attempt(|b| b.spend_block(size))
+        .map_err(|e| e.within("its .eml would hold"))?;
+    let mut out = String::with_capacity(size);
+    out.push_str(&head);
+    for (part_head, bytes) in
+        std::iter::once((&body_head, text.as_bytes())).chain(parts.iter().map(|(h, b)| (h, *b)))
+    {
+        out.push_str(part_head);
+        push_base64_lines(&mut out, bytes);
+        out.push_str("\r\n");
+    }
+    if multipart {
+        out.push_str(&close);
+    }
+    debug_assert_eq!(out.len(), size);
+    Ok(out.into_bytes())
 }
 
+/// `bytes` in base64, in lines of 76 characters: what [`write_eml`] writes
+/// of a part, for tests to compare with.
+#[cfg(test)]
 pub fn base64_lines(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(base64_lines_len(bytes.len()));
+    push_base64_lines(&mut out, bytes);
+    out
+}
+
+/// The length of [`base64_lines`] of `n` bytes: four characters for each
+/// three, and a line break after each 76 but the last.
+fn base64_lines_len(n: usize) -> usize {
+    let groups = n.div_ceil(3);
+    groups * 4 + groups.saturating_sub(1) / 19 * 2
+}
+
+/// Write `bytes` into `out` in base64, in lines of 76 characters.
+fn push_base64_lines(out: &mut String, bytes: &[u8]) {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len() * 4 / 3 + bytes.len() / 57 * 2 + 4);
     for (i, chunk) in bytes.chunks(3).enumerate() {
         if i > 0 && i % 19 == 0 {
             out.push_str("\r\n");
@@ -494,7 +587,6 @@ pub fn base64_lines(bytes: &[u8]) -> String {
             }
         }
     }
-    out
 }
 
 fn utf16le(b: &[u8]) -> String {
@@ -613,6 +705,13 @@ mod tests {
 
     #[test]
     fn base64_encodes_in_lines() {
+        for n in [0, 1, 2, 3, 56, 57, 58, 113, 114, 115, 1000] {
+            assert_eq!(
+                base64_lines_len(n),
+                base64_lines(&vec![7u8; n]).len(),
+                "{n}"
+            );
+        }
         assert_eq!(base64_lines(b"Hello"), "SGVsbG8=");
         assert_eq!(
             mime::base64(base64_lines(&[7u8; 200]).as_bytes()),

@@ -182,6 +182,21 @@ pub fn to_text(elements: &[Element]) -> String {
     out
 }
 
+/// The length in bytes of what [`to_text`] makes of `elements`, by the same
+/// walk, without making it: for a reader that spends the text's memory
+/// before it is made. A table's text, a value merged down copied on every
+/// row it covers, can be many times what the file holds.
+pub fn text_len(elements: &[Element]) -> usize {
+    let n = projection(elements).fold(0usize, |n, p| {
+        n.saturating_add(p.sep.len()).saturating_add(p.text.len())
+    });
+    if n == 0 {
+        0
+    } else {
+        n.saturating_add(1)
+    }
+}
+
 /// What the projection puts between one element's text and the next's.
 ///
 /// But a paragraph a page break cut reads whole: its later part follows the
@@ -3473,6 +3488,8 @@ mod tests {
             to_text(&els),
             "decisions and\n\ncan affect inflation.\n\nNext paragraph.\n"
         );
+        assert_eq!(text_len(&els), to_text(&els).len());
+        assert_eq!(text_len(&[]), 0);
         assert!(parts(&els).iter().all(|p| p.2.is_none()));
     }
 
@@ -4794,6 +4811,7 @@ mod tests {
         t.merged_down = Some(vec![false, false, false, false, true, false]);
         let text = to_text(std::slice::from_ref(&t));
         assert_eq!(text.trim(), "H1\tH2\nAlpha\t1\nAlpha\t2");
+        assert_eq!(text_len(std::slice::from_ref(&t)), text.len());
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
         let filled = cells

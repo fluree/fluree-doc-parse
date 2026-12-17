@@ -16,6 +16,14 @@
   type whose length the format does not say ends what is read of its list,
   and the rest of the list is said, not the message refused; in a recipient,
   every recipient after it is said lost with it.
+- A message attached whole in a `.msg` or a `winmail.dat` is spent from the
+  message's budget as the `.eml` it is written into, before it is written:
+  one that does not fit is attached without its body, said in
+  `Email::left_out`. An RTF body read for its text gives back what its
+  elements spent once the text is made
+  (`fluree_doc_model::budget::Budget::released`), and the text is spent
+  before it is made (`fluree_doc_model::doco::text_len`, the length of
+  `to_text`'s string without making it).
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
