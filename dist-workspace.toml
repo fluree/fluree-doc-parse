@@ -21,6 +21,9 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-
 hosting = "github"
 # Whether to install an updater program
 install-updater = false
+# Temporary, for review: a pull request builds every target's archive
+# (nothing is published), to prove the four runners with this toolchain.
+pr-run-mode = "upload"
 
 [dist.github-custom-runners]
 # The macOS image db uses. dist 0.31's default, macos-14, is one GitHub no
