@@ -214,9 +214,15 @@ this output. Attachments are described instead:
 - In DoCO, on the document node as `doc:attachments`: filename, content
   type, size in bytes, the SHA-256 of its bytes, and whether the file is
   shown inline in the body (an image pasted into the message).
-- On stderr, `fdoc` lists the files it left out. An inline image read into
-  the body (see [Images in the body](#images-in-the-body)) is not one of
-  them: the note counts it apart, as read.
+- On stderr, `fdoc` names the first 20 files it left out and counts the
+  others. An inline image read into the body (see
+  [Images in the body](#images-in-the-body)) is not one of them: the note
+  counts it apart, as read.
+- What an Outlook message holds and `fdoc` cannot read is said too
+  (`warning: …: not read: attachment plan.docx (the message does not hold
+  it)`): an attachment or a recipient whose data is damaged, or a file the
+  message names and keeps elsewhere. It is `Email::left_out` in the
+  library.
 
 `--attachments DIR` saves each email's files under `DIR/<email name>/`, the
 name without its extension (two inputs of one name in a batch keep theirs,

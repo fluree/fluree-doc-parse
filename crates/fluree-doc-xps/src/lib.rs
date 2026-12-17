@@ -31,14 +31,15 @@
 //! uncompressed and all parts read at most [`MAX_TOTAL_BYTES`], checked as
 //! they inflate; at most [`MAX_PAGES`] pages read (those past it listed
 //! unread) of at most [`MAX_LISTED_PAGES`] listed, [`MAX_PAGE_GLYPHS`] glyphs on
-//! a page and [`MAX_GLYPHS`] in all (counted before a run is laid out, so a
+//! a page and [`MAX_GLYPHS`] in all, [`MAX_NAME_BYTES`] of the names of
+//! the parts they name (counted before a run is laid out, so a
 //! run past the bound is refused before its glyphs are made) and [`MAX_DEPTH`] nested elements on a page. A page is
 //! at most [`MAX_PAGE_SIZE`] units across; a run drawn larger than its page
 //! is not text anyone reads and is left out, as is a glyph drawn wholly off
 //! its page, so no coordinate reaching the layout pipeline is beyond a
 //! page's reach.
 
-use fluree_doc_model::budget::{scaled, Limit, TooLarge};
+use fluree_doc_model::budget::{scaled, Limit, Meter, TooLarge};
 use fluree_doc_model::DocumentInfo;
 use fluree_doc_ooxml::{attr, local, Package};
 use fluree_doc_pdf::geom::BBox;
@@ -82,6 +83,12 @@ pub const MAX_GLYPHS: usize = scaled(4_000_000) as usize;
 /// glyphs' number, a little: a page of 250,000 glyphs was measured to take
 /// 0.3 s, one of two million 4.4 s.
 pub const MAX_PAGE_GLYPHS: usize = scaled(250_000) as usize;
+/// The most bytes the names of the parts a document's references and
+/// pictures name may come to: 256 MiB, the four million pictures read at 64
+/// bytes a name. Each is kept with the directory it is resolved against, up
+/// to 64 KB of it, which a reference of 31 bytes does not write: 200,000 of
+/// them, a 146 KB package, aborted at 8 GB.
+pub const MAX_NAME_BYTES: u64 = scaled(256 << 20);
 /// The deepest nesting of a page's elements followed.
 pub const MAX_DEPTH: usize = 256;
 /// The most parts a package may hold.
@@ -249,9 +256,10 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
     let mut page_parts = Vec::new();
     let (limit, mut past_limit) = (fluree_doc_model::budget::limits().pages, 0);
     let most = MAX_LISTED_PAGES.max(limit);
+    let mut names = Meter::new(MAX_NAME_BYTES, "bytes of part names");
     let mut docs = Vec::new();
     sources(&seq_xml, "DocumentReference", |src| {
-        docs.push(resolved(&seq, src));
+        docs.push(resolved(&seq, src, &mut names)?);
         Ok(())
     })?;
     for doc in docs {
@@ -262,7 +270,7 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
         // most a document may list.
         sources(&doc_xml, "PageContent", |src| {
             if page_parts.len() < limit {
-                page_parts.push(resolved(&doc, src));
+                page_parts.push(resolved(&doc, src, &mut names)?);
             } else {
                 past_limit += 1;
             }
@@ -284,7 +292,13 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
         // ([`MISSING_PAGE`]): read as blank, it would pass for one.
         let xml = read(&mut pkg, &part)?;
         let room = MAX_PAGE_GLYPHS.min(max_glyphs - glyphs);
-        let (mut page, imgs) = page(xml.as_deref().unwrap_or_default(), &part, index, room)?;
+        let (mut page, imgs) = page(
+            xml.as_deref().unwrap_or_default(),
+            &part,
+            index,
+            room,
+            &mut names,
+        )?;
         if xml.is_none() {
             page.warnings.push(MISSING_PAGE);
         }
@@ -341,10 +355,13 @@ fn sources(
     Ok(())
 }
 
-/// The part `src` names, resolved against the directory of `part`.
-fn resolved(part: &str, src: &str) -> String {
+/// The part `src` names, resolved against the directory of `part`, its name
+/// spent from `names` ([`MAX_NAME_BYTES`]).
+fn resolved(part: &str, src: &str, names: &mut Meter) -> Result<String, XpsError> {
     let dir = part.rsplit_once('/').map_or("", |(d, _)| d);
-    fluree_doc_ooxml::resolve_part(dir, src)
+    let name = fluree_doc_ooxml::resolve_part(dir, src);
+    names.spend_len(name.len()).map_err(XpsError::TooLarge)?;
+    Ok(name)
 }
 
 /// An affine transform as XAML writes one, `m11,m12,m21,m22,dx,dy`: a point
@@ -424,14 +441,15 @@ struct PathFill {
 }
 
 /// Read one `FixedPage`: its glyphs and image placements, and the pictures
-/// it places by part; at most `room` glyphs, refused past them.
+/// it places by part, their names spent from `names`; at most `room`
+/// glyphs, refused past them.
 fn page(
     xml: &str,
     part: &str,
     index: usize,
     room: usize,
+    names: &mut Meter,
 ) -> Result<(Page, Vec<PageImage>), XpsError> {
-    let dir = part.rsplit_once('/').map_or("", |(d, _)| d);
     let base = Matrix([UNIT, 0.0, 0.0, UNIT, 0.0, 0.0]);
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -524,7 +542,7 @@ fn page(
                     .rev()
                     .find_map(|f| f.pending.as_mut().filter(|p| matches!(p, Pending::Path(_))))
                 {
-                    fill.image = source.map(|s| fluree_doc_ooxml::resolve_part(dir, &s));
+                    fill.image = source.map(|s| resolved(part, &s, names)).transpose()?;
                     fill.viewport = viewport;
                 }
             }

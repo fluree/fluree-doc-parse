@@ -31,11 +31,11 @@
 
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{Datum, DocumentInfo, Element};
-use fluree_doc_ooxml::{attr, local, Package, Relations};
+use fluree_doc_ooxml::{attr, local, Package};
 use fluree_doc_xlsx::{custom_fmt, NumFmt};
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -88,7 +88,7 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
     // slide listed a thousand times is read a thousand times, and its
     // relationships once.
     let mut budget = Budget::default();
-    let slides = slide_parts(&mut pkg, &mut budget)?;
+    let (parts, slides) = slide_parts(&mut pkg, &mut budget)?;
     if slides.is_empty() {
         return Err(PptxError::NoSlides);
     }
@@ -102,16 +102,17 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
     // times the deck lists it, and spent once: read again for each
     // listing, a slide of 300,000 chart relationships listed 100 times
     // took 17 s, and the budget allows a million listings.
-    let mut slide_charts: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut slide_charts: HashMap<usize, HashMap<String, String>> = HashMap::new();
     // Each slide's notes part, by the slide's own relationship to it
     // (`notesSlide3` can be slide 4's), found with its charts.
-    let mut slide_notes: HashMap<String, Option<String>> = HashMap::new();
+    let mut slide_notes: HashMap<usize, Option<String>> = HashMap::new();
     let mut notes = Vec::new();
-    for (idx, name) in slides.iter().enumerate() {
+    for (idx, at) in slides.iter().enumerate() {
+        let name = &parts[*at];
         let Some(xml) = pkg.read_within(name, &mut budget)? else {
             continue;
         };
-        if !slide_charts.contains_key(name) {
+        if !slide_charts.contains_key(at) {
             // Charts live in their own parts; the slide only names a
             // relationship id, so resolve those before walking it.
             let mut by_id: HashMap<String, String> = HashMap::new();
@@ -136,17 +137,17 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
                     by_id.insert(r.id, r.target);
                 }
             }
-            slide_charts.insert(name.clone(), by_id);
-            slide_notes.insert(name.clone(), notes_part);
+            slide_charts.insert(*at, by_id);
+            slide_notes.insert(*at, notes_part);
         }
         // The slide's speaker notes, read within the deck's budget as the
         // slide is, and spent as the slide's text is.
-        if let Some(part) = &slide_notes[name] {
+        if let Some(part) = &slide_notes[at] {
             if let Some(nx) = pkg.read_within(part, &mut budget)? {
                 notes.extend(parse_notes(&nx, idx, &mut budget)?);
             }
         }
-        let by_id = &slide_charts[name];
+        let by_id = &slide_charts[at];
         let chart = |id: &str| parsed.get(by_id.get(id)?)?.as_ref();
         out.extend(parse_slide(&xml, idx, &chart, &mut budget)?);
     }
@@ -158,48 +159,57 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Ppt
     Ok((out, pkg.info()))
 }
 
-/// The deck's slide parts, in its order.
+/// The package's part names, and the deck's slides among them, in its
+/// order, each by its place: a deck may list a slide a hundred thousand
+/// times, in eighteen bytes each, and a part's name be 64 KB long.
 ///
 /// The presentation part lists the slides as relationship ids
 /// (`<p:sldId r:id="rId2"/>`), and its relationships name each one's part.
 /// A package without that list, or whose list names no part it holds, is
 /// read in the numeric order of its slide parts' names, where `slide10`
 /// comes after `slide2`.
-fn slide_parts(pkg: &mut Package<'_>, budget: &mut Budget) -> Result<Vec<String>, PptxError> {
+fn slide_parts(
+    pkg: &mut Package<'_>,
+    budget: &mut Budget,
+) -> Result<(Vec<String>, Vec<usize>), PptxError> {
     let presentation = pkg.main_part("ppt/presentation.xml");
     let rels = pkg.relationships(&presentation).map_err(PptxError::Zip)?;
     let names = pkg.part_names();
-    // Each slide listed found in one lookup among the relationships, and
-    // its part in one among the package's: a scan of each for every
-    // listing made the listing's cost their product.
-    let relations = Relations::new(&rels);
-    let held: HashSet<&str> = names.iter().map(String::as_str).collect();
-    let listed: Vec<String> = pkg
-        .read_within(&presentation, budget)?
-        .map(|xml| slide_ids(&xml))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|id| relations.part(&id))
-        .filter(|p| held.contains(p))
-        .map(str::to_string)
-        .collect();
-    if !listed.is_empty() {
-        return Ok(listed);
+    // Each slide listed found in one lookup of its relationship's id, the
+    // part that names found once, however often it is listed: a scan of
+    // the relationships and of the parts for every listing made the
+    // listing's cost their product.
+    let held: HashMap<&str, usize> = names.iter().map(String::as_str).zip(0..).collect();
+    let mut part_of: HashMap<&str, Option<usize>> = HashMap::new();
+    for r in rels.iter().filter(|r| !r.external) {
+        part_of
+            .entry(r.id.as_str())
+            .or_insert_with(|| held.get(r.target.as_str()).copied());
     }
-    let mut numbered: Vec<(usize, String)> = names
-        .into_iter()
-        .filter_map(|n| slide_number(&n).map(|k| (k, n)))
+    let listed = pkg
+        .read_within(&presentation, budget)?
+        .map(|xml| listed_slides(&xml, &|id| part_of.get(id).copied().flatten()))
+        .unwrap_or_default();
+    if !listed.is_empty() {
+        return Ok((names, listed));
+    }
+    let mut numbered: Vec<(usize, &str, usize)> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(at, n)| Some((slide_number(n)?, n.as_str(), at)))
         .collect();
-    numbered.sort();
-    Ok(numbered.into_iter().map(|(_, n)| n).collect())
+    numbered.sort_unstable();
+    let order = numbered.into_iter().map(|(_, _, at)| at).collect();
+    Ok((names, order))
 }
 
-/// The relationship ids of `presentation.xml`'s slide list, in order.
+/// The parts of `presentation.xml`'s slide list, in order, each the one
+/// `part` finds by its relationship id; an id it finds none by is no slide.
 ///
 /// A `p:sldId` carries two ids: its own number, `id`, and the relationship
 /// id under the relationships namespace, `r:id`. Only the prefixed one names
 /// a part.
-fn slide_ids(xml: &str) -> Vec<String> {
+fn listed_slides(xml: &str, part: &dyn Fn(&str) -> Option<usize>) -> Vec<usize> {
     let mut out = Vec::new();
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -211,9 +221,7 @@ fn slide_ids(xml: &str) -> Vec<String> {
                     let key = a.key.as_ref();
                     key.contains(&b':') && local(key) == "id"
                 });
-                if let Some(a) = rel {
-                    out.push(String::from_utf8_lossy(&a.value).into_owned());
-                }
+                out.extend(rel.and_then(|a| part(&String::from_utf8_lossy(&a.value))));
             }
             _ => {}
         }
@@ -1428,6 +1436,36 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_listed_again_copies_nothing_of_its_parts_name() {
+        // 200,000 listings of one slide, of a part name of 60,000
+        // characters, a 130 KB .pptx, aborted the process at 8 GB.
+        let name = format!("ppt/{}/slide1.xml", "d".repeat(60_000));
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let bytes = package(&[
+            (
+                "ppt/presentation.xml".to_string(),
+                format!(
+                    "<p:presentation {NS}><p:sldIdLst>{}</p:sldIdLst></p:presentation>",
+                    "<p:sldId r:id=\"a\"/>".repeat(100_000)
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels".to_string(),
+                format!(
+                    "<Relationships><Relationship Id=\"a\" Type=\"{rel}\" Target=\"/{name}\"/>\
+                     </Relationships>"
+                ),
+            ),
+            (name, slide("")),
+        ]);
+        let mut pkg = Package::open(&bytes).unwrap();
+        let (parts, slides) = slide_parts(&mut pkg, &mut Budget::default()).unwrap();
+        assert_eq!(slides.len(), 100_000);
+        assert_eq!(parts.len(), 3);
+        assert!(slides.iter().all(|&at| parts[at].ends_with("/slide1.xml")));
+    }
+
+    #[test]
     fn a_slides_part_is_found_among_the_packages_in_one_lookup() {
         // 200,000 slides listed by a relationship to a part the package
         // does not hold, among 30,000 parts: a scan of the parts for each
@@ -1606,9 +1644,12 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     "<Relationships><Relationship Id=\"rId1\" Type=\"{rel}\" Target=\"slides/slide1.xml\"/>\
-                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide2.xml\"/></Relationships>"
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide1.xml\" TargetMode=\"External\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"/ppt/slides/slide2.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}\" Target=\"slides/slide1.xml\"/></Relationships>"
                 ),
             ),
+            // An id stated again names the first part of the package.
             ("ppt/slides/slide1.xml", slide(&shape(None, &para("moved to second")))),
             ("ppt/slides/slide2.xml", slide(&shape(None, &para("moved to first")))),
         ] {
