@@ -2029,6 +2029,160 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn eight_bit_text_of_other_scripts_is_read_in_its_page() {
+        // What Outlook writes and the public test messages lack: 8-bit
+        // strings in Korean, Simplified Chinese, Greek and Central European
+        // pages, named as they are or under the internet page the message
+        // was sent in.
+        use encoding_rs::{EUC_KR, GBK, WINDOWS_1250, WINDOWS_1253};
+        let korean = [
+            "회의 일정 변경",
+            "김민수",
+            "회의가 목요일로 변경되었습니다.",
+        ];
+        let chinese = ["会议通知", "王伟", "会议改到星期四，请准备合同。"];
+        let greek = [
+            "Αναφορά",
+            "Γιώργος Παπαδόπουλος",
+            "Η συνάντηση μετακινήθηκε την Πέμπτη.",
+        ];
+        let czech = [
+            "Schůzka",
+            "Jiří Dvořák",
+            "Schůzka se přesouvá na čtvrtek, příliš žluťoučký kůň.",
+        ];
+        let polish = [
+            "Spotkanie",
+            "Łukasz Wiśniewski",
+            "Spotkanie przeniesione na czwartek, zażółć gęślą jaźń.",
+        ];
+        for (page, cpid, lcid, [subject, name, body]) in [
+            (EUC_KR, 949, 0x0412, korean),
+            (EUC_KR, 65001, 0x0412, korean),
+            (EUC_KR, 51949, 0x0412, korean),
+            (GBK, 936, 0x0804, chinese),
+            (GBK, 65001, 0x0804, chinese),
+            (GBK, 0, 0x0804, chinese),
+            (WINDOWS_1253, 1253, 0x0408, greek),
+            (WINDOWS_1253, 65001, 0x0408, greek),
+            (WINDOWS_1253, 0, 0x0408, greek),
+            (WINDOWS_1250, 1250, 0x0405, czech),
+            (WINDOWS_1250, 65001, 0x0405, czech),
+            (WINDOWS_1250, 1250, 0x0415, polish),
+            (WINDOWS_1250, 65001, 0x0415, polish),
+            (WINDOWS_1250, 0, 0x0415, polish),
+        ] {
+            let bytes = |text: &str| page.encode(text).0.into_owned();
+            let email = crate::parse(&holding(&[
+                ("/__properties_version1.0", pages(cpid, Some(lcid))),
+                ("/__substg1.0_0037001E", bytes(subject)),
+                ("/__substg1.0_0C1A001E", bytes(name)),
+                ("/__substg1.0_1000001E", bytes(body)),
+            ]))
+            .unwrap();
+            let head = email.elements[0].message.as_deref().unwrap();
+            assert_eq!(head.subject.as_deref(), Some(subject), "{cpid} {lcid:04X}");
+            assert_eq!(
+                head.from[0].name.as_deref(),
+                Some(name),
+                "{cpid} {lcid:04X}"
+            );
+            assert_eq!(email.elements[1].text, body, "{cpid} {lcid:04X}");
+        }
+    }
+
+    #[test]
+    fn a_message_of_8_bit_text_attached_whole_to_one_of_8_bit_text_is_read_in_its_page() {
+        // Both saved without Unicode, in the same page or each in its own.
+        use encoding_rs::{EUC_KR, WINDOWS_1250, WINDOWS_1251, WINDOWS_1253};
+        let greek = [
+            "Αναφορά",
+            "Γιώργος Παπαδόπουλος",
+            "Η συνάντηση μετακινήθηκε.",
+        ];
+        let korean = ["회의 일정", "김민수", "회의가 목요일로 변경되었습니다."];
+        let czech = ["Schůzka", "Jiří Dvořák", "Schůzka se přesouvá na čtvrtek."];
+        for ((outer_page, outer_subject), cpid, lcid, page, own_lcid, [subject, name, body]) in [
+            // The attached one states nothing: it is its message's.
+            (
+                (WINDOWS_1253, "Προώθηση"),
+                1253,
+                0x0408,
+                WINDOWS_1253,
+                None,
+                greek,
+            ),
+            ((EUC_KR, "전달"), 949, 0x0412, EUC_KR, None, korean),
+            (
+                (WINDOWS_1250, "Přeposláno"),
+                1250,
+                0x0405,
+                WINDOWS_1250,
+                None,
+                czech,
+            ),
+            // It states its language, another than its message's.
+            (
+                (WINDOWS_1251, "Пересылка"),
+                1251,
+                0x0419,
+                WINDOWS_1253,
+                Some(0x0408),
+                greek,
+            ),
+            (
+                (WINDOWS_1250, "Přeposláno"),
+                1250,
+                0x0405,
+                EUC_KR,
+                Some(0x0412),
+                korean,
+            ),
+            (
+                (WINDOWS_1253, "Προώθηση"),
+                1253,
+                0x0408,
+                WINDOWS_1250,
+                Some(0x0405),
+                czech,
+            ),
+        ] {
+            let outer = [
+                ("/__properties_version1.0", pages(cpid, Some(lcid))),
+                (
+                    "/__substg1.0_0037001E",
+                    outer_page.encode(outer_subject).0.into_owned(),
+                ),
+            ];
+            let own = own_lcid
+                .map(|l| prop(MESSAGE_LOCALE, 0x0003, l))
+                .unwrap_or_default();
+            let bytes = |text: &str| page.encode(text).0.into_owned();
+            let attached = attached_to(
+                &outer,
+                own,
+                &[
+                    ("/__substg1.0_0037001E", bytes(subject)),
+                    ("/__substg1.0_0C1A001E", bytes(name)),
+                    ("/__substg1.0_1000001E", bytes(body)),
+                ],
+            );
+            let head = attached.elements[0].message.as_deref().unwrap();
+            assert_eq!(
+                head.subject.as_deref(),
+                Some(subject),
+                "{cpid} {own_lcid:?}"
+            );
+            assert_eq!(
+                head.from[0].name.as_deref(),
+                Some(name),
+                "{cpid} {own_lcid:?}"
+            );
+            assert_eq!(attached.elements[1].text, body, "{cpid} {own_lcid:?}");
+        }
+    }
+
+    #[test]
     fn a_page_unknown_or_the_systems_is_none_declared() {
         use encoding_rs::{EUC_KR, IBM866, ISO_8859_8_I, WINDOWS_1251, WINDOWS_1252};
         for (cpid, lcid, page, text) in [
