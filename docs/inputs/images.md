@@ -103,7 +103,11 @@ The bytes are sent as they arrived, with their real media type. A file named
 content; re-encoding to fit one code path would spend a decode and could only
 lose detail the reader might have used. A GIF and a BMP, which the model does
 not take, are the exception: each is sent as a PNG, which keeps every pixel,
-over white where it is transparent.
+over white where it is transparent. One of more pixels than a page is
+rendered with (64 million, `--max-render-pixels`) is refused from its
+header, before it is decoded, as a few kilobytes of GIF can state a hundred
+million pixels; and a document's images are charged to what it sends by
+the PNG, not by the file.
 
 ## Images inside a document
 
@@ -131,9 +135,9 @@ are dropped). An engine decodes the image, since it reads its pixels: an
 image of more than 128 million pixels, longer than 65,535 on a side, or of
 more than 512 MiB as stored (a 16-bit RGBA image of more than 64 Mi pixels)
 is refused before anything is allocated, as a file of a few kilobytes can
-declare a size that takes gigabytes to decode. A WebP counts twice against the
-512 MiB, for the planes its decoder holds beside the image: 89 million pixels,
-67 million with transparency. A GIF whose frame has more pixels than its screen,
+declare a size that takes gigabytes to decode. A WebP counts against the
+512 MiB with the buffer its decoder holds beside the image, four bytes a pixel:
+76 million pixels, 67 million with transparency. A GIF whose frame has more pixels than its screen,
 and a WebP whose frame is not of the size its header states, are refused: the
 stated size is all a document's allowance is charged by.
 

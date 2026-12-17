@@ -93,7 +93,13 @@ impl Kind {
 /// What a caller knows of a file besides its bytes: its name, and the media
 /// type it was declared with (an upload's `Content-Type`, an attachment's).
 /// Either may be missing, or wrong: the content wins where it tells.
+///
+/// `#[non_exhaustive]`, so that what a caller may know gains a field
+/// without a break: built by [`Hint::named`], [`Hint::with_media_type`]
+/// and `Hint::default()` (nothing known), its fields read and set as they
+/// are.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct Hint<'a> {
     pub name: Option<&'a Path>,
     pub media_type: Option<&'a str>,
@@ -105,6 +111,16 @@ impl<'a> Hint<'a> {
         Hint {
             name: Some(name.as_ref()),
             media_type: None,
+        }
+    }
+
+    /// The same, declared with `media_type` too (an upload's
+    /// `Content-Type`): `Hint::default().with_media_type(…)` for a file
+    /// known by its type only.
+    pub fn with_media_type(self, media_type: &'a str) -> Self {
+        Hint {
+            media_type: Some(media_type),
+            ..self
         }
     }
 
@@ -459,14 +475,13 @@ fn is_html(data: &[u8]) -> bool {
 /// separated into the same number of fields, more than one, by the
 /// delimiter the CSV reader finds.
 fn is_delimited(data: &[u8]) -> bool {
-    let head = &data[..data.len().min(64 << 10)];
-    let text = fluree_doc_csv::decode(head);
+    let (text, cut) = head_text(data);
     if text.contains('\0') {
         return false;
     }
     let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     // The last line of a file cut at 64 KiB may be cut too.
-    if head.len() < data.len() {
+    if cut {
         lines.pop();
     }
     lines.truncate(20);
@@ -477,6 +492,15 @@ fn is_delimited(data: &[u8]) -> bool {
     let fields = |l: &str| l.matches(d).count();
     let first = fields(lines[0]);
     first > 0 && lines.iter().all(|l| fields(l) == first)
+}
+
+/// The text of the first 64 KiB of `data`, decoded as the CSV reader
+/// decodes the whole, and whether that is short of all of it. A UTF-8
+/// character the cut splits is left out, so that the head of a UTF-8 file
+/// is read as UTF-8, as the file is.
+fn head_text(data: &[u8]) -> (String, bool) {
+    let head = fluree_doc_model::charset::head(data, 64 << 10);
+    (fluree_doc_csv::decode(head), head.len() < data.len())
 }
 
 /// The reader a file goes to, by its content first, by what the caller
@@ -805,6 +829,23 @@ mod tests {
         let html = b"<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><body>\
             <table><tr><td>1</td></tr></table></body></html>";
         assert_eq!(input_kind(Path::new("a.xls"), html), Kind::Html);
+    }
+
+    #[test]
+    fn the_head_of_a_utf8_table_cut_within_a_character_is_utf8() {
+        // `数` is three bytes: two, then one, of them before the cut.
+        for pad in [0, 1] {
+            let mut data = "x".repeat(pad);
+            while data.len() <= 64 << 10 {
+                data.push_str("中文|测试|数据\n");
+            }
+            assert!(!data.is_char_boundary(64 << 10), "{pad}");
+            let (text, cut) = head_text(data.as_bytes());
+            assert!(cut);
+            assert!(data.starts_with(&text), "{pad}");
+            assert!(64 << 10 > text.len() && text.len() > (64 << 10) - 3);
+            assert!(is_delimited(data.as_bytes()));
+        }
     }
 
     #[test]

@@ -19,7 +19,9 @@
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
   read; an animated WebP is refused. The configured model is sent a GIF or a
-  BMP as a PNG. A GIF or BMP logo, listed `UnsupportedFormat` until now, is
+  BMP as a PNG, of no more pixels than a page is rendered with
+  (`--max-render-pixels`), and charged by that PNG's size to the 512 MiB of
+  images one document sends. A GIF or BMP logo, listed `UnsupportedFormat` until now, is
   listed, and counted on stderr, as a PNG one is. `fluree_doc_image::is_big_tiff`
   is gone: `Format::sniff` tells a BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
@@ -56,7 +58,10 @@
   too (`route`, `Route`): where a file goes once records are looked for,
   to the record reader, to an XML document vocabulary's, or to its kind's,
   with a reading plan given or not; the reading plan and the reading of a
-  record stay the caller's. `fdoc`'s behaviour is unchanged.
+  record stay the caller's. `fdoc`'s behaviour is unchanged. `Kind`,
+  `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
+  `#[non_exhaustive]`: a hint is built by `Hint::named` and
+  `with_media_type`, options by `Options::default().with_comments(…)`.
 - `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
@@ -70,7 +75,8 @@
   European text, Icelandic and Dutch among it, and text that shows too
   little, reads as before: another Latin alphabet is taken only where more
   of the text's words read as one of its languages' than as one Western
-  language's.
+  language's, and Vietnamese only where three of its letters Windows-1252
+  lacks (`ă`, `đ`, `ơ`, `ư`) show.
 
 ## 1.0.0 - 2026-12-04
 

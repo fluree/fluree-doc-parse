@@ -126,21 +126,75 @@ impl<'b> Sent<'b> {
     /// `bytes` as they are, told by what they hold: encoding them again
     /// would spend a decode to lose what the model could have used. A GIF
     /// and a BMP, which the model does not take, go as a PNG, which loses
-    /// nothing of either.
+    /// nothing of either ([`write_as_png`]).
     fn of(bytes: std::borrow::Cow<'b, [u8]>) -> Result<Self, String> {
         use fluree_doc_pdf::image::Format;
         let format = Format::sniff(&bytes).ok_or("not an image a model is sent")?;
-        if !matches!(format, Format::Gif | Format::Bmp) {
+        if !goes_as_png(format) {
             let mime = format.mime();
             return Ok(Sent { bytes, mime });
         }
         let mut png = Vec::new();
-        let mut pixels = fluree_doc_image::decode(&bytes)?.pixels;
-        crate::commands::common::write_png(&mut png, &mut pixels)?;
+        write_as_png(&bytes, &mut png)?;
         Ok(Sent {
             bytes: png.into(),
             mime: Format::Png.mime(),
         })
+    }
+}
+
+/// A GIF and a BMP, which the model does not take, go to it as a PNG.
+fn goes_as_png(format: fluree_doc_pdf::image::Format) -> bool {
+    use fluree_doc_pdf::image::Format;
+    matches!(format, Format::Gif | Format::Bmp)
+}
+
+/// The bytes a model is sent for `bytes`, as [`Sent::of`] sends them,
+/// without holding them: their own length, or, for a GIF and a BMP, that
+/// of the PNG they go as, encoded into a count. What a document sends is
+/// charged by it: a GIF of a few kilobytes can go as a PNG of many
+/// megabytes.
+pub(crate) fn sent_size(bytes: &[u8]) -> Result<u64, String> {
+    use fluree_doc_pdf::image::Format;
+    let format = Format::sniff(bytes).ok_or("not an image a model is sent")?;
+    if !goes_as_png(format) {
+        return Ok(bytes.len() as u64);
+    }
+    let mut count = Counted(0);
+    write_as_png(bytes, &mut count)?;
+    Ok(count.0)
+}
+
+/// `bytes`, a GIF or a BMP, written to `to` as a PNG. Its stated size is
+/// read before anything is decoded, and one of more pixels than a page is
+/// rendered with for a model
+/// ([`render_pixels`](fluree_doc_model::budget::Limits::render_pixels)) is
+/// refused: what decoding it holds (256 MB of RGBA at the default) is
+/// bounded as a PDF page's render is, not only by the larger bounds of any
+/// decode ([`fluree_doc_image::decode`]). A few kilobytes of GIF can state
+/// a hundred million pixels.
+fn write_as_png(bytes: &[u8], to: impl std::io::Write) -> Result<(), String> {
+    let (w, h) = fluree_doc_image::upright_size(bytes)?;
+    let most = fluree_doc_model::budget::limits().render_pixels;
+    if u64::from(w) * u64::from(h) > most {
+        return Err(format!(
+            "the image is {w} × {h} pixels, more than the {most} a model is sent"
+        ));
+    }
+    let mut pixels = fluree_doc_image::decode(bytes)?.pixels;
+    crate::commands::common::write_png(to, &mut pixels)
+}
+
+/// A writer that keeps only the count of the bytes written to it.
+struct Counted(u64);
+
+impl std::io::Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -153,7 +207,9 @@ impl AsRef<[u8]> for Sent<'_> {
 /// The bytes of the images [`read_images`] holds to send at once, past the
 /// first of a batch: 64 MiB, the most one image part is read to
 /// (`MAX_MEDIA_BYTES`). With the image loaded last, a batch never holds more
-/// than twice that, however many images a document sends: a DOCX of two
+/// than twice that, however many images a document sends (a GIF or a BMP
+/// loaded as its PNG, more: what its pixels make, within those of a render,
+/// [`write_as_png`]): a DOCX of two
 /// hundred parts of 64 MiB each, a few megabytes zipped, would otherwise be
 /// held whole, some 12.8 GiB, until its last image was read.
 const HELD_BYTES: usize = 64 << 20;
@@ -421,6 +477,48 @@ mod tests {
         bmp.extend([40, 0, 0, 0]);
         assert!(Sent::of(bmp.into()).is_err());
         assert!(Sent::of(b"a WMF drawing, say".as_slice().into()).is_err());
+    }
+
+    /// A GIF of a `w` × `h` screen holding one black pixel: a few dozen
+    /// bytes whatever size it states.
+    fn gif_stating(w: u16, h: u16) -> Vec<u8> {
+        let mut out = b"GIF89a".to_vec();
+        out.extend(w.to_le_bytes());
+        out.extend(h.to_le_bytes());
+        out.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+        out.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        // Codes of two bits plus one: clear, black, end.
+        out.extend([2, 2, 0x44, 0x01, 0, 0x3B]);
+        out
+    }
+
+    #[test]
+    fn a_gif_sent_as_a_png_is_held_to_the_pixels_of_a_render() {
+        let mut limits = fluree_doc_model::budget::Limits::default();
+        limits.render_pixels = 200;
+        fluree_doc_model::budget::limited_to(limits, || {
+            assert!(Sent::of(gif_stating(20, 10).into()).is_ok());
+            assert!(sent_size(&gif_stating(20, 10)).is_ok());
+            for refused in [
+                Sent::of(gif_stating(21, 10).into()).err(),
+                sent_size(&gif_stating(21, 10)).err(),
+            ] {
+                let e = refused.expect("refused");
+                assert!(e.contains("21 × 10 pixels"), "{e}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_small_gif_stating_a_hundred_million_pixels_is_refused_before_it_is_decoded() {
+        // 120 million pixels, under what any decode may hold (480 MB of
+        // RGBA), past what a model is sent: refused from its header.
+        let gif = gif_stating(12_000, 10_000);
+        assert!(gif.len() < 64);
+        assert_eq!(fluree_doc_image::upright_size(&gif), Ok((12_000, 10_000)));
+        let e = sent_size(&gif).unwrap_err();
+        assert!(e.contains("more than the 64000000 a model is sent"), "{e}");
+        assert!(Sent::of(gif.into()).is_err());
     }
 
     #[test]
