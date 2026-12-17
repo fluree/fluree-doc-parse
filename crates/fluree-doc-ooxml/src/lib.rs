@@ -172,8 +172,16 @@ impl PartNames {
     /// no relationship has, is still named, by what it was given, for a
     /// reader to say which image it could not read; a part that is not
     /// there is named as given, and fails to read.
-    pub fn resolve(&self, rels: &Relations<'_>, rid: &str) -> MediaSource {
-        match rels.get(rid) {
+    ///
+    /// The name is a copy, for each figure that draws the image, of one the
+    /// package writes once: it is spent from `budget`.
+    pub fn resolve(
+        &self,
+        rels: &Relations<'_>,
+        rid: &str,
+        budget: &mut Budget,
+    ) -> Result<MediaSource, TooLarge> {
+        let source = match rels.get(rid) {
             Some(r) if !r.external => MediaSource::Part(if self.exact.contains(&r.target) {
                 r.target.clone()
             } else {
@@ -183,7 +191,11 @@ impl PartNames {
             }),
             Some(r) => MediaSource::External(r.target.clone()),
             None => MediaSource::Missing(rid.to_string()),
-        }
+        };
+        let (MediaSource::Part(name) | MediaSource::External(name) | MediaSource::Missing(name)) =
+            &source;
+        budget.spend_text(name)?;
+        Ok(source)
     }
 }
 
@@ -273,14 +285,16 @@ impl<'a> Package<'a> {
 
     /// A part's relationships, each internal target resolved to a part name.
     /// Empty where the part has none; refused, naming its relationships
-    /// part, where that holds more than [`MAX_XML_BYTES`]. Read as none, a
+    /// part, where that holds more than [`MAX_XML_BYTES`], or its targets
+    /// come to more ([`relationships`]). Read as none, a
     /// document past it lost its headers, notes and pictures without a
     /// word.
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>, String> {
-        Ok(self
-            .read_capped(&rels_part(part), MAX_XML_BYTES)?
-            .map(|xml| relationships(&xml, part))
-            .unwrap_or_default())
+        let name = rels_part(part);
+        match self.read_capped(&name, MAX_XML_BYTES)? {
+            Some(xml) => relationships(&xml, part).map_err(|e| format!("{name}: {e}")),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The package's own relationship of type `name` (`officeDocument`,
@@ -290,7 +304,7 @@ impl<'a> Package<'a> {
         self.read_capped("_rels/.rels", MAX_XML_BYTES)
             .ok()
             .flatten()
-            .map(|xml| relationships(&xml, ""))
+            .and_then(|xml| relationships(&xml, "").ok())
             .unwrap_or_default()
             .into_iter()
             .find(|r| r.is(name) && !r.external)
@@ -383,8 +397,13 @@ pub fn rels_part(part: &str) -> String {
 
 /// A relationships part read, each internal target resolved against the
 /// directory of `source`, the part they belong to.
-pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
+///
+/// Each resolved target carries that directory, up to 64 KB of it, which a
+/// relationship of 35 bytes does not write: the targets are refused once
+/// they come to more than [`MAX_XML_BYTES`], as the part itself is.
+pub fn relationships(rels_xml: &str, source: &str) -> Result<Vec<Relationship>, String> {
     let mut out = Vec::new();
+    let mut resolved = 0u64;
     let mut r = Reader::from_str(rels_xml);
     let mut buf = Vec::new();
     let dir = source.rsplit_once('/').map_or("", |(d, _)| d);
@@ -397,15 +416,20 @@ pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
                     continue;
                 };
                 let external = attr(&e, "TargetMode").as_deref() == Some("External");
+                let target = if external {
+                    target
+                } else {
+                    // Some writers separate segments with backslashes.
+                    resolve_part(dir, &target.replace('\\', "/"))
+                };
+                resolved += target.len() as u64;
+                if resolved > MAX_XML_BYTES {
+                    return Err(format!("targets of more than {MAX_XML_BYTES} bytes"));
+                }
                 out.push(Relationship {
                     id,
                     kind: attr(&e, "Type").unwrap_or_default(),
-                    target: if external {
-                        target
-                    } else {
-                        // Some writers separate segments with backslashes.
-                        resolve_part(dir, &target.replace('\\', "/"))
-                    },
+                    target,
                     external,
                 });
             }
@@ -413,7 +437,7 @@ pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
         }
         buf.clear();
     }
-    out
+    Ok(out)
 }
 
 /// A relationship target as an archive path: absolute from the package
@@ -534,6 +558,7 @@ pub fn attr(e: &BytesStart<'_>, want: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::budget::TEXT_BYTES;
     use std::io::Write;
 
     fn package(parts: &[(&str, &str)]) -> Vec<u8> {
@@ -626,7 +651,7 @@ mod tests {
             <Relationship Id="b" Target="..\word\media\image2.png"/>
             <Relationship Id="c" Target="\word\media\image3.png"/>
         </Relationships>"#;
-        let r = relationships(rels, "word/document.xml");
+        let r = relationships(rels, "word/document.xml").unwrap();
         let t: Vec<&str> = r.iter().map(|r| r.target.as_str()).collect();
         assert_eq!(
             t,
@@ -646,7 +671,7 @@ mod tests {
              <Relationship Id=\"a\" Type=\"{REL}/image\" Target=\"media/two.png\"/>\
              <Relationship Id=\"b\" Type=\"{REL}/image\" Target=\"media/Three.png\"/></Relationships>"
         );
-        let rels = relationships(&rels, "word/document.xml");
+        let rels = relationships(&rels, "word/document.xml").unwrap();
         let by_id = Relations::new(&rels);
         // The first of an id, whichever it is; its first within the package.
         assert!(by_id.get("a").unwrap().external);
@@ -654,18 +679,53 @@ mod tests {
         assert_eq!(by_id.part("c"), None);
         let bytes = package(&[("word/media/three.png", "")]);
         let names = PartNames::new(&Package::open(&bytes).unwrap());
+        let resolve = |rid: &str, budget: &mut Budget| names.resolve(&by_id, rid, budget);
+        let mut b = Budget::default();
         assert_eq!(
-            names.resolve(&by_id, "a"),
+            resolve("a", &mut b).unwrap(),
             MediaSource::External("https://example.org/".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "b"),
+            resolve("b", &mut b).unwrap(),
             MediaSource::Part("word/media/three.png".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "c"),
+            resolve("c", &mut b).unwrap(),
             MediaSource::Missing("c".to_string())
         );
+        // Each name is spent each time: one of 1 MB that 20,000 pictures
+        // drew, a 6.6 KB .docx, aborted the process at 8 GB.
+        for (rid, name) in [("a", "https://example.org/"), ("b", "word/media/Three.png")] {
+            let one = fluree_doc_model::budget::text_cost(name) * TEXT_BYTES;
+            let mut b = Budget::new(2 * one, 0);
+            assert!(resolve(rid, &mut b).is_ok() && resolve(rid, &mut b).is_ok());
+            assert!(resolve(rid, &mut b).is_err());
+        }
+    }
+
+    #[test]
+    fn a_directory_copied_into_every_target_is_bounded() {
+        // 200,000 relationships of a part 60,000 characters deep, a 260 KB
+        // .docx, aborted the process at 8 GB.
+        let dir = "d".repeat(60_000);
+        let most = MAX_XML_BYTES as usize / (dir.len() + 2);
+        let read = |n: usize, target: &str| {
+            let one = format!("<Relationship Id=\"a\" Target=\"{target}\"/>");
+            relationships(&one.repeat(n), &format!("{dir}/document.xml"))
+        };
+        assert_eq!(read(most, "b").unwrap().len(), most);
+        assert!(read(most + 1, "b").is_err());
+        // What an external target holds counts with the others.
+        let link = "h".repeat(MAX_XML_BYTES as usize / 2);
+        let link = format!("<Relationship Id=\"a\" Target=\"{link}\" TargetMode=\"External\"/>");
+        let with_link = |n: usize| {
+            let rels = link.clone() + &"<Relationship Id=\"a\" Target=\"b\"/>".repeat(n);
+            relationships(&rels, &format!("{dir}/document.xml"))
+        };
+        assert!(with_link(most / 4).is_ok());
+        assert!(with_link(most / 2 + 2).is_err());
+        // One written from the package's root copies nothing.
+        assert_eq!(read(most + 1, "/b").unwrap()[0].target, "b");
     }
 
     #[test]
@@ -674,7 +734,7 @@ mod tests {
             "<Relationships><Relationship Id=\"rId1\" Type=\"{REL}/chart\" Target=\"../charts/chart1.xml\"/>\
              <Relationship Id=\"rId2\" Type=\"{REL}/hyperlink\" Target=\"https://example.org/?a=1&amp;b=2\" TargetMode=\"External\"/></Relationships>"
         );
-        let r = relationships(&rels, "ppt/slides/slide1.xml");
+        let r = relationships(&rels, "ppt/slides/slide1.xml").unwrap();
         assert_eq!(r[0].target, "ppt/charts/chart1.xml");
         assert!(r[0].is("chart") && !r[0].external);
         assert_eq!(r[1].target, "https://example.org/?a=1&b=2");
