@@ -452,14 +452,53 @@ fn a_fields_html_is_read_once_and_only_for_a_field_kept() {
 fn a_packages_html_is_spent_from_the_books_budget() {
     let opf = format!(
         "<package><metadata>{}</metadata></package>",
+        "<dc:creator>&a;</dc:creator>".repeat(MAX_CREATORS)
+    );
+    // Each creator's parse makes an element, at 2 KiB: 256 do not fit in
+    // 256 KiB.
+    let Err(refused) = package(&opf, &mut Budget::new(256 << 10, 1 << 20)) else {
+        panic!("read within 256 KiB");
+    };
+    // Said as what it is, not as what the HTML reader counts.
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("its package's metadata text past"),
+        "{said}"
+    );
+    assert!(!said.contains("cells"), "{said}");
+    let read = package(&opf, &mut Budget::default()).unwrap();
+    assert_eq!(read.info.creators.len(), MAX_CREATORS);
+}
+
+#[test]
+fn creators_are_kept_up_to_their_bound_and_the_rest_said() {
+    // A package of millions of tiny creators compresses to little.
+    let creators = |n: usize| {
+        (0..n)
+            .map(|i| format!("<dc:creator>c{i}</dc:creator>"))
+            .collect::<String>()
+    };
+    let read = parse(&described(&creators(MAX_CREATORS), PAGE_ITEM)).unwrap();
+    assert_eq!(read.info.creators.len(), MAX_CREATORS);
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+
+    let read = parse(&described(&creators(100_000), PAGE_ITEM)).unwrap();
+    assert_eq!(read.info.creators.len(), MAX_CREATORS);
+    assert_eq!(
+        read.info.creators[MAX_CREATORS - 1],
+        format!("c{}", MAX_CREATORS - 1)
+    );
+    let said = format!("creators past the first {MAX_CREATORS} its metadata names");
+    assert_eq!(read.left_out, [said.as_str()]);
+    // Those past it are not even decoded: their HTML spends nothing.
+    let opf = format!(
+        "<package><metadata>{}{}</metadata></package>",
+        creators(MAX_CREATORS),
         "<dc:creator>&a;</dc:creator>".repeat(1_000)
     );
-    // Each creator's parse makes an element, at 2 KiB: a thousand do not
-    // fit in 1 MiB.
-    let refused = package(&opf, &mut Budget::new(1 << 20, 1 << 20));
-    assert!(refused.is_err());
-    let read = package(&opf, &mut Budget::default()).unwrap();
-    assert_eq!(read.info.creators.len(), 1_000);
+    let mut budget = Budget::default();
+    package(&opf, &mut budget).unwrap();
+    assert_eq!(budget.memory_spent(), 0);
 }
 
 #[test]
@@ -480,6 +519,27 @@ fn a_date_is_read_by_the_event_it_names() {
     assert_eq!(
         dates(&format!("{modified}<dc:date>2026-07-17</dc:date>")),
         (date("2026-07-17"), date("2026-12-01"))
+    );
+    // A creation date is the one, whichever is listed first; a
+    // publication date, or one of no event, only where there is none.
+    let creation = "<dc:date opf:event=\"creation\">2025-01-01</dc:date>";
+    for other in [
+        "<dc:date opf:event=\"publication\">2026-07-17</dc:date>",
+        "<dc:date>2026-07-17</dc:date>",
+    ] {
+        for metadata in [format!("{creation}{other}"), format!("{other}{creation}")] {
+            assert_eq!(dates(&metadata).0, date("2025-01-01"), "{metadata}");
+        }
+        assert_eq!(dates(other).0, date("2026-07-17"), "{other}");
+    }
+    // Of each, the first real one.
+    assert_eq!(
+        dates(&format!(
+            "<dc:date opf:event=\"creation\">soon</dc:date>{creation}\
+             <dc:date opf:event=\"creation\">2024-01-01</dc:date>"
+        ))
+        .0,
+        date("2025-01-01")
     );
     // An event not of these is not kept.
     assert_eq!(

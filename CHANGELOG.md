@@ -4,7 +4,8 @@
 
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators and dates from the package document. Pages of
+  one budget; title, creators (at most 256) and dates from the package
+  document. Pages of
   the spine that are not read (an SVG page, one the archive does not hold)
   are said in a warning, and a book whose pages are encrypted is refused as
   such. It is
@@ -31,6 +32,8 @@
   `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
   `#[non_exhaustive]`: a hint is built by `Hint::named` and
   `with_media_type`, options by `Options::default().with_comments(…)`.
+  A `ReadError` has no source (its message says its cause);
+  `ReadError::limit_passed` gives the bound a document passed.
 - `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given

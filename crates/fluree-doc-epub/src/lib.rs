@@ -22,10 +22,10 @@
 //! * **Ids** are renumbered across the book (`elem-00001`, …), and an
 //!   element's reference to another (`continues`) follows its element.
 //! * **Metadata**: the first `dc:title` is the title, each `dc:creator` a
-//!   creator, the first `dc:date` of no event, `creation` or `publication`
-//!   the creation date, and `dcterms:modified` the modification date, or
-//!   else a `dc:date` of event `modification`; each date left out where it
-//!   is not a real one.
+//!   creator (the first [`MAX_CREATORS`]), the first real `dc:date` of
+//!   event `creation` the creation date, else the first real one of event
+//!   `publication` or of none, and `dcterms:modified` the modification
+//!   date, or else the first real `dc:date` of event `modification`.
 //!   OEB 1's form (`dc-metadata`, `dc:Title`) is read as well.
 //! * **Provenance** is `epub`; the evidence is the HTML reader's.
 //!
@@ -39,7 +39,7 @@
 //! package documents are read at most [`MAX_XML_BYTES`] each, and at most
 //! [`MAX_SPINE_ITEMS`] pages are read.
 
-use fluree_doc_model::budget::{Budget, TooLarge};
+use fluree_doc_model::budget::{Budget, Limit, TooLarge};
 use fluree_doc_model::{DocumentInfo, Element};
 use fluree_doc_ooxml::{attr, local, resolve_part, Package, MAX_XML_BYTES};
 use quick_xml::events::Event;
@@ -50,6 +50,12 @@ use std::collections::{HashMap, HashSet};
 /// bound stops a package that lists millions of entries costing a part's
 /// lookup each before its budget is spent.
 pub const MAX_SPINE_ITEMS: usize = fluree_doc_model::budget::scaled(100_000) as usize;
+
+/// The most `dc:creator`s a book's metadata is read for; those past it are
+/// neither decoded nor kept. A book has a handful, an anthology a few
+/// dozen: a package of millions of tiny creators would otherwise make a
+/// list as long, which no budget counts.
+pub const MAX_CREATORS: usize = 256;
 
 /// Why an EPUB was not read.
 #[derive(Debug)]
@@ -117,7 +123,8 @@ pub struct Epub {
     pub elements: Vec<Element>,
     /// What the package declares about the book.
     pub info: DocumentInfo,
-    /// What its spine names and this reader leaves out, in words.
+    /// What its spine and its metadata name and this reader leaves out, in
+    /// words.
     pub left_out: Vec<&'static str>,
 }
 
@@ -182,6 +189,7 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
         append(&mut elements, &mut read);
     }
     left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
+    left.creators_past_the_cap = book.creators_past_the_cap;
     for e in &mut elements {
         e.provenance = "epub";
     }
@@ -201,6 +209,8 @@ struct LeftOut {
     other_format: bool,
     missing: bool,
     past_the_cap: bool,
+    /// Not a page: `dc:creator`s past [`MAX_CREATORS`].
+    creators_past_the_cap: bool,
 }
 
 impl LeftOut {
@@ -214,6 +224,10 @@ impl LeftOut {
                 "pages the archive does not hold, or that do not inflate",
             ),
             (self.past_the_cap, "pages past the most a book is read for"),
+            (
+                self.creators_past_the_cap,
+                "creators past the first 256 its metadata names",
+            ),
         ]
         .into_iter()
         .filter_map(|(left, what)| left.then_some(what))
@@ -339,6 +353,11 @@ struct Book {
     manifest: HashMap<String, Item>,
     spine: Vec<ItemRef>,
     info: DocumentInfo,
+    /// The first real `dc:date` of event `publication` or of none: the
+    /// creation date where no `creation` one gives it.
+    published: Option<String>,
+    /// Whether `dc:creator`s past [`MAX_CREATORS`] were left out.
+    creators_past_the_cap: bool,
 }
 
 /// Read a package document, its metadata's text decoded within `budget`, the
@@ -362,7 +381,7 @@ fn package(opf: &str, budget: &mut Budget) -> Result<Book, TooLarge> {
                 } else if in_metadata && is_metadata_group(&name) {
                     // Its fields are the metadata's own.
                 } else if in_metadata {
-                    let slot = slot(&book.info, &name, &e);
+                    let slot = slot(&mut book, &name, &e);
                     field = Some(Field {
                         slot,
                         raw: String::new(),
@@ -396,12 +415,15 @@ fn package(opf: &str, budget: &mut Budget) -> Result<Book, TooLarge> {
                     raw,
                 }) = field.take()
                 {
-                    declare(&mut book.info, slot, &field_text(&raw, budget)?);
+                    declare(&mut book, slot, &field_text(&raw, budget)?);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
+    }
+    if book.info.created.is_none() {
+        book.info.created = book.published.take();
     }
     Ok(book)
 }
@@ -419,27 +441,39 @@ enum Slot {
     Title,
     Creator,
     Created,
+    Published,
     Modified,
 }
 
 /// Where the metadata element `e`, of local name `name`, is read into,
-/// given what `info` already holds; `None` for one this reader does not
-/// keep, whose text is not even decoded.
+/// given what `book` already holds; `None` for one this reader does not
+/// keep, whose text is not even decoded. A creator past [`MAX_CREATORS`] is
+/// one, and `book` notes it was left out.
 ///
-/// A `dc:date` is the creation date unless the `opf:event` it names says it
-/// is another: a `modification` is the modification date, where EPUB 3's
-/// `dcterms:modified` does not give one, and any other event is not kept.
-fn slot(info: &DocumentInfo, name: &str, e: &quick_xml::events::BytesStart<'_>) -> Option<Slot> {
+/// A `dc:date` is read by the `opf:event` it names: a `creation` one is the
+/// creation date, and a `publication` one, or one of no event, is where no
+/// `creation` one gives it, whatever their order; a `modification` one is
+/// the modification date, where EPUB 3's `dcterms:modified` does not give
+/// one, and any other event is not kept.
+fn slot(book: &mut Book, name: &str, e: &quick_xml::events::BytesStart<'_>) -> Option<Slot> {
+    let info = &book.info;
     // OEB 1 capitalises its Dublin Core names (`dc:Title`).
     match name.to_ascii_lowercase().as_str() {
         "title" if info.title.is_none() => Some(Slot::Title),
-        "creator" => Some(Slot::Creator),
+        "creator" if info.creators.len() < MAX_CREATORS => Some(Slot::Creator),
+        "creator" => {
+            book.creators_past_the_cap = true;
+            None
+        }
         "date" => match attr(e, "event")
             .map(|v| v.trim().to_ascii_lowercase())
             .as_deref()
         {
-            None | Some("" | "creation" | "publication") if info.created.is_none() => {
-                Some(Slot::Created)
+            Some("creation") if info.created.is_none() => Some(Slot::Created),
+            None | Some("" | "publication")
+                if info.created.is_none() && book.published.is_none() =>
+            {
+                Some(Slot::Published)
             }
             Some("modification") if info.modified.is_none() => Some(Slot::Modified),
             _ => None,
@@ -471,10 +505,14 @@ fn is_metadata_group(name: &str) -> bool {
 /// HTML's named entities (`&eacute;`, which a package written by hand may
 /// use), and an `&` that starts none kept as written (`T & C`). The parse is
 /// spent from `budget`, as a page's is: a package may hold millions of
-/// fields.
+/// fields. Past it, the error names the metadata, not what the HTML reader
+/// counts (its cells).
 fn html_text(raw: &str, budget: &mut Budget) -> Result<String, TooLarge> {
     let page = format!("<p>{}</p>", raw.replace('<', "&lt;"));
-    let elements = fluree_doc_html::parse_within(&page, budget)?;
+    let elements = fluree_doc_html::parse_within(&page, budget).map_err(|e| match e.limit() {
+        Limit::Memory => TooLarge::new(Limit::Memory, e.max(), "its package's metadata text"),
+        _ => e.within("its package's metadata text:"),
+    })?;
     Ok(fluree_doc_model::to_text(&elements))
 }
 
@@ -505,8 +543,9 @@ fn item(book: &mut Book, name: &str, e: &quick_xml::events::BytesStart<'_>) {
     }
 }
 
-/// One metadata element's text, taken into `info`'s `slot`.
-fn declare(info: &mut DocumentInfo, slot: Slot, text: &str) {
+/// One metadata element's text, taken into `book`'s `slot`.
+fn declare(book: &mut Book, slot: Slot, text: &str) {
+    let info = &mut book.info;
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return;
@@ -518,6 +557,11 @@ fn declare(info: &mut DocumentInfo, slot: Slot, text: &str) {
         Slot::Created => {
             if let Some(date) = fluree_doc_model::xsd_date_time(&text) {
                 info.created = Some(date);
+            }
+        }
+        Slot::Published => {
+            if let Some(date) = fluree_doc_model::xsd_date_time(&text) {
+                book.published = Some(date);
             }
         }
         Slot::Modified => {
