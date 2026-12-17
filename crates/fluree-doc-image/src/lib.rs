@@ -71,9 +71,12 @@ pub struct Header {
 /// What [`decode`] holds at once, under this cap and [`MAX_DECODED_BYTES`]:
 /// the image as stored (at most 512 MiB), its eight-bit copy where it is
 /// stored deeper, and a second copy while a quarter turn by its EXIF
-/// orientation is made. The worst case is an 8-bit RGBA image at the cap
-/// turned a quarter: about 1 GB (985 MiB measured). Unturned, or grey, it
-/// is half that or less. An OCR engine reading it adds an RGB copy (384 MB
+/// orientation is made. An 8-bit RGBA image at the cap turned a quarter
+/// takes about 1 GB (985 MiB measured); unturned, or grey, half that or
+/// less. The worst case is a GIF at the cap whose frame does not span its
+/// screen's width: the frame is read into RGBA of its own beside the
+/// screen's, its indices beside both, nine bytes a pixel, about 1.15 GB
+/// (9.0 bytes a pixel measured at 64 million). An OCR engine reading it adds an RGB copy (384 MB
 /// at the cap) once the turn is done, and its own working memory.
 pub const MAX_PIXELS: u64 = fluree_doc_model::budget::scaled(128_000_000);
 
@@ -357,17 +360,45 @@ pub fn may_decode(bytes: &[u8]) -> Result<(), String> {
     decoder(bytes, true).map(|_| ())
 }
 
+/// The most pixels of an image that one pixel of it [`reduced`] may cover.
+/// `image`'s box filter sums them in 32 bits, up to 255 each, so past some
+/// 16.8 million a sum overflows: a white image reduced to one pixel came
+/// out nearly black (in a build with overflow checks, it panics).
+const MOST_COVERED: u64 = 16_000_000;
+
+/// The most pixels of `from` (one side of an image) that one of the `to`
+/// it is reduced to covers, as [`reduced`] reduces it: the box's side
+/// rounded up, and one more for the rounding of its edges in floats.
+fn covered(from: u32, to: u32) -> u64 {
+    u64::from(from.div_ceil(to.max(1))) + 1
+}
+
 /// The size an image of `w` × `h` pixels is reduced to so it holds no
 /// more than `most` pixels, its sides in the same ratio, rounded down, a
 /// pixel at least each: `(w, h)` where it already does. A side that would
 /// come to less than a pixel is one, and the other takes what `most` leaves
-/// it.
+/// it. However few `most` is, no pixel of the size given covers more than
+/// [`reduced`] can average (some 16 million of the image): past that, it
+/// is given more pixels than `most`.
 pub fn fitted_size(w: u32, h: u32, most: u64) -> (u32, u32) {
     let pixels = u64::from(w) * u64::from(h);
-    if pixels <= most {
-        return (w, h);
+    let mut most = most.max(1);
+    loop {
+        if pixels <= most {
+            return (w, h);
+        }
+        let (fw, fh) = fitted_within(w, h, most);
+        if covered(w, fw) * covered(h, fh) <= MOST_COVERED {
+            return (fw, fh);
+        }
+        most = most.saturating_mul(2);
     }
-    let most = most.max(1);
+}
+
+/// [`fitted_size`] for `w` × `h` pixels, more than `most`, `most` one at
+/// least, whatever each pixel covers.
+fn fitted_within(w: u32, h: u32, most: u64) -> (u32, u32) {
+    let pixels = u64::from(w) * u64::from(h);
     let ratio = (most as f64 / pixels as f64).sqrt();
     let side = |n: u32| ((f64::from(n) * ratio).floor() as u32).clamp(1, n);
     let (mut fw, mut fh) = (side(w), side(h));
@@ -384,9 +415,14 @@ pub fn fitted_size(w: u32, h: u32, most: u64) -> (u32, u32) {
 /// to text when the image is shrunk, as nearest-neighbour is not. Holds
 /// nothing but what it gives beside `pixels`. Averaged as stored, so an
 /// image with transparency is best laid over its background first. `None`
-/// where `pixels` does not hold the pixels its size and layout say.
+/// where `pixels` does not hold the pixels its size and layout say, or
+/// where a pixel of `width` × `height` would cover more of them than can
+/// be averaged ([`fitted_size`] gives none such).
 pub fn reduced(pixels: &Pixels, width: u32, height: u32) -> Option<Pixels> {
     use image::{ImageBuffer, Luma, Pixel, Rgb, Rgba};
+    if covered(pixels.width, width) * covered(pixels.height, height) > MOST_COVERED {
+        return None;
+    }
     fn fit<P: Pixel<Subpixel = u8> + 'static>(p: &Pixels, w: u32, h: u32) -> Option<Vec<u8>> {
         let view = ImageBuffer::<P, &[u8]>::from_raw(p.width, p.height, &p.data[..])?;
         Some(image::imageops::thumbnail(&view, w, h).into_raw())
@@ -1051,6 +1087,26 @@ mod tests {
             );
             assert!(fw >= 1 && fh >= 1);
         }
+    }
+
+    #[test]
+    fn no_pixel_of_an_image_reduced_covers_more_than_can_be_averaged() {
+        // 4,200 × 4,200 white pixels, 17.6 million: summed into one pixel,
+        // past what 32 bits hold.
+        let side = 4_200;
+        let white =
+            Pixels::new(side, side, Layout::Luma8, vec![255; (side * side) as usize]).unwrap();
+        // Asked for one pixel, it is given more, none covering more than
+        // can be averaged; and reduced to them, white stays white.
+        let (fw, fh) = fitted_size(side, side, 1);
+        assert!((fw, fh) > (1, 1), "{fw} × {fh}");
+        assert!(covered(side, fw) * covered(side, fh) <= MOST_COVERED);
+        let small = reduced(&white, fw, fh).unwrap();
+        assert!(small.data.iter().all(|&v| v == 255));
+        // Asked to cover them all with one pixel, `reduced` declines.
+        assert!(reduced(&white, 1, 1).is_none());
+        // Where one pixel can cover them all, `most` is kept to.
+        assert_eq!(fitted_size(3_000, 3_000, 1), (1, 1));
     }
 
     #[test]
