@@ -1,6 +1,6 @@
 //! Markdown and XHTML emission from the element model.
 
-use crate::element::{Element, Link, Notes, Turn};
+use crate::element::{Element, Link, Notes, TimeSpan, Turn, DESCRIPTION};
 use crate::join::{carries_on_paragraph, part_separator};
 use crate::message::Message;
 
@@ -11,6 +11,11 @@ use md_escape::{Context, Mark};
 /// inside the drawing's `<figure>`: a block, so each fragment reads back as
 /// one, and marked, so it reads back as a drawing's text and not prose.
 pub const FIGURE_TEXT_CLASS: &str = "doco-figure-text";
+
+/// The class of the XHTML paragraph holding a description a model wrote
+/// ([`DESCRIPTION`]): its text is a text node, as it is in the text
+/// projection, and the class says it is no paragraph of the document's.
+pub const DESCRIPTION_CLASS: &str = "doc-description";
 
 /// Split an element's text at its located link anchors.
 ///
@@ -204,6 +209,57 @@ fn clock(ms: u64) -> String {
     }
 }
 
+/// A stretch of a recording as clock readings: `01:05–01:12`, or `01:05`
+/// for an instant.
+fn clock_span(t: TimeSpan) -> String {
+    let (a, b) = (clock(t.start_ms), clock(t.end_ms));
+    if a == b {
+        a
+    } else {
+        format!("{a}\u{2013}{b}")
+    }
+}
+
+/// The label Markdown sets before the text of an element that is not a
+/// turn but has one of its own: `Description` (or `Description (01:05–01:12)`,
+/// timed) over a model's description, `(01:05, on screen)` before text
+/// shown on the screen, `(01:05)` before anything else a recording places
+/// in time. `None` for every other element.
+///
+/// A turn's time is the start alone, where to scrub to; a description's is
+/// its whole span, since it says what a shot shows from its start to its
+/// end. The label is Markdown's, for a person to read: the text projection
+/// and the graph carry none of it (`fluree-doc-conform` reads it back from
+/// here).
+pub fn md_label(e: &Element) -> Option<String> {
+    if e.kind == DESCRIPTION {
+        return Some(match e.time {
+            Some(t) => format!("Description ({}):", clock_span(t)),
+            None => "Description:".to_string(),
+        });
+    }
+    if e.turn.is_some() {
+        return None;
+    }
+    let t = e.time?;
+    let at = clock(t.start_ms);
+    Some(if e.on_screen {
+        format!("({at}, on screen)")
+    } else {
+        format!("({at})")
+    })
+}
+
+/// The attributes an XHTML element of the recording carries for its span,
+/// in milliseconds: the times stay out of its text, as they do out of the
+/// projection.
+fn time_attrs(t: TimeSpan) -> String {
+    format!(
+        " data-start-ms=\"{}\" data-end-ms=\"{}\"",
+        t.start_ms, t.end_ms
+    )
+}
+
 /// A transcript turn's speaker label and the words after it, when its text
 /// opens with the label the way the transcript reader writes it.
 fn speaker_and_words<'a>(e: &'a Element, t: &'a Turn) -> Option<(&'a str, &'a str)> {
@@ -336,10 +392,7 @@ fn html_turn(e: &Element, t: &Turn) -> String {
     if let Some(s) = &t.speaker {
         attrs.push_str(&format!(" data-speaker=\"{}\"", esc(s)));
     }
-    attrs.push_str(&format!(
-        " data-start-ms=\"{}\" data-end-ms=\"{}\"",
-        t.span.start_ms, t.span.end_ms
-    ));
+    attrs.push_str(&time_attrs(t.span));
     let body = match speaker_and_words(e, t) {
         Some((s, words)) => format!("<b>{}</b>: {}", esc(s), esc(words)),
         None => esc(&e.text),
@@ -644,7 +697,9 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
     // one inside it per slide.
     let mut notes_open = false;
     for (i, e) in elements.iter().enumerate() {
-        if open_figure.is_some() && e.kind != "doco:Figure" {
+        // A description of the drawing open goes inside it.
+        let of_open = e.kind == DESCRIPTION && e.describes.is_some() && e.describes == open_figure;
+        if open_figure.is_some() && e.kind != "doco:Figure" && !of_open {
             out.push_str("</figure>\n");
             open_figure = None;
         }
@@ -761,15 +816,50 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                     open_figure = e.figure.clone();
                 }
                 out.push_str(&format!(
-                    "<div class=\"{FIGURE_TEXT_CLASS}\">{}</div>\n",
+                    "<div class=\"{FIGURE_TEXT_CLASS}\"{}>{}</div>\n",
+                    e.time.map(time_attrs).unwrap_or_default(),
                     html_linked(e)
                 ));
+            }
+            // What a model wrote: a paragraph marked as a description, with
+            // the reader that wrote it, the figure it describes and its
+            // span on attributes. Its text is a text node, as the
+            // projection holds it; inside the figure it describes where
+            // that figure is open.
+            // One with no words says nothing, as in the projection.
+            DESCRIPTION if e.text.trim().is_empty() => {}
+            DESCRIPTION => {
+                let mut attrs = format!(
+                    " class=\"{DESCRIPTION_CLASS}\" data-provenance=\"{}\"",
+                    esc(e.provenance)
+                );
+                if let Some(f) = &e.describes {
+                    attrs.push_str(&format!(
+                        " data-describes=\"{}\"",
+                        esc(f).replace('"', "&quot;")
+                    ));
+                }
+                if let Some(t) = e.time {
+                    attrs.push_str(&time_attrs(t));
+                }
+                let text = html_linked(e).replace('\n', "<br/>\n");
+                out.push_str(&format!("<p{attrs}>{text}</p>\n"));
             }
             _ => match (&e.turn, &e.message) {
                 (Some(t), _) => out.push_str(&html_turn(e, t)),
                 (None, Some(m)) => out.push_str(&html_message(e, m)),
                 // A paragraph whose lines were stacked by hand, an
                 // address, keeps their breaks.
+                // Text a recording shows or places in time: a paragraph
+                // whose attributes say when, and whether it was seen.
+                (None, None) if e.time.is_some() => {
+                    let mut attrs = e.time.map(time_attrs).unwrap_or_default();
+                    if e.on_screen {
+                        attrs.push_str(" data-on-screen=\"true\"");
+                    }
+                    let text = html_linked(e).replace('\n', "<br/>\n");
+                    out.push_str(&format!("<p{attrs}>{text}</p>\n"));
+                }
                 (None, None) => {
                     let text = html_linked(&written(e)).replace('\n', "<br/>\n");
                     // A paragraph's part carried on from the page before goes
@@ -1023,7 +1113,18 @@ pub fn to_markdown_with_options(
             // label) prints nothing: a blank paragraph would say nothing
             // either. What was read in its image follows it as paragraphs
             // of their own.
-            "doco:Figure" if e.text.trim().is_empty() => {}
+            "doco:Figure" | DESCRIPTION if e.text.trim().is_empty() => {}
+            // What a model wrote, set apart as a quote under a label that
+            // says it is a description: Markdown is for a person, who
+            // should not take it for the document's words.
+            DESCRIPTION => {
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                let label = md_label(e).unwrap_or_default();
+                let text = md_linked(e, opts, Context::Block).replace('\n', "  \n> ");
+                out.push_str(&format!("> *{label}* {text}\n\n"));
+            }
             _ => {
                 // A paragraph's part carried on from the page before goes on
                 // in the paragraph it continues.
@@ -1046,6 +1147,12 @@ pub fn to_markdown_with_options(
                 match (&e.turn, &e.message) {
                     (Some(t), _) => out.push_str(&format!("{}\n\n", md_turn(e, t))),
                     (None, Some(m)) => out.push_str(&format!("{}\n\n", md_message(e, m))),
+                    // Text a recording shows or places in time, after when.
+                    (None, None) if e.time.is_some() => out.push_str(&format!(
+                        "{} {}\n\n",
+                        md_label(e).unwrap_or_default(),
+                        md_linked(e, opts, Context::Block).replace('\n', "  \n")
+                    )),
                     // A paragraph whose lines were stacked by hand keeps their
                     // breaks, as CommonMark hard breaks: a plain line end reads
                     // as a space.
@@ -1080,6 +1187,116 @@ mod tests {
         c.id = "p3".into();
         c.page = 1;
         vec![a, b, c]
+    }
+
+    /// A figure of two fragments, described, between two paragraphs.
+    fn described_figure() -> Vec<Element> {
+        let mut a = para("Sales", vec![]);
+        a.kind = "doco:Figure".into();
+        a.figure = Some("figure-0-1".into());
+        let mut b = a.clone();
+        b.text = "40%".into();
+        vec![
+            para("Before the chart.", vec![]),
+            a,
+            b,
+            Element::description(
+                "A bar chart of sales by region, rising.",
+                Some("figure-0-1".into()),
+                "vlm",
+            ),
+            para("After the chart.", vec![]),
+        ]
+    }
+
+    /// Speech, text on the screen and a description of a shot, in time.
+    fn timeline() -> Vec<Element> {
+        let shot = Element {
+            time: Some(TimeSpan::new(0, 72_250)),
+            ..Element::description("A woman at a lectern before a screen.", None, "vlm")
+        };
+        let shown = Element {
+            time: Some(TimeSpan::new(65_000, 72_250)),
+            on_screen: true,
+            ..para("Q3 RESULTS", vec![])
+        };
+        vec![
+            shot,
+            turn("Ada Park: Sales rose.", Some("Ada Park"), 61_000),
+            shown,
+        ]
+    }
+
+    #[test]
+    fn a_description_is_shown_as_one_a_model_wrote_after_its_figure() {
+        let md = to_markdown(&described_figure());
+        assert_eq!(
+            md,
+            "Before the chart.\n\nSales\n\n40%\n\n\
+             > *Description:* A bar chart of sales by region, rising.\n\n\
+             After the chart.\n\n"
+        );
+        let x = to_xhtml(&described_figure());
+        assert!(
+            x.contains(
+                "<div class=\"doco-figure-text\">40%</div>\n\
+                 <p class=\"doc-description\" data-provenance=\"vlm\" \
+                 data-describes=\"figure-0-1\">A bar chart of sales by region, rising.</p>\n\
+                 </figure>\n<p>After the chart.</p>"
+            ),
+            "{x}"
+        );
+    }
+
+    #[test]
+    fn speech_text_on_the_screen_and_a_shot_are_written_with_their_times() {
+        assert_eq!(
+            to_markdown(&timeline()),
+            "> *Description (00:00\u{2013}01:12):* A woman at a lectern before a screen.\n\n\
+             **Ada Park** (01:01): Sales rose.\n\n\
+             (01:05, on screen) Q3 RESULTS\n\n"
+        );
+        let x = to_xhtml(&timeline());
+        for want in [
+            "<p class=\"doc-description\" data-provenance=\"vlm\" data-start-ms=\"0\" \
+             data-end-ms=\"72250\">A woman at a lectern before a screen.</p>",
+            "<p data-speaker=\"Ada Park\" data-start-ms=\"61000\" data-end-ms=\"65000\">\
+             <b>Ada Park</b>: Sales rose.</p>",
+            "<p data-start-ms=\"65000\" data-end-ms=\"72250\" data-on-screen=\"true\">Q3 RESULTS</p>",
+        ] {
+            assert!(x.contains(want), "{want}\n{x}");
+        }
+    }
+
+    #[test]
+    fn a_description_is_escaped_where_it_is_set_and_says_nothing_when_empty() {
+        let odd = Element::description(
+            "# Not a heading\n\n- not *an* item <b>x</b> [a](b)\n> no quote",
+            None,
+            "vlm",
+        );
+        let empty = Element::description("  ", None, "vlm");
+        let instant = Element {
+            time: Some(TimeSpan::new(5_000, 5_000)),
+            ..Element::description("A frame.", Some("f\"1".into()), "vlm")
+        };
+        let els = [item("one", 0), odd, item("two", 0), empty, instant];
+        assert_eq!(
+            to_markdown(&els),
+            "- one\n\n\
+             > *Description:* \\# Not a heading  \n\
+             > \\- not \\*an\\* item \\<b>x\\</b> [a\\](b)  \n\
+             > \\> no quote\n\n\
+             - two\n\n\
+             > *Description (00:05):* A frame.\n\n"
+        );
+        let x = to_xhtml(&els);
+        assert!(
+            x.contains("- not *an* item &lt;b&gt;x&lt;/b&gt; [a](b)<br/>\n&gt; no quote</p>"),
+            "{x}"
+        );
+        assert!(x.contains("data-describes=\"f&quot;1\""), "{x}");
+        assert_eq!(x.matches("doc-description").count(), 2, "{x}");
     }
 
     #[test]

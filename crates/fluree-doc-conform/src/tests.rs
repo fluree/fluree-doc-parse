@@ -314,3 +314,38 @@ fn a_paragraph_a_page_break_cut_conforms_as_one() {
         assert_eq!(conform(&els, &Notes::default()), [], "{:?}", els[1].text);
     }
 }
+
+#[test]
+fn a_described_figure_and_a_timeline_read_back_as_written() {
+    use fluree_doc_model::{TimeSpan, Turn};
+    let figure = Element {
+        figure: Some("figure-0-1".into()),
+        ..el("doco:Figure", "Sales 40%")
+    };
+    let mut said = el("doco:Paragraph", "Ada Park: Sales rose.");
+    said.turn = Some(Turn::new(Some("Ada Park".into()), 61_000, 65_000));
+    let els = vec![
+        heading("Results", 1),
+        el("doco:Paragraph", "Before the chart."),
+        figure,
+        Element::description(
+            "A bar chart: sales *rising* in # regions.\nNo labels.",
+            Some("figure-0-1".into()),
+            "vlm",
+        ),
+        item("A point.", 0),
+        Element::description("A photograph.", None, "vlm"),
+        Element {
+            time: Some(TimeSpan::new(0, 72_250)),
+            ..Element::description("A woman at a lectern.", None, "vlm")
+        },
+        said,
+        Element {
+            time: Some(TimeSpan::new(65_000, 65_000)),
+            on_screen: true,
+            ..el("doco:Paragraph", "Q3 RESULTS")
+        },
+    ];
+    let v = conform(&els, &Notes::default());
+    assert!(v.is_empty(), "{v:#?}");
+}
