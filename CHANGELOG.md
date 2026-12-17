@@ -9,7 +9,9 @@
   description of a figure or a shot: in the text projection as its own block
   at its place, with no marker, told apart by its kind, its provenance and a
   `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
-  sent, why an answer was dropped). DoCO writes it as a `doc:Description`
+  sent, why an answer was dropped; a dropped one is said by
+  `Notes::summary`, on stderr and in the Markdown and XHTML comment, as an
+  unread page is). DoCO writes it as a `doc:Description`
   node with `doc:describes` to the figure's nodes and `doc:provenance`, and
   the readings as `doc:descriptionReadings`; Markdown as a quote labelled
   `*Description:*`; XHTML as `<p class="doc-description">`. Time is one

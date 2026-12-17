@@ -211,7 +211,7 @@ fn clock(ms: u64) -> String {
 
 /// A stretch of a recording as clock readings: `01:05–01:12`, or `01:05`
 /// for an instant.
-fn clock_span(t: TimeSpan) -> String {
+pub(crate) fn clock_span(t: TimeSpan) -> String {
     let (a, b) = (clock(t.start_ms), clock(t.end_ms));
     if a == b {
         a
