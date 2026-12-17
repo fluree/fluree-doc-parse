@@ -8,8 +8,9 @@
 //! it is read here, with mail's MIME parser, and its page by the HTML reader
 //! ([`fluree_doc_html`]) as any saved page is, with no message in it.
 //!
-//! * **The page** is the part the body's `start` names, else the first that
-//!   is HTML. Some savers set it in a multipart of its own, beside its text
+//! * **The page** is the part the body's `start` names, where that part is
+//!   HTML or holds a page, else the first HTML part no other sets in a
+//!   frame. Some savers set it in a multipart of its own, beside its text
 //!   (`multipart/alternative`), and it is looked for there too.
 //! * **A frameset** (Excel saves a workbook so, a sheet a frame) is read as
 //!   the pages its frames show, in the order it sets them. A frame whose

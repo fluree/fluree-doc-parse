@@ -16,10 +16,10 @@ HTML reader's.
 
 - **The page** is the part the body's `start` names (by its `Content-ID`,
   with its angle brackets or without) where that part is HTML, else the
-  first HTML part no other part sets in a frame, also where it is set in a multipart of its own beside
-  its text, as WizMime and Internet Explorer 8 may set it. A page in XHTML
-  (`application/xhtml+xml`) is read as XML means it, as an
-  [`.xhtml` page](office-and-web.md#html) is.
+  first HTML part no other part sets in a frame, also where it is set in a
+  multipart of its own beside its text, as WizMime and Internet Explorer 8
+  may set it. A page in XHTML (`application/xhtml+xml`) is read as XML
+  means it, as an [`.xhtml` page](office-and-web.md#html) is.
 - **A frameset** shows other pages and holds none of its own: the pages its
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
