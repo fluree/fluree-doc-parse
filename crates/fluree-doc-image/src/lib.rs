@@ -70,9 +70,12 @@ pub struct Header {
 /// What [`decode`] holds at once, under this cap and [`MAX_DECODED_BYTES`]:
 /// the image as stored (at most 512 MiB), its eight-bit copy where it is
 /// stored deeper, and a second copy while a quarter turn by its EXIF
-/// orientation is made. The worst case is an 8-bit RGBA image at the cap
-/// turned a quarter: about 1 GB (985 MiB measured). Unturned, or grey, it
-/// is half that or less. An OCR engine reading it adds an RGB copy (384 MB
+/// orientation is made. An 8-bit RGBA image at the cap turned a quarter
+/// takes about 1 GB (985 MiB measured); unturned, or grey, half that or
+/// less. The worst case is a GIF at the cap whose frame does not span its
+/// screen's width: the frame is read into RGBA of its own beside the
+/// screen's, its indices beside both, nine bytes a pixel, about 1.15 GB
+/// (9.0 bytes a pixel measured at 64 million). An OCR engine reading it adds an RGB copy (384 MB
 /// at the cap) once the turn is done, and its own working memory.
 pub const MAX_PIXELS: u64 = fluree_doc_model::budget::scaled(128_000_000);
 

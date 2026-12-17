@@ -847,7 +847,7 @@ is drawn at the scale that fits, and `--verbose` says so in the same words
 (`p0_full sent at 0.8x (8000x8000 px), the most 64000000 pixels allow
 (--max-render-pixels)`); one past what may be decoded at all (128 million
 pixels) is refused from its header. What decoding, reducing and making the
-PNG hold at their peak, up to 24 bytes a pixel of the PNG and 7 of the
+PNG hold at their peak, up to 24 bytes a pixel of the PNG and 9 of the
 image decoded, is spent from the document's memory before anything is
 decoded, and given back after ([Read by a model](../inputs/images.md#read-by-a-model)).
 
