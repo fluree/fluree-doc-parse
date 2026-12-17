@@ -43,7 +43,8 @@ HTML reader's.
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
   a web page is. `x-user-defined`, which Internet Explorer writes of a page
-  whose charset it did not know, declares none, as browsers take it.
+  whose charset it did not know, declares none, as browsers take it; in the
+  page's own `<meta>`, it is read as Windows-1252, as browsers read it there.
 - **Metadata**: the page's `<title>` and `<meta name="author">`. Where it has
   no title, the archive's `Subject` is, as browsers repeat the title there.
   The archive's date is when the page was saved, and is left out.

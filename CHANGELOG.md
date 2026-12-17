@@ -10,7 +10,9 @@
   `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
   page is the part `start` names, else the first HTML part no other sets in a
   frame; one in XHTML is read as XML means it, and one that holds no text is
-  said to on stderr.
+  said to on stderr. A page, in an archive or not, whose `<meta>` declares
+  `x-user-defined` is read as Windows-1252, as a browser reads it, not as
+  private-use characters.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
   one budget; title, creators and dates from the package document. Pages of

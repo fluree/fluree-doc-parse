@@ -850,6 +850,16 @@ mod tests {
         let ie8 = "From: \"Saved by Windows Internet Explorer 8\"\r\nSubject: Menu\r\n";
         let read = parse(&archive(ie8, "", &[page])).unwrap();
         assert_eq!(texts(&read), ["Café crème brûlée"]);
+        // Labelled so by the page's own `<meta>`, its part naming none.
+        let page = (
+            "Content-Type: text/html\r\n\
+             Content-Transfer-Encoding: quoted-printable\r\n\
+             Content-Location: http://example.com/menu",
+            "<html><head><meta http-equiv=3DContent-Type content=3D\"text/html; =\r\n\
+             charset=3Dx-user-defined\"></head><body><p>Caf=E9 cr=E8me br=FBl=E9e</p></body></html>",
+        );
+        let read = parse(&archive(ie8, "", &[page])).unwrap();
+        assert_eq!(texts(&read), ["Café crème brûlée"]);
     }
 
     #[test]

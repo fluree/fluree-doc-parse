@@ -358,7 +358,8 @@ fn number_from(before: usize, elements: &mut [Element]) {
 /// charset, and text in a legacy encoding that uses any byte above ASCII is
 /// almost never valid UTF-8 by accident. Labels resolve as browsers resolve
 /// them, so `iso-8859-1` is read as Windows-1252, which has the curly quotes
-/// pages declared as Latin-1 actually use.
+/// pages declared as Latin-1 actually use, and `x-user-defined` as
+/// Windows-1252 too.
 pub fn decode(bytes: &[u8]) -> String {
     let marked = encoding_rs::Encoding::for_bom(bytes).or_else(|| {
         let opens = |utf16: &[u8]| bytes.starts_with(utf16);
@@ -385,7 +386,15 @@ pub fn decode(bytes: &[u8]) -> String {
         .into_iter()
         .flatten()
         // A page cannot declare itself UTF-16 from inside its own bytes.
-        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
+        // A browser reads `x-user-defined` in a `<meta>` as Windows-1252.
+        .map(|e| {
+            if e == encoding_rs::X_USER_DEFINED {
+                encoding_rs::WINDOWS_1252
+            } else {
+                e
+            }
+        });
     match declared {
         Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
         None => fluree_doc_model::charset::decode_undeclared(bytes),
@@ -5229,6 +5238,24 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn a_page_declared_x_user_defined_is_read_as_windows_1252() {
+        // As a browser reads it, whatever the text shows: decoded as
+        // declared, each byte past ASCII would be a private-use character.
+        let cyrillic = encoding_rs::WINDOWS_1251.encode("<p>Привет</p>").0;
+        for head in [
+            "<meta charset=x-user-defined>",
+            "<meta http-equiv=Content-Type content=\"text/html; charset=x-user-defined\">",
+        ] {
+            let page = [head.as_bytes(), &cyrillic].concat();
+            assert_eq!(
+                decode(&page),
+                encoding_rs::WINDOWS_1252.decode(&page).0,
+                "{head}"
+            );
+        }
     }
 
     #[test]
