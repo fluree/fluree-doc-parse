@@ -38,7 +38,7 @@ pub(crate) fn read_image(
     let load = &mut |_| Ok(std::borrow::Cow::Borrowed(bytes));
     let mut read = read_images(file, &[crop], load, budget, config, verbose)?;
     match read.failures.pop() {
-        Some((_, e)) => Err(e),
+        Some((_, e)) => Err(e.into()),
         None => Ok(read.readings),
     }
 }
@@ -50,8 +50,10 @@ pub(crate) struct ImagesRead {
     pub(crate) readings: Readings,
     /// The images read that hold no text: a real answer, and a reading.
     pub(crate) empty: Vec<String>,
-    /// The images that could not be read, each with why.
-    pub(crate) failures: Vec<(String, String)>,
+    /// The images that could not be read, each with why: one the document
+    /// had no memory left to make its PNG for apart
+    /// ([`NotPng::PastBudget`]), to be listed past the memory limit.
+    pub(crate) failures: Vec<(String, NotPng)>,
 }
 
 /// Read the images a document places in its flow, each as [`read_image`]
@@ -63,7 +65,9 @@ pub(crate) struct ImagesRead {
 /// ([`in_batches`]), so no more of them are held at once than one batch.
 /// A GIF or a BMP, sent as a PNG, is charged to `budget`, what the
 /// document has left, while the PNG is made ([`write_as_png`]); one it has
-/// no room left for is not sent, and why is its answer.
+/// no room left for is not sent, and why is its answer
+/// ([`NotPng::PastBudget`]): the budget can have filled up since the image
+/// was counted.
 ///
 /// Returns what came of each image: its reading, keyed by crop, that it
 /// held no text, or why it could not be read (its bytes among them). Fails
@@ -106,11 +110,18 @@ pub(crate) fn read_images<'b>(
     };
     let prompt = escalate::prompt_for_crop(&page, &[]);
     let workers = config.escalation.concurrency.clamp(1, 32);
-    let mut load = |i| load(i).and_then(|b| Sent::of(b, budget));
+    let mut load = |i| {
+        load(i)
+            .map_err(NotPng::Failed)
+            .and_then(|b| Sent::of(b, budget))
+    };
     let read = in_batches(images.len(), workers, HELD_BYTES, &mut load, |batch| {
         read_each(batch, workers, |(_, image)| {
             reader.read_typed(&image.bytes, image.mime, &prompt)
         })
+        .into_iter()
+        .map(|got| got.map_err(NotPng::Failed))
+        .collect()
     });
     for (crop, got) in images.iter().zip(read) {
         match got {
@@ -135,9 +146,10 @@ impl<'b> Sent<'b> {
     /// and a BMP, which the model does not take, go as a PNG, which loses
     /// nothing of either ([`write_as_png`], what that holds charged to
     /// `budget` while it is made).
-    fn of(bytes: std::borrow::Cow<'b, [u8]>, budget: &mut Budget) -> Result<Self, String> {
+    fn of(bytes: std::borrow::Cow<'b, [u8]>, budget: &mut Budget) -> Result<Self, NotPng> {
         use fluree_doc_pdf::image::Format;
-        let format = Format::sniff(&bytes).ok_or("not an image a model is sent")?;
+        let format = Format::sniff(&bytes)
+            .ok_or_else(|| NotPng::Failed("not an image a model is sent".into()))?;
         if !goes_as_png(format) {
             let mime = format.mime();
             return Ok(Sent { bytes, mime });
@@ -157,13 +169,24 @@ fn goes_as_png(format: fluree_doc_pdf::image::Format) -> bool {
     matches!(format, Format::Gif | Format::Bmp)
 }
 
-/// Why an image is not sent to a model as a PNG ([`write_as_png`]).
+/// Why an image is not sent to a model as a PNG ([`write_as_png`]), or,
+/// from [`read_images`], why a model did not read it.
 #[derive(Debug)]
 pub(crate) enum NotPng {
     /// Making the PNG would take more memory than the document has left.
     PastBudget(TooLarge),
-    /// It does not decode, or states more pixels than a model is sent.
+    /// It does not decode, or states more pixels than a model is sent; or
+    /// its bytes could not be loaded, or the model could not read it.
     Failed(String),
+}
+
+impl std::fmt::Display for NotPng {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotPng::PastBudget(e) => e.fmt(f),
+            NotPng::Failed(e) => f.write_str(e),
+        }
+    }
 }
 
 impl From<NotPng> for String {
@@ -291,14 +314,14 @@ const HELD_BYTES: usize = 64 << 20;
 /// `held` bytes or more, read, and dropped before the next batch is loaded.
 /// An item that cannot be loaded is answered with why. The answers in the
 /// order of the items.
-fn in_batches<B: AsRef<[u8]>>(
+fn in_batches<B: AsRef<[u8]>, E>(
     n: usize,
     workers: usize,
     held: usize,
-    load: &mut dyn FnMut(usize) -> Result<B, String>,
-    mut read: impl FnMut(&[(usize, B)]) -> Vec<Answer>,
-) -> Vec<Answer> {
-    let mut answers: Vec<Option<Answer>> = (0..n).map(|_| None).collect();
+    load: &mut dyn FnMut(usize) -> Result<B, E>,
+    mut read: impl FnMut(&[(usize, B)]) -> Vec<Answer<E>>,
+) -> Vec<Answer<E>> {
+    let mut answers: Vec<Option<Answer<E>>> = (0..n).map(|_| None).collect();
     let mut next = 0;
     while next < n {
         let mut batch: Vec<(usize, B)> = Vec::new();
@@ -325,7 +348,7 @@ fn in_batches<B: AsRef<[u8]>>(
 
 /// What a reader answers for one image: its text, `None` for an image with
 /// nothing printed on it, or why it could not be read.
-type Answer = Result<Option<String>, String>;
+type Answer<E = String> = Result<Option<String>, E>;
 
 /// `read` applied to each of `items` by up to `workers` threads, the
 /// results in the order of `items`. A panic in `read` is not caught: the
@@ -574,7 +597,9 @@ mod tests {
             assert!(Sent::of(gif_stating(20, 10).into(), budget).is_ok());
             assert!(sent_size(&gif_stating(20, 10), budget).is_ok());
             for refused in [
-                Sent::of(gif_stating(21, 10).into(), budget).err(),
+                Sent::of(gif_stating(21, 10).into(), budget)
+                    .err()
+                    .map(String::from),
                 sent_size(&gif_stating(21, 10), budget)
                     .err()
                     .map(String::from),
@@ -624,8 +649,14 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // Refused as it is sent, too, with the typed reason the image is
+        // listed by: the budget can have filled up since it was counted.
         let e = Sent::of(gif.as_slice().into(), &mut budget).err().unwrap();
-        assert!(e.contains("of memory a document may take"), "{e}");
+        assert!(matches!(e, NotPng::PastBudget(_)), "{e:?}");
+        assert!(
+            e.to_string().contains("of memory a document may take"),
+            "{e}"
+        );
         assert_eq!(budget.memory_spent(), 1000);
         // A PNG or a JPEG, sent as it is, is not decoded, and not charged.
         let mut png = std::io::Cursor::new(Vec::new());
