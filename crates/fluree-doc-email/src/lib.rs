@@ -278,10 +278,13 @@ pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
     assemble(msg::read(bytes, Reading::Elements)?)
 }
 
-/// The files a message carries, whatever its format: what
-/// [`parse`] would list, without making its body into elements. An HTML
-/// body is read for the images it shows, and those are inline, as
-/// [`parse`] marks them: a logo the body draws is not a file to read.
+/// The files a message carries, whatever its format, without making its
+/// body into elements. An HTML body is read for the images it shows, and
+/// those are inline, as [`parse`] marks them: a logo the body draws is not
+/// a file to read. Of an Outlook message, not always what [`parse`] lists:
+/// [`parse`] makes the body into elements before it reads the files, and
+/// the messages attached whole take what the body leaves of the budget, so
+/// one whose body takes much of it keeps less of them there than here.
 pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailError> {
     let mut read = read(bytes, Reading::Files)?;
     if let Body::Html(html) = &read.body {
