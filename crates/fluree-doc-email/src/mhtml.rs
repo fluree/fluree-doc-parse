@@ -14,10 +14,12 @@
 //!   (`multipart/alternative`), and it is looked for there too.
 //! * **A frameset** (Excel saves a workbook so, a sheet a frame) is read as
 //!   the pages its frames show, in the order it sets them. A frame whose
-//!   links open pages in another frame (Excel's sheet tabs, a site's menu)
-//!   is navigation: the pages it opens are read in its place, each as in
-//!   the frame its link targets, so that a page's link within its own frame
-//!   (from sheet to sheet) does not make it navigation too. Frames set in
+//!   links open pages the archive holds in another frame (Excel's sheet
+//!   tabs, a site's menu) is navigation: the pages it opens are read in its
+//!   place, each as in the frame its link targets. A page so opened is read
+//!   whatever it links to, never taken for navigation in turn; what a page
+//!   read opens in its own frame (a table of contents' chapters) is read
+//!   after all else. Frames set in
 //!   a page (`<iframe>`), for the most part a site's advertising and
 //!   widgets, are left out, and [`Archive::left_out`] says so. An HTML part
 //!   no frame names (Word's `header.htm`) is not read.
@@ -172,11 +174,14 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Archive, MhtmlE
 /// Read into `elements` what the archive shows, from its root, `html`:
 /// the root, or where it is a frameset, the pages its frames show, in the
 /// order it sets them, a frame that is a frameset in turn read as its own.
-/// A frame whose links open pages in another frame (Excel's sheet tabs, a
-/// site's menu) is the frameset's navigation: what it opens, where the
-/// archive holds it, is read in its place, as in the frame its link
-/// targets (a link of its own to that frame, Excel's from sheet to sheet,
-/// does not make it navigation too), and its links are not. A frameset
+/// A frame whose links open pages the archive holds in another frame
+/// (Excel's sheet tabs, a site's menu) is the frameset's navigation: what
+/// it opens is read in its place, as in the frame its link targets (a link
+/// of its own to that frame, Excel's from sheet to sheet, does not make it
+/// navigation too), and its links are not. A page so opened is read as a
+/// page whatever it links to, as is one whose links open no page held.
+/// What a page read opens in its own frame (a table of contents' chapters)
+/// is read once the rest is, as a page too. A frameset
 /// none of whose frames the archive holds is read as the page it is, for
 /// the text it holds for a browser that shows no frames. A part no frame
 /// names (Word's `header.htm`, whose header and footer a page draws
@@ -196,7 +201,19 @@ fn show(
     let mut framed = Vec::new();
     let mut root = Some(html);
     let mut next = vec![0];
-    while let Some(i) = next.pop() {
+    // The pages read pages open in their own frame, read once all else is.
+    let mut later: Vec<usize> = Vec::new();
+    // Whether a page is opened by a link (of navigation, or of a page read
+    // in its own frame): content, never navigation itself.
+    let mut opened = vec![false; pages.len()];
+    loop {
+        let Some(i) = next.pop() else {
+            if later.is_empty() {
+                break;
+            }
+            next.extend(later.drain(..).rev());
+            continue;
+        };
         if std::mem::replace(&mut seen[i], true) {
             continue;
         }
@@ -206,7 +223,10 @@ fn show(
             None => page.read(budget)?,
         };
         let base = page.location.as_deref();
-        if fluree_doc_html::is_frameset(&html, budget)? {
+        // Parsed once, whether it is read or, a frameset or navigation, its
+        // memory given back.
+        let parsed = fluree_doc_html::Page::parse(&html, budget)?;
+        if parsed.is_frameset() {
             let frames: Vec<(usize, Option<String>)> = tags(&html, &["frame"], &["src", "name"])
                 .into_iter()
                 .filter_map(|mut a| {
@@ -215,6 +235,7 @@ fn show(
                 })
                 .collect();
             if !frames.is_empty() {
+                parsed.discard(budget);
                 for (at, name) in frames.into_iter().rev() {
                     names.extend(name.clone());
                     frame_of[at] = frame_of[at].take().or(name);
@@ -223,37 +244,58 @@ fn show(
                 continue;
             }
         }
-        let own = frame_of[i].as_deref();
-        let elsewhere: Vec<_> = tags(&html, &["a"], &["href", "target"])
-            .into_iter()
-            .filter(|a| {
-                a[1].as_deref()
-                    .is_some_and(|t| names.contains(t) && own != Some(t))
-            })
-            .collect();
-        if !elsewhere.is_empty() {
+        // The held pages, other than itself, its links open in a frame
+        // other than its own: where there is one, it is navigation.
+        let own = frame_of[i].clone();
+        let mut opens = Vec::new();
+        let mut stays = Vec::new();
+        for mut a in tags(&html, &["a"], &["href", "target"]) {
+            let Some(target) = a[1].take().filter(|t| names.contains(t)) else {
+                continue;
+            };
+            let Some(at) = a[0].as_deref().and_then(|h| index.find(base, h)) else {
+                continue;
+            };
+            if at == i {
+                continue;
+            }
+            if own.as_ref() == Some(&target) {
+                stays.push(at);
+            } else {
+                opens.push((at, target));
+            }
+        }
+        // A page opened is read whatever it links to: a news page that
+        // links to a sub-menu loses its text, taken for navigation, where
+        // only the menu's links would be lost the other way.
+        if !opens.is_empty() && !opened[i] {
+            parsed.discard(budget);
             // A page opened is set in the frame its link targets, where no
             // frame sets it already: a link it holds to that frame is then
             // its own, and does not make it navigation in turn.
-            let opens: Vec<usize> = elsewhere
-                .into_iter()
-                .filter_map(|mut a| {
-                    let at = index.find(base, a[0].as_deref()?)?;
-                    if frame_of[at].is_none() {
-                        frame_of[at] = a[1].take();
-                    }
-                    Some(at)
-                })
-                .collect();
-            next.extend(opens.into_iter().rev());
+            for (at, target) in opens.into_iter().rev() {
+                if frame_of[at].is_none() {
+                    frame_of[at] = Some(target);
+                }
+                opened[at] = true;
+                next.push(at);
+            }
             continue;
         }
+        // A page it opens in its own frame (a table of contents' chapters)
+        // is read once all the frames show and their navigation opens is,
+        // where none of them is it: a sheet's link to another sheet leaves
+        // the sheets in the tabs' order.
+        for &at in &stays {
+            opened[at] = true;
+        }
+        later.extend(stays);
         framed.extend(
             tags(&html, &["frame", "iframe"], &["src"])
                 .iter()
                 .filter_map(|a| index.find(base, a[0].as_deref()?)),
         );
-        fluree_doc_html::parse_after(elements, &html, budget)?;
+        parsed.append_to(elements);
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
 }
@@ -721,6 +763,15 @@ mod tests {
             "{:?}",
             texts(&read)
         );
+        // Nor does a link from the first sheet to the third take the
+        // third out of the tabs' order.
+        let mut linked = parts;
+        linked[1].1 = "<p>Sheet one</p><p><a href=sheet003.htm target=frSheet>go</a></p>";
+        let read = parse(&archive("", "", &linked)).unwrap();
+        assert_eq!(
+            texts(&read),
+            ["Sheet one", "go", "Sheet two", "Sheet three"]
+        );
     }
 
     #[test]
@@ -752,6 +803,100 @@ mod tests {
         let read = parse(&archive("", "", &parts)).unwrap();
         assert_eq!(texts(&read), ["Home text", "News text", "Back"]);
         assert!(read.left_out.is_empty());
+    }
+
+    /// A site saved as a frameset of `menu` and `main` (`home`), with the
+    /// other pages in `rest`, (path, HTML).
+    fn site(rest: &[(&str, &'static str)]) -> Archive {
+        let frameset = "<frameset cols=\"20%,*\"><frame src=menu name=menu>\
+                        <frame src=home name=main></frameset>";
+        let parts: Vec<(String, &str)> = [("", frameset)]
+            .iter()
+            .chain(rest)
+            .map(|(path, body)| {
+                (
+                    format!("Content-Type: text/html\r\nContent-Location: http://x/{path}"),
+                    *body,
+                )
+            })
+            .collect();
+        let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (h.as_str(), *b)).collect();
+        parse(&archive("", "", &parts)).unwrap()
+    }
+
+    #[test]
+    fn a_page_whose_links_open_no_page_held_is_read() {
+        // Saved as a browser saves a framed site, the pages shown alone:
+        // the article links to a page the archive does not hold.
+        let read = site(&[
+            ("menu", "<a href=home target=main>Home</a>"),
+            (
+                "home",
+                "<p>Home text</p><p><a href=submenu target=menu>More</a></p>",
+            ),
+        ]);
+        assert_eq!(texts(&read), ["Home text", "More"]);
+        // A menu none of whose pages is held is read as the page it is.
+        let read = site(&[
+            (
+                "menu",
+                "<p>Menu</p><a href=a target=main>A</a> <a href=b target=main>B</a>",
+            ),
+            ("home", "<p>Home text</p>"),
+        ]);
+        assert_eq!(texts(&read), ["Menu", "A B", "Home text"]);
+    }
+
+    #[test]
+    fn the_pages_a_read_page_opens_in_its_own_frame_are_read_after_it() {
+        // The menu opens a table of contents in `main`, whose links open
+        // the chapters there in turn.
+        let read = site(&[
+            (
+                "menu",
+                "<a href=home target=main>Home</a> <a href=toc target=main>Contents</a>",
+            ),
+            ("home", "<p>Home text</p>"),
+            (
+                "toc",
+                "<p><a href=ch1 target=main>Chapter 1</a> <a href=ch2 target=main>Chapter 2</a></p>",
+            ),
+            // A chapter is a page, whatever it opens in the menu.
+            (
+                "ch1",
+                "<p>Chapter one</p><p><a href=menu target=menu>Menu</a></p>",
+            ),
+            ("ch2", "<p>Chapter two</p>"),
+        ]);
+        assert_eq!(
+            texts(&read),
+            [
+                "Home text",
+                "Chapter 1 Chapter 2",
+                "Chapter one Menu",
+                "Chapter two"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_a_menu_opens_is_read_though_it_opens_a_page_in_the_menu() {
+        // The news page the menu opens in `main` links to a sub-menu, held,
+        // in `menu`: it is a page, not navigation, and the sub-menu is not
+        // read.
+        let read = site(&[
+            (
+                "menu",
+                "<a href=home target=main>Home</a> <a href=news target=main>News</a>",
+            ),
+            ("home", "<p>Home text</p>"),
+            (
+                "news",
+                "<p>News text</p><a href=menu2 target=menu>More menus</a>",
+            ),
+            ("menu2", "<a href=home target=main>Home</a>"),
+        ]);
+        assert_eq!(texts(&read), ["Home text", "News text", "More menus"]);
     }
 
     #[test]
@@ -1153,6 +1298,31 @@ mod tests {
             parse_within(&bytes(100), &mut budget()),
             Err(MhtmlError::TooLarge(_))
         ));
+    }
+
+    #[test]
+    fn a_page_takes_the_work_in_an_archive_it_takes_alone() {
+        // Its tags' attributes most of its work: counted twice (once to
+        // tell whether it is a frameset), it was refused in an archive and
+        // read as a saved page.
+        let attrs: String = (0..300).map(|n| format!(" a{n}=1")).collect();
+        let page = format!("<html><head><title>T</title></head><body><p>A</p><div{attrs}>B</div>");
+        let least = |read: &dyn Fn(&mut Budget) -> bool| {
+            let (mut lo, mut hi) = (0u64, 1 << 28);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if read(&mut Budget::new(1 << 30, mid)) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            lo
+        };
+        let alone = least(&|b| fluree_doc_html::parse_within(&page, b).is_ok());
+        let bytes = archive(BLINK, "", &[(PAGE.0, page.as_str())]);
+        let archived = least(&|b| parse_within(&bytes, b).is_ok());
+        assert_eq!(archived, alone);
     }
 
     #[test]

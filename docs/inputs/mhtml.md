@@ -24,13 +24,18 @@ HTML reader's.
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
   in turn as its own frames. Excel saves a workbook so, a sheet a frame. A
-  frame whose links open pages in another frame is the frameset's navigation,
-  as Excel's sheet tabs and a site's menu are: the pages it opens that the
-  archive holds are read in its place (each sheet of the workbook), each as
-  the page of the frame its link targets, and its links are not. A page so
-  opened that links within its own frame (a sheet to the next, an article
-  back to the home page) is read as a page, not taken for navigation too. A
-  frameset none of whose frames the archive holds is read as the page it is.
+  frame whose links open pages the archive holds in another frame is the
+  frameset's navigation, as Excel's sheet tabs and a site's menu are: the
+  pages it opens are read in its place (each sheet of the workbook), each as
+  the page of the frame its link targets, and its links are not. A page whose
+  links open no page the archive holds (a browser saves the pages shown, not
+  the others a menu names) is read as a page. A page so opened is read as a
+  page whatever it links to, never taken for navigation in turn: a news page
+  linking to a sub-menu keeps its text, and only the sub-menu is not read. The
+  pages it opens in its own frame that nothing else does (a sheet's link to
+  the next, a table of contents' chapters) are read once the rest is, as pages
+  too. A frameset none of whose frames the archive holds is read
+  as the page it is.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
   on stderr (`not read: the pages in its frames`), and a library caller finds
