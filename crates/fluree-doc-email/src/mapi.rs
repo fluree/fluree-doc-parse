@@ -430,7 +430,7 @@ pub fn files(
                 bytes,
             );
             let stem = noted(&stem);
-            if let Err(e) = spend_part(&file, depth, false, budget, ahead) {
+            if let Err(e) = spend_part(&file, None, depth, budget, ahead) {
                 budget.free_blocks(held);
                 left_out.push(format!("attachment {stem}.eml ({e})"));
                 continue;
@@ -464,26 +464,35 @@ pub fn files(
         let hidden = a.fixed(ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
         let content_id = a.string(ATTACH_CONTENT_ID);
         let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
-        let file = AttachedFile::new(filename.clone(), content_type, inline, bytes.into_owned())
+        // What it comes to in its `.eml` is spent before its bytes are
+        // copied out of the container: a file refused is never held.
+        let named = AttachedFile::new(filename.clone(), content_type, inline, Vec::new())
             .with_content_id(content_id.as_deref());
-        if let Err(e) = spend_part(&file, depth, true, budget, ahead) {
+        if let Err(e) = spend_part(&named, Some(bytes.len()), depth, budget, ahead) {
             left_out.push(format!("attachment {name} ({e})"));
             continue;
         }
+        let mut file = AttachedFile::new(
+            named.info.filename,
+            named.info.content_type,
+            inline,
+            bytes.into_owned(),
+        );
+        file.content_id = named.content_id;
         out.push(file);
     }
     out
 }
 
 /// Spend ahead, into `ahead`, what `file` comes to as a part of the `.eml`
-/// of its message, `depth` deep: its part's header, and its bytes where
-/// they are not spent already (`bytes`, a file rather than an `.eml`
-/// written). Nothing of the message read itself, depth 0, which is no
-/// `.eml`.
+/// of its message, `depth` deep: its part's header, and its `bytes` where
+/// they are not spent already (a file's length, rather than `None` for an
+/// `.eml` written). Nothing of the message read itself, depth 0, which is
+/// no `.eml`.
 fn spend_part(
     file: &AttachedFile,
+    bytes: Option<usize>,
     depth: usize,
-    bytes: bool,
     budget: &mut Budget,
     ahead: &mut usize,
 ) -> Result<(), TooLarge> {
@@ -491,8 +500,8 @@ fn spend_part(
         return Ok(());
     }
     let mut cost = reserve(part_head(file).len() + 2, depth - 1);
-    if bytes {
-        cost = cost.saturating_add(reserve(file.bytes.len(), depth));
+    if let Some(n) = bytes {
+        cost = cost.saturating_add(reserve(n, depth));
     }
     budget
         .attempt(|b| b.spend_blocks(cost))
