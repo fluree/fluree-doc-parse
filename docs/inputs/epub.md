@@ -35,15 +35,17 @@ HTML reader's.
 - **Ids** run across the book (`elem-00001`, …): one id space, as for any
   document, and an element's reference to another (`continues`) follows it.
 - **Metadata**: the first `dc:title` is the title, each `dc:creator` a
-  creator, the first `dc:date` the creation date and `dcterms:modified` the
-  modification date, each date left out where it is not a real one. A
-  `dc:date` read by the `opf:event` an EPUB 2 package gives it: `creation`,
-  `publication` or none is the creation date, `modification` the
-  modification date where no `dcterms:modified` gives one, and another
-  event is not kept. A
-  field's text is all of it, in an element of its own too (`Tom <i>and</i>
-  Jerry`), and an HTML entity (`&eacute;`) or a bare `&` in it is read as a
-  web page reads it.
+  creator (the first 256; `fdoc` warns of `creators past the first 256 its
+  metadata names`), and `dcterms:modified` the modification date. A
+  `dc:date` is read by the `opf:event` an EPUB 2 package gives it:
+  `creation` is the creation date, `publication` or none is the creation
+  date where no `creation` one gives it, whatever their order,
+  `modification` is the modification date where no `dcterms:modified`
+  gives one, and another event is not kept. Of each, the first real date
+  is kept; one that is not a real date is left out. A field's text is all
+  of it, in an element of its own too (`Tom <i>and</i> Jerry`), and an
+  HTML entity (`&eacute;`) or a bare `&` in it is read as a web page reads
+  it.
   A package in OEB 1's form, its fields grouped in `dc-metadata` and
   `x-metadata` and named `dc:Title`, is read the same way.
 - **Pages**: none. `page` is `0` throughout, as for HTML; a book's chapters

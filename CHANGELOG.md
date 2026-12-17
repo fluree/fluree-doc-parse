@@ -4,7 +4,8 @@
 
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators and dates from the package document. Pages of
+  one budget; title, creators (at most 256) and dates from the package
+  document. Pages of
   the spine that are not read (an SVG page, one the archive does not hold)
   are said in a warning, and a book whose pages are encrypted is refused as
   such. It is
