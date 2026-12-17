@@ -8,7 +8,7 @@
 //! is read from the properties instead.
 
 use crate::mapi::{self, Properties, ATTACH_DATA, INTERNET_CPID, MESSAGE_CODEPAGE, OBJECT};
-use crate::{EmailError, Read, Reading};
+use crate::{EmailError, Read};
 use cfb::CompoundFile;
 use encoding_rs::Encoding;
 use std::borrow::Cow;
@@ -35,17 +35,13 @@ pub fn is_msg(bytes: &[u8]) -> bool {
         })
 }
 
-pub fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
+pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     let cf = CompoundFile::open(Cursor::new(bytes)).map_err(|e| EmailError::Msg(e.to_string()))?;
     if !cf.is_stream("/__properties_version1.0") {
         return Err(EmailError::Msg("no message properties".into()));
     }
     let cf = RefCell::new(cf);
-    Ok(Read::of(
-        &Store::open(&cf, String::new(), 32, None),
-        "msg",
-        reading,
-    ))
+    Ok(Read::of(&Store::open(&cf, String::new(), 32, None), "msg"))
 }
 
 /// A storage's streams and fixed-size properties, read on demand.
