@@ -45,7 +45,7 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `datums` | workbook tables | same shape as `cells`: each cell's stored value as `{type, value}` (`xsd:decimal`, `xsd:date`, …), or `null` for text |
 | `links` | where the source has any | hyperlinks over this element's text |
 | `turn` | [transcripts](../inputs/transcripts.md), [media assets](../inputs/media-assets.md) | `{speaker?, start_ms, end_ms}`: who spoke and when |
-| `time` | what a recording places in time that is not speech | `{start_ms, end_ms}`: text on the screen, a description of a shot, a still of the video; speech keeps its span in `turn` |
+| `time` | what a recording places in time that is not speech | `{start_ms, end_ms}`: a [media asset](../inputs/media-assets.md)'s section titles, text on the screen, a description of a shot, a still of the video; speech keeps its span in `turn` |
 | `on_screen` | text shown on a recording's screen | `true`: seen, not said |
 | `describes` | `doc:Description` elements | the `figure` id of the figure the description is about |
 | `message` | [email](../inputs/email.md), on the element opening each message | the message's header: `from`, `to`, `cc`, `date`, `subject`, … |
