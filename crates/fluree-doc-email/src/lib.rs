@@ -202,7 +202,7 @@ pub enum EmailError {
     /// not be read.
     Msg(String),
     /// A body that makes more than one document may, or an Outlook message
-    /// whose streams come to more than twice its file.
+    /// whose streams come to more than its file holds.
     TooLarge(TooLarge),
 }
 
