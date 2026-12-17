@@ -1,0 +1,241 @@
+//! What `read` and `read_with` hand back beside the text: the errors they
+//! refuse a file with, the pictures they list unread or have read, and the
+//! comments they keep when asked.
+
+use fluree_doc_model::budget::TooLarge;
+use fluree_doc_read::{read, Hint, Kind, Options, ReadError};
+use std::path::Path;
+
+fn seed(path: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/seeds")
+        .join(path);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Each message of `e`'s chain of sources, as `{:#}` and an error report
+/// print them.
+fn chain(e: &ReadError) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        out.push(c.to_string());
+        cause = c.source();
+    }
+    out
+}
+
+#[test]
+fn a_reader_s_error_is_said_once_in_a_chain_of_sources() {
+    // Not a package: the DOCX reader's own words, and nothing after them.
+    let e = read(
+        b"PK\x03\x04 not a zip".to_vec(),
+        Kind::Docx,
+        &Hint::default(),
+        &Options::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, ReadError::Reader(_)), "{e}");
+    assert_eq!(chain(&e), [e.to_string()]);
+    // Markdown that is not UTF-8: its message says where, once.
+    let e = read(
+        b"# Title\n\xff".to_vec(),
+        Kind::Markdown,
+        &Hint::default(),
+        &Options::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, ReadError::NotUtf8(_)), "{e}");
+    assert_eq!(chain(&e), [e.to_string()]);
+}
+
+#[test]
+fn a_reader_past_its_budget_has_the_bound_among_its_sources() {
+    // The `.xlsb` seed is a workbook past what a document may take: the
+    // bound is found by its sources, as `fdoc` finds the flag to raise.
+    let e = read(
+        seed("xlsb/xlsb_text_near.xlsb"),
+        Kind::Xlsb,
+        &Hint::default(),
+        &Options::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, ReadError::Reader(_)), "{e}");
+    let chain = chain(&e);
+    // The reader's message, then the bound it names: the reader's error is
+    // not said a second time between them.
+    assert_eq!(chain.len(), 2, "{chain:?}");
+    assert_ne!(chain[0], chain[1], "{chain:?}");
+    let mut cause = std::error::Error::source(&e);
+    let mut found = false;
+    while let Some(c) = cause {
+        found |= c.downcast_ref::<TooLarge>().is_some();
+        cause = c.source();
+    }
+    assert!(found, "{chain:?}");
+}
+
+#[test]
+fn a_hint_and_options_are_built_from_outside_the_crate() {
+    use fluree_doc_read::detect;
+    // Known by its type only: the type says what the content cannot.
+    let typed = Hint::default().with_media_type("text/csv; charset=utf-8");
+    assert_eq!(typed.name, None);
+    assert_eq!(typed.media_type, Some("text/csv; charset=utf-8"));
+    assert_eq!(detect(b"a,b\n1,2\n", &typed), Kind::Csv);
+    // Named and typed: the name is kept, and wins.
+    let both = Hint::named("notes.md").with_media_type("text/plain");
+    assert_eq!(both.name, Some(Path::new("notes.md")));
+    assert_eq!(both.media_type, Some("text/plain"));
+    assert_eq!(detect(b"words", &both), Kind::Markdown);
+    assert!(Options::default().with_comments(true).comments);
+    assert!(
+        !Options::default()
+            .with_comments(true)
+            .with_comments(false)
+            .comments
+    );
+}
+
+/// The DOCX seed places one picture, `word/media/image1.png`, and carries
+/// a reviewer's comment.
+const DOCX: &str = "docx/seed_text.docx";
+
+#[test]
+fn read_lists_each_picture_unread_with_no_images_reader() {
+    let reading = read(
+        seed(DOCX),
+        Kind::Docx,
+        &Hint::default(),
+        &Options::default(),
+    )
+    .unwrap();
+    let unread = &reading.notes.unread_images;
+    assert!(!unread.is_empty(), "no picture listed");
+    let figures: Vec<&str> = reading
+        .elements
+        .iter()
+        .filter_map(|e| e.figure.as_deref())
+        .collect();
+    for u in unread {
+        assert_eq!(u.reason, "NotRead", "{u:?}");
+        assert_eq!(u.part, "word/media/image1.png", "{u:?}");
+        assert!(u.image.starts_with('m'), "{u:?}");
+        assert!(figures.contains(&u.figure.as_str()), "{u:?} {figures:?}");
+    }
+    // Once for each figure drawing it, and no more.
+    assert_eq!(unread.len(), figures.len(), "{unread:?}");
+    assert!(reading.notes.ocr.is_empty());
+}
+
+/// What a reviewer's comment reads as, in each format that carries one.
+fn comments(path: &str, kind: Kind, options: &Options) -> Vec<String> {
+    let reading = read(seed(path), kind, &Hint::default(), options).unwrap();
+    reading
+        .elements
+        .iter()
+        .filter(|e| e.evidence == "comment")
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+#[test]
+fn comments_are_kept_only_when_asked_for() {
+    for (path, kind) in [
+        (DOCX, Kind::Docx),
+        ("odf/seed_text.odt", Kind::Odf),
+        ("rtf/seed_text.rtf", Kind::Rtf),
+    ] {
+        let kept = comments(path, kind, &Options::default().with_comments(true));
+        assert!(!kept.is_empty(), "{path}: no comment kept");
+        assert!(
+            kept.iter().all(|t| !t.trim().is_empty()),
+            "{path}: {kept:?}"
+        );
+        let left = comments(path, kind, &Options::default());
+        assert!(left.is_empty(), "{path}: {left:?}");
+    }
+}
+
+/// An [`ImagesReader`] that reads each picture as `seen <part>`, and keeps
+/// what it was handed.
+#[derive(Default)]
+struct Reads {
+    heads: Vec<Vec<u8>>,
+    lengths: Vec<usize>,
+}
+
+impl fluree_doc_read::ImagesReader for Reads {
+    fn read(
+        &mut self,
+        media: Vec<fluree_doc_model::Media>,
+        head: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        _: &mut fluree_doc_model::budget::Budget,
+    ) -> fluree_doc_read::ImagesRead {
+        let mut out = fluree_doc_read::ImagesRead::default();
+        for picture in fluree_doc_model::pictures(media) {
+            let part = picture.source.part().expect("a part of the package");
+            self.heads.push(head(part).unwrap());
+            self.lengths.push(bytes(part).unwrap().len());
+            let text = format!("seen {part}");
+            let read = vec![fluree_doc_model::Element::new(
+                "paragraph",
+                text,
+                "test",
+                "ocr",
+            )];
+            out.read.extend(picture.after_each_figure(read));
+            out.ocr.push(fluree_doc_model::OcrReading {
+                page: None,
+                image: Some(picture.tag()),
+                crop: "full".into(),
+                engine: Some("test".into()),
+                words: 2,
+                mean_confidence: None,
+                min_confidence: None,
+                set_aside: None,
+            });
+        }
+        out
+    }
+}
+
+#[test]
+fn read_with_places_what_its_images_reader_read_after_each_figure() {
+    let mut images = Reads::default();
+    let reading = fluree_doc_read::read_with(
+        seed(DOCX),
+        Kind::Docx,
+        &Hint::default(),
+        &Options::default(),
+        &mut images,
+    )
+    .unwrap();
+    // The reader was handed the picture's first bytes and all of them.
+    assert_eq!(images.heads.len(), 1);
+    assert!(
+        images.heads[0].starts_with(b"\x89PNG"),
+        "{:?}",
+        images.heads
+    );
+    assert!(images.lengths[0] >= images.heads[0].len());
+    // What it read follows each figure, and nothing is listed unread.
+    let els = &reading.elements;
+    let figure = els
+        .iter()
+        .position(|e| e.figure.is_some())
+        .expect("a figure");
+    let seen = els
+        .iter()
+        .position(|e| e.text == "seen word/media/image1.png")
+        .expect("the picture's reading");
+    assert!(figure < seen, "reading at {seen}, figure at {figure}");
+    assert!(
+        reading.notes.unread_images.is_empty(),
+        "{:?}",
+        reading.notes.unread_images
+    );
+    assert_eq!(reading.notes.ocr.len(), 1);
+    assert_eq!(reading.notes.ocr[0].engine.as_deref(), Some("test"));
+}

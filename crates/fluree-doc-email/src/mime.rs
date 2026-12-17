@@ -370,9 +370,13 @@ fn hex(b: Option<&u8>) -> Option<u8> {
     (b as char).to_digit(16).map(|d| d as u8)
 }
 
-/// Whether `label` names a charset there is a decoder for.
+/// Whether `label` names a charset there is a decoder for. `x-user-defined`,
+/// which Internet Explorer writes of a page whose charset it did not know,
+/// names none: browsers read a page so labelled as one that declares no
+/// charset, where decoding it as named turns each byte above ASCII into a
+/// private-use character.
 pub fn names_charset(label: &str) -> bool {
-    Encoding::for_label(label.trim().as_bytes()).is_some()
+    Encoding::for_label(label.trim().as_bytes()).is_some_and(|e| e != encoding_rs::X_USER_DEFINED)
 }
 
 /// Bytes in a declared charset as text.

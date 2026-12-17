@@ -412,3 +412,112 @@ fn a_title_keeps_what_xml_alone_would_not_read() {
     let read = parse(&described(creators, PAGE_ITEM)).unwrap();
     assert_eq!(read.info.creators, ["Ada Sample", "Sam"]);
 }
+
+#[test]
+fn metadata_in_oeb_1_form_is_read_through_its_groups() {
+    for metadata in [
+        "<dc-metadata><dc:title>X</dc:title><dc:creator>Y</dc:creator></dc-metadata>",
+        // OEB 1's own names, and its other fields in a group of their own.
+        "<dc-metadata><dc:Title>X</dc:Title><dc:Creator>Y</dc:Creator></dc-metadata>\
+         <x-metadata><meta name=\"cover\" content=\"c\"/></x-metadata>",
+    ] {
+        let read = parse(&described(metadata, PAGE_ITEM)).unwrap();
+        assert_eq!(read.info.title.as_deref(), Some("X"), "{metadata}");
+        assert_eq!(read.info.creators, ["Y"], "{metadata}");
+    }
+}
+
+#[test]
+fn a_fields_html_is_read_once_and_only_for_a_field_kept() {
+    // A title of a thousand text nodes XML does not unescape, among ten
+    // thousand fields this reader does not keep that hold the same.
+    let title = "&a;<i/>".repeat(1_000);
+    let opf = format!(
+        "<package><metadata>{}<dc:title>{title}</dc:title></metadata></package>",
+        "<dc:subject>&a;</dc:subject>".repeat(10_000)
+    );
+    let mut budget = Budget::default();
+    let book = package(&opf, &mut budget).unwrap();
+    let text = "&a;".repeat(1_000);
+    assert_eq!(book.info.title.as_deref(), Some(text.as_str()));
+    // What one parse of the whole title spends, and no more: not one for
+    // each of its nodes, and none for the fields left.
+    let mut once = Budget::default();
+    html_text(&text, &mut once).unwrap();
+    assert!(once.memory_spent() > 0);
+    assert_eq!(budget.memory_spent(), once.memory_spent());
+}
+
+#[test]
+fn a_packages_html_is_spent_from_the_books_budget() {
+    let opf = format!(
+        "<package><metadata>{}</metadata></package>",
+        "<dc:creator>&a;</dc:creator>".repeat(1_000)
+    );
+    // Each creator's parse makes an element, at 2 KiB: a thousand do not
+    // fit in 1 MiB.
+    let refused = package(&opf, &mut Budget::new(1 << 20, 1 << 20));
+    assert!(refused.is_err());
+    let read = package(&opf, &mut Budget::default()).unwrap();
+    assert_eq!(read.info.creators.len(), 1_000);
+}
+
+#[test]
+fn a_date_is_read_by_the_event_it_names() {
+    let dates = |metadata: &str| {
+        let info = parse(&described(metadata, PAGE_ITEM)).unwrap().info;
+        (info.created, info.modified)
+    };
+    let date = |d: &str| Some(d.to_string());
+    let modified = "<dc:date opf:event=\"modification\">2026-12-01</dc:date>";
+    // A modification listed first is not the creation date.
+    assert_eq!(
+        dates(&format!(
+            "{modified}<dc:date opf:event=\"publication\">2026-07-17</dc:date>"
+        )),
+        (date("2026-07-17"), date("2026-12-01"))
+    );
+    assert_eq!(
+        dates(&format!("{modified}<dc:date>2026-07-17</dc:date>")),
+        (date("2026-07-17"), date("2026-12-01"))
+    );
+    // An event not of these is not kept.
+    assert_eq!(
+        dates("<dc:date opf:event=\"conversion\">2026-01-01</dc:date>"),
+        (None, None)
+    );
+    // EPUB 3's own modification date is the one, wherever it is listed.
+    let meta = "<meta property=\"dcterms:modified\">2026-12-15T00:00:00Z</meta>";
+    for metadata in [format!("{modified}{meta}"), format!("{meta}{modified}")] {
+        assert_eq!(
+            dates(&metadata).1,
+            date("2026-12-15T00:00:00Z"),
+            "{metadata}"
+        );
+    }
+    // One that is no real date leaves the date read before it.
+    let bad = "<meta property=\"dcterms:modified\">soon</meta>";
+    assert_eq!(dates(&format!("{modified}{bad}")).1, date("2026-12-01"));
+}
+
+#[test]
+fn a_page_in_another_format_is_said_to_be_one() {
+    let left_out = |media_type: &str| {
+        let item = PAGE_ITEM.replace("application/xhtml+xml", media_type);
+        let opf = format!(
+            "<package><manifest>{item}{PAGE_ITEM}</manifest>\
+             <spine><itemref idref=\"x\"/><itemref idref=\"p\"/></spine></package>"
+        )
+        .replacen("id=\"p\"", "id=\"x\"", 1);
+        let book = epub(&[
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", &opf),
+            ("OEBPS/p.xhtml", "<p>Read</p>"),
+        ]);
+        parse(&book).unwrap().left_out
+    };
+    for other in ["application/x-dtbook+xml", "text/plain", ""] {
+        assert_eq!(left_out(other), ["pages in a format not read"], "{other}");
+    }
+    assert_eq!(left_out("image/png"), ["pages that are images or SVG"]);
+}

@@ -5,7 +5,11 @@ use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{Element, Media, Notes, OcrReading, UnreadImage};
 
 /// How a file is read.
+///
+/// `#[non_exhaustive]`, so that an option is added without a break: built
+/// from `Options::default()` and its `with_*` methods.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Keep the comments reviewers left in a DOCX, OpenDocument, RTF or
     /// Word 97-2003 document (`evidence` `comment`). Off by default, as
@@ -15,9 +19,20 @@ pub struct Options {
     pub comments: bool,
 }
 
+impl Options {
+    /// The same, the comments kept or not ([`Options::comments`]).
+    pub fn with_comments(self, comments: bool) -> Self {
+        Options { comments, ..self }
+    }
+}
+
 /// What reading a file made: its elements, and what it declares and left
 /// unread beside them.
+///
+/// `#[non_exhaustive]`, so that what a reading says gains a field without
+/// a break: [`read`] makes it, a caller reads its fields.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Reading {
     pub elements: Vec<Element>,
     /// The file's title, author and dates as it declares them
@@ -33,7 +48,12 @@ pub struct Reading {
 }
 
 /// What came of the images a document places in its flow.
+///
+/// `#[non_exhaustive]`, so that it gains a field without a break: an
+/// [`ImagesReader`] starts from `ImagesRead::default()` and fills its
+/// fields.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ImagesRead {
     /// The text read in each image, once after each figure drawing it, as
     /// `fluree_doc_image::place_after_figures` takes it.
@@ -105,16 +125,21 @@ pub enum ReadError {
     /// laid out as pages by its own crate; an e-mail, which carries
     /// documents of its own ([`Kind::is_read_here`]).
     OwnReader(Kind),
-    /// A Markdown file that is not UTF-8.
+    /// A Markdown file that is not UTF-8. Its message says where; it is no
+    /// source, as no reader's malformed input is.
     NotUtf8(std::string::FromUtf8Error),
     /// A Markdown, text or HTML document past its budget (`what` names it:
-    /// `"Markdown"`, `"text"`, `"HTML"`).
+    /// `"Markdown"`, `"text"`, `"HTML"`). The bound passed is its source,
+    /// and in its message, as every reader's is.
     TooLarge {
         what: &'static str,
         source: TooLarge,
     },
     /// What the format's reader says: a file that is not what it was taken
-    /// for, or one past its budget ([`TooLarge`] among its sources).
+    /// for, or one past its budget. It stands for the reader's error: its
+    /// message is that error's, and its source that error's source (the
+    /// [`TooLarge`] of a reader past its budget), so a chain of sources says
+    /// each once.
     Reader(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -138,12 +163,11 @@ impl std::fmt::Display for ReadError {
 impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ReadError::NotUtf8(e) => Some(e),
             ReadError::TooLarge { source, .. } => Some(source),
-            // Its message is the reader's own; its source is the reader's
-            // error, so that a caller finds a limit passed among them.
-            ReadError::Reader(e) => Some(e.as_ref()),
-            ReadError::Unsupported(_) | ReadError::OwnReader(_) => None,
+            // Its message is the reader's own, so the reader's error is not
+            // its source too: what is after it, a limit passed, is.
+            ReadError::Reader(e) => e.source(),
+            ReadError::NotUtf8(_) | ReadError::Unsupported(_) | ReadError::OwnReader(_) => None,
         }
     }
 }
@@ -174,8 +198,10 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
 /// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB,
-/// web archives and transcripts. Their elements carry no geometry. The others are
-/// [`ReadError::OwnReader`].
+/// web archives and transcripts. Their elements carry no geometry. A PDF,
+/// an XPS document, an image and an e-mail are [`ReadError::OwnReader`]; a
+/// format no reader reads is [`ReadError::Unsupported`], with
+/// [`refusal`]'s reason.
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
 /// to an output lighter than DoCO says so around the call

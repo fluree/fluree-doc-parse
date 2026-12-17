@@ -198,10 +198,7 @@ fn a_page_declared_xhtml_is_read_as_xml_means_it() {
         fluree_doc_model::to_text(&read.elements)
     };
     assert_eq!(read(&Hint::named("page.xhtml")).trim(), "Text");
-    let typed = Hint {
-        media_type: Some("application/xhtml+xml; charset=utf-8"),
-        ..Hint::default()
-    };
+    let typed = Hint::default().with_media_type("application/xhtml+xml; charset=utf-8");
     assert_eq!(read(&typed).trim(), "Text");
     // Named `.html`, it is HTML, whose `<title/>` opens a title.
     assert_eq!(read(&Hint::named("page.html")).trim(), "");
