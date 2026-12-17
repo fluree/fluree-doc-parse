@@ -1191,14 +1191,14 @@ pub(crate) fn render_routed(
                 continue;
             }
         };
-        use crate::commands::common::SourceKind;
+        use fluree_doc_read::Kind;
         let kind = crate::commands::common::input_kind(f, &bytes);
         let crops: Option<MediaCrops> = match kind {
-            SourceKind::Docx => Some(docx_crops),
-            SourceKind::Xlsx => Some(xlsx_crops),
-            SourceKind::Email => Some(email_crops),
-            SourceKind::Xps => Some(xps_crops),
-            SourceKind::Ppt => Some(ppt_crops),
+            Kind::Docx => Some(docx_crops),
+            Kind::Xlsx => Some(xlsx_crops),
+            Kind::Email => Some(email_crops),
+            Kind::Xps => Some(xps_crops),
+            Kind::Ppt => Some(ppt_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1222,7 +1222,7 @@ pub(crate) fn render_routed(
             continue;
         }
         match kind {
-            SourceKind::Image => {
+            Kind::Image => {
                 match image_crop(&bytes, stem, outdir) {
                     Ok(rec) => {
                         n_pages += 1;
@@ -1232,7 +1232,7 @@ pub(crate) fn render_routed(
                 }
                 continue;
             }
-            SourceKind::Pdf => {}
+            Kind::Pdf => {}
             _ => continue,
         }
         // Whatever no other kind claims is read as a PDF, as `convert` reads

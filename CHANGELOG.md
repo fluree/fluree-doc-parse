@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
+  XHTML pages in reading order, each by the HTML reader, within the book's one
+  budget; title, creators (at most 256) and dates from the package document.
+  Pages of the spine that are not read (an SVG page, one the archive does not
+  hold) are said in a warning, and a book whose pages are encrypted is refused
+  as such. It is recognised by its `mimetype` whatever its name
+  (`fluree_doc_read::Kind::Epub`), so a caller of `fluree_doc_read::read`
+  reads it without a change. `fluree_doc_ooxml::Package::read_bytes_within`
+  reads a part's bytes within the document's budget, as `read_within` reads
+  its text.
+- An `.xhtml` page is read as XML means it (`fluree_doc_html::xhtml`), and so
+  are an EPUB's: `<title/>` or `<script src="…"/>` no longer takes in the rest
+  of the page, a CDATA section is text, and an entity the document type
+  declares is its value. A page in UTF-16 without a byte-order mark is decoded
+  by its XML declaration, and one in another encoding by the one that names,
+  where it has no `<meta>` charset.
+- New crate `fluree-doc-read`: a file's format told from its bytes, and
+  from its name or declared media type where they cannot tell (`detect`,
+  `Hint`, `Kind`, `refusal`), and every format not laid out as pages read
+  by its reader (`read`, `read_with`, `read_any`). It is the routing
+  `fdoc convert` reads its inputs by, moved out of the CLI, so a library
+  caller sends a file to the reader `fdoc` does. Records are told there
+  too (`route`, `Route`): where a file goes once records are looked for,
+  to the record reader, to an XML document vocabulary's, or to its kind's,
+  with a reading plan given or not; the reading plan and the reading of a
+  record stay the caller's. `fdoc`'s behaviour is unchanged. `Kind`,
+  `Hint`, `Options`, `Reading`, `ImagesRead` and `ReadError` are
+  `#[non_exhaustive]`: a hint is built by `Hint::named` and
+  `with_media_type`, options by `Options::default().with_comments(…)`.
+  A `ReadError` has no source (its message says its cause);
+  `ReadError::limit_passed` gives the bound a document passed.
+- `fluree_doc_cli::detect`, hidden and kept for the fuzz targets, is gone:
+  the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
+  `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
+  it first where no plan is given.
+- Text with no byte-order mark that is not UTF-8 and declares no charset
+  (plain text, CSV and TSV, SubRip, a web page without a charset) is
+  decoded in the legacy encoding its text shows it is in, guessed by
+  chardetng (`fluree_doc_model::charset::decode_undeclared`), rather than
+  always as Windows-1252: Cyrillic, Greek, Arabic and CJK text no longer
+  comes out garbled, nor Polish or Czech text of a few paragraphs. Western
+  European text, Icelandic and Dutch among it, and text that shows too
+  little, reads as before: another Latin alphabet is taken only where more
+  of the text's words read as one of its languages' than as one Western
+  language's, and Vietnamese only where three of the four letters
+  Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 - Small hostile `.docx`, `.pptx`, `.xlsx`, `.xls`, `.rtf`, `.xps` and
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).

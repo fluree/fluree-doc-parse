@@ -11,7 +11,7 @@ rather than from bytes its first check refuses.
 
 Flat OpenDocument sources are written by hand and converted by LibreOffice
 (`soffice`, or set SOFFICE) to the office formats; XPS, RTF, CSV, e-mail,
-Outlook messages, web pages, Markdown, plain text, and a Word and an Excel file of
+Outlook messages, web pages, Markdown, plain text, an EPUB, and a Word and an Excel file of
 merged cells are written here directly; Pillow writes the images; pypdf
 adds notes and an embedded file to a PDF. Run from the repository root:
 
@@ -50,7 +50,7 @@ DETECT_NAMES = [
     "f", "f.pdf", "f.csv", "f.tsv", "f.txt", "f.xls", "f.xlsx", "f.xlsb", "f.doc", "f.docx",
     "f.ppt", "f.pptx", "f.odt", "f.ods", "f.odp", "f.rtf", "f.xps", "f.oxps", "f.eml", "f.msg",
     "f.vtt", "f.srt", "f.html", "f.md", "f.png", "f.jpg", "f.tif", "f.pages", "f.key",
-    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "-",
+    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "f.epub", "-",
 ]
 
 # The target each extension's files seed.
@@ -59,7 +59,7 @@ TARGET_OF = {
     ".odt": "odf", ".ods": "odf", ".odp": "odf", ".rtf": "rtf", ".xps": "xps", ".oxps": "xps",
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf", ".eml": "email",
     ".msg": "email", ".html": "html", ".htm": "html", ".md": "markdown", ".txt": "text", ".png": "image",
-    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image",
+    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".epub": "epub",
     ".xml": "record", ".json": "record", ".axf": "record",
 }
 
@@ -302,6 +302,59 @@ def xps() -> list[tuple[str, bytes]]:
         ("Resources/img.png", png(8, 6)),
     ]
     return [("seed.xps", zipped(parts))]
+
+
+def epub() -> list[tuple[str, bytes]]:
+    """A book of two chapters read in the spine's order, not the manifest's,
+    one under an escaped name, a page the spine skips (`linear="no"`), a
+    cover that is no page, and the package's title, creators and dates."""
+    container = (
+        '<?xml version="1.0"?><container version="1.0" '
+        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+        '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+        "</rootfiles></container>"
+    )
+    opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">urn:uuid:00000000-0000-4000-8000-000000000000</dc:identifier>'
+        "<dc:title>Seed Book</dc:title><dc:creator>Ada Park</dc:creator>"
+        "<dc:date>2026-07-17</dc:date>"
+        '<meta property="dcterms:modified">2026-12-01T10:00:00Z</meta></metadata>'
+        "<manifest>"
+        '<item id="two" href="text/chapter%20two.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="one" href="text/one.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="note" href="text/note.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="cover" href="images/cover.svg" media-type="image/svg+xml"/>'
+        "</manifest>"
+        '<spine><itemref idref="cover"/><itemref idref="one"/>'
+        '<itemref idref="note" linear="no"/><itemref idref="two"/></spine></package>'
+    )
+    page = (
+        '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml">'
+        "<head><title>{0}</title></head><body>{1}</body></html>"
+    )
+    one = page.format(
+        "One",
+        "<h1>Chapter One</h1><p>The pilot starts in <em>May</em>.</p>"
+        "<ul><li>sign the order</li><li>book the kickoff</li></ul>",
+    )
+    two = page.format(
+        "Two",
+        "<h1>Chapter Two</h1><p>It runs to June.</p><table><tr><th>Region</th>"
+        "<th>Amount</th></tr><tr><td>North</td><td>12</td></tr></table>",
+    )
+    parts = [
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container.encode()),
+        ("OEBPS/content.opf", opf.encode()),
+        ("OEBPS/text/one.xhtml", one.encode()),
+        ("OEBPS/text/chapter two.xhtml", two.encode()),
+        ("OEBPS/text/note.xhtml", page.format("Note", "<p>A footnote page.</p>").encode()),
+        ("OEBPS/images/cover.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+    ]
+    return [("seed.epub", zipped(parts, stored_first=True))]
 
 
 def rtf() -> list[tuple[str, bytes]]:
@@ -934,7 +987,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         for target, files in office(Path(tmp)).items():
             generated.setdefault(target, []).extend(files)
-    for target, files in [("xps", xps()), ("rtf", rtf()), ("csv", csv()), ("email", eml()),
+    for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("csv", csv()), ("email", eml()),
                           ("email", msg()), ("docx", docx()), ("xlsx", xlsx()),
                           ("html", html()), ("markdown", markdown()), ("text", text()),
                           ("record", records()),

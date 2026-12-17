@@ -1,9 +1,12 @@
 //! Content detection: the reader `convert` sends a file to, by its content
-//! and its name, and where it goes from there: the record reader, an XML
-//! document's, or the reader of its kind (`fluree_doc_cli::dispatch`). The
-//! first byte picks the name from the extensions the CLI knows, none, or
-//! standard input (`-`), and whether a reading plan is given (its quotient
-//! by the names' count, odd); the rest is the file.
+//! and its name (`fluree_doc_read::detect`), why it refuses it where it
+//! does (`fluree_doc_read::refusal`), and where it goes from there: the
+//! record reader, an XML document's, or the reader of its kind
+//! (`fluree_doc_read::route`, as `fluree_doc_cli::dispatch` applies it,
+//! the PDF reader first where no plan is given). The first byte picks the
+//! name from the extensions the CLI knows, none, or standard input (`-`),
+//! and whether a reading plan is given (its quotient by the names' count,
+//! odd); the rest is the file.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
@@ -43,6 +46,7 @@ const NAMES: &[&str] = &[
     "f.xml",
     "f.json",
     "f.axf",
+    "f.epub",
     "-",
 ];
 
@@ -52,7 +56,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let name = NAMES[pick as usize % NAMES.len()];
     let planned = (pick as usize / NAMES.len()) % 2 == 1;
-    let _ = fluree_doc_cli::detect(name, data);
+    let hint = fluree_doc_read::Hint::named(name);
+    let _ = fluree_doc_read::detect(data, &hint);
+    let _ = fluree_doc_read::refusal(data, &hint);
     let (kind, route) = fluree_doc_cli::dispatch(name, data, planned);
     // With no plan, a file goes to the reader of the kind it was read as
     // before records were, whatever its name: what reads as a web page (or

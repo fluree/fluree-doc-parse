@@ -34,6 +34,9 @@
 //! What nests past [`MAX_DEPTH`] is read beside its ancestor at that depth.
 //! The walk that reads the tree is linear in it.
 
+mod xhtml;
+pub use xhtml::xhtml;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -322,9 +325,12 @@ fn number(elements: &mut [Element]) {
     }
 }
 
-/// Decode an HTML file's bytes. A byte-order mark decides; then UTF-8, when
-/// the bytes are valid UTF-8; then the charset the page's `<meta>` declares;
-/// then Windows-1252.
+/// Decode an HTML or XML file's bytes. A byte-order mark decides; then an
+/// XML declaration readable as UTF-16 alone, which needs no mark to be told;
+/// then UTF-8, when the bytes are valid UTF-8; then the charset the page
+/// declares, in its `<meta>` or else its XML declaration, as browsers read
+/// them; then Windows-1252, unless the page's text shows that it is in
+/// another legacy encoding (`fluree_doc_model::charset`).
 ///
 /// Valid UTF-8 is taken before the declaration because a saved page is often
 /// re-encoded by whatever fetched it while its `<meta>` still names the old
@@ -338,25 +344,43 @@ fn number(elements: &mut [Element]) {
 /// template's `<meta charset=utf-8>` keeps almost none, even where two of its
 /// capitals read as a letter of another script (`ÓŁ` of Windows-1250 as
 /// `ӣ`), and is read as if it declared nothing, as is one of a Chinese,
-/// Japanese or Korean page: Windows-1252 misreads it in a way that can be
-/// undone, where U+FFFD would lose it. Labels resolve as browsers resolve them, so `iso-8859-1` is read
+/// Japanese or Korean page: in the encoding its text shows, or else
+/// Windows-1252, which misreads it in a way that can be undone, where U+FFFD
+/// would lose it. Labels resolve as browsers resolve them, so `iso-8859-1` is read
 /// as Windows-1252, which has the curly quotes pages declared as Latin-1
 /// actually use, and `x-user-defined` as Windows-1252 too; a label that
 /// resolves to the `replacement` encoding (`iso-2022-kr`), which reads a page
 /// as one U+FFFD, declares nothing.
 pub fn decode(bytes: &[u8]) -> String {
-    decode_or(bytes, encoding_rs::WINDOWS_1252)
+    decode_with(bytes, fluree_doc_model::charset::decode_undeclared)
 }
 
 /// Decode an HTML file's bytes as [`decode`] does, with `fallback` in place
-/// of Windows-1252 where neither a byte-order mark, UTF-8 nor the page's own
-/// charset decides: the page its container states for it, such as the code
-/// page of an Outlook message's language.
+/// of the encoding the text shows where neither a byte-order mark, UTF-8 nor
+/// the page's own charset decides: the page its container states for it,
+/// such as the code page of an Outlook message's language.
 pub fn decode_or(bytes: &[u8], fallback: &'static encoding_rs::Encoding) -> String {
+    decode_with(bytes, |b| {
+        fallback.decode_without_bom_handling(b).0.into_owned()
+    })
+}
+
+/// [`decode`], with `undeclared` reading the bytes where nothing decides.
+fn decode_with(bytes: &[u8], undeclared: impl FnOnce(&[u8]) -> String) -> String {
     use encoding_rs::{
         Encoding, REPLACEMENT, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252, X_USER_DEFINED,
     };
-    if let Some((enc, bom)) = Encoding::for_bom(bytes) {
+    let marked = Encoding::for_bom(bytes).or_else(|| {
+        let opens = |utf16: &[u8]| bytes.starts_with(utf16);
+        if opens(b"<\0?\0x\0m\0l\0") {
+            Some((UTF_16LE, 0))
+        } else if opens(b"\0<\0?\0x\0m\0l") {
+            Some((UTF_16BE, 0))
+        } else {
+            None
+        }
+    });
+    if let Some((enc, bom)) = marked {
         return enc
             .decode_without_bom_handling(&bytes[bom..])
             .0
@@ -367,9 +391,11 @@ pub fn decode_or(bytes: &[u8], fallback: &'static encoding_rs::Encoding) -> Stri
     }
     // Counted once, for however many tags declare UTF-8.
     let in_utf8 = std::cell::OnceCell::new();
-    let enc = declared_charsets(bytes)
+    // The `<meta>` tags' first, then the XML declaration's, as in a browser.
+    let declared = declared_charsets(bytes)
         .iter()
         .filter_map(|label| Encoding::for_label(label.as_bytes()))
+        .chain(xml_encoding(bytes))
         // A page cannot declare itself UTF-16 from inside its own bytes, and
         // the `replacement` encoding reads it as one U+FFFD.
         .filter(|e| ![UTF_16LE, UTF_16BE, REPLACEMENT].contains(e))
@@ -377,9 +403,13 @@ pub fn decode_or(bytes: &[u8], fallback: &'static encoding_rs::Encoding) -> Stri
         .map(|e| if e == X_USER_DEFINED { WINDOWS_1252 } else { e })
         // Bytes that are not UTF-8, of which it reads next to nothing, are
         // not in it, whatever the page says.
-        .find(|e| *e != UTF_8 || *in_utf8.get_or_init(|| 8 * utf8_read(bytes) >= past_ascii(bytes)))
-        .unwrap_or(fallback);
-    enc.decode_without_bom_handling(bytes).0.into_owned()
+        .find(|e| {
+            *e != UTF_8 || *in_utf8.get_or_init(|| 8 * utf8_read(bytes) >= past_ascii(bytes))
+        });
+    match declared {
+        Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
+        None => undeclared(bytes),
+    }
 }
 
 /// How many of the bytes of `b` UTF-8 reads as characters past ASCII that
@@ -588,6 +618,30 @@ fn attribute(rest: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     })
 }
 
+/// The encoding a page's XML declaration names, where it opens with one.
+/// UTF-8, by whichever of its labels (`utf8` too), is none: the bytes were
+/// found not to be.
+fn xml_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = &bytes[..bytes.len().min(256)];
+    let end = head.windows(2).position(|w| w == b"?>")?;
+    let declaration = head[..end].strip_prefix(b"<?xml")?;
+    let label = label_after(declaration, b"encoding")?;
+    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8)
+}
+
+/// The encoding's label after the first `key` in `head`, lowercased.
+fn label_after(head: &[u8], key: &[u8]) -> Option<String> {
+    let lower = head.to_ascii_lowercase();
+    let at = lower.windows(key.len()).position(|w| w == key)? + key.len();
+    let label: String = lower[at..]
+        .iter()
+        .skip_while(|b| matches!(b, b'=' | b'"' | b'\'' | b' '))
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+        .map(|b| *b as char)
+        .collect();
+    (!label.is_empty()).then_some(label)
+}
+
 /// The Windows-1252 character a C1 control stands for. Text that holds one
 /// was decoded as Latin-1 when it was Windows-1252, the commonest mislabelling
 /// on the web: `l\u{92}art` is `l’art`. HTML never means a C1 control in
@@ -715,14 +769,7 @@ fn internal_subset(src: &str) -> Option<std::ops::Range<usize>> {
                 let name = name_len(&rest[1..]);
                 (name > 0 && rest.get(1 + name) == Some(&b';')).then_some(i + name + 2)?
             }
-            b'<' if rest.starts_with(b"<!--") => comment_end(src, i)?,
-            b'<' if rest.starts_with(b"<?") => processing_instruction_end(src, i)?,
-            b'<' => {
-                let keyword = ["<!ELEMENT", "<!ATTLIST", "<!ENTITY", "<!NOTATION"]
-                    .into_iter()
-                    .find(|k| rest.starts_with(k.as_bytes()))?;
-                declaration_end(bytes, i + keyword.len())?
-            }
+            b'<' => subset_item_end(src, i)?,
             _ => return None,
         };
     };
@@ -735,6 +782,23 @@ fn internal_subset(src: &str) -> Option<std::ops::Range<usize>> {
     // drops the text that follows it, and a `<noframes>` before the body
     // goes in the head: such a page is left as it is.
     (!names_frames(&bytes[end..])).then_some(open..close + 1)
+}
+
+/// Past the comment, processing instruction or markup declaration at `at`
+/// in an internal subset; `None` where it is none, or HTML and XML may
+/// disagree on its end.
+fn subset_item_end(src: &str, at: usize) -> Option<usize> {
+    let rest = &src.as_bytes()[at..];
+    if rest.starts_with(b"<!--") {
+        return comment_end(src, at);
+    }
+    if rest.starts_with(b"<?") {
+        return processing_instruction_end(src, at);
+    }
+    let keyword = ["<!ELEMENT", "<!ATTLIST", "<!ENTITY", "<!NOTATION"]
+        .into_iter()
+        .find(|k| rest.starts_with(k.as_bytes()))?;
+    declaration_end(src.as_bytes(), at + keyword.len())
 }
 
 /// Whether `bytes` holds `<frameset` or `<noframes`, in any case, anywhere:
@@ -1782,30 +1846,10 @@ fn cid_images(h: &Handle, facts: &Facts, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// `%XX` escapes decoded, as a URL writes the bytes it cannot hold; a `%`
-/// that escapes nothing is kept.
+/// `%XX` escapes decoded, as a URL writes the bytes it cannot hold.
 fn percent_decoded(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (
-            b[i],
-            b.get(i + 1).copied().and_then(hex),
-            b.get(i + 2).copied().and_then(hex),
-        ) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    let bytes = fluree_doc_model::percent_decode(s.as_bytes());
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Does this element's `class` list name `class`?
@@ -3795,6 +3839,7 @@ mod tests {
         converting_to, output, Output, CELL_BYTES, ELEMENT_BYTES, FLAT_CELL_BYTES, MAX_MEMORY,
         MAX_WORK, TEXT_BYTES,
     };
+    use fluree_doc_model::charset::decode_undeclared as undeclared;
     use fluree_doc_model::scaling::assert_linear;
 
     fn parse(src: &str) -> Vec<Element> {
@@ -5378,6 +5423,43 @@ mod tests {
         let cyrillic = encoding_rs::WINDOWS_1251;
         assert_eq!(decode_or(russian, cyrillic), "<p>Привет</p>");
         assert_eq!(decode_or(latin, cyrillic), decode(latin));
+        // An XML declaration's, where no `<meta>` names one; UTF-8, as it
+        // mostly says, is known to be wrong.
+        let polish = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><p>\xb3</p>";
+        assert!(decode(polish).ends_with("<p>\u{142}</p>"));
+        for label in ["UTF-8", "utf8", "unicode-1-1-utf-8"] {
+            let mislabelled = format!("<?xml version=\"1.0\" encoding=\"{label}\"?><p>");
+            let mislabelled = [mislabelled.as_bytes(), b"\xe9</p>"].concat();
+            assert!(decode(&mislabelled).ends_with("<p>\u{e9}</p>"), "{label}");
+        }
+        // A `<meta>` charset wins over the declaration, as in a browser:
+        // `\xe9` is `é` in ISO-8859-2 and `й` in Windows-1251.
+        let both = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>\
+            <meta charset=\"windows-1251\"><p>\xe9</p>";
+        assert!(decode(both).ends_with("<p>\u{439}</p>"));
+        // In UTF-16 the declaration can only be read as such, marked or not.
+        let page = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><p>\u{e9}\u{6587}</p>";
+        let units = || page.encode_utf16();
+        let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode(&little), page);
+        assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn a_page_that_declares_no_charset_is_read_in_the_one_it_is_in() {
+        let page = "<html><body><h1>Новости</h1><p>Совет директоров утвердил годовой отчёт \
+                    и бюджет на следующий год.</p></body></html>";
+        let cp1251 = encoding_rs::WINDOWS_1251.encode(page).0.into_owned();
+        assert_eq!(decode(&cp1251), page);
+        // A declaration still wins over the guess: these bytes, declared
+        // KOI8-R, are read as KOI8-R.
+        let declared = [
+            b"<meta charset=\"koi8-r\">".as_slice(),
+            &encoding_rs::KOI8_R.encode("<p>Привет</p>").0,
+        ]
+        .concat();
+        assert_eq!(decode(&declared), "<meta charset=\"koi8-r\"><p>Привет</p>");
     }
 
     #[test]
@@ -5403,10 +5485,7 @@ mod tests {
         // An eighth of the bytes past ASCII is enough, and less is not.
         let eighth = |lost: usize| under(&[&b"<p>\xc3\xa9 "[..], &vec![0xff; lost]].concat());
         assert_eq!(decode(&eighth(14)), String::from_utf8_lossy(&eighth(14)));
-        assert_eq!(
-            decode(&eighth(15)),
-            encoding_rs::WINDOWS_1252.decode(&eighth(15)).0
-        );
+        assert_eq!(decode(&eighth(15)), undeclared(&eighth(15)));
         let cut = under(b"<p>Zo\xc3\xa9 Lef\xc3");
         assert_eq!(decode(&cut), format!("{utf8}<p>Zoé Lef\u{fffd}"));
         // So does one with a piece of binary pasted in, whose bytes UTF-8
@@ -5425,8 +5504,9 @@ mod tests {
         assert_eq!(decode(&pasted), String::from_utf8_lossy(&pasted));
         // Text of a Chinese, Japanese or Korean page, which UTF-8 reads in
         // part by chance, after bytes it does not read, is read as if the
-        // page declared nothing: in Windows-1252, whose misreading can be
-        // undone, where U+FFFD would lose it.
+        // page declared nothing: in the encoding its text shows, or else in
+        // Windows-1252, whose misreading can be undone, where U+FFFD would
+        // lose it.
         for (page, text) in [
             (encoding_rs::GBK, "会议改到星期四下午三点，请大家准时参加。"),
             (encoding_rs::SHIFT_JIS, "会議は木曜日に変更されました。"),
@@ -5446,8 +5526,7 @@ mod tests {
         ] {
             let bytes = under(&[b"<p>", &page.encode(text).0[..]].concat());
             let read = decode(&bytes);
-            assert_eq!(read, encoding_rs::WINDOWS_1252.decode(&bytes).0, "{text}");
-            assert_eq!(encoding_rs::WINDOWS_1252.encode(&read).0, bytes, "{text}");
+            assert_eq!(read, undeclared(&bytes), "{text}");
         }
         // A character past ASCII counts where UTF-8 has read an ASCII one
         // since the last byte it did not read, or three of three bytes or
@@ -5511,7 +5590,7 @@ mod tests {
         ] {
             let bytes = under(&central.encode(text).0);
             assert_eq!(decode_or(&bytes, central), format!("{utf8}{text}"));
-            assert_eq!(decode(&bytes), encoding_rs::WINDOWS_1252.decode(&bytes).0);
+            assert_eq!(decode(&bytes), undeclared(&bytes));
         }
         for text in ["<p>iPhone Привет, Wi-Fi Ελλάδα</p>", "<p>Wi-Fi Ελλάδα</p>"]
         {
@@ -5655,10 +5734,7 @@ mod tests {
         let cut = format!("{}{tag}", " ".repeat(4096 - 60));
         assert_eq!(decode(&page(&cut)), format!("{cut}{read}"));
         let past = format!("{}{tag}", " ".repeat(4096));
-        assert_eq!(
-            decode(&page(&past)),
-            encoding_rs::WINDOWS_1252.decode(&page(&past)).0
-        );
+        assert_eq!(decode(&page(&past)), undeclared(&page(&past)));
         // A tag cut by them is read up to 1024 bytes past them: one of some
         // 600 bytes, its `http-equiv` after a long `content`, is read whole,
         // and one whose `http-equiv` lies past those 1024 bytes is not.
@@ -5674,10 +5750,7 @@ mod tests {
         assert_eq!(decode(&page(&cut)), format!("{cut}{read}"));
         let past = long(1100);
         assert!(past.len() - "\" http-equiv=\"content-type\">".len() > 4096 + 1024);
-        assert_eq!(
-            decode(&page(&past)),
-            encoding_rs::WINDOWS_1252.decode(&page(&past)).0
-        );
+        assert_eq!(decode(&page(&past)), undeclared(&page(&past)));
         // A `content` declares a charset only by a label an encoding has, so
         // the tag's `charset` after one that names no encoding is read; and
         // one whose quote is left open names none.
@@ -5699,10 +5772,7 @@ mod tests {
             "<meta http-equiv=content-type content='text/html; charset=\"koi8-r'>",
         ] {
             assert!(declared_charsets(head.as_bytes()).is_empty(), "{head}");
-            assert_eq!(
-                decode(&page(head)),
-                encoding_rs::WINDOWS_1252.decode(&page(head)).0
-            );
+            assert_eq!(decode(&page(head)), undeclared(&page(head)));
         }
         assert_eq!(
             declared_charsets(

@@ -8,3 +8,6 @@ description = "WebVTT and SubRip transcripts to Fluree document elements (DoCO-t
 
 [dependencies]
 fluree-doc-model.workspace = true
+
+[dev-dependencies]
+encoding_rs = "0.8"

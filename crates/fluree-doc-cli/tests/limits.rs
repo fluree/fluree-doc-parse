@@ -79,6 +79,29 @@ fn a_document_past_a_limit_set_lower_is_refused_naming_its_flag() {
 }
 
 #[test]
+fn a_markdown_document_past_a_limit_names_the_bound_once_and_its_flag() {
+    // Markdown is refused by the read library as a document of its own
+    // (not a reader's error): the flag is still found, the bound said once.
+    let dir = scratch("markdown");
+    let md = dir.join("notes.md");
+    std::fs::write(&md, "A paragraph of words.\n\n".repeat(60_000)).unwrap();
+    let o = fdoc(
+        &dir,
+        &["convert", md.to_str().unwrap(), "--max-memory", "1"],
+        &[],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(e.contains("Markdown document too large"), "{e}");
+    assert_eq!(
+        e.matches("past the 1 MiB of memory a document may take (raise it with --max-memory)")
+            .count(),
+        1,
+        "{e}"
+    );
+}
+
+#[test]
 fn each_worker_of_a_batch_reads_within_the_limits_set() {
     // A batch's documents are read on worker threads, and the limits are
     // set per thread: a worker not given them would read at the defaults.
