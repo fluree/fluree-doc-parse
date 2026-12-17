@@ -35,8 +35,10 @@ HTML reader's.
   does, in its own frame (a sheet's link to the next, a table of contents'
   chapters) or in another (the sub-menu, and the articles that opens), are
   read once the rest is, as pages too: a menu so read gives the text of its
-  links, and no page it opens is lost. A frameset none of whose frames the
-  archive holds is read as the page it is.
+  links, and no page it opens is lost. A page a frameset sets in a frame is
+  not opened so: an article's link back to its section's menu leaves the
+  menu navigation. A frameset none of whose frames the archive holds is read
+  as the page it is.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
   on stderr (`not read: the pages in its frames`), and a library caller finds
