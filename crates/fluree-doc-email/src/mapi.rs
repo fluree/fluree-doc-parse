@@ -619,7 +619,8 @@ fn rtf_text(body: &[u8], budget: &mut Budget) -> Result<String, RtfError> {
         budget.spend_block(len).map_err(RtfError::TooLarge)?;
         let mut text = String::with_capacity(len);
         fluree_doc_model::to_text_into(&els, &mut text);
-        debug_assert_eq!(text.len(), len);
+        // Made in the block spent, never grown into another.
+        debug_assert_eq!((text.len(), text.capacity()), (len, len));
         Ok(text)
     })?;
     // Given back with the elements, the text is spent again as it is kept.
