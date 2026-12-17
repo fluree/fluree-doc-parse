@@ -9,7 +9,7 @@
 //! did before it held those, and a writer gives either.
 
 use crate::mapi::{self, *};
-use crate::{date, Body, EmailError, Read};
+use crate::{date, Body, EmailError, Read, Reading};
 use encoding_rs::Encoding;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -40,10 +40,10 @@ pub fn is_tnef(bytes: &[u8]) -> bool {
     bytes.starts_with(&SIGNATURE)
 }
 
-pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
+pub fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
     let m = Object::message(bytes)
         .ok_or_else(|| EmailError::Msg("it is cut short or damaged".into()))?;
-    let mut read = Read::of(&m, "tnef");
+    let mut read = Read::of(&m, "tnef", reading);
     if read.header.is_empty()
         && read.body == Body::None
         && read.attachments.is_empty()
@@ -1156,8 +1156,65 @@ pub(crate) mod tests {
         }
     }
 
+    /// A message whose RTF body holds a value merged down a table, 36 KB of
+    /// text from 3.8 KB of RTF, forwarding `fanout` messages of its kind,
+    /// each `depth - 1` deep in turn; each named by its place, `L0.1.2`.
+    fn forwarding(depth: usize, fanout: usize, name: &str) -> Vec<u8> {
+        let value = "Quarterly figures ".repeat(20);
+        let rows = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(100);
+        let body = rtf(&format!(
+            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {rows}}}"
+        ));
+        let mut attributes = vec![attribute(
+            1,
+            ATT_MESSAGE_PROPS,
+            &list(&[text(SUBJECT, name), sized(RTF_COMPRESSED, BINARY, &body)]),
+        )];
+        for k in 0..if depth > 0 { fanout } else { 0 } {
+            let inner = forwarding(depth - 1, fanout, &format!("{name}.{k}"));
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        stream(&attributes)
+    }
+
+    /// Of `email` and the messages attached in it, at any depth: how many
+    /// are kept, and how many of those with their body read.
+    fn kept(email: &crate::Email) -> (usize, usize) {
+        let read = email
+            .elements
+            .iter()
+            .any(|e| e.text.contains("Quarterly figures"));
+        let mut kept = (1, usize::from(read));
+        for a in &email.attachments {
+            let (messages, bodies) = self::kept(&crate::parse(&a.bytes).unwrap());
+            kept = (kept.0 + messages, kept.1 + bodies);
+        }
+        kept
+    }
+
+    #[test]
+    fn a_message_forwarding_in_rich_text_is_not_refused_for_what_it_forwards() {
+        // Five messages forwarded each in the one before, all in rich text,
+        // the outer one too. Each `.eml` stays spent while it is held.
+        let bytes = forwarding(5, 1, "L0");
+        // The outer body takes 958 KB of this: made first, it leaves the
+        // others no room to read theirs, and they are kept without it. Read
+        // after them, as it was, it found none, and the message was refused.
+        let email = fluree_doc_model::budget::within(1 << 20, || parse(&bytes)).unwrap();
+        assert_eq!(kept(&email), (6, 1));
+        assert_eq!(email.left_out.len(), 5, "{:?}", email.left_out);
+        assert!(email.left_out[0].starts_with("in L0.0.eml: the body ("));
+        // Room for the six bodies and the `.eml`s: all read.
+        let email = fluree_doc_model::budget::within(3 << 20, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        assert_eq!(kept(&email), (6, 6));
+    }
+
     fn parse_tnef(bytes: &[u8]) -> Result<crate::Email, EmailError> {
-        crate::assemble(read(bytes)?)
+        crate::assemble(read(bytes, Reading::Elements)?)
     }
 
     #[test]

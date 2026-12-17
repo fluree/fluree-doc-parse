@@ -562,7 +562,10 @@ size and by bounds of its own:
   of its own, its body and files in base64 at 76 characters a line, so
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8. Each `.eml` is spent from the
+  into the outermost one, (4/3 × 78/76)^8. A message's own body is read
+  before the files it carries, the outermost's made into its elements,
+  so that the messages it forwards take what it leaves rather than leave
+  it no room and the message refused. Each `.eml` is spent from the
   message's budget, at its size, before it is written, and stays spent
   while it is held; one that does not fit is written without its body
   (said in `Email::left_out`), and one that does not fit even so is not
@@ -574,8 +577,8 @@ size and by bounds of its own:
   elements are spent from the budget, as an HTML body's are. A message
   attached whole has its RTF body read into elements for their text alone:
   they and the text are held to what the budget leaves while they are read,
-  and the elements given back once the text is made, so that many such
-  messages do not leave the outer body refused. The text is kept, spent,
+  and the elements given back once the text is made, so that only the text
+  stays spent. The text is kept, spent,
   until its `.eml` is written. It is not bounded by the RTF's size: a value
   merged down a table (`\clvmgf`, `\clvmrg`) is copied on every row it
   covers, so a few kilobytes of RTF can make megabytes of text, and the

@@ -19,7 +19,8 @@
 - A message attached whole in a `.msg` or a `winmail.dat` is spent from the
   message's budget as the `.eml` it is written into, before it is written:
   one that does not fit is attached without its body, said in
-  `Email::left_out`. An RTF body read for its text gives back what its
+  `Email::left_out`. A message's own body is read before the files it
+  carries, so what it forwards takes what the body leaves. An RTF body read for its text gives back what its
   elements spent once the text is made
   (`fluree_doc_model::budget::Budget::released`), and the text is spent
   before it is made (`fluree_doc_model::doco::text_len`, the length of

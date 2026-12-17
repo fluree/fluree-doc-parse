@@ -123,7 +123,8 @@ pub trait Properties: Sized {
     }
 }
 
-/// A message, read from its properties.
+/// A message, read from its properties: its header and its body by
+/// [`message`], the files it carries by [`files`].
 pub struct Msg {
     pub own: Message,
     pub header: String,
@@ -137,9 +138,10 @@ pub struct Msg {
     pub held: usize,
 }
 
-/// The message `props` holds: its header, its body and the files it
-/// carries. `depth` is how many messages it is embedded in.
-pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Msg {
+/// The message `props` holds: its header and its body. The files it
+/// carries are read after its body is ([`files`]), so that what they take
+/// leaves the body its room.
+pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
     let transport = props.string(TRANSPORT_HEADERS).map(|t| Headers::parse(&t));
     let mut own = transport
         .as_ref()
@@ -213,16 +215,13 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
         },
     };
     left_out.extend(props.dropped());
-    let mut held = 0;
-    let attachments = attachments(props, depth, budget, &mut left_out, &mut held);
-    left_out.extend(props.unread().map(String::from));
     Msg {
         own,
         header,
         body,
-        attachments,
+        attachments: Vec::new(),
         left_out,
-        held,
+        held: 0,
     }
 }
 
@@ -294,7 +293,13 @@ fn html(props: &impl Properties) -> Option<String> {
     props.string(HTML)
 }
 
-fn attachments(
+/// The files the message `props` holds carries, `depth` being how many
+/// messages it is embedded in; what is said of them goes to `left_out`, and
+/// the memory spent on the messages attached whole in it to `held`. Each
+/// such message is read as its outer one is, its own body before the files
+/// it carries, and written into an `.eml` spent from `budget` before it is
+/// made.
+pub fn files(
     props: &impl Properties,
     depth: usize,
     budget: &mut Budget,
@@ -313,8 +318,11 @@ fn attachments(
         if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
-            let mut inner = message(&embedded, depth + 1, budget);
-            // The text read of an RTF body, spent while it is held.
+            let mut inner = message(&embedded, budget);
+            // The text read of an RTF body, spent while it is held: read
+            // before the files the message carries, as the outer message's
+            // body is, so that a message's own text comes before what it
+            // forwards.
             let mut text_held = 0;
             if let Body::Rtf(b) = &inner.body {
                 inner.body = match rtf_text(b, budget) {
@@ -328,6 +336,14 @@ fn attachments(
                     }
                 };
             }
+            inner.attachments = files(
+                &embedded,
+                depth + 1,
+                budget,
+                &mut inner.left_out,
+                &mut inner.held,
+            );
+            inner.left_out.extend(embedded.unread().map(String::from));
             // Its `.eml` is spent before it is written, and stays spent:
             // its text, a value merged down in a table copied on every row,
             // can be far more than the file holds. Without its body when
