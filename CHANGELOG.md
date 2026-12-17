@@ -44,8 +44,8 @@
   European text, Icelandic and Dutch among it, and text that shows too
   little, reads as before: another Latin alphabet is taken only where more
   of the text's words read as one of its languages' than as one Western
-  language's, and Vietnamese only where three of its letters Windows-1252
-  lacks (`ă`, `đ`, `ơ`, `ư`) show.
+  language's, and Vietnamese only where three of the four letters
+  Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 
 ## 1.0.0 - 2026-12-04
 
