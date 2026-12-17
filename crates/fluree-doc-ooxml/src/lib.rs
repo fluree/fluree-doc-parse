@@ -80,13 +80,31 @@ pub fn read_pictures<R: PictureReader>(
 /// its format by (`fluree_doc_pdf::image::Format::sniff`); only they are
 /// decompressed.
 pub fn read_media_head(pkg: &mut Package<'_>, part: &str) -> Result<Vec<u8>, String> {
-    let entry = pkg.zip.by_name(part).map_err(|e| format!("{part}: {e}"))?;
+    let entry = pkg
+        .zip
+        .by_name(part)
+        .map_err(|e| format!("{}: {e}", short_name(part)))?;
     let mut v = Vec::new();
     entry
         .take(MEDIA_HEAD_BYTES)
         .read_to_end(&mut v)
-        .map_err(|e| format!("{part}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", short_name(part)))?;
     Ok(v)
+}
+
+/// A part's name as a message gives it: whole up to 120 characters, its
+/// first and last 60 past them. An archive's names may be 64 KB each, and a
+/// refusal that gave one whole was a line of that length.
+pub fn short_name(part: &str) -> std::borrow::Cow<'_, str> {
+    const KEPT: usize = 60;
+    let cut = part.char_indices().nth(KEPT).map(|(at, _)| at);
+    let end = part.char_indices().nth_back(KEPT - 1).map(|(at, _)| at);
+    match (cut, end) {
+        (Some(cut), Some(end)) if cut < end => {
+            format!("{}\u{2026}{}", &part[..cut], &part[end..]).into()
+        }
+        _ => part.into(),
+    }
 }
 
 /// How many bytes [`read_media_head`] reads.
@@ -239,7 +257,7 @@ impl<'a> Package<'a> {
         let Ok(entry) = self.zip.by_name(part) else {
             return Ok(None);
         };
-        let too_large = || format!("{part}: more than the {max} bytes read");
+        let too_large = || format!("{}: more than the {max} bytes read", short_name(part));
         if entry.size() > max {
             return Err(too_large());
         }
@@ -256,10 +274,14 @@ impl<'a> Package<'a> {
     /// it holds more: a few kilobytes of archive can inflate to gigabytes, and
     /// the size an archive declares is checked as it is read, not believed.
     pub fn read_bytes(&mut self, part: &str, max: u64) -> Result<Vec<u8>, String> {
-        let entry = self.zip.by_name(part).map_err(|e| format!("{part}: {e}"))?;
+        let entry = self
+            .zip
+            .by_name(part)
+            .map_err(|e| format!("{}: {e}", short_name(part)))?;
         if entry.size() > max {
             return Err(format!(
-                "{part}: {} bytes uncompressed, more than the {max} read",
+                "{}: {} bytes uncompressed, more than the {max} read",
+                short_name(part),
                 entry.size()
             ));
         }
@@ -267,9 +289,12 @@ impl<'a> Package<'a> {
         entry
             .take(max + 1)
             .read_to_end(&mut v)
-            .map_err(|e| format!("{part}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", short_name(part)))?;
         if v.len() as u64 > max {
-            return Err(format!("{part}: more than the {max} bytes read"));
+            return Err(format!(
+                "{}: more than the {max} bytes read",
+                short_name(part)
+            ));
         }
         Ok(v)
     }
@@ -292,7 +317,9 @@ impl<'a> Package<'a> {
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>, String> {
         let name = rels_part(part);
         match self.read_capped(&name, MAX_XML_BYTES)? {
-            Some(xml) => relationships(&xml, part).map_err(|e| format!("{name}: {e}")),
+            Some(xml) => {
+                relationships(&xml, part).map_err(|e| format!("{}: {e}", short_name(&name)))
+            }
             None => Ok(Vec::new()),
         }
     }
@@ -726,6 +753,21 @@ mod tests {
         assert!(with_link(most / 2 + 2).is_err());
         // One written from the package's root copies nothing.
         assert_eq!(read(most + 1, "/b").unwrap()[0].target, "b");
+    }
+
+    #[test]
+    fn a_refusal_gives_a_long_part_name_by_its_ends() {
+        assert_eq!(short_name("word/document.xml"), "word/document.xml");
+        let whole = "\u{e9}".repeat(120);
+        assert_eq!(short_name(&whole), whole);
+        let long = format!("word/{}/document.xml", "\u{e9}".repeat(60_000));
+        let short = short_name(&long);
+        assert_eq!(short.chars().count(), 121);
+        assert!(short.starts_with("word/\u{e9}") && short.ends_with("\u{e9}/document.xml"));
+        let docx = package(&[("a.xml", "<a/>")]);
+        let mut pkg = Package::open(&docx).unwrap();
+        let err = pkg.read_bytes(&long, 10).unwrap_err();
+        assert!(err.len() < 400, "{} bytes", err.len());
     }
 
     #[test]
