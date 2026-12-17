@@ -14,7 +14,8 @@
   `winmail.dat` cut short or damaged is read as far as it goes and says what
   it does not hold, of a message attached whole in it too. A property of a
   type whose length the format does not say ends what is read of its list,
-  and the rest of the list is said, not the message refused.
+  and the rest of the list is said, not the message refused; in a recipient,
+  every recipient after it is said lost with it.
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

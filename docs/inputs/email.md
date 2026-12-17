@@ -472,7 +472,9 @@ what comes before it is read, and the message's other lists and its files,
 and the rest is said not to be (`not read: the message's properties from one
 of type 0x00FB on (the format does not say how long a value of that type
 is)`, of a file `not read: attachment plan.docx: its properties from one of
-…`). A placeholder (`0x0001`), which holds no value, is passed over. Its
+…`). In a recipient it ends the recipients read too, as nothing says where
+the next starts (`not read: a recipient's properties from one of type … on,
+and every recipient after it (…)`). A placeholder (`0x0001`), which holds no value, is passed over. Its
 checksums are not verified, and the last may be missing whole; one that ends
 a byte into it is cut short. Named properties,
 and a picture's preview, are not read. A stream that holds
