@@ -1666,9 +1666,16 @@ fn is_citation(h: &Handle) -> bool {
 
 /// Whether a page is a frameset: what it shows is its `<frame>`s, other
 /// pages, and the text it holds is for a browser that shows none. Parsed no
-/// further than its head, as [`info`] is.
-pub fn is_frameset(src: &str) -> bool {
-    build_to(src, &mut Budget::default(), true).is_ok_and(|d| page_part(&d, "frameset").is_some())
+/// further than its head, as [`info`] is, the work spent from `budget`, the
+/// document's; the memory of the tree, let go at once, is given back.
+pub fn is_frameset(src: &str, budget: &mut Budget) -> Result<bool, TooLarge> {
+    let before = budget.memory_spent();
+    let dom = build_to(src, budget, true)?;
+    let frameset = page_part(&dom, "frameset").is_some();
+    drop(dom);
+    let made = budget.memory_spent().saturating_sub(before);
+    budget.free_blocks(usize::try_from(made).unwrap_or(usize::MAX));
+    Ok(frameset)
 }
 
 /// The first child of the page's `<html>` of this tag: its `head`, its
@@ -5238,6 +5245,21 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn whether_a_page_is_a_frameset_is_told_within_the_documents_work() {
+        let frameset = "<html><head><title>Plan</title></head>\
+            <frameset><frame src=a></frameset></html>";
+        let page = format!("<p>{}</p>", "<b>x</b>".repeat(10_000));
+        let mut budget = Budget::new(MAX_MEMORY, MAX_WORK);
+        assert_eq!(is_frameset(frameset, &mut budget), Ok(true));
+        assert_eq!(is_frameset(&page, &mut budget), Ok(false));
+        // The tree is let go: its memory is given back.
+        assert_eq!(budget.memory_spent(), 0);
+        // Its work is the document's: a page that passes it is refused.
+        let mut spent = Budget::new(MAX_MEMORY, 100);
+        assert!(is_frameset(&page, &mut spent).is_err());
     }
 
     #[test]

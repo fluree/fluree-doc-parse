@@ -206,7 +206,7 @@ fn show(
             None => page.read(budget)?,
         };
         let base = page.location.as_deref();
-        if fluree_doc_html::is_frameset(&html) {
+        if fluree_doc_html::is_frameset(&html, budget)? {
             let frames: Vec<(usize, Option<String>)> = tags(&html, &["frame"], &["src", "name"])
                 .into_iter()
                 .filter_map(|mut a| {
