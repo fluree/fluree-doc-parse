@@ -6,7 +6,7 @@ Convert documents to Markdown, XHTML, JSON, DoCO JSON-LD or plain text.
 fdoc convert <FILE|DIR|->... [options]
 ```
 
-Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, WebVTT and SubRip transcripts,
+Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, EPUB, WebVTT and SubRip transcripts,
 email (`.eml`, `.msg`), media assets (AXF) and, with a reading plan, XML and JSON records.
 PDF structure is inferred from layout; the others declare theirs and carry no geometry. See
 [Input formats](../inputs/README.md).
@@ -265,7 +265,7 @@ whatever the page's layout.
 
 Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
 transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
-97-2003 file, an Excel binary workbook, an OpenDocument file, RTF, a DOCX,
+97-2003 file, an Excel binary workbook, an OpenDocument file, an EPUB book, RTF, a DOCX,
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
 TSV) or a media asset**, which are told apart by their content. A file
 whose signature names its format (a PDF, a DOCX, …) is read as that

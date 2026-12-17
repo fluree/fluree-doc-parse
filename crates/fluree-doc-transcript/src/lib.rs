@@ -51,7 +51,7 @@ impl Format {
     /// line break or nothing. SubRip has no header, so it is recognised by
     /// its first cue: a number alone on a line, then a timing line.
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        let head = decode(&bytes[..bytes.len().min(1024)]);
+        let head = sniffed_text(bytes);
         if is_vtt(&head) {
             return Some(Self::WebVtt);
         }
@@ -1272,7 +1272,8 @@ fn normalise(text: &str) -> String {
 
 /// Bytes to text. WebVTT is UTF-8 by definition; SubRip is whatever the
 /// subtitler's machine used, so a byte-order mark is honoured and bytes that
-/// are not UTF-8 are read as Windows-1252, the usual alternative.
+/// are not UTF-8 are read in the legacy encoding they most likely are in
+/// (`fluree_doc_model::charset`), Windows-1252 where nothing is likelier.
 fn decode(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest).into_owned();
@@ -1285,8 +1286,15 @@ fn decode(bytes: &[u8]) -> String {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),
+        Err(_) => fluree_doc_model::charset::decode_undeclared(bytes),
     }
+}
+
+/// The text [`Format::sniff`] reads: the file's first kilobyte, less a UTF-8
+/// character the cut splits, so that a UTF-8 head is read as UTF-8 and not
+/// taken for a legacy encoding for its last byte or two.
+fn sniffed_text(bytes: &[u8]) -> String {
+    decode(fluree_doc_model::charset::head(bytes, 1024))
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
@@ -1297,20 +1305,6 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
         .map(|c| unit([c[0], c[1]]))
         .collect();
     String::from_utf16_lossy(&units)
-}
-
-fn cp1252(b: u8) -> char {
-    // 0x80-0x9F are where Windows-1252 departs from Latin-1; the five
-    // unassigned positions map to the control characters Latin-1 has there.
-    const HIGH: [u16; 32] = [
-        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-        0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
-        0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
-    ];
-    match b {
-        0x80..=0x9F => char::from_u32(u32::from(HIGH[usize::from(b - 0x80)])).unwrap_or('\u{FFFD}'),
-        _ => char::from(b),
-    }
 }
 
 #[cfg(test)]
@@ -1651,6 +1645,18 @@ mod tests {
         cp1252.extend([0xE9, b' ', 0x93, b'o', b'k', 0x94]);
         assert_eq!(said(&parse(&cp1252).unwrap()), vec![(None, "Café “ok”")]);
 
+        // Subtitles saved on a Russian system: Windows-1251.
+        let ru = "1\n00:00:01,000 --> 00:00:03,000\nДобрый вечер, уважаемые зрители.\n\n\
+                  2\n00:00:03,500 --> 00:00:05,000\nНачинаем нашу передачу.\n";
+        let cp1251 = encoding_rs::WINDOWS_1251.encode(ru).0.into_owned();
+        assert_eq!(
+            said(&parse(&cp1251).unwrap()),
+            vec![(
+                None,
+                "Добрый вечер, уважаемые зрители. Начинаем нашу передачу."
+            )]
+        );
+
         let text = "1\n00:00:01,000 --> 00:00:02,000\nÜber alles\n";
         let mut utf16 = vec![0xFF, 0xFE];
         utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
@@ -1669,6 +1675,22 @@ mod tests {
         );
         assert_eq!(Format::sniff(b"%PDF-1.7"), None);
         assert_eq!(Format::sniff(b"Meeting notes\n12:00 lunch"), None);
+    }
+
+    #[test]
+    fn a_utf8_head_cut_within_a_character_is_read_as_utf8() {
+        // Chinese captions whose first kilobyte ends inside a character: on
+        // its own that head is not UTF-8, and the legacy-encoding guess
+        // would read it as GBK or Shift_JIS mojibake.
+        let mut text = String::from("1\n00:00:01,000 --> 00:00:02,000\n");
+        while text.len() <= 1024 {
+            text.push_str("今天的会议讨论预算。");
+        }
+        assert!(!text.is_char_boundary(1024));
+        let head = sniffed_text(text.as_bytes());
+        assert!(text.starts_with(&head), "{head:?}");
+        assert!(head.len() > 1020);
+        assert_eq!(Format::sniff(text.as_bytes()), Some(Format::Srt));
     }
 
     #[test]

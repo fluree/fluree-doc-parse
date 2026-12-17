@@ -5,6 +5,7 @@ use crate::commands::common::{self, TierConfig};
 use crate::commands::content::ESTIMATE_BASE;
 use fluree_doc_pdf::document::Element;
 use fluree_doc_pdf::{outline, ExtractOptions};
+use fluree_doc_read::{ImagesRead, Kind, Route};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -283,7 +284,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             .map(|dir| {
                 common::records_in(dir, true)
                     .iter()
-                    .filter(|p| common::named_a_record(p))
+                    .filter(|p| fluree_doc_read::Hint::named(p).names_a_record())
                     .count()
             })
             .sum(),
@@ -928,18 +929,12 @@ fn read_source(
     pages: Option<&[usize]>,
     quiet: bool,
 ) -> Result<Rendered, String> {
-    use common::SourceKind;
     // By its content where that says, else by its name (`input_kind`).
     let kind = common::input_kind(path, &data);
     match kind {
-        SourceKind::Transcript => return convert_transcript(&data, src, args, quiet),
-        SourceKind::Email => return convert_email(&data, src, cfg, args, plan, quiet),
-        SourceKind::Image => return convert_image(data, src, cfg, args, quiet),
-        SourceKind::Xps => return convert_xps(&data, src, cfg, args, pages, quiet),
-        SourceKind::Unsupported => {
-            return Err(common::unsupported(Some(path), &data)
-                .unwrap_or_else(|| "unsupported format".into()))
-        }
+        Kind::Email => return convert_email(&data, src, cfg, args, plan, quiet),
+        Kind::Image => return convert_image(data, src, cfg, args, quiet),
+        Kind::Xps => return convert_xps(&data, src, cfg, args, pages, quiet),
         _ => {}
     }
     let (route, data) = match dispatch(path, data, kind, plan.is_some(), cfg, args) {
@@ -947,26 +942,32 @@ fn read_source(
         Dispatched::Refused(e) => return Err(e),
         Dispatched::Route(route, data) => (route, data),
     };
+    let hint = fluree_doc_read::Hint::named(path);
     match route {
         // Named a media asset and holding none: said so, rather than given
         // the hint of an XML or JSON record, which a plan would read.
-        common::Route::Record
-            if plan.is_none() && common::named_an_asset(path) && !common::holds_an_asset(&data) =>
+        Route::Record
+            if plan.is_none()
+                && hint.names_an_asset()
+                && !fluree_doc_read::holds_an_asset(&data) =>
         {
             return Err(NOT_AN_ASSET.into());
         }
-        common::Route::Record => return convert_record(&data, src, plan, args, quiet),
-        common::Route::XmlDocument(vocabulary) => {
+        Route::Record => return convert_record(&data, src, plan, args, quiet),
+        Route::XmlDocument(vocabulary) => {
             return convert_xml_document(&data, src, vocabulary, args)
         }
-        common::Route::Kind => {}
+        Route::Kind => {}
+    }
+    if kind == Kind::Pdf {
+        return convert_bytes(data, src, cfg, args, pages, quiet);
     }
     // Standard input that could be a record, read as the web page it opens
     // as: the plan given is not applied to it, which is worth a word.
     if plan.is_some()
         && !quiet
         && path == Path::new("-")
-        && kind == SourceKind::Html
+        && kind == Kind::Html
         && matches!(
             fluree_doc_record::sniff(&data),
             Some(fluree_doc_record::Sniffed::Record(_))
@@ -974,232 +975,39 @@ fn read_source(
     {
         eprintln!("note: stdin: read as a web page; --reading-plan not applied");
     }
-    // What a file declares about itself: its title, author and dates.
-    let declared = |info| fluree_doc_model::Notes {
-        info,
-        ..Default::default()
+    // Every other format, a format no reader reads refused by name: the
+    // library's reader for it, which carries no geometry since the source
+    // declares what a PDF makes us infer. The images a DOCX, an XLSX or a
+    // PowerPoint 97-2003 deck places in its flow are read as a bare
+    // image's are, their text placed after their figures.
+    let options = fluree_doc_read::Options::default().with_comments(args.comments);
+    let mut images = Images {
+        stem: src.stem,
+        cfg,
+        quiet,
     };
-    // Structural formats: the source declares what a PDF makes us infer, so
-    // these readers map rather than measure and carry no geometry.
-    let (elements, notes) = match kind {
-        SourceKind::Markdown => {
-            let text = String::from_utf8(data).map_err(|e| format!("not UTF-8: {e}"))?;
-            (
-                fluree_doc_markdown::parse(&text)
-                    .map_err(|e| format!("Markdown document too large: {}", common::refused(&e)))?,
-                fluree_doc_model::Notes::default(),
-            )
-        }
-        // Plain text is read as lines, not as Markdown: an indented line
-        // is not code and a row of `=` makes no heading. Markdown saved
-        // under a text file's name is told by its markup and read as such.
-        SourceKind::Text => {
-            let text = fluree_doc_text::decode(data);
-            let elements = if fluree_doc_text::is_markdown(&text) {
-                fluree_doc_markdown::parse(&text)
-                    .map_err(|e| format!("Markdown document too large: {}", common::refused(&e)))?
-            } else {
-                fluree_doc_text::parse(&text)
-                    .map_err(|e| format!("text document too large: {}", common::refused(&e)))?
-            };
-            (elements, fluree_doc_model::Notes::default())
-        }
-        SourceKind::Html => {
-            let text = fluree_doc_html::decode(&data);
-            (
-                fluree_doc_html::parse(&text)
-                    .map_err(|e| format!("HTML document too large: {}", common::refused(&e)))?,
-                declared(fluree_doc_html::info(&text)),
-            )
-        }
-        SourceKind::Docx => {
-            let options = fluree_doc_docx::Options {
-                comments: args.comments,
-            };
-            let mut pkg = fluree_doc_docx::Package::open(&data)
-                .map_err(|e| fluree_doc_docx::DocxError::Zip(e).to_string())?;
-            // The document's budget: what its pictures' readings make is
-            // spent from what the document left of it.
-            let mut budget = fluree_doc_model::budget::Budget::default();
-            let (mut elements, info, media) =
-                fluree_doc_docx::parse_package_within(&mut pkg, &options, &mut budget)
-                    .map_err(|e| common::refused(&e))?;
-            // The images placed in the flow: a pasted screenshot's text
-            // follows its figure, read by OCR. Their bytes are only read
-            // when something is there to read them, from the package opened
-            // once; each image's first bytes alone tell its format, without
-            // decompressing the rest.
-            let pkg = std::cell::RefCell::new(pkg);
-            let media = read_media_with(
-                src.stem,
-                media,
-                &mut |part| fluree_doc_docx::read_media_head(&mut pkg.borrow_mut(), part),
-                &mut |part| fluree_doc_docx::read_media(&mut pkg.borrow_mut(), part),
-                &mut budget,
-                cfg,
-                quiet,
-            );
-            fluree_doc_image::place_after_figures(&mut elements, media.read);
-            // The page header and footer are read into the text, marked as
-            // what they are; their lines are also the running text a PDF's
-            // identity block is kept in, so a graph finds a document's
-            // identity in one place whatever it was read from.
-            let running_text = elements
-                .iter()
-                .filter(|e| matches!(e.evidence, "header" | "footer"))
-                .flat_map(|e| {
-                    fluree_doc_model::doco::projection_text(e)
-                        .lines()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            (
-                elements,
-                fluree_doc_model::Notes {
-                    running_text,
-                    unread_images: media.unread,
-                    ocr: media.ocr,
-                    ..declared(info)
-                },
-            )
-        }
-        SourceKind::Pptx => {
-            let (elements, info) =
-                fluree_doc_pptx::parse_with_info(&data).map_err(|e| common::refused(&e))?;
-            (elements, declared(info))
-        }
-        // A workbook: each sheet is a page, its islands of cells are tables.
-        // A picture anchored to its cells is read as a DOCX's is, its text
-        // placed after its figure.
-        SourceKind::Xlsx => {
-            let mut pkg = fluree_doc_xlsx::Package::open(&data)
-                .map_err(|e| fluree_doc_xlsx::XlsxError::Zip(e).to_string())?;
-            let mut budget = fluree_doc_model::budget::Budget::default();
-            let (mut elements, info, media) =
-                fluree_doc_xlsx::parse_package_within(&mut pkg, &mut budget)
-                    .map_err(|e| common::refused(&e))?;
-            // Read from the package opened once, as a DOCX's are.
-            let pkg = std::cell::RefCell::new(pkg);
-            let media = read_media_with(
-                src.stem,
-                media,
-                &mut |part| fluree_doc_xlsx::read_media_head(&mut pkg.borrow_mut(), part),
-                &mut |part| fluree_doc_xlsx::read_media(&mut pkg.borrow_mut(), part),
-                &mut budget,
-                cfg,
-                quiet,
-            );
-            fluree_doc_image::place_after_figures(&mut elements, media.read);
-            (
-                elements,
-                fluree_doc_model::Notes {
-                    unread_images: media.unread,
-                    ocr: media.ocr,
-                    ..declared(info)
-                },
-            )
-        }
-        // A delimited file: one table under its header row. A `.tsv` is
-        // tab-separated; a `.csv`'s delimiter is sniffed.
-        SourceKind::Csv => {
-            let tsv = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-            let elements = fluree_doc_csv::parse_with(&data, tsv.then_some('\t'))
-                .map_err(|e| common::refused(&e))?;
-            (elements, fluree_doc_model::Notes::default())
-        }
-        // An OpenDocument text, spreadsheet or presentation, by its
-        // `mimetype`.
-        SourceKind::Odf => {
-            let (elements, info, _) =
-                fluree_doc_odf::parse_with_info(&data).map_err(|e| common::refused(&e))?;
-            (elements, declared(info))
-        }
-        // An Excel binary workbook, laid out as an XLSX one is.
-        SourceKind::Xlsb => {
-            let (elements, info) =
-                fluree_doc_xls::parse_xlsb(&data).map_err(|e| common::refused(&e))?;
-            (elements, declared(info))
-        }
-        // A Rich Text Format document, mapped as a Word file is.
-        SourceKind::Rtf => {
-            let (elements, info) =
-                fluree_doc_rtf::parse_with_info(&data).map_err(|e| common::refused(&e))?;
-            (elements, declared(info))
-        }
-        // A PowerPoint 97-2003 deck, a slide a page. A picture on a slide is
-        // read as a DOCX's is, its text placed after its figure.
-        SourceKind::Ppt => {
-            let mut budget = fluree_doc_model::budget::Budget::default();
-            let (mut elements, media) = fluree_doc_ppt::parse_with_media_within(&data, &mut budget)
-                .map_err(|e| common::refused(&e))?;
-            // The deck opened once, when the first picture is read. Each
-            // picture's first bytes are copied alone to tell its format:
-            // the entries of a deck's store may all point at one large
-            // picture, and each is looked at.
-            let deck = std::cell::OnceCell::new();
-            let opened = || {
-                deck.get_or_init(|| {
-                    fluree_doc_ppt::MediaReader::open(&data).map_err(|e| e.to_string())
-                })
-                .as_ref()
-                .map_err(Clone::clone)
-            };
-            let media = read_media_with(
-                src.stem,
-                media,
-                &mut |part| opened()?.head(part, fluree_doc_pdf::image::Format::SNIFFED),
-                &mut |part| opened()?.read(part),
-                &mut budget,
-                cfg,
-                quiet,
-            );
-            fluree_doc_image::place_after_figures(&mut elements, media.read);
-            (
-                elements,
-                fluree_doc_model::Notes {
-                    unread_images: media.unread,
-                    ocr: media.ocr,
-                    ..Default::default()
-                },
-            )
-        }
-        // A Word 97-2003 document's text, through its piece table, and
-        // what its summary information declares. What it holds and this
-        // reader leaves out (headers and footers, or text boxes, whose list
-        // of stories does not read) is said, rather than lost without a
-        // word.
-        SourceKind::Doc => {
-            let read = fluree_doc_doc::parse_with_info(&data).map_err(|e| common::refused(&e))?;
-            if !read.left_out.is_empty() && !quiet {
-                eprintln!(
-                    "warning: {}: not read: {}",
-                    src.stem,
-                    read.left_out.join(", ")
-                );
-            }
-            (read.elements, declared(read.info))
-        }
-        // An Excel 97-2003 workbook, laid out as an XLSX one is.
-        SourceKind::Xls => {
-            let (elements, info) =
-                fluree_doc_xls::parse_with_info(&data).map_err(|e| common::refused(&e))?;
-            (elements, declared(info))
-        }
-        _ => return convert_bytes(data, src, cfg, args, pages, quiet),
-    };
-    // The comments an OpenDocument, RTF or Word 97-2003 document carries,
-    // read with it, are left out unless asked for (`--comments`), as a
-    // DOCX's are. The ids around them are kept, so an element is named
-    // alike with and without them.
-    let mut elements = elements;
-    if !args.comments {
-        elements.retain(|e| e.evidence != "comment");
+    let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
+        .map_err(|e| common::refused(&e))?;
+    // What a Word 97-2003 document holds and its reader leaves out
+    // (headers and footers, or text boxes, whose list of stories does not
+    // read) is said, rather than lost without a word.
+    if !read.left_out.is_empty() && !quiet {
+        eprintln!(
+            "warning: {}: not read: {}",
+            src.stem,
+            read.left_out.join(", ")
+        );
     }
-    Ok(render(elements, src, args, Vec::new(), &notes))
+    // A transcript with no cues converts to nothing, and says so, because
+    // that output is otherwise indistinguishable from a file that was not
+    // read.
+    if kind == Kind::Transcript && read.elements.is_empty() && !quiet {
+        eprintln!(
+            "note: {}: the transcript holds no cues, so the output is empty",
+            src.stem
+        );
+    }
+    Ok(render(read.elements, src, args, Vec::new(), &read.notes))
 }
 
 /// What tells a file from any other whatever path names it, for the
@@ -1235,8 +1043,8 @@ impl FileIdentity {
 pub(crate) enum Dispatched {
     /// Read by the PDF reader, with no plan, before a record was looked for.
     Pdf(Box<PdfRead>),
-    /// To [`common::route`]'s reader, with the file's bytes.
-    Route(common::Route, Vec<u8>),
+    /// To [`fluree_doc_read::route`]'s reader, with the file's bytes.
+    Route(Route, Vec<u8>),
     /// Refused by the PDF reader, with no plan, past one of its limits:
     /// its message, as `convert` said it before it read records.
     Refused(String),
@@ -1244,10 +1052,10 @@ pub(crate) enum Dispatched {
 
 /// Where [`read_source`] sends the file at `path` holding `data`, of
 /// `kind`, with a reading plan given or not (`planned`): the reader
-/// [`common::route`] names.
+/// [`fluree_doc_read::route`] names.
 ///
 /// With no plan, a file `convert` read before it read records is read the
-/// same way. [`common::route`] names a record there only for a file sent
+/// same way. [`fluree_doc_read::route`] names a record there only for a file sent
 /// to the PDF reader, by its name or by default, and that reader is given
 /// it first: what it takes is read as a PDF, and only what it refuses is
 /// read as a record. No test of the bytes tells what it salvages (a header
@@ -1258,13 +1066,13 @@ pub(crate) enum Dispatched {
 pub(crate) fn dispatch(
     path: &Path,
     data: Vec<u8>,
-    kind: common::SourceKind,
+    kind: Kind,
     planned: bool,
     cfg: &TierConfig,
     args: &ConvertArgs,
 ) -> Dispatched {
-    let route = common::route(path, &data, kind, planned);
-    if planned || route == common::Route::Kind {
+    let route = fluree_doc_read::route(&data, &fluree_doc_read::Hint::named(path), kind, planned);
+    if planned || route == Route::Kind {
         return Dispatched::Route(route, data);
     }
     match read_pdf(data, cfg, args) {
@@ -1317,8 +1125,10 @@ fn convert_record(
     };
     // A fragment of a web page on standard input (`<div>…`) opens like an
     // XML record: a plan would read it as one, so the hint is the page's.
-    let html_fragment =
-        || fluree_doc_record::root_name(data).is_some_and(|name| common::is_html_element(&name));
+    let html_fragment = || {
+        fluree_doc_record::root_name(data)
+            .is_some_and(|name| fluree_doc_read::is_html_element(&name))
+    };
     if plan.is_none() {
         match fluree_doc_record::sniff(data) {
             Some(Sniffed::Record(Syntax::Xml)) if html_fragment() => {
@@ -1403,28 +1213,24 @@ fn convert_xml_document(
     }
 }
 
-/// A meeting transcript or a caption file: one paragraph per speaker turn.
-///
-/// A transcript with no cues converts to nothing, and says so, because that
-/// output is otherwise indistinguishable from a file that was not read.
-fn convert_transcript(
-    data: &[u8],
-    src: &Source,
-    args: &ConvertArgs,
+/// What reads the images a document [`fluree_doc_read::read_with`] reads
+/// places in its flow: [`read_media_with`], by the run's configuration.
+struct Images<'a> {
+    stem: &'a str,
+    cfg: &'a TierConfig,
     quiet: bool,
-) -> Result<Rendered, String> {
-    let stem = src.stem;
-    let elements = fluree_doc_transcript::parse(data).map_err(|e| common::refused(&e))?;
-    if elements.is_empty() && !quiet {
-        eprintln!("note: {stem}: the transcript holds no cues, so the output is empty");
+}
+
+impl fluree_doc_read::ImagesReader for Images<'_> {
+    fn read(
+        &mut self,
+        media: Vec<fluree_doc_model::Media>,
+        head: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        budget: &mut fluree_doc_model::budget::Budget,
+    ) -> ImagesRead {
+        read_media_with(self.stem, media, head, bytes, budget, self.cfg, self.quiet)
     }
-    Ok(render(
-        elements,
-        src,
-        args,
-        Vec::new(),
-        &fluree_doc_model::Notes::default(),
-    ))
 }
 
 /// An email: each message of its thread, and its attachments described.
@@ -1443,6 +1249,10 @@ fn convert_email(
 ) -> Result<Rendered, String> {
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
+    if !email.left_out.is_empty() && !quiet {
+        let left_out = common::listed(&common::counted(&email.left_out), ", ");
+        eprintln!("warning: {stem}: not read: {left_out}");
+    }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of
     // its budget.
@@ -1560,7 +1370,7 @@ fn save_attachments(
                 eprintln!(
                     "note: {stem}: {left} {what}{} not converted ({}){images}{hint}",
                     plural(left),
-                    names.join(", ")
+                    common::listed(&names, ", ")
                 );
             }
         }
@@ -1650,7 +1460,7 @@ fn convert_attachments(
         let tail = if left.is_empty() {
             String::new()
         } else {
-            format!("; not converted: {}", left.join("; "))
+            format!("; not converted: {}", common::listed(&left, "; "))
         };
         eprintln!(
             "note: {}: {converted} of {} attached file(s) converted to {}{tail}",
@@ -1721,8 +1531,8 @@ pub(crate) fn convert_carried(
         .unwrap_or_else(|| f.info.sha256.clone());
     let path = Path::new(&name);
     match common::input_kind(path, &f.bytes) {
-        common::SourceKind::Unsupported => return None,
-        common::SourceKind::Image if f.info.inline || !readable_images => return None,
+        Kind::Unsupported => return None,
+        Kind::Image if f.info.inline || !readable_images => return None,
         _ => {}
     }
     let child = Source {
@@ -2045,17 +1855,6 @@ fn splice_image_reading(
     elements.iter().any(|e| e.evidence == "page-tier")
 }
 
-/// What came of the images a document places in its flow.
-#[derive(Default)]
-struct MediaRead {
-    /// The text read in each image, once after each figure drawing it.
-    read: Vec<(String, Vec<Element>)>,
-    /// The images nothing read, and why, once for each figure drawing them.
-    unread: Vec<fluree_doc_model::UnreadImage>,
-    /// The OCR readings whose words are in the output, by image.
-    ocr: Vec<fluree_doc_model::OcrReading>,
-}
-
 /// Read the images a document places in its flow, each once however many
 /// figures draw it ([`fluree_doc_model::read_pictures`]), within what one
 /// document may have read ([`fluree_doc_model::Allowance::DOCUMENT`]), each
@@ -2098,7 +1897,7 @@ fn read_media_with(
     budget: &mut fluree_doc_model::budget::Budget,
     cfg: &TierConfig,
     quiet: bool,
-) -> MediaRead {
+) -> ImagesRead {
     use fluree_doc_model::{Picture, Unread};
     // Each picture's place among the document's, by the name it goes by:
     // the order its first figure is drawn in.
@@ -2168,7 +1967,7 @@ fn read_media_with(
     placed.sort_by_key(|(picture, _)| order.get(&picture.tag()).copied());
     let (over_budget, over_bytes) = (reader.over_budget, reader.over_bytes);
     read_by_model(stem, &mut placed, bytes, budget, cfg, quiet);
-    let mut out = MediaRead::default();
+    let mut out = ImagesRead::default();
     // Images whose reading was past what the document had left.
     let mut past_memory = 0usize;
     for (picture, p) in placed {
@@ -2637,7 +2436,7 @@ fn read_media<'a>(
     budget: &mut fluree_doc_model::budget::Budget,
     cfg: &TierConfig,
     quiet: bool,
-) -> MediaRead {
+) -> ImagesRead {
     let sniffed = fluree_doc_pdf::image::Format::SNIFFED;
     read_media_with(
         stem,

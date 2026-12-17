@@ -10,51 +10,35 @@ pub mod config;
 pub(crate) mod escalate;
 pub mod mode;
 
-/// The reader `convert` sends a file named `name` holding `data` to
-/// (`"Pdf"`, `"Xlsb"`, `"Unsupported"`, …), and why it refuses it where it
-/// does: the content detection, for the fuzz targets under `fuzz/`. Not part
+/// The reader `convert` sends a file named `name` holding `data` to, as
+/// `fluree_doc_read::detect` names it, and then where a file of that kind
+/// goes (`"Record"`, `"XmlDocument(Xhtml)"`, or `"Kind"` for the reader of
+/// its kind; `None` for the kinds read before a record is looked for), with
+/// a reading plan given or not (`planned`): the dispatch `convert` makes,
+/// for the fuzz targets under `fuzz/`. With no plan, a file the PDF reader
+/// takes, or refuses past one of its limits, is that reader's (`"Kind"`):
+/// `convert` gives it that reader before it looks for a record, which is
+/// why this is the CLI's and not the library's (`fluree_doc_read::route`
+/// names where it goes otherwise). Standard input is named `-`. Not part
 /// of the command surface.
 #[doc(hidden)]
-pub fn detect(name: &str, data: &[u8]) -> (String, Option<String>) {
-    let path = std::path::Path::new(name);
-    let kind = commands::common::input_kind(path, data);
-    (
-        format!("{kind:?}"),
-        commands::common::unsupported(Some(path), data),
-    )
-}
-
-/// The reader `convert` sends a file named `name` holding `data` to, as
-/// [`detect`] names it, and then where a file of that kind goes
-/// (`"Record"`, `"XmlDocument(Xhtml)"`, or `"Kind"` for the reader of its
-/// kind; `None` for the kinds read before a record is looked for), with a
-/// reading plan given or not (`planned`): the dispatch `convert` makes, for
-/// the fuzz targets under `fuzz/`. With no plan, a file the PDF reader
-/// takes, or refuses past one of its limits, is that reader's (`"Kind"`):
-/// `convert` gives it that reader before it looks for a record. Standard input is named `-`. Not part of the command surface.
-#[doc(hidden)]
 pub fn dispatch(name: &str, data: &[u8], planned: bool) -> (String, Option<String>) {
-    use commands::common::{Route, SourceKind};
+    use fluree_doc_read::{Kind, Route};
     let path = std::path::Path::new(name);
     let kind = commands::common::input_kind(path, data);
-    let route = match kind {
-        SourceKind::Transcript
-        | SourceKind::Email
-        | SourceKind::Image
-        | SourceKind::Xps
-        | SourceKind::Unsupported => None,
-        _ => {
-            use commands::convert::Dispatched;
-            let args = commands::compat(path.into(), cli::Format::Md);
-            let cfg = commands::common::TierConfig::default();
-            Some(
-                match commands::convert::dispatch(path, data.to_vec(), kind, planned, &cfg, &args) {
-                    Dispatched::Pdf(_) | Dispatched::Refused(_) => format!("{:?}", Route::Kind),
-                    Dispatched::Route(route, _) => format!("{route:?}"),
-                },
-            )
+    let read_first = matches!(
+        kind,
+        Kind::Transcript | Kind::Email | Kind::Image | Kind::Xps | Kind::Unsupported
+    );
+    let route = (!read_first).then(|| {
+        use commands::convert::Dispatched;
+        let args = commands::compat(path.into(), cli::Format::Md);
+        let cfg = commands::common::TierConfig::default();
+        match commands::convert::dispatch(path, data.to_vec(), kind, planned, &cfg, &args) {
+            Dispatched::Pdf(_) | Dispatched::Refused(_) => format!("{:?}", Route::Kind),
+            Dispatched::Route(route, _) => format!("{route:?}"),
         }
-    };
+    });
     (format!("{kind:?}"), route)
 }
 

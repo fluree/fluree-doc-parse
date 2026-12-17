@@ -124,7 +124,9 @@ check applies to `fdoc convert -` on stdin.
 Timings may omit the hours (`04:32.404`), and SubRip's comma
 (`00:04:32,404`) is accepted in either format. Files may use CRLF line
 endings. WebVTT is UTF-8. For SubRip, a UTF-8 or UTF-16 byte-order mark is
-honoured, and a file that is not UTF-8 is read as Windows-1252.
+honoured, and a file that is not UTF-8 is read as Windows-1252, unless its
+text shows that it is in another legacy encoding ([Text
+encodings](office-and-web.md#text-encodings)).
 
 ## Empty and unreadable files
 

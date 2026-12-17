@@ -243,6 +243,11 @@ pub fn parse_package_within(
     // any name, its part, its drawing and their relationships would be
     // read and laid out again for each.
     let mut read = HashSet::new();
+    // The pictures of each drawing, by its part's name, read once however
+    // many sheets name it: 100 sheets of one drawing of a million
+    // relationships, a 150 KB file, took 27 s. What is kept is spent as it
+    // is read, and each sheet's copy of it as it is made.
+    let mut drawings: HashMap<String, Vec<Drawn>> = HashMap::new();
 
     let mut out = Vec::new();
     let mut media = Vec::new();
@@ -273,26 +278,25 @@ pub fn parse_package_within(
                 .into_iter()
                 .find(|r| r.id == *rid && !r.external)
                 .map(|r| r.target);
-            let xml = match &drawing {
-                Some(d) => pkg.read_within(d, budget)?,
-                None => None,
-            };
-            if let Some((xml, part)) = xml.zip(drawing) {
-                let drawing_rels = pkg.relationships(&part).map_err(XlsxError::Zip)?;
-                let drawing_rels = Relations::new(&drawing_rels);
-                for pic in pictures(&xml, budget)? {
+            if let Some(part) = &drawing {
+                if !drawings.contains_key(part) {
+                    let drawn = read_drawing(pkg, part, &names, budget)?;
+                    drawings.insert(part.clone(), drawn);
+                }
+                for pic in &drawings[part] {
                     budget.spend_elements(1)?;
                     budget.spend_text(&pic.alt)?;
                     figure_count += 1;
                     let id = format!("figure-{page}-{figure_count}");
-                    for (index, rid) in pic.rids.iter().enumerate() {
+                    for (index, source) in pic.images.iter().enumerate() {
+                        budget.spend_text(source.name())?;
                         media.push(Media {
                             figure: id.clone(),
-                            source: names.resolve(&drawing_rels, rid),
+                            source: source.clone(),
                             index,
                         });
                     }
-                    let mut f = element("doco:Figure", pic.alt, None, page);
+                    let mut f = element("doco:Figure", pic.alt.clone(), None, page);
                     f.figure = Some(id);
                     figures.push((pic.at, f));
                 }
@@ -417,6 +421,41 @@ struct Picture {
     /// for one linked to a file outside the package), in order: one for a
     /// picture, several for a group of them.
     rids: Vec<String>,
+}
+
+/// A [`Picture`], its images found in the package.
+struct Drawn {
+    at: (u32, u32),
+    alt: String,
+    images: Vec<MediaSource>,
+}
+
+/// The pictures of the drawing `part`, none where the package has no such
+/// part.
+fn read_drawing(
+    pkg: &mut Package<'_>,
+    part: &str,
+    names: &PartNames,
+    budget: &mut Budget,
+) -> Result<Vec<Drawn>, XlsxError> {
+    let Some(xml) = pkg.read_within(part, budget)? else {
+        return Ok(Vec::new());
+    };
+    let rels = pkg.relationships(part).map_err(XlsxError::Zip)?;
+    let rels = Relations::new(&rels);
+    let drawn = pictures(&xml, budget)?.into_iter().map(|pic| {
+        let images = pic
+            .rids
+            .iter()
+            .map(|rid| names.resolve(&rels, rid, budget))
+            .collect::<Result<_, TooLarge>>()?;
+        Ok(Drawn {
+            at: pic.at,
+            alt: pic.alt,
+            images,
+        })
+    });
+    drawn.collect()
 }
 
 /// An anchor of a drawing, as it is read.
@@ -1511,8 +1550,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                         {
                             let st = ctx.styles.get(style);
                             // A shared string before it is copied; any other
-                            // text, at most a format's few literals over the
-                            // value, once made.
+                            // text once made, whole: a format may put a
+                            // megabyte of spaces around each number, of which
+                            // the cell keeps none. Counted as kept, 20,000
+                            // such cells, a 100 KB file, took 12 s.
                             if let Some(s) = (kind == "s")
                                 .then(|| value.trim().parse::<usize>().ok())
                                 .flatten()
@@ -1524,6 +1565,12 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                             if kind != "s" {
                                 budget.spend_text(&text)?;
                             }
+                            // A cell's hard line breaks become spaces, as a
+                            // Word cell's do: the text projection joins a
+                            // row's cells with tabs and its rows with
+                            // newlines, and a newline inside a cell would
+                            // break that row.
+                            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             if !text.is_empty() {
                                 budget.spend_cells(1)?;
                                 sheet.cells.insert(
@@ -1603,9 +1650,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
     Ok(sheet)
 }
 
-/// A cell's display text from its type, cached value and style.
+/// A cell's display text from its type, cached value and style, its white
+/// space as it is written.
 fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> String {
-    let text = match kind {
+    match kind {
         "s" => value
             .trim()
             .parse::<usize>()
@@ -1620,11 +1668,7 @@ fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> Stri
         },
         "e" => value.trim().to_string(),
         _ => format_number(value, st, ctx.date1904),
-    };
-    // A cell's hard line breaks become spaces, as a Word cell's do: the
-    // text projection joins a row's cells with tabs and its rows with
-    // newlines, and a newline inside a cell would break that row.
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Lay a sheet's cells out as elements: islands of touching cells, each a
@@ -4076,6 +4120,126 @@ mod tests {
             .collect();
         let full: Vec<String> = els.iter().map(|e| format!("{e:?}")).collect();
         assert_eq!(plain, full);
+    }
+
+    /// A workbook of `sheets` sheets, all drawing one drawing of `rels`
+    /// relationships to images and one picture.
+    fn one_drawing(sheets: usize, rels: usize) -> Vec<u8> {
+        one_drawing_of(sheets, rels, "i1.png")
+    }
+
+    /// [`one_drawing`], its first image of this name.
+    fn one_drawing_of(sheets: usize, rels: usize, first: &str) -> Vec<u8> {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let names: Vec<String> = (1..=sheets).map(|i| format!("S{i}")).collect();
+        let body = drawn(&[num("A1", 0, "1")]);
+        let listed: Vec<(&str, String, Option<String>)> = names
+            .iter()
+            .map(|n| (n.as_str(), body.clone(), None))
+            .collect();
+        let to_drawing = format!(
+            "<Relationships><Relationship Id=\"rIdD\" Type=\"{rel}/drawing\" \
+             Target=\"../drawings/d.xml\"/></Relationships>"
+        );
+        let images: String = (1..=rels)
+            .map(|k| {
+                let name = if k == 1 {
+                    first.into()
+                } else {
+                    format!("i{k}.png")
+                };
+                format!(
+                    "<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/{name}\"/>"
+                )
+            })
+            .collect();
+        let image = format!("xl/media/{first}");
+        let sheet_rels: Vec<String> = (1..=sheets)
+            .map(|i| format!("xl/worksheets/_rels/sheet{i}.xml.rels"))
+            .collect();
+        let mut extra: Vec<(&str, Vec<u8>)> = sheet_rels
+            .iter()
+            .map(|p| (p.as_str(), to_drawing.clone().into_bytes()))
+            .collect();
+        extra.extend([
+            (
+                "xl/drawings/d.xml",
+                format!(
+                    "<xdr:wsDr {XDR}>{}</xdr:wsDr>",
+                    anchored(5, 0, "Plan", "rId1")
+                )
+                .into_bytes(),
+            ),
+            (
+                "xl/drawings/_rels/d.xml.rels",
+                format!("<Relationships>{images}</Relationships>").into_bytes(),
+            ),
+            (image.as_str(), b"1".to_vec()),
+        ]);
+        workbook(&listed, &extra)
+    }
+
+    #[test]
+    fn a_drawing_is_read_once_for_all_the_sheets_that_name_it() {
+        // Its relationships were read again for each sheet: 100 sheets of
+        // one of a million, a 150 KB file, took 27 s.
+        let make = |n: usize| one_drawing(n, 20 * n);
+        fluree_doc_model::scaling::assert_linear("sheets of one drawing", 100, make, |x| {
+            parse(x).unwrap();
+        });
+        // Each sheet has its figure all the same.
+        let (_, _, media) = parse_with_media(&one_drawing(3, 2)).unwrap();
+        let listed: Vec<(&str, Option<&str>)> = media
+            .iter()
+            .map(|m| (m.figure.as_str(), m.source.part()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("figure-0-1", Some("xl/media/i1.png")),
+                ("figure-1-2", Some("xl/media/i1.png")),
+                ("figure-2-3", Some("xl/media/i1.png")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_numbers_text_is_spent_as_made_whatever_the_cell_keeps_of_it() {
+        // A format that puts 100,000 spaces before each number, of which
+        // the cell keeps none.
+        let styles = Styles {
+            xfs: vec![CellStyle {
+                format: Arc::new(custom_fmt(&format!("\"{}\"0", " ".repeat(100_000)))),
+                bold: false,
+                size: 11.0,
+            }],
+        };
+        let ctx = Context {
+            shared: &[],
+            styles: &styles,
+            date1904: false,
+        };
+        let read = |cells: usize| {
+            let cells: Vec<String> = (1..=cells).map(|i| num(&format!("A{i}"), 0, "7")).collect();
+            let mut budget = Budget::new(64 << 20, 0);
+            read_sheet(&sheet(&cells, ""), &ctx, &mut budget)
+        };
+        assert!(read(1).is_ok());
+        assert!(read(100).is_err());
+    }
+
+    #[test]
+    fn an_images_name_is_spent_for_each_sheet_that_shows_it() {
+        // Each sheet's figure holds a copy of it.
+        let spent = |sheets: usize| {
+            let bytes = one_drawing_of(sheets, 1, &"i".repeat(50_000));
+            let mut pkg = Package::open(&bytes).unwrap();
+            let mut budget = Budget::default();
+            let all = budget.memory_left();
+            parse_package_within(&mut pkg, &mut budget).unwrap();
+            all - budget.memory_left()
+        };
+        assert!(spent(5) - spent(1) >= 4 * 50_000 * TEXT_BYTES);
     }
 
     #[test]

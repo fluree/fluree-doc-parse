@@ -658,8 +658,18 @@ character it stands for: it appears when a page in Windows-1252 was decoded as
 Latin-1, which is how `l’art` becomes `l\u0092art`. A file is decoded by its
 byte-order mark, then as UTF-8 when its bytes are valid UTF-8 (a saved page is
 often re-encoded while its `<meta>` still names the old charset), then by the
-charset it declares, resolved as browsers resolve labels (`iso-8859-1` reads as
-Windows-1252), then as Windows-1252.
+charset it declares (in its `<meta>`, else in an XML declaration), resolved as
+browsers resolve labels (`iso-8859-1` reads as Windows-1252), then in the
+encoding a page that declares none most likely is in
+([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by
+its XML declaration.
+
+A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
+browser reads it, and so is every page of an [EPUB](epub.md): an element closed
+in its own tag (`<title/>`, `<script src="…"/>`, `<a id="p4"/>`) holds nothing,
+where HTML has it take in what follows, a CDATA section is text, and an entity
+the document type declares stands for its value. One that is not well formed is
+read all the same.
 
 Nesting resolves **innermost wins**. A `<p>` inside a `<td>` inside a
 `<table>` is table content, not a paragraph — emitting both would duplicate
@@ -918,7 +928,8 @@ header (`|---|---|`), a fenced block, two phrases in `**bold**`, or a link
 written `[label](address)`.
 
 A file is decoded by its byte-order mark, then as UTF-8 when it is valid
-UTF-8, then as Windows-1252. Windows (CR LF) and classic Mac (CR) line ends
+UTF-8, then in the legacy encoding it most likely is in ([Text
+encodings](#text-encodings)). Windows (CR LF) and classic Mac (CR) line ends
 are read as line ends.
 
 Any sequence of bytes is some text. Each line, as it is read into its
@@ -928,6 +939,50 @@ fails as too large (`fluree_doc_text::parse` returns `TooLarge`). The file
 itself is held once beside the budget: valid UTF-8 is read in place, and
 line ends are told apart in it rather than rewritten into a copy. A 300 MB
 file of one-letter lines, refused, peaks at 0.3 GB.
+
+### Text encodings
+
+Plain text, CSV, SubRip subtitles and a web page that declares no charset
+have nothing that says how their bytes are encoded once they have no
+byte-order mark and are not UTF-8. Read as Windows-1252, the commonest
+legacy encoding, Cyrillic, Greek, Arabic or Japanese text came out garbled
+with no warning (`Протокол` as `Ïðîòîêîë`). So chardetng, the detector
+Firefox runs on such pages, is asked which encoding they most likely are in
+(`fluree_doc_model::charset`), from the 256 KiB after their first byte above
+ASCII. A few accents or a `£` are too little for it, and it would read
+`£2.50` as `Ł2.50`: its answer is taken only where the text shows enough of
+the other alphabet, and the text is Windows-1252 otherwise, which is also
+what ISO-8859-1 is read as. Symbols alone, however many, show nothing.
+
+- **Cyrillic, Greek, Arabic, Hebrew, Thai, Chinese, Japanese, Korean** text
+  is told from a line or two.
+- Text in another Latin alphabet shares most of its letters with Western
+  text, and needs more of it to be told; less reads as Windows-1252 (`³` for
+  `ł`). Measured on windows of a translated text and of software strings in
+  each language, read right of those tried:
+  - **Polish, Czech, Latvian, Lithuanian, Turkish, Vietnamese**: nearly
+    always from 400 words (a page), most often from 100 (Polish 26 of 31,
+    Czech 22 to 27 of 30, Lithuanian 22 of 30, Vietnamese 27 of 40), seldom
+    from 40.
+  - **Slovak, Croatian, Slovenian**: in ISO-8859-2 from 400 words (8 of 8,
+    4 of 4, 7 of 8); in Windows-1250, Slovak half the time even then (4 of
+    8), Croatian and Slovenian never (0 of 4, 0 of 8).
+  - **Hungarian, Romanian**: mostly read as Windows-1252, a page of a
+    translated text never (0 of 8, 0 of 9); Hungarian software strings, 400
+    words of them, nearly always.
+- A text in one of two encodings that share most of their letters (ISO-8859-2
+  and Windows-1250) may be taken for the other.
+- **Western** text stays Windows-1252, Icelandic and Dutch among it, whose
+  `ð`, `þ` and `ï` the detector may score as Central European letters
+  (`miđ`, `geďnstalleerd`): another Latin alphabet is taken only where more
+  of the text's words read as one of its languages' (Polish, Czech,
+  Hungarian, Turkish...) than as one Western language's, read as
+  Windows-1252. Quotes, currencies and units at the edge of a word (`«`, `¿`,
+  `£`, `µm`), letters in Central European encodings, count for neither.
+  Portuguese and Icelandic stay Windows-1252 too: their `ã`, `õ`, `ð` and
+  `ý` are Windows-1258's `ă`, `ơ`, `đ` and `ư`, and Vietnamese is taken
+  only where at least three of those four show, as it does within a
+  sentence or two; either language, misread, shows two.
 
 ## Why convert Markdown at all
 

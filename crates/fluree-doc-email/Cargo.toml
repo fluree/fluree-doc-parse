@@ -12,3 +12,6 @@ fluree-doc-model.workspace = true
 fluree-doc-html.workspace = true
 encoding_rs = "0.8"
 cfb = "0.15"
+
+[dev-dependencies]
+fluree-doc-model = { workspace = true, features = ["test-util"] }

@@ -38,9 +38,17 @@ pub(crate) struct Sheet {
 }
 
 /// The walk's result: each sheet's bold cells and frozen rows, and the
-/// workbook stream calamine reads.
+/// workbook streams calamine reads.
 pub(crate) struct Scanned {
     pub sheets: Vec<Sheet>,
+    /// A workbook of the sheets' names alone, as the file writes them, each
+    /// an empty sheet's: calamine decodes them.
+    pub names: Vec<u8>,
+    /// The workbook, each sheet named by its place. calamine keeps one
+    /// sheet a name, the last, and hands out a copy of it at each asking:
+    /// a file naming its sheets alike had that one read for each, and the
+    /// others lost. 1,600 of them before one laid out over 4 million cells,
+    /// a 22 KB `.xls`, took 59 s.
     pub stream: Vec<u8>,
 }
 
@@ -331,6 +339,9 @@ struct Globals<'a> {
     /// Each `BOUNDSHEET8`: the offset it names and its data past the offset.
     sheets: Vec<(usize, &'a [u8])>,
     records: Vec<u8>,
+    /// Whether calamine takes the workbook for BIFF8, as it does any
+    /// version it does not know.
+    biff8: bool,
     /// The `SST` record and its continuations, emitted last.
     sst_records: Vec<u8>,
 }
@@ -341,6 +352,7 @@ fn globals<'a>(stream: &'a [u8], budget: &mut Meter) -> Result<Globals<'a>, XlsE
         sst: Vec::new(),
         sheets: Vec::new(),
         records: Vec::new(),
+        biff8: true,
         sst_records: Vec::new(),
     };
     let mut font_bold: Vec<bool> = Vec::new();
@@ -354,6 +366,9 @@ fn globals<'a>(stream: &'a [u8], budget: &mut Meter) -> Result<Globals<'a>, XlsE
             if r.typ != BOF || d.len() < 2 {
                 return Err(malformed("the workbook stream does not open with a BOF"));
             }
+            let (version, substream) = (u16_at(d, 0).unwrap_or(0), u16_at(d, 2));
+            g.biff8 = !matches!(version, 0x0002 | 0x0007 | 0x0200 | 0x0300 | 0x0400 | 0x0500)
+                && (version, substream) != (0, Some(0x1000));
             emit(&mut g.records, BOF, d);
             first = false;
             continue;
@@ -584,27 +599,37 @@ pub(crate) fn walk(stream: &[u8]) -> Result<Scanned, XlsError> {
     }
     // The stream: the globals, the sheet records at their new offsets, the
     // shared strings, the end of the globals; then each sheet once.
-    let sheet_record = |pos: u32, rest: &[u8]| {
-        let mut d = pos.to_le_bytes().to_vec();
+    let sheet_record = |pos: usize, rest: &[u8]| {
+        let mut d = (pos as u32).to_le_bytes().to_vec();
         d.extend(rest);
         d
     };
-    let head = g.records.len()
-        + g.sheets
-            .iter()
-            .map(|(_, rest)| 4 + 4 + rest.len())
-            .sum::<usize>()
-        + g.sst_records.len()
-        + 4;
-    let mut at_new: HashMap<usize, u32> = HashMap::new();
+    // Each sheet's record: its state and type, then its place for a name,
+    // in as many digits for each, its characters one byte in BIFF8, which
+    // says so, and in the versions before it.
+    let placed: Vec<Vec<u8>> = g
+        .sheets
+        .iter()
+        .enumerate()
+        .map(|(i, (_, rest))| {
+            let mut d = rest[..2].to_vec();
+            d.push(8);
+            d.extend(g.biff8.then_some(0));
+            d.extend(format!("{i:08}").bytes());
+            d
+        })
+        .collect();
+    let sheet_records = |rests: usize| g.records.len() + 8 * g.sheets.len() + rests;
+    let head = sheet_records(placed.iter().map(Vec::len).sum()) + g.sst_records.len() + 4;
+    let mut at_new: HashMap<usize, usize> = HashMap::new();
     let mut at = head;
     for pos in &order {
-        at_new.insert(*pos, at as u32);
+        at_new.insert(*pos, at);
         at += read[pos].records.len();
     }
     let mut out = Vec::with_capacity(at);
     out.extend(&g.records);
-    for (pos, rest) in &g.sheets {
+    for ((pos, _), rest) in g.sheets.iter().zip(&placed) {
         emit(&mut out, BOUNDSHEET, &sheet_record(at_new[pos], rest));
     }
     out.extend(&g.sst_records);
@@ -612,6 +637,15 @@ pub(crate) fn walk(stream: &[u8]) -> Result<Scanned, XlsError> {
     for pos in &order {
         out.extend(&read[pos].records);
     }
+    // The names: the globals, every sheet record at one empty sheet.
+    let empty = sheet_records(g.sheets.iter().map(|(_, rest)| rest.len()).sum()) + 4;
+    let mut names = g.records.clone();
+    for (_, rest) in &g.sheets {
+        emit(&mut names, BOUNDSHEET, &sheet_record(empty, rest));
+    }
+    emit(&mut names, EOF, &[]);
+    emit(&mut names, BOF, &[0x00, 0x06, 0x10, 0x00]);
+    emit(&mut names, EOF, &[]);
     let sheets = g
         .sheets
         .iter()
@@ -619,6 +653,7 @@ pub(crate) fn walk(stream: &[u8]) -> Result<Scanned, XlsError> {
         .collect();
     Ok(Scanned {
         sheets,
+        names,
         stream: out,
     })
 }

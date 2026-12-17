@@ -51,7 +51,7 @@ structure](../concepts/geometry-vs-declared.md).
 ## Detection
 
 By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx`, `.ppt`, `.xlsx`,
-`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
+`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
 text file that writes Markdown's markup is read as Markdown. A transcript or an email is
 also recognised by its content whatever its name, because both often arrive
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
@@ -65,7 +65,7 @@ for WordPerfect's `.wpd` and Apple's
 `.pages`, `.numbers` and `.key`, and for an OLE compound file that is no
 document a reader here reads nor an Outlook message, whatever its name, on
 stdin too. Word, Excel and PowerPoint 97-2003 files, and [OpenDocument](opendocument.md)
-files by their `mimetype` and [RTF](rtf.md) by its opening, are recognised by their content and read. A
+files by their `mimetype`, [EPUB](epub.md) by its `mimetype` and [RTF](rtf.md) by its opening, are recognised by their content and read. A
 directory's files of these formats are listed with the rest, so a batch
 counts them among its failures.
 
@@ -73,8 +73,8 @@ Content wins over the name. A file whose first bytes say what it is is read
 as that, whatever its extension: a PDF (`%PDF-`), an image, an OLE compound
 file by the stream that makes it an Outlook message or a Word, Excel or
 PowerPoint 97-2003 file, a zip by the part that makes it an XPS document,
-an OpenDocument file, an Excel binary workbook or an Office package, and
-RTF (`{\rtf`). So a PDF named `.doc` or `.csv` is read as a PDF, a
+an OpenDocument file, an Excel binary workbook, an EPUB book or an Office
+package, and RTF (`{\rtf`). So a PDF named `.doc` or `.csv` is read as a PDF, a
 screenshot named `.doc` as an image. A PDF whose header comes a few bytes
 in, within its first kilobyte (a mail gateway's or a download's prefix
 before it), is read as a PDF whatever its name too, when it holds what a
@@ -122,13 +122,20 @@ scan lists `.axf` files, an e-mail's media asset is read, and a note
 counts a directory's `.xml` and `.json` files left out. See
 [Records](records.md#detection).
 
+This detection is a library's, `fluree-doc-read` (`fluree_doc_read::detect`,
+and `fluree_doc_read::route` for records), which `fdoc` calls for every
+input: a program reading files with the crates
+sends each to the reader `fdoc` does. It also takes a declared media type (an
+upload's `Content-Type`) where the caller has no name, read as an extension
+is; see [Read a non-PDF source](../getting-started/rust-library.md#read-a-non-pdf-source).
+
 ## Pages
 
 - **PDF, XPS** — real pages, 0-based. An [XPS](xps.md) document is read by
   the PDF pipeline, with its geometry.
 - **PPTX, PPT, ODP** — slides are pages, so `page` is the slide index.
 - **XLSX, XLS, ODS** — sheets are pages, so `page` is the sheet's index in the workbook.
-- **DOCX, DOC, ODT, HTML, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
+- **DOCX, DOC, ODT, HTML, EPUB, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
   has page breaks only once something lays it out, and that something is not
   this.
 - **Transcripts** — no pagination either. A turn is placed in time instead,

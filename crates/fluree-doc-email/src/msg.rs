@@ -11,7 +11,7 @@ use crate::mime::{self, Headers};
 use crate::{address, date, eml, markup, AttachedFile, Body, EmailError, Read};
 use cfb::CompoundFile;
 use encoding_rs::Encoding;
-use fluree_doc_model::budget::Budget;
+use fluree_doc_model::budget::{Budget, Meter, TooLarge};
 use fluree_doc_model::{Mailbox, Message};
 use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
@@ -22,7 +22,53 @@ const MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// on how deep that goes keeps a hostile file finite.
 const MAX_DEPTH: usize = 8;
 
-type Cf<'a> = CompoundFile<Cursor<&'a [u8]>>;
+/// A message's file, and what reading it counts.
+struct File<'a> {
+    cf: CompoundFile<Cursor<&'a [u8]>>,
+    /// The bytes read of the streams, not those the directory says they
+    /// have, which one damaged entry puts past any bound. A file holds each
+    /// of its streams apart, and each is read once, but two entries of its
+    /// directory may name one place: 9,000 recipients of one name of 1 MB, a
+    /// 3.4 MB file, aborted at 8 GB. Past twice the file, it is refused.
+    read: Meter,
+    /// That bound, once passed: no stream is read after it.
+    over: Option<TooLarge>,
+    /// Whether a stream did not read since this was last asked.
+    damaged: bool,
+    /// [`Email::left_out`](crate::Email::left_out), those of the messages
+    /// attached whole among them.
+    left_out: Vec<String>,
+}
+
+impl File<'_> {
+    /// A stream's bytes: `None` where there is no such stream, and where it
+    /// does not read, which is then said ([`File::leave_out`]).
+    fn stream(&mut self, path: &str) -> Option<Vec<u8>> {
+        if self.over.is_some() || !self.cf.is_stream(path) {
+            return None;
+        }
+        // At most the sectors the stream names, whatever length it states,
+        // so no more than the file before it is counted.
+        let mut out = Vec::new();
+        let read = self
+            .cf
+            .open_stream(path)
+            .and_then(|mut s| s.read_to_end(&mut out));
+        if let Err(e) = self.read.spend_len(out.len()) {
+            self.over = Some(e);
+            return None;
+        }
+        self.damaged |= read.is_err();
+        read.ok().map(|_| out)
+    }
+
+    /// Say `what` is left out, where `lost` or a stream of it did not read.
+    fn leave_out(&mut self, lost: bool, what: impl FnOnce() -> String) {
+        if std::mem::take(&mut self.damaged) || lost {
+            self.left_out.push(what());
+        }
+    }
+}
 
 pub fn is_compound(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
@@ -40,15 +86,27 @@ pub fn is_msg(bytes: &[u8]) -> bool {
 }
 
 pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
-    let mut cf =
-        CompoundFile::open(Cursor::new(bytes)).map_err(|e| EmailError::Msg(e.to_string()))?;
+    let cf = CompoundFile::open(Cursor::new(bytes)).map_err(|e| EmailError::Msg(e.to_string()))?;
     if !cf.is_stream("/__properties_version1.0") {
         return Err(EmailError::Msg("no message properties".into()));
     }
     // One budget for the message and those embedded in it, spent by each
     // HTML body read to choose the text, then by the body.
     let mut budget = Budget::default();
-    let m = message(&mut cf, "", 32, 0, &mut budget);
+    let mut file = File {
+        cf,
+        read: Meter::new(
+            2 * bytes.len() as u64,
+            "bytes of streams, twice the file: some are named again",
+        ),
+        over: None,
+        damaged: false,
+        left_out: Vec::new(),
+    };
+    let m = message(&mut file, "", 32, 0, &mut budget);
+    if let Some(e) = file.over {
+        return Err(EmailError::TooLarge(e));
+    }
     Ok(Read {
         own: m.own,
         header: m.header,
@@ -59,6 +117,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         shown_unread: false,
         budget,
         around: Vec::new(),
+        left_out: file.left_out,
         provenance: "msg",
     })
 }
@@ -120,13 +179,13 @@ impl<'s> Store<'s> {
     /// `header_len` is the property stream's header: 32 bytes at the root,
     /// 24 in an embedded message, 8 for a recipient or an attachment.
     fn open(
-        cf: &mut Cf,
+        file: &mut File,
         dir: &'s str,
         header_len: usize,
         codepage: Option<&'static Encoding>,
     ) -> Self {
         let mut fixed = HashMap::new();
-        if let Some(b) = stream(cf, &format!("{dir}/__properties_version1.0")) {
+        if let Some(b) = file.stream(&format!("{dir}/__properties_version1.0")) {
             for rec in b.get(header_len..).unwrap_or(&[]).as_chunks::<16>().0 {
                 let tag = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
                 let mut value = [0u8; 8];
@@ -146,11 +205,11 @@ impl<'s> Store<'s> {
     }
 
     /// A string property, from its UTF-16 stream or its 8-bit one.
-    fn string(&self, cf: &mut Cf, id: u16) -> Option<String> {
-        let s = match stream(cf, &format!("{}/__substg1.0_{id:04X}001F", self.dir)) {
+    fn string(&self, file: &mut File, id: u16) -> Option<String> {
+        let s = match file.stream(&format!("{}/__substg1.0_{id:04X}001F", self.dir)) {
             Some(b) => utf16le(&b),
             None => {
-                let b = stream(cf, &format!("{}/__substg1.0_{id:04X}001E", self.dir))?;
+                let b = file.stream(&format!("{}/__substg1.0_{id:04X}001E", self.dir))?;
                 self.codepage.decode_without_bom_handling(&b).0.into_owned()
             }
         };
@@ -158,8 +217,8 @@ impl<'s> Store<'s> {
         (!s.is_empty()).then(|| s.to_string())
     }
 
-    fn binary(&self, cf: &mut Cf, id: u16) -> Option<Vec<u8>> {
-        stream(cf, &format!("{}/__substg1.0_{id:04X}0102", self.dir))
+    fn binary(&self, file: &mut File, id: u16) -> Option<Vec<u8>> {
+        file.stream(&format!("{}/__substg1.0_{id:04X}0102", self.dir))
     }
 
     fn long(&self, id: u16) -> Option<u32> {
@@ -175,9 +234,10 @@ impl<'s> Store<'s> {
     }
 
     /// The storages directly under this one whose names start `prefix`.
-    fn children(&self, cf: &Cf, prefix: &str) -> Vec<String> {
+    fn children(&self, file: &File, prefix: &str) -> Vec<String> {
         let dir = if self.dir.is_empty() { "/" } else { self.dir };
-        let mut out: Vec<String> = cf
+        let mut out: Vec<String> = file
+            .cf
             .read_storage(dir)
             .map(|entries| {
                 entries
@@ -189,13 +249,6 @@ impl<'s> Store<'s> {
         out.sort();
         out
     }
-}
-
-fn stream(cf: &mut Cf, path: &str) -> Option<Vec<u8>> {
-    let mut s = cf.open_stream(path).ok()?;
-    let mut out = Vec::new();
-    s.read_to_end(&mut out).ok()?;
-    Some(out)
 }
 
 fn utf16le(b: &[u8]) -> String {
@@ -245,10 +298,16 @@ fn encoding(cp: u32) -> &'static Encoding {
     }
 }
 
-fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut Budget) -> Msg {
-    let props = Store::open(cf, dir, header_len, None);
+fn message(
+    file: &mut File,
+    dir: &str,
+    header_len: usize,
+    depth: usize,
+    budget: &mut Budget,
+) -> Msg {
+    let props = Store::open(file, dir, header_len, None);
     let transport = props
-        .string(cf, TRANSPORT_HEADERS)
+        .string(file, TRANSPORT_HEADERS)
         .map(|t| Headers::parse(&t));
     let mut own = transport
         .as_ref()
@@ -257,19 +316,19 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut
         .unwrap_or_default();
 
     if own.subject.is_none() {
-        own.subject = props.string(cf, SUBJECT);
+        own.subject = props.string(file, SUBJECT);
     }
     if own.from.is_empty() {
         let name = props
-            .string(cf, SENDER_NAME)
-            .or_else(|| props.string(cf, SENT_REPRESENTING_NAME));
-        let address = sender_address(cf, &props);
+            .string(file, SENDER_NAME)
+            .or_else(|| props.string(file, SENT_REPRESENTING_NAME));
+        let address = sender_address(file, &props);
         if name.is_some() || address.is_some() {
             own.from = vec![Mailbox { name, address }];
         }
     }
     if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
-        recipients(cf, &props, &mut own);
+        recipients(file, &props, &mut own);
     }
     if own.date.is_none() {
         own.date = [CLIENT_SUBMIT_TIME, DELIVERY_TIME, CREATION_TIME]
@@ -278,7 +337,7 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut
     }
     if own.message_id.is_none() {
         own.message_id = props
-            .string(cf, INTERNET_MESSAGE_ID)
+            .string(file, INTERNET_MESSAGE_ID)
             .map(|s| s.trim_matches(['<', '>']).to_string());
     }
     for (id, slot) in [
@@ -286,7 +345,7 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut
         (INTERNET_REFERENCES, &mut own.references),
     ] {
         if slot.is_empty() {
-            if let Some(v) = props.string(cf, id) {
+            if let Some(v) = props.string(file, id) {
                 *slot = v
                     .split_whitespace()
                     .map(|s| s.trim_matches(['<', '>']).to_string())
@@ -305,15 +364,19 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut
 
     // The plain text, unless a sender's converter left markup in it.
     let body = match (
-        props.string(cf, BODY).map(|b| b.replace("\r\n", "\n")),
-        html(cf, &props),
+        props.string(file, BODY).map(|b| b.replace("\r\n", "\n")),
+        html(file, &props),
     ) {
         (Some(p), Some(h)) if markup::unrendered(&p, &h, budget) => Body::Html(h),
         (Some(p), _) => Body::Plain(p),
         (None, Some(h)) => Body::Html(h),
         (None, None) => Body::None,
     };
-    let attachments = attachments(cf, &props, depth, budget);
+    file.leave_out(false, || {
+        let of = own.subject.as_deref().unwrap_or("with no subject");
+        format!("part of message {of}")
+    });
+    let attachments = attachments(file, &props, depth, budget);
     Msg {
         own,
         header,
@@ -325,29 +388,36 @@ fn message(cf: &mut Cf, dir: &str, header_len: usize, depth: usize, budget: &mut
 /// The sender's internet address. Exchange addresses a sender inside the
 /// organisation by directory path (`/O=EXCHANGELABS/OU=…`), which is not an
 /// address anyone can write to; the SMTP property holds the one that is.
-fn sender_address(cf: &mut Cf, props: &Store) -> Option<String> {
+fn sender_address(file: &mut File, props: &Store) -> Option<String> {
     props
-        .string(cf, SENDER_SMTP)
-        .or_else(|| props.string(cf, SENT_REPRESENTING_SMTP))
+        .string(file, SENDER_SMTP)
+        .or_else(|| props.string(file, SENT_REPRESENTING_SMTP))
         .or_else(|| {
             let smtp = props
-                .string(cf, SENDER_ADDR_TYPE)
+                .string(file, SENDER_ADDR_TYPE)
                 .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
-            smtp.then(|| props.string(cf, SENDER_EMAIL)).flatten()
+            smtp.then(|| props.string(file, SENDER_EMAIL)).flatten()
         })
 }
 
-fn recipients(cf: &mut Cf, props: &Store, own: &mut Message) {
-    for dir in props.children(cf, "__recip_version1.0_") {
-        let r = Store::open(cf, &dir, 8, Some(props.codepage));
-        let name = r.string(cf, DISPLAY_NAME);
-        let address = r.string(cf, SMTP_ADDRESS).or_else(|| {
+fn recipients(file: &mut File, props: &Store, own: &mut Message) {
+    // What the message's own streams lost is told apart from a recipient's.
+    let damaged = std::mem::take(&mut file.damaged);
+    for dir in props.children(file, "__recip_version1.0_") {
+        let r = Store::open(file, &dir, 8, Some(props.codepage));
+        let name = r.string(file, DISPLAY_NAME);
+        let address = r.string(file, SMTP_ADDRESS).or_else(|| {
             let smtp = r
-                .string(cf, ADDR_TYPE)
+                .string(file, ADDR_TYPE)
                 .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
-            smtp.then(|| r.string(cf, EMAIL_ADDRESS)).flatten()
+            smtp.then(|| r.string(file, EMAIL_ADDRESS)).flatten()
         });
-        if name.is_none() && address.is_none() {
+        let none = name.is_none() && address.is_none();
+        file.leave_out(none, || match &name {
+            Some(n) => format!("part of recipient {n}"),
+            None => "a recipient with no name or SMTP address that reads".into(),
+        });
+        if none {
             continue;
         }
         let mailbox = Mailbox { name, address };
@@ -357,6 +427,7 @@ fn recipients(cf: &mut Cf, props: &Store, own: &mut Message) {
             _ => own.to.push(mailbox),
         }
     }
+    file.damaged = damaged;
     // A message without recipient storages still lists their names.
     if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
         for (id, slot) in [
@@ -364,7 +435,7 @@ fn recipients(cf: &mut Cf, props: &Store, own: &mut Message) {
             (DISPLAY_CC, &mut own.cc),
             (DISPLAY_BCC, &mut own.bcc),
         ] {
-            if let Some(v) = props.string(cf, id) {
+            if let Some(v) = props.string(file, id) {
                 *slot = address::loose(&v);
             }
         }
@@ -373,8 +444,8 @@ fn recipients(cf: &mut Cf, props: &Store, own: &mut Message) {
 
 /// The HTML body, in the code page the message declares for its internet
 /// form.
-fn html(cf: &mut Cf, props: &Store) -> Option<String> {
-    if let Some(b) = props.binary(cf, HTML) {
+fn html(file: &mut File, props: &Store) -> Option<String> {
+    if let Some(b) = props.binary(file, HTML) {
         let cp = props.long(INTERNET_CPID).map(encoding);
         let text = match cp {
             Some(e) => e.decode(&b).0.into_owned(),
@@ -382,25 +453,41 @@ fn html(cf: &mut Cf, props: &Store) -> Option<String> {
         };
         return Some(text).filter(|t| !t.trim().is_empty());
     }
-    props.string(cf, HTML)
+    props.string(file, HTML)
 }
 
-fn attachments(cf: &mut Cf, props: &Store, depth: usize, budget: &mut Budget) -> Vec<AttachedFile> {
+fn attachments(
+    file: &mut File,
+    props: &Store,
+    depth: usize,
+    budget: &mut Budget,
+) -> Vec<AttachedFile> {
     let mut out = Vec::new();
-    for dir in props.children(cf, "__attach_version1.0_") {
-        let a = Store::open(cf, &dir, 8, Some(props.codepage));
+    for dir in props.children(file, "__attach_version1.0_") {
+        let a = Store::open(file, &dir, 8, Some(props.codepage));
         let filename = [ATTACH_LONG_FILENAME, ATTACH_FILENAME, DISPLAY_NAME]
             .iter()
-            .find_map(|&id| a.string(cf, id))
+            .find_map(|&id| a.string(file, id))
             .and_then(|n| crate::base_name(&n));
+        let label = format!(
+            "attachment {}",
+            filename.as_deref().unwrap_or("with no name")
+        );
         let embedded = format!("{dir}/__substg1.0_{ATTACH_DATA:04X}000D");
-        if a.long(ATTACH_METHOD) == Some(ATTACH_EMBEDDED_MSG) || cf.is_storage(&embedded) {
-            if depth >= MAX_DEPTH || !cf.is_storage(&embedded) {
+        if a.long(ATTACH_METHOD) == Some(ATTACH_EMBEDDED_MSG) || file.cf.is_storage(&embedded) {
+            let held = file.cf.is_storage(&embedded);
+            let lost = depth >= MAX_DEPTH || !held;
+            file.leave_out(lost, || match (lost, held) {
+                (true, true) => format!("{label} (messages attached more than {MAX_DEPTH} deep)"),
+                (true, false) => format!("{label} (the message does not hold it)"),
+                _ => format!("part of {label}"),
+            });
+            if lost {
                 continue;
             }
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
-            let inner = message(cf, &embedded, 24, depth + 1, budget);
+            let inner = message(file, &embedded, 24, depth + 1, budget);
             let bytes = write_eml(&inner);
             let stem = inner
                 .own
@@ -420,15 +507,25 @@ fn attachments(cf: &mut Cf, props: &Store, depth: usize, budget: &mut Budget) ->
             ));
             continue;
         }
-        let Some(bytes) = a.binary(cf, ATTACH_DATA) else {
+        // Whether the data did not read, told apart from a name that did not.
+        let name_damaged = std::mem::take(&mut file.damaged);
+        let data = a.binary(file, ATTACH_DATA);
+        let damaged = file.damaged;
+        file.damaged |= name_damaged;
+        let Some(bytes) = data else {
+            file.leave_out(true, || match damaged {
+                true => format!("{label} (it does not read)"),
+                false => format!("{label} (the message does not hold it)"),
+            });
             continue;
         };
         let content_type = a
-            .string(cf, ATTACH_MIME_TAG)
+            .string(file, ATTACH_MIME_TAG)
             .map(|t| t.to_ascii_lowercase())
             .unwrap_or_else(|| guess_type(filename.as_deref()).to_string());
         let hidden = a.fixed.get(&ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
-        let content_id = a.string(cf, ATTACH_CONTENT_ID);
+        let content_id = a.string(file, ATTACH_CONTENT_ID);
+        file.leave_out(false, || format!("part of {label}"));
         let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
         out.push(
             AttachedFile::new(filename, content_type, inline, bytes)
@@ -703,6 +800,191 @@ pub(crate) mod tests {
         let inner = crate::parse(&fwd.bytes).unwrap();
         assert_eq!(inner.info.title.as_deref(), Some("Kickoff"));
         assert_eq!(inner.elements[1].text, "See you Tuesday.");
+    }
+
+    /// Where `bytes`, a compound file of 512-byte sectors, writes the place
+    /// and length of each of its streams of `size` bytes: twelve bytes of
+    /// its directory entry.
+    fn places(bytes: &[u8], size: u64) -> Vec<usize> {
+        (512..bytes.len() - 127)
+            .step_by(128)
+            .filter(|&at| bytes[at + 66] == 2 && bytes[at + 120..at + 128] == size.to_le_bytes())
+            .map(|at| at + 116)
+            .collect()
+    }
+
+    /// A message of attachments of these sizes, `file0` and on.
+    fn carrying(sizes: &[usize]) -> Vec<u8> {
+        let mut cf =
+            CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+        put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+        put(&mut cf, "/__substg1.0_0037001F", &unicode("Files"));
+        put(&mut cf, "/__substg1.0_1000001F", &unicode("See the files."));
+        for (i, &size) in sizes.iter().enumerate() {
+            let dir = format!("/__attach_version1.0_#{i:08X}");
+            cf.create_storage(&dir).unwrap();
+            put(
+                &mut cf,
+                &format!("{dir}/__substg1.0_3707001F"),
+                &unicode(&format!("file{i}")),
+            );
+            put(
+                &mut cf,
+                &format!("{dir}/__substg1.0_37010102"),
+                &vec![b'a' + i as u8; size],
+            );
+        }
+        cf.flush().unwrap();
+        cf.into_inner().into_inner()
+    }
+
+    /// A message of these streams, the storages they are in made.
+    fn holding(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut cf =
+            CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+        for (path, bytes) in streams {
+            let (dir, _) = path.rsplit_once('/').unwrap();
+            cf.create_storage_all(format!("{dir}/")).unwrap();
+            put(&mut cf, path, bytes);
+        }
+        cf.flush().unwrap();
+        cf.into_inner().into_inner()
+    }
+
+    #[test]
+    fn streams_named_again_past_twice_the_file_are_refused() {
+        // `n` small attachments after a large one, their entries made to
+        // name its data.
+        let shared = |n: usize| {
+            let mut bytes = carrying(&[&[400_000][..], &vec![5_000; n]].concat());
+            let large = places(&bytes, 400_000)[0];
+            let large = bytes[large..large + 12].to_vec();
+            for at in places(&bytes, 5_000) {
+                bytes[at..at + 12].copy_from_slice(&large);
+            }
+            crate::parse(&bytes)
+        };
+        let email = shared(1).unwrap();
+        assert_eq!(email.attachments[1].bytes.len(), 400_000);
+        assert!(email.left_out.is_empty());
+        let err = shared(4).map(|e| e.attachments.len()).unwrap_err();
+        assert!(matches!(err, EmailError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("twice the file"), "{err}");
+    }
+
+    #[test]
+    fn a_stream_that_states_more_than_it_holds_is_left_out_alone() {
+        let clean = carrying(&[5_000, 6_000, 7_000]);
+        let file = clean.len() as u64;
+        for stated in [u64::from(u32::MAX >> 1), 3 * file, file - 1] {
+            let mut bytes = clean.clone();
+            for size in [5_000, 6_000] {
+                let at = places(&bytes, size)[0];
+                bytes[at + 4..at + 12].copy_from_slice(&stated.to_le_bytes());
+            }
+            let email = crate::parse(&bytes).unwrap();
+            assert_eq!(email.elements[1].text, "See the files.", "{stated}");
+            assert_eq!(email.attachments.len(), 1, "{stated}");
+            assert_eq!(
+                email.left_out,
+                [
+                    "attachment file0 (it does not read)",
+                    "attachment file1 (it does not read)"
+                ],
+                "{stated}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_of_the_message_not_read_is_said_as_the_messages() {
+        let message = |sender: usize, body: usize| {
+            let mut bytes = holding(&[
+                ("/__properties_version1.0", vec![0u8; 32]),
+                ("/__substg1.0_0037001F", unicode("Plan")),
+                ("/__substg1.0_0C1A001E", vec![b'L'; sender]),
+                ("/__substg1.0_1000001E", vec![b'x'; body]),
+                (
+                    "/__recip_version1.0_#00000000/__substg1.0_3001001F",
+                    unicode("Kai"),
+                ),
+            ]);
+            // Where a stream of 6,000 bytes is: past the file's end.
+            for at in places(&bytes, 6_000) {
+                bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+            }
+            crate::parse(&bytes).unwrap()
+        };
+        assert!(message(5, 10).left_out.is_empty());
+        // Its body, read after its recipients; its sender, read before them.
+        for (sender, body) in [(5, 6_000), (6_000, 10)] {
+            let email = message(sender, body);
+            assert_eq!(email.left_out, ["part of message Plan"], "{sender} {body}");
+            let head = email.elements[0].message.as_deref().unwrap();
+            assert_eq!(head.to[0].name.as_deref(), Some("Kai"));
+        }
+    }
+
+    #[test]
+    fn an_attachment_the_message_does_not_hold_is_said_whatever_its_name() {
+        // Its name does not read, which says nothing of its data.
+        let mut bytes = holding(&[
+            ("/__properties_version1.0", vec![0u8; 32]),
+            ("/__substg1.0_0037001F", unicode("Plan")),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                vec![b'n'; 6_000],
+            ),
+        ]);
+        let at = places(&bytes, 6_000)[0];
+        bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        assert_eq!(
+            crate::parse(&bytes).unwrap().left_out,
+            ["attachment with no name (the message does not hold it)"]
+        );
+    }
+
+    #[test]
+    fn an_attachment_or_a_recipient_not_read_is_said() {
+        // The second's data starts past the file's end.
+        let mut bytes = carrying(&[5_000, 6_000, 7_000]);
+        let at = places(&bytes, 6_000)[0];
+        bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        let email = crate::parse(&bytes).unwrap();
+        let names: Vec<&str> = email
+            .attachments
+            .iter()
+            .filter_map(|a| a.info.filename.as_deref())
+            .collect();
+        assert_eq!(names, ["file0", "file2"]);
+        assert_eq!(email.left_out, ["attachment file1 (it does not read)"]);
+        // Said too to a caller that takes the files alone.
+        let (files, left_out) =
+            crate::parse_attachments_of::<()>(&bytes, &Default::default(), &mut |_, _| None)
+                .unwrap();
+        assert_eq!((files.len(), left_out), (2, email.left_out));
+        // One the message names and does not hold, as a file kept online.
+        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+        put(&mut cf, "/__substg1.0_0037001F", &unicode("Files"));
+        let a = "/__attach_version1.0_#00000000";
+        cf.create_storage(a).unwrap();
+        put(
+            &mut cf,
+            &format!("{a}/__substg1.0_3707001F"),
+            &unicode("plan.docx"),
+        );
+        cf.create_storage("/__recip_version1.0_#00000000").unwrap();
+        cf.flush().unwrap();
+        let email = crate::parse(&cf.into_inner().into_inner()).unwrap();
+        assert_eq!(
+            email.left_out,
+            [
+                "a recipient with no name or SMTP address that reads",
+                "attachment plan.docx (the message does not hold it)",
+            ]
+        );
+        assert!(crate::parse(&sample()).unwrap().left_out.is_empty());
     }
 
     #[test]

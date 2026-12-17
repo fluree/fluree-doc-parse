@@ -139,8 +139,9 @@ fn parse_within(
 }
 
 /// The text of a file: by its byte-order mark, else UTF-16 by its zero
-/// bytes ([`unmarked_utf16`]), else UTF-8 where it is valid, else
-/// Windows-1252.
+/// bytes ([`unmarked_utf16`]), else UTF-8 where it is valid, else the
+/// legacy encoding it most likely is in (`fluree_doc_model::charset`),
+/// Windows-1252 where nothing is likelier.
 pub fn decode(bytes: &[u8]) -> String {
     if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
         return enc
@@ -153,10 +154,7 @@ pub fn decode(bytes: &[u8]) -> String {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_owned(),
-        Err(_) => encoding_rs::WINDOWS_1252
-            .decode_without_bom_handling(bytes)
-            .0
-            .into_owned(),
+        Err(_) => fluree_doc_model::charset::decode_undeclared(bytes),
     }
 }
 
@@ -480,6 +478,25 @@ mod tests {
                 ["1", "2", "", ""],
                 ["4", "5", "6", "7"]
             ]
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_legacy_encoding_is_read_in_the_one_it_is_in() {
+        let encoded =
+            |text: &str, enc: &'static encoding_rs::Encoding| enc.encode(text).0.into_owned();
+        let western = "Nom;Ville;Note\nZoë;Genève;« très bien » à 12 €\n";
+        assert_eq!(
+            cells(&table(&encoded(western, encoding_rs::WINDOWS_1252)))[1],
+            ["Zoë", "Genève", "« très bien » à 12 €"]
+        );
+        let latin1 = b"Nom;Ville\nZo\xeb;Gen\xe8ve\n";
+        assert_eq!(cells(&table(latin1))[1], ["Zoë", "Genève"]);
+        let cyrillic = "Фамилия;Город;Должность\nИванов;Москва;директор по продажам\n\
+                        Петрова;Санкт-Петербург;главный бухгалтер\n";
+        assert_eq!(
+            cells(&table(&encoded(cyrillic, encoding_rs::WINDOWS_1251)))[2],
+            ["Петрова", "Санкт-Петербург", "главный бухгалтер"]
         );
     }
 

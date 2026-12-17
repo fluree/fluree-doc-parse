@@ -17,6 +17,7 @@ fluree-doc-doc = { path = "../crates/fluree-doc-doc" }
 fluree-doc-ppt = { path = "../crates/fluree-doc-ppt" }
 fluree-doc-odf = { path = "../crates/fluree-doc-odf" }
 fluree-doc-rtf = { path = "../crates/fluree-doc-rtf" }
+fluree-doc-epub = { path = "../crates/fluree-doc-epub" }
 fluree-doc-xps = { path = "../crates/fluree-doc-xps" }
 fluree-doc-docx = { path = "../crates/fluree-doc-docx" }
 fluree-doc-xlsx = { path = "../crates/fluree-doc-xlsx" }
@@ -29,6 +30,7 @@ fluree-doc-text = { path = "../crates/fluree-doc-text" }
 fluree-doc-record = { path = "../crates/fluree-doc-record" }
 fluree-doc-image = { path = "../crates/fluree-doc-image" }
 fluree-doc-vision = { path = "../crates/fluree-doc-vision" }
+fluree-doc-read = { path = "../crates/fluree-doc-read" }
 # Without the built-in OCR engine: detection, and the conversion of a
 # message's attachments, need none of it.
 fluree-doc-cli = { path = "../crates/fluree-doc-cli", default-features = false }
@@ -172,6 +174,13 @@ bench = false
 [[bin]]
 name = "record"
 path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "epub"
+path = "fuzz_targets/epub.rs"
 test = false
 doc = false
 bench = false
