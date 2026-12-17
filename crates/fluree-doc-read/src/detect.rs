@@ -701,7 +701,11 @@ fn opens_as_xml(data: &[u8]) -> bool {
     }
     match xml_windows(data) {
         Some((head, tail)) => fluree_doc_text::is_xml_at_ends(&head, &tail),
-        None => fluree_doc_text::is_xml(&fluree_doc_text::decode(data)),
+        // UTF-16 of an odd length ends on half a unit, which decodes to a
+        // replacement character, as the windows leave it out.
+        None => fluree_doc_text::is_xml(
+            fluree_doc_text::decode(data).trim_end_matches(char::REPLACEMENT_CHARACTER),
+        ),
     }
 }
 
@@ -1632,6 +1636,40 @@ mod tests {
         assert!(short.len() > XML_WINDOW);
         let short = &short[..2 * XML_WINDOW - 7];
         assert_eq!(xml_windows(short.as_bytes()), None);
+    }
+
+    #[test]
+    fn utf_16_xml_of_an_odd_length_is_xml_however_long() {
+        // A last byte that is half a unit: left out of the tail window of a
+        // long file, decoded to U+FFFD in a short one, and XML both ways.
+        let utf16 = |text: &str, little: bool, mark: bool| -> Vec<u8> {
+            let units = mark
+                .then_some(0xFEFF)
+                .into_iter()
+                .chain(text.encode_utf16());
+            let mut bytes: Vec<u8> = units
+                .flat_map(|u| {
+                    if little {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                })
+                .collect();
+            bytes.push(0);
+            bytes
+        };
+        let short = "<r>\n<v>a</v>\n</r>\n".to_string();
+        let long = format!("<r>\n{}</r>\n", "<v>a</v>\n".repeat(20_000));
+        for (little, mark) in [(true, true), (false, true), (true, false), (false, false)] {
+            for xml in [&short, &long] {
+                let data = utf16(xml, little, mark);
+                assert_eq!(data.len() % 2, 1);
+                let at = format!("little {little}, mark {mark}, {} bytes", data.len());
+                assert!(opens_as_xml(&data), "{at}");
+                assert_eq!(input_kind(Path::new("app"), &data), Kind::Text, "{at}");
+            }
+        }
     }
 
     #[test]
