@@ -3,356 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Which reader a file goes to, by its extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SourceKind {
-    Pdf,
-    Markdown,
-    Text,
-    Html,
-    Docx,
-    Pptx,
-    Xlsx,
-    /// A delimited file: CSV, or TSV by its extension.
-    Csv,
-    /// An Excel 97-2003 workbook (BIFF8).
-    Xls,
-    /// An XPS or OpenXPS document.
-    Xps,
-    /// A Word 97-2003 document.
-    Doc,
-    /// An OpenDocument text, spreadsheet or presentation.
-    Odf,
-    /// An Excel binary workbook.
-    Xlsb,
-    /// A PowerPoint 97-2003 presentation.
-    Ppt,
-    /// A Rich Text Format document.
-    Rtf,
-    Transcript,
-    Email,
-    Image,
-    /// A format recognised, by its extension or its content, that no reader
-    /// reads yet ([`unsupported`]): refused by name rather than handed to the
-    /// PDF reader, whose `parse: Invalid` would read as a corrupt PDF.
-    Unsupported,
-}
-
-/// Every extension `convert` reads, by the reader it goes to. Conversion
-/// dispatches on this table and directory discovery lists what it names, so
-/// a file one accepts the other finds. Word, PowerPoint and Excel's
-/// macro-enabled, template and show variants are the same package under
-/// another name.
-const SOURCE_EXTENSIONS: &[(SourceKind, &[&str])] = &[
-    (SourceKind::Pdf, &["pdf"]),
-    (SourceKind::Markdown, &["md", "markdown"]),
-    (SourceKind::Text, &["txt", "text"]),
-    (SourceKind::Html, &["html", "htm", "xhtml"]),
-    (SourceKind::Docx, &["docx", "docm", "dotx", "dotm"]),
-    (
-        SourceKind::Pptx,
-        &["pptx", "pptm", "potx", "potm", "ppsx", "ppsm"],
-    ),
-    (SourceKind::Xlsx, &["xlsx", "xlsm", "xltx", "xltm"]),
-    (SourceKind::Csv, &["csv", "tsv"]),
-    (SourceKind::Xls, &["xls", "xlt"]),
-    (SourceKind::Xps, &["xps", "oxps"]),
-    (SourceKind::Doc, &["doc", "dot"]),
-    (SourceKind::Odf, &["odt", "ott", "ods", "ots", "odp", "otp"]),
-    (SourceKind::Xlsb, &["xlsb"]),
-    (SourceKind::Ppt, &["ppt", "pps", "pot"]),
-    (SourceKind::Rtf, &["rtf"]),
-    (SourceKind::Transcript, &["vtt", "srt"]),
-    (SourceKind::Email, &["eml", "msg"]),
-    (SourceKind::Image, fluree_doc_pdf::image::EXTENSIONS),
-];
-
-/// Document formats with no reader yet, by extension, with what each is.
-///
-/// Listed so that a file of one is refused by name, and counted as such in
-/// a batch, rather than read as a PDF and failing as a corrupt one. A format
-/// leaves this list when its reader lands.
-const UNSUPPORTED: &[(&str, &str)] = &[
-    ("wpd", "WordPerfect document"),
-    ("pages", "Apple Pages document"),
-    ("numbers", "Apple Numbers spreadsheet"),
-    ("key", "Apple Keynote presentation"),
-];
-
-/// The reader a file's extension names, if it names one; [`SourceKind::Unsupported`]
-/// for a format no reader reads yet.
-pub(crate) fn source_kind(path: &Path) -> Option<SourceKind> {
-    let ext = path.extension()?.to_str()?;
-    if UNSUPPORTED.iter().any(|(e, _)| ext.eq_ignore_ascii_case(e)) {
-        return Some(SourceKind::Unsupported);
-    }
-    SOURCE_EXTENSIONS
-        .iter()
-        .find(|(_, exts)| exts.iter().any(|e| ext.eq_ignore_ascii_case(e)))
-        .map(|(kind, _)| *kind)
-}
-
-/// An OLE compound file's signature: Word, Excel and PowerPoint 97-2003
-/// files, and Outlook's `.msg`, all start with it.
-const COMPOUND_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-
-/// Why `convert` refuses a file it has no reader for, naming the format: by
-/// its extension where that names one ([`UNSUPPORTED`]), else by its content.
-/// `None` for a file some reader takes.
-///
-/// Only called for an input [`input_kind`] found unsupported, or for one read
-/// as a PDF: a compound file that is not an Outlook message (the e-mail
-/// reader takes those first) is an Office 97-2003 file, never a PDF.
-pub(crate) fn unsupported(path: Option<&Path>, data: &[u8]) -> Option<String> {
-    let ext = path
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-        .and_then(|ext| {
-            UNSUPPORTED
-                .iter()
-                .find(|(e, _)| ext.eq_ignore_ascii_case(e))
-        });
-    match ext {
-        Some((e, what)) => Some(format!(
-            "unsupported format (.{e}, {what}): no reader for it yet"
-        )),
-        None if is_spreadsheet_xml(data) => Some(
-            "unsupported format (an Excel 2003 XML spreadsheet): no reader for it yet; save it \
-             as .xlsx"
-                .into(),
-        ),
-        None if data.starts_with(&COMPOUND_MAGIC) => Some(
-            "unsupported format (an OLE compound file that is no Word, Excel or PowerPoint 97-2003 \
-             document nor Outlook message): no reader for it yet"
-                .into(),
-        ),
-        None => None,
-    }
-}
-
-/// Whether `data` is a PDF whose header may come after a prefix: the header
-/// within the first kilobyte, where a reader finds it, and what a PDF holds
-/// that text quoting a header does not, either the comment line of binary
-/// bytes a writer puts after the header (`%âãÏÓ`) or the end-of-file marker
-/// within the last kilobyte. A header alone is no PDF: a list of file
-/// signatures, one a line, holds one.
-///
-/// Where the file is named as a table (`table`), a list of signatures may
-/// hold the marker too, so the marker counts only beside a NUL, which a
-/// PDF's compressed streams hold and text does not: the CSV reader refuses
-/// it.
-fn is_pdf(data: &[u8], table: bool) -> bool {
-    let Some(at) = data[..data.len().min(1024)]
-        .windows(5)
-        .position(|w| w == b"%PDF-")
-    else {
-        return false;
-    };
-    let binary_line = data[at..]
-        .split(|&b| b == b'\n' || b == b'\r')
-        .filter(|l| !l.is_empty())
-        .nth(1)
-        .is_some_and(|l| {
-            let l = &l[..l.len().min(64)];
-            l.starts_with(b"%") && l.iter().filter(|&&b| b >= 0x80).count() >= 4
-        });
-    let tail = &data[data.len().saturating_sub(1024)..];
-    binary_line || (tail.windows(5).any(|w| w == b"%%EOF") && (!table || data.contains(&0)))
-}
-
-/// The reader a file's signature names: the bytes it opens with, which no
-/// file of another format shares, so they win over any name. A PDF; an
-/// image; an OLE compound file by the stream that makes it an Outlook
-/// message, an Excel, Word or PowerPoint 97-2003 file; a zip by the part
-/// that makes it an XPS document, an OpenDocument file, an Excel binary
-/// workbook or an Office package; RTF by `{\rtf`. `None` for anything
-/// else, a compound file or a zip none of them included.
-fn by_signature(data: &[u8]) -> Option<SourceKind> {
-    if data.starts_with(b"%PDF-") {
-        return Some(SourceKind::Pdf);
-    }
-    if fluree_doc_pdf::image::Format::sniff(data).is_some() {
-        return Some(SourceKind::Image);
-    }
-    if data.starts_with(&COMPOUND_MAGIC) {
-        return if fluree_doc_email::Format::sniff(data).is_some() {
-            Some(SourceKind::Email)
-        } else if fluree_doc_xls::is_xls(data) {
-            Some(SourceKind::Xls)
-        } else if fluree_doc_doc::is_doc(data) {
-            Some(SourceKind::Doc)
-        } else if fluree_doc_ppt::is_ppt(data) {
-            Some(SourceKind::Ppt)
-        } else {
-            None
-        };
-    }
-    if data.starts_with(b"PK") {
-        if fluree_doc_odf::Format::sniff(data).is_some() {
-            return Some(SourceKind::Odf);
-        }
-        if fluree_doc_xls::is_xlsb(data) {
-            return Some(SourceKind::Xlsb);
-        }
-        return by_content(data, false);
-    }
-    fluree_doc_rtf::is_rtf(data).then_some(SourceKind::Rtf)
-}
-
-/// The reader a file's content names, where its name does not: an XPS
-/// document, or an Office package by the part its root relationship names
-/// as the document (`word/`, `ppt/`, `xl/`); a web page; and, where
-/// `delimited` (a file named as an Office 97-2003 one, which spreadsheet
-/// exports are, or named as nothing), comma-, semicolon- or tab-separated
-/// text.
-fn by_content(data: &[u8], delimited: bool) -> Option<SourceKind> {
-    // Excel 2003's XML workbook holds `<Table>`, which is no web page.
-    if is_spreadsheet_xml(data) {
-        return Some(SourceKind::Unsupported);
-    }
-    if data.starts_with(b"PK") {
-        if fluree_doc_xps::is_xps(data) {
-            return Some(SourceKind::Xps);
-        }
-        let main = fluree_doc_ooxml::Package::open(data)
-            .ok()?
-            .root("officeDocument")?;
-        return match main.split('/').next()? {
-            "word" => Some(SourceKind::Docx),
-            "ppt" => Some(SourceKind::Pptx),
-            "xl" => Some(SourceKind::Xlsx),
-            _ => None,
-        };
-    }
-    if is_html(data) {
-        return Some(SourceKind::Html);
-    }
-    (delimited && is_delimited(data)).then_some(SourceKind::Csv)
-}
-
-/// Whether `data` is an Excel 2003 XML workbook (SpreadsheetML), by the
-/// processing instruction Excel writes or the namespace of its root, within
-/// its first kilobyte. No reader reads one yet.
-fn is_spreadsheet_xml(data: &[u8]) -> bool {
-    let head = data[..data.len().min(1024)].to_ascii_lowercase();
-    let has = |s: &[u8]| head.windows(s.len()).any(|w| w == s);
-    has(b"progid=\"excel.sheet\"")
-        || (has(b"<workbook") && has(b"urn:schemas-microsoft-com:office:spreadsheet"))
-}
-
-/// Whether `data` opens as a web page: past a byte-order mark and
-/// whitespace, a doctype or an `html` element, or markup holding one, or a
-/// table, within its first kilobyte.
-fn is_html(data: &[u8]) -> bool {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let start = data
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(data.len());
-    let head = data[start..data.len().min(start + 1024)].to_ascii_lowercase();
-    let has = |s: &[u8]| head.windows(s.len()).any(|w| w == s);
-    head.starts_with(b"<!doctype html")
-        || head.starts_with(b"<html")
-        || (head.starts_with(b"<") && (has(b"<html") || has(b"<table")))
-}
-
-/// Whether `data` reads as delimited text: no NUL in the text of its first
-/// 64 KiB, decoded as the CSV reader decodes it (UTF-16 is half zero bytes,
-/// and no NUL), and its first lines (two at least, twenty at most) each
-/// separated into the same number of fields, more than one, by the
-/// delimiter the CSV reader finds.
-fn is_delimited(data: &[u8]) -> bool {
-    let head = &data[..data.len().min(64 << 10)];
-    let text = fluree_doc_csv::decode(head);
-    if text.contains('\0') {
-        return false;
-    }
-    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    // The last line of a file cut at 64 KiB may be cut too.
-    if head.len() < data.len() {
-        lines.pop();
-    }
-    lines.truncate(20);
-    if lines.len() < 2 {
-        return false;
-    }
-    let d = fluree_doc_csv::sniff(&lines.join("\n"));
-    let fields = |l: &str| l.matches(d).count();
-    let first = fields(lines[0]);
-    first > 0 && lines.iter().all(|l| fields(l) == first)
-}
-
-/// The reader a file goes to, by its content first, its extension only
-/// where the content cannot tell: what `convert` reads it as, and
-/// `render-routed` crops it as.
-///
-/// A file's signature first ([`by_signature`]): a PDF named `.doc`, a
-/// screenshot named `.csv` or a workbook named `.csv` is what it holds, and
-/// its name is a mistake. Then text formats by their content: a transcript
-/// and an email, since `.vtt` has no registered type on most systems and a
-/// saved message is `.eml`, `.mht`, `.txt` or nothing at all, so either
-/// arrives renamed as often as not; a PDF by a header further in, within
-/// the first kilobyte, with a line of binary bytes after it or an
-/// end-of-file marker (beside a NUL, for a file named as a table), unless
-/// the file is named as text or reads as a web page or a table; and, for a file named as an Office 97-2003 one or named
-/// as nothing, a web page or (named as an Office 97-2003 one, which
-/// spreadsheet exports are) delimited text, an Excel 2003 XML workbook
-/// being neither. Then the
-/// formats an extension names, each to its own reader, which says what is
-/// wrong with a file that is not what its name says: never to the PDF
-/// reader, whose `parse: Invalid` would read as a corrupt PDF. A format no
-/// reader reads yet, by its extension or as a compound file that is not a
-/// message, is [`SourceKind::Unsupported`]; anything else is read as a PDF,
-/// whose header may come anywhere in its first kilobyte.
-pub(crate) fn input_kind(path: &Path, data: &[u8]) -> SourceKind {
-    if let Some(k) = by_signature(data) {
-        return k;
-    }
-    let kind = source_kind(path);
-    if fluree_doc_transcript::Format::sniff(data).is_some() || kind == Some(SourceKind::Transcript)
-    {
-        return SourceKind::Transcript;
-    }
-    if fluree_doc_email::Format::sniff(data).is_some() || kind == Some(SourceKind::Email) {
-        return SourceKind::Email;
-    }
-    // A PDF whose header comes a few bytes in (a mail gateway's or a
-    // download's prefix) has no signature, but the PDF reader finds the
-    // header within the first kilobyte, so it is one whatever its name, when
-    // it holds what a PDF does past its header ([`is_pdf`]): except a text
-    // format's, and text that reads as a table or a page, which may well
-    // quote `%PDF-`; a file named as a table needs more than the end-of-file
-    // marker, since a one-column list of signatures is not delimited.
-    if is_pdf(data, kind == Some(SourceKind::Csv))
-        && !matches!(kind, Some(SourceKind::Markdown | SourceKind::Html))
-        && !is_html(data)
-        && !is_delimited(data)
-    {
-        return SourceKind::Pdf;
-    }
-    let office_97 = matches!(
-        kind,
-        Some(SourceKind::Xls | SourceKind::Doc | SourceKind::Ppt)
-    );
-    // Delimited text is told by its content where the name is an Office
-    // 97-2003 one, which spreadsheet exports are, or says nothing (stdin, a
-    // file with no extension): read as a PDF, it would fail as a corrupt
-    // one.
-    if (office_97 || kind.is_none()) && !data.starts_with(&COMPOUND_MAGIC) {
-        if let Some(k) = by_content(data, true) {
-            return k;
-        }
-    }
-    match kind {
-        Some(SourceKind::Pdf | SourceKind::Unsupported) | None => {}
-        Some(k) => return k,
-    }
-    match kind {
-        _ if is_pdf(data, false) => SourceKind::Pdf,
-        Some(SourceKind::Unsupported) => SourceKind::Unsupported,
-        _ if data.starts_with(&COMPOUND_MAGIC) => SourceKind::Unsupported,
-        _ => SourceKind::Pdf,
-    }
+/// The reader a file goes to, by its content first, its name only where
+/// the content cannot tell (`fluree_doc_read::detect`): what `convert`
+/// reads it as, and `render-routed` crops it as.
+pub(crate) fn input_kind(path: &Path, data: &[u8]) -> fluree_doc_read::Kind {
+    fluree_doc_read::detect(data, &fluree_doc_read::Hint::named(path))
 }
 
 /// What an XPS page is read through by OCR: the picture of a page that is
@@ -673,19 +328,71 @@ pub(crate) fn raised_by(limit: fluree_doc_model::budget::Limit) -> Option<&'stat
 /// limit passed that a flag raises, the flag (`... may take (raise it with
 /// --max-memory)`). The limit is the error itself or one of its sources.
 pub(crate) fn refused(e: &(dyn std::error::Error + 'static)) -> String {
-    let mut cause = Some(e);
-    let mut flag = None;
-    while let Some(c) = cause {
-        if let Some(t) = c.downcast_ref::<fluree_doc_model::budget::TooLarge>() {
-            flag = raised_by(t.limit());
-            break;
-        }
-        cause = c.source();
-    }
-    match flag {
+    match limit_passed(e).and_then(|t| raised_by(t.limit())) {
         Some(flag) => format!("{e} (raise it with {flag})"),
         None => e.to_string(),
     }
+}
+
+/// The most items [`listed`] gives of a list.
+const LISTED: usize = 20;
+
+/// `items` as a message lists them, between `sep`: the first [`LISTED`] of
+/// them, each cut as a part's name is (`short_name`), then how many more
+/// there are. How many an input makes, and how long, is the input's choice.
+pub(crate) fn listed(items: &[String], sep: &str) -> String {
+    let mut shown: Vec<String> = items
+        .iter()
+        .take(LISTED)
+        .map(|item| fluree_doc_ooxml::short_name(item).into_owned())
+        .collect();
+    if items.len() > LISTED {
+        shown.push(format!("and {} more", items.len() - LISTED));
+    }
+    shown.join(sep)
+}
+
+/// Each of `items` once, in the order first met, with how many times it is
+/// there where that is more than one.
+pub(crate) fn counted(items: &[String]) -> Vec<String> {
+    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let i = *at.entry(item).or_insert(out.len());
+        match out.get_mut(i) {
+            Some((_, n)) => *n += 1,
+            None => out.push((item, 1)),
+        }
+    }
+    out.into_iter()
+        .map(|(item, n)| match n {
+            1 => item.to_string(),
+            n => format!("{item} ({n} times)"),
+        })
+        .collect()
+}
+
+/// The limit `e` says was passed, where it is the error itself or one of
+/// its sources, or one a [`fluree_doc_read::ReadError`] among them holds (it
+/// has no source: its message says its cause): none where the reader
+/// refused for another reason.
+pub(crate) fn limit_passed<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a fluree_doc_model::budget::TooLarge> {
+    let mut cause = Some(e);
+    while let Some(c) = cause {
+        if let Some(t) = c
+            .downcast_ref::<fluree_doc_read::ReadError>()
+            .and_then(fluree_doc_read::ReadError::limit_passed)
+        {
+            return Some(t);
+        }
+        if let Some(t) = c.downcast_ref::<fluree_doc_model::budget::TooLarge>() {
+            return Some(t);
+        }
+        cause = c.source();
+    }
+    None
 }
 
 /// The part of a picture drawn at `drawn` that `region` covers: its pixels,
@@ -706,7 +413,27 @@ pub(crate) fn sources_in(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_file() && source_kind(p).is_some())
+        .filter(|p| p.is_file() && fluree_doc_read::Kind::by_name(p).is_some())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The records in a directory `convert` reads, in name order: media assets
+/// (`.axf`) always, since what every asset holds is known, and `.xml` and
+/// `.json` files when `planned` (a reading plan says how to read them).
+///
+/// Kept apart from [`sources_in`], which the other commands share: those
+/// read documents, and a record is one only to `convert`.
+pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            let hint = fluree_doc_read::Hint::named(p);
+            p.is_file() && (hint.names_an_asset() || (planned && hint.names_a_record()))
+        })
         .collect();
     v.sort();
     v
@@ -1213,6 +940,22 @@ mod tests {
     use super::*;
     use fluree_doc_model::element::Element;
 
+    #[test]
+    fn a_message_lists_the_first_of_many_items_and_counts_the_rest() {
+        let item = |s: &str| s.to_string();
+        assert_eq!(listed(&[item("a"), item("b")], ", "), "a, b");
+        let many: Vec<String> = (0..50_000).map(|i| format!("file{i}")).collect();
+        let said = listed(&many, "; ");
+        assert!(said.starts_with("file0; file1; "), "{said}");
+        assert!(said.ends_with("file19; and 49980 more"), "{said}");
+        let long = listed(&["é".repeat(100_000)], ", ");
+        assert_eq!(long.chars().count(), 121);
+        assert_eq!(
+            counted(&[item("a"), item("b"), item("a"), item("a")]),
+            ["a (3 times)", "b"]
+        );
+    }
+
     /// `convert`'s flags override the environment they name and keep the
     /// rest of it: `FDOC_ESCALATE_COLUMNS` decides column doubt for
     /// `convert` as for the commands that take no flag.
@@ -1423,270 +1166,5 @@ mod tests {
             y1: 50.0,
         };
         assert!(crop_pixels(&pixels, &drawn, &beside).is_none());
-    }
-
-    #[test]
-    fn a_format_with_no_reader_is_refused_by_name_not_read_as_a_pdf() {
-        let compound = [&COMPOUND_MAGIC[..], &[0u8; 504]].concat();
-        let zip = b"PK\x03\x04 an Apple package".to_vec();
-        for (name, data) in [
-            ("letter.wpd", &compound),
-            ("Letter.PAGES", &compound),
-            ("slides.key", &zip),
-            ("notes.numbers", &zip),
-        ] {
-            let path = Path::new(name);
-            assert_eq!(input_kind(path, data), SourceKind::Unsupported, "{name}");
-            let why = unsupported(Some(path), data).unwrap();
-            let ext = path.extension().unwrap().to_str().unwrap().to_lowercase();
-            assert!(
-                why.starts_with(&format!("unsupported format (.{ext}, ")),
-                "{why}"
-            );
-        }
-        // Discovery lists them, so a batch counts them.
-        assert_eq!(
-            source_kind(Path::new("a.wpd")),
-            Some(SourceKind::Unsupported)
-        );
-        // A compound file by its content alone, renamed or from stdin.
-        assert_eq!(
-            input_kind(Path::new("scan"), &compound),
-            SourceKind::Unsupported
-        );
-        assert!(unsupported(None, &compound)
-            .unwrap()
-            .contains("compound file"));
-        // Content that is a PDF or an image is read as one, whatever its name.
-        let pdf = b"%PDF-1.4\n%junk".to_vec();
-        assert_eq!(input_kind(Path::new("x.pages"), &pdf), SourceKind::Pdf);
-        assert_eq!(input_kind(Path::new("x.dat"), &pdf), SourceKind::Pdf);
-        assert_eq!(unsupported(None, &pdf), None);
-        let png = b"\x89PNG\r\n\x1a\n....".to_vec();
-        assert_eq!(input_kind(Path::new("x.wpd"), &png), SourceKind::Image);
-        // Anything else still goes to the PDF reader, as before.
-        assert_eq!(input_kind(Path::new("x.bin"), b"junk"), SourceKind::Pdf);
-    }
-
-    #[test]
-    fn content_with_a_signature_is_read_as_what_it_is_whatever_its_name() {
-        use std::io::Write;
-        let pdf = b"%PDF-1.7\n1 0 obj\n<< >>\nendobj\n".to_vec();
-        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        let mut buf = std::io::Cursor::new(Vec::new());
-        let mut z = zip::ZipWriter::new(&mut buf);
-        z.start_file("_rels/.rels", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        z.write_all(
-            b"<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/\
-              officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\
-              </Relationships>",
-        )
-        .unwrap();
-        z.finish().unwrap();
-        let xlsx = buf.into_inner();
-        for (name, data, kind) in [
-            ("scan.doc", &pdf, SourceKind::Pdf),
-            ("report.xls", &pdf, SourceKind::Pdf),
-            ("report.ppt", &pdf, SourceKind::Pdf),
-            ("report.rtf", &pdf, SourceKind::Pdf),
-            ("report.csv", &pdf, SourceKind::Pdf),
-            ("report.docx", &pdf, SourceKind::Pdf),
-            ("report.odt", &pdf, SourceKind::Pdf),
-            ("report.xps", &pdf, SourceKind::Pdf),
-            ("report.md", &pdf, SourceKind::Pdf),
-            ("shot.doc", &png, SourceKind::Image),
-            ("shot.csv", &png, SourceKind::Image),
-            ("shot.key", &png, SourceKind::Image),
-            ("book.csv", &xlsx, SourceKind::Xlsx),
-            ("book.doc", &xlsx, SourceKind::Xlsx),
-            ("-", &pdf, SourceKind::Pdf),
-            ("-", &png, SourceKind::Image),
-        ] {
-            assert_eq!(input_kind(Path::new(name), data), kind, "{name}");
-        }
-        // A PDF a few bytes in, as a gateway's prefix leaves it, is one
-        // whatever its name, by the binary line after its header or by its
-        // end-of-file marker, but for text that may quote a header.
-        let prefix = &b"\r\n\r\n\0\x01junk"[..];
-        let binary = [
-            prefix,
-            b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n1 0 obj\n<< >>\nendobj\n",
-        ]
-        .concat();
-        let ended = [prefix, &pdf, b"trailer\n<< >>\n%%EOF\n"].concat();
-        for late in [&binary, &ended] {
-            for name in ["scan.doc", "report.csv", "report.xls", "report.docx", "-"] {
-                assert_eq!(input_kind(Path::new(name), late), SourceKind::Pdf, "{name}");
-            }
-        }
-        // Delimited text from stdin, or a file named as nothing, is a table.
-        for name in ["-", "export"] {
-            assert_eq!(
-                input_kind(Path::new(name), b"Customer;Amount\nAlex;12,50\nSam;7\n"),
-                SourceKind::Csv,
-                "{name}"
-            );
-        }
-        let quoting = b"Header,Note\nfile 1,starts with %PDF-1.7\nfile 2,ok\n";
-        assert_eq!(input_kind(Path::new("list.csv"), quoting), SourceKind::Csv);
-        // A header alone is no PDF: a list of signatures, one column, one
-        // a line, is the table it is named as.
-        let signatures = b"Signature\n%PDF-1.7\n%PNG\nGIF89a\n";
-        assert_eq!(
-            input_kind(Path::new("magic.csv"), signatures),
-            SourceKind::Csv
-        );
-        // Nor with the end-of-file marker listed too, in one column, or in
-        // two whose quoted commas hide the delimiter: named as a table, the
-        // marker counts only beside a byte no text holds.
-        for (name, list) in [
-            ("one.csv", &b"marker\n%PDF-1.7\n%%EOF\nstartxref\n"[..]),
-            ("magic.tsv", b"Signature\n%PDF-\nPK\nGIF89a\n%%EOF\n"),
-            (
-                "two.csv",
-                b"Signature,Note\n%PDF-,\"opens, a PDF\"\n%%EOF,\"ends, it\"\n",
-            ),
-        ] {
-            assert_eq!(input_kind(Path::new(name), list), SourceKind::Csv, "{name}");
-        }
-        // The same list named as nothing in particular is still taken for
-        // the PDF its marker says.
-        assert_eq!(
-            input_kind(Path::new("-"), b"marker\n%PDF-1.7\n%%EOF\n"),
-            SourceKind::Pdf
-        );
-        let late = ended;
-        let page = b"<html><body><p>A PDF opens with %PDF-1.7.</p></body></html>";
-        assert_eq!(input_kind(Path::new("page.doc"), page), SourceKind::Html);
-        assert_eq!(
-            input_kind(Path::new("notes.md"), &late),
-            SourceKind::Markdown
-        );
-        // RTF by its opening, whatever its name.
-        assert_eq!(
-            input_kind(Path::new("memo.csv"), b"{\\rtf1\\ansi Hello}"),
-            SourceKind::Rtf
-        );
-    }
-
-    #[test]
-    fn a_file_named_as_an_office_97_one_is_read_as_what_it_holds() {
-        use std::io::Write;
-        let package = |main: &str| {
-            let mut buf = std::io::Cursor::new(Vec::new());
-            let mut z = zip::ZipWriter::new(&mut buf);
-            z.start_file("_rels/.rels", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            write!(
-                z,
-                "<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/\
-                 officeDocument/2006/relationships/officeDocument\" Target=\"{main}\"/></Relationships>"
-            )
-            .unwrap();
-            z.finish().unwrap();
-            buf.into_inner()
-        };
-        let html = b"\xEF\xBB\xBF\n<html><body><table><tr><td>a</td></tr></table></body></html>";
-        for (name, data, kind) in [
-            ("export.xls", &html[..], SourceKind::Html),
-            (
-                "webpage.doc",
-                b"<!DOCTYPE html><p>Saved as doc</p>",
-                SourceKind::Html,
-            ),
-            ("tab.xls", b"col1\tcol2\n1\t2\n", SourceKind::Csv),
-            ("semi.xls", b"a;b;c\r\n1;2;3\r\n", SourceKind::Csv),
-            (
-                "renamed.doc",
-                &package("word/document.xml")[..],
-                SourceKind::Docx,
-            ),
-            (
-                "renamed.ppt",
-                &package("ppt/presentation.xml")[..],
-                SourceKind::Pptx,
-            ),
-            (
-                "renamed.xls",
-                &package("xl/workbook.xml")[..],
-                SourceKind::Xlsx,
-            ),
-            // Named as nothing, as stdin is: a package and a web page by
-            // their content, but plain text is no table for it.
-            ("stdin", &package("word/document.xml")[..], SourceKind::Docx),
-            ("stdin", b"<html><p>Hi</p></html>", SourceKind::Html),
-        ] {
-            assert_eq!(input_kind(Path::new(name), data), kind, "{name}");
-        }
-        // What none of them is still goes to the reader its name says,
-        // which says what it is not, never to the PDF reader.
-        for (name, kind) in [
-            ("notes.xls", SourceKind::Xls),
-            ("notes.doc", SourceKind::Doc),
-            ("notes.ppt", SourceKind::Ppt),
-            ("notes.docx", SourceKind::Docx),
-            ("notes.xps", SourceKind::Xps),
-            ("photo.png", SourceKind::Image),
-        ] {
-            assert_eq!(
-                input_kind(Path::new(name), b"just some words"),
-                kind,
-                "{name}"
-            );
-        }
-        assert_eq!(input_kind(Path::new("one.xls"), b"a\tb\n"), SourceKind::Xls);
-        assert_eq!(
-            input_kind(Path::new("ragged.xls"), b"a\tb\nc d e\n"),
-            SourceKind::Xls
-        );
-        // Named as nothing, delimited text is a table too: read as a PDF,
-        // it failed as a corrupt one.
-        assert_eq!(
-            input_kind(Path::new("stdin"), b"a\tb\n1\t2\n"),
-            SourceKind::Csv
-        );
-    }
-
-    #[test]
-    fn an_excel_2003_xml_workbook_is_refused_by_name_not_read_as_a_page() {
-        // Its `<Table>` read as a web page's table ran its cells together.
-        let xml = b"<?xml version=\"1.0\"?>\n<?mso-application progid=\"Excel.Sheet\"?>\n\
-            <Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" \
-            xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">\
-            <Worksheet ss:Name=\"S\"><Table><Row><Cell><Data ss:Type=\"String\">Name</Data></Cell>\
-            </Row></Table></Worksheet></Workbook>";
-        for name in ["export.xls", "export.xml", "-"] {
-            let path = Path::new(name);
-            assert_eq!(input_kind(path, xml), SourceKind::Unsupported, "{name}");
-            let why = unsupported(Some(path), xml).unwrap();
-            assert!(why.contains("Excel 2003 XML"), "{why}");
-        }
-        // Without the instruction, by its root's namespace.
-        let bare =
-            b"<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Table/></Workbook>";
-        assert_eq!(
-            input_kind(Path::new("a.xls"), bare),
-            SourceKind::Unsupported
-        );
-        // Excel's HTML export, which names Excel's namespaces too, is a page.
-        let html = b"<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><body>\
-            <table><tr><td>1</td></tr></table></body></html>";
-        assert_eq!(input_kind(Path::new("a.xls"), html), SourceKind::Html);
-    }
-
-    #[test]
-    fn unicode_text_named_xls_is_delimited_text() {
-        // Excel's "Unicode Text" export: UTF-16 with no byte-order mark,
-        // tab-separated, which it names `.txt` and users rename `.xls`.
-        let tsv: Vec<u8> = "Name\tAmount\nAlex\t12\n"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        assert_eq!(input_kind(Path::new("export.xls"), &tsv), SourceKind::Csv);
-        assert_eq!(
-            input_kind(Path::new("export.xls"), b"a\tb\0\n1\t2\n"),
-            SourceKind::Xls
-        );
     }
 }

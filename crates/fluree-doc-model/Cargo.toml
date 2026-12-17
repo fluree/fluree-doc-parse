@@ -10,6 +10,9 @@ description = "Document element model and DoCO/Markdown/XHTML emitters, independ
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The encoding of text that declares none (`charset`).
+encoding_rs = "0.8"
+chardetng = "1"
 
 [features]
 # `fluree_doc_model::scaling`, for the readers' tests that their work grows

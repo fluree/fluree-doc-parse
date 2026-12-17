@@ -27,8 +27,8 @@ use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{outline, Element};
 
 /// Decode a text file's bytes. A byte-order mark decides; then UTF-8, when
-/// the bytes are valid UTF-8; then Windows-1252, the commonest encoding of
-/// text that is not.
+/// the bytes are valid UTF-8; then the legacy encoding they most likely are
+/// in (`fluree_doc_model::charset`), Windows-1252 where nothing is likelier.
 ///
 /// Bytes handed over owned that are UTF-8 become the string as they are,
 /// not copied: a file read whole is then held once.
@@ -43,10 +43,7 @@ pub fn decode(bytes: impl Into<Vec<u8>>) -> String {
     }
     match String::from_utf8(bytes) {
         Ok(s) => s,
-        Err(e) => encoding_rs::WINDOWS_1252
-            .decode(e.as_bytes())
-            .0
-            .into_owned(),
+        Err(e) => fluree_doc_model::charset::decode_undeclared(e.as_bytes()),
     }
 }
 
@@ -387,6 +384,43 @@ mod tests {
                 |line| assert!(!is_markdown(line)),
             );
         }
+    }
+
+    #[test]
+    fn text_in_a_legacy_encoding_is_read_in_the_one_it_is_in() {
+        let encoded =
+            |text: &str, enc: &'static encoding_rs::Encoding| enc.encode(text).0.into_owned();
+        // Windows-1252, and Latin-1, whose letters are the same bytes.
+        let western = "Le caf\u{e9} \u{201c}cr\u{e8}me\u{201d} co\u{fb}te 3 \u{20ac}.";
+        assert_eq!(decode(encoded(western, encoding_rs::WINDOWS_1252)), western);
+        assert_eq!(
+            decode(b"D\xe9j\xe0 vu, na\xefve fa\xe7ade".to_vec()),
+            "Déjà vu, naïve façade"
+        );
+        // Read as Windows-1252, these came out as `Ïðîòîêîë` and the like.
+        for (text, enc) in [
+            (
+                "Протокол заседания совета директоров от двенадцатого декабря.",
+                encoding_rs::WINDOWS_1251,
+            ),
+            (
+                "Příliš žluťoučký kůň úpěl ďábelské ódy u řeky. Dělníci začnou v únoru, řekl ředitel.",
+                encoding_rs::WINDOWS_1250,
+            ),
+            (
+                "これは文字コードを宣言していない日本語のテキストです。",
+                encoding_rs::SHIFT_JIS,
+            ),
+        ] {
+            assert_eq!(decode(encoded(text, enc)), text, "{}", enc.name());
+        }
+        // UTF-16 by its mark, and UTF-8.
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("Протокол".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert_eq!(decode(utf16), "Протокол");
+        assert_eq!(decode("Протокол".as_bytes()), "Протокол");
     }
 
     #[test]

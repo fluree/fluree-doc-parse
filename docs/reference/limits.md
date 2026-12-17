@@ -7,8 +7,9 @@ Word file that all point at the same text, a table whose first row is
 thousands of cells wide over rows of one, a cell merged down over thousands
 of rows: a file of a few kilobytes can describe gigabytes. So the readers
 of the office formats (`.csv`, `.xls`, `.xlsb`, `.xlsx`, `.ods`, `.doc`,
-`.docx`, `.odt`, `.ppt`, `.pptx`, `.odp`, `.rtf`), of Markdown, of plain text and of HTML
-(a page, or an email's HTML body), their parsers' trees included, are each
+`.docx`, `.odt`, `.ppt`, `.pptx`, `.odp`, `.rtf`), of Markdown, of plain text, of HTML
+(a page, or an email's HTML body) and of records (XML, JSON and media
+assets), their parsers' trees included, are each
 handed one budget for the document
 (`fluree_doc_model::budget::Budget`) and spend it *before* they allocate. Past it, the document is refused with an
 error that names what ran out (`workbook too large: cells past the 2560 MiB
@@ -23,7 +24,9 @@ glyphs it reads
 ([Images](../inputs/images.md#size-and-coordinates)). A PDF spends the
 budget on what its pages draw, as they are interpreted ([A PDF's
 content](#a-pdfs-content)), and on its annotations; the transcript readers
-have no bound beyond their input's size. Of an e-mail, only an HTML body
+have no bound beyond their input's size, but for the captions of a media
+asset, grouped into turns on the record's budget ([A record's
+blocks](#a-records-blocks)). Of an e-mail, only an HTML body
 is on it: its MIME tree or compound file, and a plain-text body, are
 bounded by the message's size ([An e-mail's own
 layer](#an-e-mails-own-layer)).
@@ -428,6 +431,53 @@ aborted at 4 GB, and 19 million `[a` too; both are refused now, before the
 parse, and no such run near the budget aborts. A 108 MB log of 720,000
 lines, six marks a line, takes 522 MB and converts to every output.
 
+## A record's blocks
+
+A record (an XML or JSON file read by a reading plan, a media asset) is
+read into fields, paths and tables of its own before any element is made,
+and those structures, not elements, are most of what it holds. So its
+reader spends the document's budget block by block, as no other reader
+does: before each string, list or table it allocates, what the allocator
+will take for that block (`Budget::spend_block`, at
+`budget::block_footprint`, the larger of glibc's block and musl's), and
+each block it frees while reading it gives back (`Budget::free_block`).
+What reading holds at its peak, and not only what it keeps, is then in
+the budget, and a record past it is refused at once, having taken about
+what was left: `record too large: blocks of memory past the 2560 MiB of
+memory a document may take`. Read, the record stays spent at its
+footprint (`record_footprint`); its document's elements, made from it,
+are spent on top of it at the unit costs above, an element and its text
+as any reader's, since the outputs written after are what they cost. A
+record's groups and tables (`groups_within`, `tables_within`, which `fdoc`
+does not make) are spent on the same budget, block by block.
+
+Without `--reading-plan`, a file sent to the PDF reader (named `.axf` or
+`.pdf`, named as no format a reader takes, or standard input) is given to
+that reader first, on its own budget as any PDF is, and is a record only
+once it refuses it as no PDF. What that attempt took is released when it
+refuses, before the record reader starts: a record's peak is its own, and
+its budget starts whole. A PDF it refuses past one of its limits is
+refused with that limit's message, never read as a record.
+
+Unit costs and blocks measure the same memory, and one budget holds both:
+a reader whose structures are its own spends blocks, one that makes
+elements as it reads spends units. The estimate of a block is an upper
+bound on what either allocator a Linux build links hands out, so a record
+that spends every block before it allocates it holds no more than the
+budget under either: at a limit of 16 MiB, the shapes that cost a record
+the most for its size (a field of a million one-character lines, a
+caption of a million voice tags, sixty levels of long keys made into
+tables, an element of 100,000 attributes) peaked at 0.999 of it in glibc's
+blocks and at 0.982 in musl's, read from the allocators' own headers
+(`fluree-doc-record`'s `tests/peak_memory.rs`). What the allocators keep
+beyond the blocks they hand out is not counted. See
+[Records](../inputs/records.md#limitations) for what is spent, and the
+measures at a limit of 256 MiB.
+
+XML, a media asset (`.axf`) included, nests at most 256 elements deep and
+JSON 126 arrays and objects (`RecordError::TooDeep`), whatever the memory
+limit.
+
 ## Parts inflated
 
 A part of a `.docx`, `.pptx` or `.xlsx` package that is read whole (the
@@ -463,7 +513,9 @@ read: a 9 KB `.docx` whose three main parts each declared 1.3 GB for 1 MB
 was refused under a 3 GB address space as though it were that large. The parts read beside the document (relationships, core
 properties, settings, notes, comments) have a bound of their own, 64 MiB.
 A document whose relationships pass it is refused, naming the part: read
-as none, its headers, notes and pictures were left out without a word.
+as none, its headers, notes and pictures were left out without a word. So
+is one whose relationships' targets, each resolved against its part's
+directory, come to more than 64 MiB together, in any one part.
 The core properties past it are read as saying nothing.
 
 What an `.xlsx` keeps of its parts while its sheets are read is spent as
@@ -512,7 +564,10 @@ size and by bounds of its own:
   of its own, its body and files in base64 at 76 characters a line, so
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8;
+  into the outermost one, (4/3 × 78/76)^8. The streams may share their
+  bytes in the file: a message whose streams come to more than twice its
+  file is refused. The bytes read are counted, not the size a stream
+  states: one that states more than it holds is left out, and said so;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 
@@ -596,7 +651,10 @@ beside the budget (an image decoded within 1 GiB), 3.75 GiB and the input
 by default, which do not shrink with `--max-memory`. A page limit past
 250,000 adds what the PDF parser keeps for the pages past that, 1.5 KiB
 each ([A PDF's page tree](#a-pdfs-page-tree)). A zip container whose
-directory does not read, or is ZIP64, is counted at that whole. A document that needs more than there is runs alone.
+directory does not read, or is ZIP64, is counted at that whole, and so
+is a media asset (`.axf`, or an asset under another name): its segments
+may each copy one object they share, so a 1.3 MB asset whose 5,000
+segments point at one 1 MiB caption reads to the whole budget. A document that needs more than there is runs alone.
 Each is still read within its budget, whatever it was counted at.
 
 The figures are the most measured on 865 files and on generated files of

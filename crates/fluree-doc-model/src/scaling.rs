@@ -26,7 +26,10 @@ pub const MIN_RUN: Duration = Duration::from_millis(25);
 /// up to 64 times; a run still under it counts as taking [`MIN_RUN`].
 /// Building the input is not timed. Each size is run three times and its
 /// fastest run kept, so a pause of the machine's, or a test running beside
-/// this one, does not count as the work's.
+/// this one, does not count as the work's. One that began between the two
+/// sizes slows every run of the larger: a growth past the bound is timed
+/// again, twice at most, the fastest run of each size kept over all of
+/// them. Quadratic work stays at sixteen however often it is timed.
 pub fn assert_linear<T>(what: &str, n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T)) {
     assert_linear_weighted(what, n.max(1), |n, weight| make(n * weight), run);
 }
@@ -62,8 +65,17 @@ pub fn assert_linear_weighted<T>(
     }
     // Work that barely grows (an input refused at once) is measured against
     // the least run that means something, not against the timer's noise.
-    let large = time(4 * n, weight);
-    let growth = large.as_secs_f64() / small.max(MIN_RUN).as_secs_f64();
+    let mut large = time(4 * n, weight);
+    let growth =
+        |small: Duration, large: Duration| large.as_secs_f64() / small.max(MIN_RUN).as_secs_f64();
+    for _ in 0..2 {
+        if growth(small, large) <= MAX_GROWTH {
+            break;
+        }
+        small = small.min(time(n, weight));
+        large = large.min(time(4 * n, weight));
+    }
+    let growth = growth(small, large);
     assert!(
         growth <= MAX_GROWTH,
         "{what}: {small:?} at {n}, {large:?} at {} ({growth:.1} times, weight {weight})",
@@ -86,5 +98,17 @@ mod tests {
             assert_linear("quadratic", 6_000, |n| n, |&n| sleep(n * n / 1_000))
         });
         assert!(quadratic.is_err());
+        // A load that comes between the two sizes and goes: the larger's
+        // first three runs take three times as long.
+        let larger = std::cell::Cell::new(0);
+        assert_linear(
+            "loaded",
+            30_000,
+            |n| n,
+            |&n| {
+                let loaded = n > 30_000 && larger.replace(larger.get() + 1) < 3;
+                sleep(if loaded { 3 * n } else { n });
+            },
+        );
     }
 }

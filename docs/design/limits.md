@@ -313,6 +313,60 @@ What the measure does not see, and the parser may still walk unbounded:
   by the file's size only;
 - the parser's time, which nothing bounds.
 
+## A Word equation
+
+The DOCX reader holds an equation (`m:oMath`) as a tree while it writes it
+as linear text, and walks the tree by recursion:
+
+- it nests at most 256 elements: 5,000 nested roots (a 1.2 KB `.docx`)
+  overflowed a batch worker's 2 MiB stack, and 35,000 (2.9 KB) overflowed
+  a 16 MiB one. An equation past that is not refused; it reads as its
+  runs in a row;
+- each node is spent from the document's memory budget before it is made:
+  60 million of `<a/>`, a 234 KB `.docx`, aborted at 8 GB;
+- a delimiter's separator is one character, as the format has it: one of 80
+  KB between 20,000 parts, a 621-byte `.docx`, asked for 1.6 GB.
+
+## A name written once and copied
+
+An Office file writes a name or a text once and refers to it from many
+places, and a reader that copies it at each has the file choose the
+product of the two. Where the copy says nothing the reader needs, it is
+not made: a numbered paragraph keeps its list's number, not its name (1 MB
+of name over 10,000 paragraphs, a 6.2 KB `.docx`, aborted at 8 GB), and
+borrows the levels it is numbered with, where it copied them and the names
+that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
+14 KB `.docx`, took 18 s). Where it is:
+
+- a list's label is spent from the document's memory budget on each
+  paragraph it heads: one of 1 MB on 10,000 paragraphs of one cell, a 4.4
+  KB `.docx`, aborted at 8 GB;
+- the name of an image's part is spent for each figure that draws it:
+  20,000 pictures of one 1 MB name, a 6.6 KB `.docx`, aborted at 8 GB;
+- a part's relationships, each target resolved against the part's
+  directory, are refused once their targets come to more than 64 MiB, the
+  bound their part has: 200,000 of a part 60,000 characters deep, a 260 KB
+  `.docx`, aborted at 8 GB;
+- an XPS's references and pictures, each the name of a part resolved the
+  same way, are refused once the names come to more than 256 MiB: 200,000
+  references, a 146 KB package, aborted at 8 GB;
+- an Outlook message's directory may name one stream's bytes from any
+  number of entries: the message is refused once the streams read come to
+  more than twice its file, counted as read: counted as the directory
+  states them, a message of one damaged size was refused whole. 9,000
+  recipients of one name of 1 MB, a 3.4 MB `.msg`, aborted at 8 GB;
+- a number's text is spent as its format makes it, before the cell's white
+  space is collapsed: a format of 1 MB of spaces over 20,000 cells, a 100
+  KB `.xlsx`, took 12 s to keep none of them.
+
+What is read once is kept by its place, not by its name: a deck's slides
+are places among its parts (200,000 listings of one slide of a 60,000
+character name, a 130 KB `.pptx`, aborted at 8 GB), a style's marks are set
+on its place in the styles (a style of a 1 MB id, bold 400,000 times, a 6
+KB `.docx`, took over a minute), and a drawing several sheets name is read
+for the first (100 sheets of one of a million relationships, a 150 KB
+`.xlsx`, took 27 s).
+
 ## Renders
 
 At the model's 2x, a 3,000 x 3,000 pt page is 36 million pixels, a 6,000

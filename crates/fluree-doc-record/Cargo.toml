@@ -1,0 +1,14 @@
+[package]
+name = "fluree-doc-record"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Records (XML, JSON, Avid AXF) decoded into fields, tables and DoCO-typed document elements"
+
+[dependencies]
+fluree-doc-model.workspace = true
+fluree-doc-transcript.workspace = true
+encoding_rs = "0.8"
+quick-xml = "0.36"
+serde.workspace = true
+serde_json.workspace = true

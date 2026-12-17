@@ -2,6 +2,7 @@
 //! and the text in it.
 
 use encoding_rs::Encoding;
+use std::collections::HashMap;
 
 /// A message's or a part's header fields, in order, values unfolded but
 /// otherwise as written.
@@ -173,12 +174,23 @@ pub struct Params {
     list: Vec<(String, String)>,
 }
 
+/// One writing of a parameter: whole, or a section of it (RFC 2231).
+#[derive(Debug)]
+struct Part {
+    section: Option<u32>,
+    /// Percent-encoded, in the charset the first section names.
+    extended: bool,
+    value: String,
+}
+
 impl Params {
     pub fn parse(field: &str) -> Params {
         let mut pieces = split_unquoted(field, ';').into_iter();
         let value = pieces.next().unwrap_or_default().trim().to_lowercase();
-        // (name, section, extended, value) before RFC 2231 reassembly.
-        let mut raw: Vec<(String, Option<u32>, bool, String)> = Vec::new();
+        // Each name with its parts, in the order first written, before
+        // RFC 2231 reassembly.
+        let mut named: Vec<(String, Vec<Part>)> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
         for piece in pieces {
             let Some((name, v)) = piece.split_once('=') else {
                 continue;
@@ -197,25 +209,33 @@ impl Params {
                 }
                 _ => None,
             };
-            raw.push((name, section, extended, unquote(v.trim())));
-        }
-        let mut list: Vec<(String, String)> = Vec::new();
-        let mut names: Vec<&str> = raw.iter().map(|r| r.0.as_str()).collect();
-        names.dedup();
-        for name in names {
-            let mut parts: Vec<&(String, Option<u32>, bool, String)> =
-                raw.iter().filter(|r| r.0 == name).collect();
-            let assembled = if parts.iter().any(|p| p.1.is_some() || p.2) {
-                parts.retain(|p| p.1.is_some() || p.2);
-                parts.sort_by_key(|p| p.1.unwrap_or(0));
-                rfc2231(&parts)
-            } else {
-                decode_words(&parts[0].3)
+            let part = Part {
+                section,
+                extended,
+                value: unquote(v.trim()),
             };
-            if !list.iter().any(|(n, _)| n == name) {
-                list.push((name.to_string(), assembled));
+            match places.get(&name) {
+                Some(&at) => named[at].1.push(part),
+                None => {
+                    places.insert(name.clone(), named.len());
+                    named.push((name, vec![part]));
+                }
             }
         }
+        let list = named
+            .into_iter()
+            .map(|(name, mut parts)| {
+                let sectioned = |p: &Part| p.section.is_some() || p.extended;
+                let assembled = if parts.iter().any(sectioned) {
+                    parts.retain(sectioned);
+                    parts.sort_by_key(|p| p.section.unwrap_or(0));
+                    rfc2231(&parts)
+                } else {
+                    decode_words(&parts[0].value)
+                };
+                (name, assembled)
+            })
+            .collect();
         Params { value, list }
     }
 
@@ -230,15 +250,15 @@ impl Params {
 /// Reassemble an RFC 2231 parameter: `utf-8''na%C3%AFve.pdf`, possibly in
 /// sections, the extended ones percent-encoded in the charset the first
 /// names.
-fn rfc2231(parts: &[&(String, Option<u32>, bool, String)]) -> String {
+fn rfc2231(parts: &[Part]) -> String {
     let mut charset: Option<String> = None;
     let mut bytes: Vec<u8> = Vec::new();
-    for (i, (_, _, extended, v)) in parts.iter().enumerate() {
-        if !extended {
+    for (i, part) in parts.iter().enumerate() {
+        let mut v = part.value.as_str();
+        if !part.extended {
             bytes.extend_from_slice(v.as_bytes());
             continue;
         }
-        let mut v = v.as_str();
         if i == 0 {
             if let Some((cs, rest)) = v.split_once('\'') {
                 if let Some((_lang, rest)) = rest.split_once('\'') {
@@ -247,26 +267,9 @@ fn rfc2231(parts: &[&(String, Option<u32>, bool, String)]) -> String {
                 }
             }
         }
-        bytes.extend(percent_decode(v.as_bytes()));
+        bytes.extend(fluree_doc_model::percent_decode(v.as_bytes()));
     }
     decode_charset(&bytes, charset.as_deref())
-}
-
-fn percent_decode(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        if s[i] == b'%' {
-            if let (Some(h), Some(l)) = (hex(s.get(i + 1)), hex(s.get(i + 2))) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(s[i]);
-        i += 1;
-    }
-    out
 }
 
 /// Split at `sep` outside double quotes.
@@ -460,6 +463,24 @@ mod tests {
         );
         assert_eq!(decode_words("Re: =?iso-8859-1?Q?na=EFve?="), "Re: naïve");
         assert_eq!(decode_words("plain =?bogus"), "plain =?bogus");
+    }
+
+    #[test]
+    fn each_parameter_is_read_once_however_many_there_are() {
+        // Each name went over every parameter and every name before it:
+        // 80,000 of them, a 949 KB .eml, took 13 s.
+        fluree_doc_model::scaling::assert_linear(
+            "parameters",
+            2_000,
+            |n| (0..n).map(|i| format!(";p{i}=a")).collect::<String>(),
+            |field| assert_eq!(Params::parse(field).get("p7"), Some("a")),
+        );
+        // The first writing of a name is the one kept, and the sections of
+        // one are put in order wherever they are.
+        let p = Params::parse("x; a=1; n*1=two; b=2; a=3; n*0=one; n=plain");
+        assert_eq!(p.get("a"), Some("1"));
+        assert_eq!(p.get("b"), Some("2"));
+        assert_eq!(p.get("n"), Some("onetwo"));
     }
 
     #[test]

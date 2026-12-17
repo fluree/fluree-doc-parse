@@ -74,7 +74,7 @@ pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///
     /// Reads PDF and XPS, Markdown, plain text, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
-    /// ODT, ODS and ODP, RTF, CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg) and
+    /// ODT, ODS and ODP, RTF, EPUB, CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg) and
     /// images. PDF and XPS structure is inferred from layout; the others
     /// declare theirs and carry no geometry.
     ///
@@ -233,7 +233,7 @@ pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
     /// transcript, an email, a PNG, JPEG or TIFF image, a Word, Excel or
     /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
-    /// file or RTF)
+    /// file, an EPUB book, RTF, a media asset or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 
@@ -404,6 +404,17 @@ pub struct ConvertArgs {
     /// 64 MiB each and 256 MiB in all. Needs --attachments.
     #[arg(long, requires = "attachments")]
     pub parse_attachments: bool,
+
+    /// Read XML and JSON records, and media assets (AXF), as this reading
+    /// plan says
+    ///
+    /// A JSON file naming the fields that are text, in reading order, the
+    /// fields holding the title and dates, and the tracks read as speech or
+    /// sections. An `.xml` or `.json` input is read as a record only with a
+    /// plan; a media asset without one is read as its title, its dates and
+    /// its caption track.
+    #[arg(long, value_name = "FILE")]
+    pub reading_plan: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

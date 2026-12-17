@@ -202,9 +202,15 @@ the zero-width characters clients leave at the ends of lines.
 
 Bodies are decoded from base64 and quoted-printable, and from their declared
 charset. Text labelled `us-ascii` or `iso-8859-1` that is valid UTF-8 is
-read as UTF-8, since that mislabelling is common. Headers encoded as
-`=?utf-8?Q?…?=`, and attachment names encoded as `filename*=utf-8''…`,
-are decoded.
+read as UTF-8, since that mislabelling is common. A body that names no
+charset and is not valid UTF-8 is read as Windows-1252, not guessed at as
+an undeclared [text file](office-and-web.md#text-encodings) is: the MIME
+standard gives a text part with no charset parameter US-ASCII (RFC 2046
+§4.1.2; RFC 2045 §5.2 does the same for a part with no Content-Type),
+which is read, as browsers read the label, as Windows-1252, the same as a
+body labelled `us-ascii`.
+Headers encoded as `=?utf-8?Q?…?=`, and attachment names encoded as
+`filename*=utf-8''…`, are decoded.
 
 ## Attachments
 
@@ -214,9 +220,15 @@ this output. Attachments are described instead:
 - In DoCO, on the document node as `doc:attachments`: filename, content
   type, size in bytes, the SHA-256 of its bytes, and whether the file is
   shown inline in the body (an image pasted into the message).
-- On stderr, `fdoc` lists the files it left out. An inline image read into
-  the body (see [Images in the body](#images-in-the-body)) is not one of
-  them: the note counts it apart, as read.
+- On stderr, `fdoc` names the first 20 files it left out and counts the
+  others. An inline image read into the body (see
+  [Images in the body](#images-in-the-body)) is not one of them: the note
+  counts it apart, as read.
+- What an Outlook message holds and `fdoc` cannot read is said too
+  (`warning: …: not read: attachment plan.docx (the message does not hold
+  it)`): an attachment or a recipient whose data is damaged, or a file the
+  message names and keeps elsewhere. It is `Email::left_out` in the
+  library.
 
 `--attachments DIR` saves each email's files under `DIR/<email name>/`, the
 name without its extension (two inputs of one name in a batch keep theirs,
