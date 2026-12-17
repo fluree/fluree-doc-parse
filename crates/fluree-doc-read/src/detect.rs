@@ -153,12 +153,18 @@ impl<'a> Hint<'a> {
             .name
             .and_then(Path::extension)
             .is_some_and(|e| e.eq_ignore_ascii_case(ext));
-        let typed = self.name.and_then(Kind::by_name).is_none()
+        named || self.typed_as(types)
+    }
+
+    /// Whether the file is typed as one of `types`, its parameters and case
+    /// ignored, where its name names no reader: what it is declared by its
+    /// type alone.
+    fn typed_as(&self, types: &[&str]) -> bool {
+        self.name.and_then(Kind::by_name).is_none()
             && self.media_type.is_some_and(|m| {
                 let essence = m.split(';').next().unwrap_or("").trim();
                 types.iter().any(|t| essence.eq_ignore_ascii_case(t))
-            });
-        named || typed
+            })
     }
 
     /// Whether the file is declared tab-separated: named `.tsv`, or typed
@@ -808,7 +814,20 @@ pub fn detect(data: &[u8], hint: &Hint) -> Kind {
     if let Some(k) = by_signature(data) {
         return k;
     }
-    let kind = hint.declared();
+    let mut kind = hint.declared();
+    // An XHTML media type says a page is written in XML, as XML's own types
+    // say a file is: it makes no page of a media asset, a record or an
+    // Office document saved as XML, which the name or the content says the
+    // file is. Those are told as they are with no type.
+    if kind == Some(Kind::Html)
+        && hint.typed_as(&["application/xhtml+xml"])
+        && (hint.names_a_record()
+            || hint.names_an_asset()
+            || crate::holds_an_asset(data)
+            || office_xml(data).is_some())
+    {
+        kind = None;
+    }
     if fluree_doc_transcript::Format::sniff(data).is_some() || kind == Some(Kind::Transcript) {
         return Kind::Transcript;
     }
@@ -1555,6 +1574,42 @@ mod tests {
             assert_eq!(typed(Some("upload"), media_type, record), Kind::Text);
             assert_eq!(typed(None, media_type, record), Kind::Text);
         }
+    }
+
+    #[test]
+    fn an_xhtml_media_type_does_not_make_a_page_of_a_record_an_asset_or_office_xml() {
+        // Like XML's types, XHTML's says what the file is written in: what
+        // a name or the content says of it still holds.
+        let typed = |name: Option<&'static str>, data: &[u8]| {
+            let hint = Hint {
+                name: name.map(Path::new),
+                media_type: Some("application/xhtml+xml; charset=utf-8"),
+            };
+            detect(data, &hint)
+        };
+        let asset = b"<?xml version=\"1.0\"?><AXFRoot><MAObject/></AXFRoot>";
+        let record = b"<?xml version=\"1.0\"?>\n<note><to>Ann</to></note>";
+        let word = b"<?xml version=\"1.0\"?>\n<?mso-application progid=\"Word.Document\"?>\n\
+            <w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\
+            <w:body/></w:wordDocument>";
+        let xhtml = b"<?xml version=\"1.0\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\
+            <body><p>Text</p></body></html>";
+        // A media asset, by its name or its root: records'.
+        assert_eq!(typed(Some("clip.axf"), asset), Kind::Pdf);
+        assert_eq!(typed(Some("clip.axf"), record), Kind::Pdf);
+        assert_eq!(typed(None, asset), Kind::Pdf);
+        // An `.xml` file: records'.
+        assert_eq!(typed(Some("data.xml"), record), Kind::Pdf);
+        // Word 2003's XML, named `.xml` or as nothing: refused.
+        for name in [Some("report.xml"), None] {
+            assert_eq!(typed(name, word), Kind::Unsupported, "{name:?}");
+        }
+        // Otherwise, a page: XHTML, or what a name says nothing of.
+        for name in [Some("page.xml"), Some("upload"), None] {
+            assert_eq!(typed(name, xhtml), Kind::Html, "{name:?}");
+        }
+        assert_eq!(typed(Some("upload"), record), Kind::Html);
+        assert_eq!(typed(None, b"<p>Text</p>"), Kind::Html);
     }
 
     #[test]
