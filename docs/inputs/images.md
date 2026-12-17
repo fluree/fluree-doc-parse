@@ -141,10 +141,11 @@ image of more than 128 million pixels, longer than 65,535 on a side, or of
 more than 512 MiB as stored (a 16-bit RGBA image of more than 64 Mi pixels)
 is refused before anything is allocated, as a file of a few kilobytes can
 declare a size that takes gigabytes to decode. A WebP counts against the
-512 MiB with the buffer its decoder holds beside the image, four bytes a pixel:
-76 million pixels, 67 million with transparency. A GIF whose frame has more pixels than its screen,
-and a WebP whose frame is not of the size its header states, are refused: the
-stated size is all a document's allowance is charged by.
+512 MiB with the buffer its decoder holds beside the image, four bytes a
+pixel: 76 million pixels, 67 million with transparency. A GIF whose frame
+has more pixels than its screen, and a WebP whose frame is not of the size
+its header states, are refused: the stated size is all a document's
+allowance is charged by.
 
 Grey stays grey, one byte a pixel, and colour three; only an image with
 transparency is held as RGBA. Decoding peaks at about **1 GB** in the worst
