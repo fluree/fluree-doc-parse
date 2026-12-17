@@ -202,6 +202,24 @@ fn a_page_declared_xhtml_is_read_as_xml_means_it() {
 }
 
 #[test]
+fn text_in_an_undeclared_legacy_encoding_is_read_in_the_one_it_is_in() {
+    // `Договор поставки` in Windows-1251: as text, as a page that names no
+    // charset and as a table.
+    let line = b"\xc4\xee\xe3\xee\xe2\xee\xf0 \xef\xee\xf1\xf2\xe0\xe2\xea\xe8";
+    let page = [b"<html><body><p>".as_slice(), line, b"</p></body></html>"].concat();
+    let table = [b"N;".as_slice(), line, b"\n1;", line, b"\n"].concat();
+    for (name, bytes) in [
+        ("contract.txt", line.to_vec()),
+        ("contract.html", page),
+        ("contract.csv", table),
+    ] {
+        let reading = read_any(bytes, &Hint::named(name), &Options::default()).unwrap();
+        let text = fluree_doc_model::to_text(&reading.elements);
+        assert!(text.contains("Договор поставки"), "{name}: {text}");
+    }
+}
+
+#[test]
 fn what_a_book_leaves_out_is_handed_back() {
     // The seed's spine names a page set apart and an SVG page.
     let reading = read_any(

@@ -329,7 +329,8 @@ fn number(elements: &mut [Element]) {
 /// XML declaration readable as UTF-16 alone, which needs no mark to be told;
 /// then UTF-8, when the bytes are valid UTF-8; then the charset the page
 /// declares, in its `<meta>` or else its XML declaration, as browsers read
-/// them; then Windows-1252.
+/// them; then Windows-1252, unless the page's text shows that it is in
+/// another legacy encoding (`fluree_doc_model::charset`).
 ///
 /// Valid UTF-8 is taken before the declaration because a saved page is often
 /// re-encoded by whatever fetched it while its `<meta>` still names the old
@@ -359,13 +360,15 @@ pub fn decode(bytes: &[u8]) -> String {
     }
     let meta = declared_charset(bytes)
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    let enc = [meta, xml_encoding(bytes)]
+    let declared = [meta, xml_encoding(bytes)]
         .into_iter()
         .flatten()
         // A page cannot declare itself UTF-16 from inside its own bytes.
-        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
-        .unwrap_or(encoding_rs::WINDOWS_1252);
-    enc.decode_without_bom_handling(bytes).0.into_owned()
+        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+    match declared {
+        Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
+        None => fluree_doc_model::charset::decode_undeclared(bytes),
+    }
 }
 
 /// The encoding a page's XML declaration names, where it opens with one.
@@ -5193,6 +5196,22 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn a_page_that_declares_no_charset_is_read_in_the_one_it_is_in() {
+        let page = "<html><body><h1>Новости</h1><p>Совет директоров утвердил годовой отчёт \
+                    и бюджет на следующий год.</p></body></html>";
+        let cp1251 = encoding_rs::WINDOWS_1251.encode(page).0.into_owned();
+        assert_eq!(decode(&cp1251), page);
+        // A declaration still wins over the guess: these bytes, declared
+        // KOI8-R, are read as KOI8-R.
+        let declared = [
+            b"<meta charset=\"koi8-r\">".as_slice(),
+            &encoding_rs::KOI8_R.encode("<p>Привет</p>").0,
+        ]
+        .concat();
+        assert_eq!(decode(&declared), "<meta charset=\"koi8-r\"><p>Привет</p>");
     }
 
     #[test]

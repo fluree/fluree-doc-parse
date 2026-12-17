@@ -37,6 +37,17 @@
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
   it first where no plan is given.
+- Text with no byte-order mark that is not UTF-8 and declares no charset
+  (plain text, CSV and TSV, SubRip, a web page without a charset) is
+  decoded in the legacy encoding its text shows it is in, guessed by
+  chardetng (`fluree_doc_model::charset::decode_undeclared`), rather than
+  always as Windows-1252: Cyrillic, Greek, Arabic and CJK text no longer
+  comes out garbled, nor Polish or Czech text of a few paragraphs. Western
+  European text, Icelandic and Dutch among it, and text that shows too
+  little, reads as before: another Latin alphabet is taken only where more
+  of the text's words read as one of its languages' than as one Western
+  language's, and Vietnamese only where three of the four letters
+  Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 - Small hostile `.docx`, `.pptx`, `.xlsx`, `.xls`, `.rtf`, `.xps` and
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
