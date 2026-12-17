@@ -576,7 +576,11 @@ size and by bounds of its own:
   holds, which kept less as the budget grew. Its `.eml` is spent at its size
   while it is written, and stays spent while it is held; one that does not fit
   even so (each block's rounding) leaves out the messages attached in it, from
-  the last, then its body, then its files;
+  the last, then its body, then its files. What a message and those attached
+  in it leave out is said in at most 21 notes, the first 20 then how many
+  more, each message attached whole named by the first 100 characters of its
+  subject, so that a file naming thousands of things it does not hold, deep
+  in long subjects, is not said at thousands of times its size;
 - a `winmail.dat` is read in place, each count and length in it held to the
   bytes left; the files it carries are copied, and a message attached in it
   is written back as a `.msg`'s is, down to 8 levels;

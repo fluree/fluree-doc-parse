@@ -228,7 +228,10 @@ this output. Attachments are described instead:
   read is said too (`warning: …: not read: attachment plan.docx (the message
   does not hold it)`): a file the message names and keeps elsewhere, or a
   body whose rich text is damaged. Its header and its other files are read
-  all the same. It is `Email::left_out` in the library.
+  all the same. It is `Email::left_out` in the library. What the messages
+  attached whole in it leave out is said with it, each named by the first 100
+  characters of its subject (`in Budget.eml: …`); past the first 20 things,
+  the rest are counted (`and 980 more`).
 
 `--attachments DIR` saves each email's files under `DIR/<email name>/`, the
 name without its extension (two inputs of one name in a batch keep theirs,

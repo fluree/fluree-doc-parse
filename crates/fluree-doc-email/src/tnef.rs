@@ -1058,6 +1058,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_messages_attached_deep_leave_out_is_said_in_a_bounded_list() {
+        // Four messages each attached in the one before, each with a
+        // subject of 2,000 characters; the last carries 500 files, each
+        // with a property of no known length. Each subject prefixed whole
+        // to each note of the messages in it made 8.1 MB of notes from
+        // 44 KB; a subject of 50,000 characters over 20,000 files, 2 GB.
+        const SERVER_ID: u16 = 0x00FB;
+        let subject = |d: usize| format!("{d}{}", "s".repeat(2_000));
+        let file = [
+            opens_file(),
+            attribute(2, ATT_ATTACHMENT_PROPS, &list(&[typed(0x6740, SERVER_ID)])),
+        ]
+        .concat();
+        let mut inner = stream(
+            &[
+                vec![attribute(
+                    1,
+                    ATT_MESSAGE_PROPS,
+                    &list(&[text(SUBJECT, &subject(4))]),
+                )],
+                vec![file; 500],
+            ]
+            .concat(),
+        );
+        for d in (0..4).rev() {
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            inner = stream(&[
+                attribute(1, ATT_MESSAGE_PROPS, &list(&[text(SUBJECT, &subject(d))])),
+                opens_file(),
+                attribute(
+                    2,
+                    ATT_ATTACHMENT_PROPS,
+                    &list(&[sized(ATTACH_DATA, OBJECT, &object)]),
+                ),
+            ]);
+        }
+        let email = parse(&inner).unwrap();
+        let said: usize = email.left_out.iter().map(String::len).sum();
+        assert_eq!(email.left_out.len(), mapi::MAX_NOTES + 1, "{said} bytes");
+        assert!(said < 30_000, "{said} bytes");
+        // The first notes, each naming the messages it is in by the start
+        // of their subjects, then how many more there are in all.
+        let note = &email.left_out[0];
+        assert!(
+            note.starts_with(&format!("in 1{}….eml: in 2", "s".repeat(99)))
+                && note.ends_with("attachment with no name: its properties from one of type 0x00FB on (the format does not say how long a value of that type is)"),
+            "{note}"
+        );
+        // Two notes a file: the property, and the file it does not hold.
+        assert_eq!(
+            email.left_out[mapi::MAX_NOTES],
+            format!("and {} more", 2 * 500 - mapi::MAX_NOTES)
+        );
+    }
+
+    #[test]
     fn messages_attached_in_rich_text_leave_the_budget_to_the_body() {
         // Twenty paragraphs, about 45 KB of the budget read.
         let body = |what: &str| {
@@ -1147,8 +1203,14 @@ pub(crate) mod tests {
         assert!(read.iter().all(|&n| n == 0 || n == 20 * 101), "{read:?}");
         let unread = read.iter().filter(|&&n| n == 0).count();
         assert!((1..30).contains(&unread), "{read:?}");
-        assert_eq!(email.left_out.len(), unread, "{:?}", email.left_out);
-        for said in &email.left_out {
+        // The first said, the rest counted.
+        let said = unread.min(mapi::MAX_NOTES);
+        let mut notes = email.left_out.clone();
+        if unread > said {
+            assert_eq!(notes.pop(), Some(format!("and {} more", unread - said)));
+        }
+        assert_eq!(notes.len(), said, "{notes:?}");
+        for said in &notes {
             assert!(
                 said.starts_with("in Report ") && said.contains(".eml: the body ("),
                 "{said}"
@@ -1156,14 +1218,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// A message whose RTF body holds a value merged down a table, 36 KB of
-    /// text from 3.8 KB of RTF, forwarding `fanout` messages of its kind,
-    /// each `depth - 1` deep in turn; each named by its place, `L0.1.2`.
-    fn forwarding(depth: usize, fanout: usize, name: &str) -> Vec<u8> {
+    /// A message whose RTF body holds a value merged down a table of `rows`
+    /// rows below it, 36 KB of text from 3.8 KB of RTF at 100, forwarding
+    /// `fanout` messages of its kind, each `depth - 1` deep in turn; each
+    /// named by its place, `L0.1.2`.
+    fn forwarding(depth: usize, fanout: usize, rows: usize, name: &str) -> Vec<u8> {
         let value = "Quarterly figures ".repeat(20);
-        let rows = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(100);
+        let merged = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(rows);
         let body = rtf(&format!(
-            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {rows}}}"
+            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {merged}}}"
         ));
         let mut attributes = vec![attribute(
             1,
@@ -1171,7 +1234,7 @@ pub(crate) mod tests {
             &list(&[text(SUBJECT, name), sized(RTF_COMPRESSED, BINARY, &body)]),
         )];
         for k in 0..if depth > 0 { fanout } else { 0 } {
-            let inner = forwarding(depth - 1, fanout, &format!("{name}.{k}"));
+            let inner = forwarding(depth - 1, fanout, rows, &format!("{name}.{k}"));
             let object = [&IID_MESSAGE[..], &inner].concat();
             let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
             attributes.push(opens_file());
@@ -1199,7 +1262,7 @@ pub(crate) mod tests {
     fn a_message_forwarding_in_rich_text_is_not_refused_for_what_it_forwards() {
         // Five messages forwarded each in the one before, all in rich text,
         // the outer one too. Each `.eml` stays spent while it is held.
-        let bytes = forwarding(5, 1, "L0");
+        let bytes = forwarding(5, 1, 100, "L0");
         // The outer body takes 958 KB of this: made first, it leaves the
         // others no room to read theirs, and they are kept without it. Read
         // after them, as it was, it found none, and the message was refused.
@@ -1213,26 +1276,33 @@ pub(crate) mod tests {
         assert_eq!(kept(&email), (6, 6));
     }
 
+    /// Not of any tree: what a message attached whole holds is kept as it
+    /// is met while it fits, so a larger budget that keeps an early large
+    /// file can leave out more that comes after. A message forwarding one
+    /// with a file of 300 KB, then 40 each with a body of 19 KB, keeps 21 of
+    /// their bodies under 704 KiB, the file left out, and 9 under 720 KiB,
+    /// the file kept. A tree whose messages are alike keeps no fewer as the
+    /// budget grows.
     #[test]
-    fn a_larger_budget_keeps_no_fewer_messages_nor_bodies() {
-        // Three forwarded in each, five deep: 364 messages in 1.4 MB. An
-        // `.eml` too large was left out with all it held, after all of it
-        // was read: 4 MiB kept 3 messages, 16 MiB none, 64 MiB 242.
-        let bytes = forwarding(5, 3, "L0");
+    fn a_larger_budget_keeps_no_fewer_messages_nor_bodies_of_a_tree_of_alike_messages() {
+        // Two forwarded in each, five deep: 63 messages. An `.eml` too
+        // large was once left out with all it held, after all of it was
+        // read, so that a larger budget could keep none.
+        let bytes = forwarding(5, 2, 20, "L0");
         let mut before = (0, 0);
-        for mib in [1, 2, 4, 8, 16, 32, 64] {
-            let budget = mib << 20;
+        for kib in [256, 512, 768, 1024, 1536, 2048, 4096] {
+            let budget = kib << 10;
             let email = fluree_doc_model::budget::within(budget, || parse(&bytes)).unwrap();
             let held: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
-            assert!(held as u64 <= budget, "{mib} MiB: {held} bytes held");
+            assert!(held as u64 <= budget, "{kib} KiB: {held} bytes held");
             let now = kept(&email);
             assert!(
                 now.0 >= before.0 && now.1 >= before.1,
-                "{mib} MiB: {now:?} after {before:?}"
+                "{kib} KiB: {now:?} after {before:?}"
             );
             before = now;
         }
-        assert_eq!(before.0, 364);
+        assert_eq!(before, (63, 63));
     }
 
     #[test]

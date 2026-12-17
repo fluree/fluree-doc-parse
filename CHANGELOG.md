@@ -48,7 +48,10 @@
   it does not hold, of a message attached whole in it too. A property of a
   type whose length the format does not say ends what is read of its list,
   and the rest of the list is said, not the message refused; in a recipient,
-  every recipient after it is said lost with it.
+  every recipient after it is said lost with it. Of a message, with what the
+  messages attached whole in it leave out, the first 20 things are said and
+  the rest counted (`and 980 more`), each message attached whole named by the
+  first 100 characters of its subject.
 - A message attached whole in a `.msg` or a `winmail.dat` is spent from the
   message's budget as it is read, at what it comes to in the `.eml`s it is
   written into: its body, a file, or the message itself, that does not fit is
