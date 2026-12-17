@@ -13,6 +13,7 @@ use crate::{date, Body, EmailError, Read, Reading};
 use encoding_rs::Encoding;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 const SIGNATURE: [u8; 4] = [0x78, 0x9F, 0x3E, 0x22];
 
@@ -146,13 +147,19 @@ struct Object<'a> {
     recipients: Reader<'a>,
     /// How many of them read, the last perhaps in part ([`End::Unknown`]).
     recipient_rows: u32,
-    /// A message's files, the attributes of each.
-    files: Vec<Vec<Attribute<'a>>>,
+    /// A message's attributes, those of its files among them.
+    attributes: Vec<Attribute<'a>>,
+    /// A message's files, each the attributes from the one that opens it to
+    /// the next file's: a place in `attributes`, not a copy of what is
+    /// there, for a stream of a few bytes an attribute can hold millions.
+    files: Vec<Range<usize>>,
     /// What of the stream was not read, past its last attribute that reads.
     unread: Option<&'static str>,
     /// The properties passed over, past one of a type whose length nothing
-    /// says ([`Properties::dropped`]).
-    dropped: Vec<String>,
+    /// says ([`Properties::dropped`]): a note each, as many as a message
+    /// keeps and the rest counted, for a stream can repeat the list that
+    /// ends so in a few bytes as often as it likes.
+    dropped: LeftOut,
 }
 
 /// How a list of properties that reads ends.
@@ -182,9 +189,10 @@ impl<'a> Object<'a> {
             codepage,
             recipients: Reader(&[]),
             recipient_rows: 0,
+            attributes: Vec::new(),
             files: Vec::new(),
             unread: None,
-            dropped: Vec::new(),
+            dropped: LeftOut::default(),
         }
     }
 
@@ -203,12 +211,12 @@ impl<'a> Object<'a> {
             .map_or(encoding_rs::WINDOWS_1252, mapi::encoding);
         let mut m = Object::new(codepage);
         m.unread = unread;
-        for (id, value) in attributes {
+        for (at, &(id, value)) in attributes.iter().enumerate() {
             match id {
                 ATT_MESSAGE_PROPS => {
                     if let End::Unknown(ty) = m.properties(&mut Reader(value))? {
                         m.dropped
-                            .push(passed_over("the message's properties", ty, ""));
+                            .push_with(|| passed_over("the message's properties", ty, ""));
                     }
                 }
                 ATT_RECIPIENT_TABLE => {
@@ -224,18 +232,18 @@ impl<'a> Object<'a> {
                             // Nothing says where the next row starts.
                             let what = "a recipient's properties";
                             let then = ", and every recipient after it";
-                            m.dropped.push(passed_over(what, ty, then));
+                            m.dropped.push_with(|| passed_over(what, ty, then));
                             break;
                         }
                     }
                     m.recipients = Reader(&value[4..]);
                     m.recipient_rows = read;
                 }
-                ATT_ATTACH_REND_DATA => m.files.push(Vec::new()),
-                ATT_ATTACH_DATA | ATT_ATTACH_TITLE | ATT_ATTACHMENT_PROPS => {
+                ATT_ATTACH_REND_DATA => {
                     if let Some(file) = m.files.last_mut() {
-                        file.push((id, value));
+                        file.end = at;
                     }
+                    m.files.push(at + 1..attributes.len());
                 }
                 ATT_SUBJECT => m.legacy(SUBJECT, STRING8, value),
                 ATT_BODY => m.legacy(BODY, STRING8, value),
@@ -249,26 +257,28 @@ impl<'a> Object<'a> {
                 _ => {}
             }
         }
-        // A file damaged is the whole refused, as a recipient is.
-        let files = m.files.iter();
-        files
-            .map(|f| Object::file(f, codepage))
-            .collect::<Option<Vec<_>>>()?;
-        Some(m)
+        // A file damaged is the whole refused, as a recipient is. Each is
+        // read here only to see that it reads, and let go.
+        m.attributes = attributes;
+        let reads = |f: &Range<usize>| Object::file(&m.attributes[f.clone()], codepage).is_some();
+        m.files.iter().all(reads).then_some(m)
     }
 
-    /// The file `attributes` describe.
-    fn file(attributes: &[(u16, &'a [u8])], codepage: &'static Encoding) -> Option<Self> {
+    /// The file `attributes` describe, those of the message among them
+    /// passed over.
+    fn file(attributes: &[Attribute<'a>], codepage: &'static Encoding) -> Option<Self> {
         let mut f = Object::new(codepage);
         for &(id, value) in attributes {
             match id {
                 ATT_ATTACH_DATA => f.legacy(ATTACH_DATA, BINARY, value),
                 ATT_ATTACH_TITLE => f.legacy(ATTACH_FILENAME, STRING8, value),
-                _ => {
+                ATT_ATTACHMENT_PROPS => {
                     if let End::Unknown(ty) = f.properties(&mut Reader(value))? {
-                        f.dropped.push(passed_over("its properties", ty, ""));
+                        f.dropped
+                            .push_with(|| passed_over("its properties", ty, ""));
                     }
                 }
+                _ => {}
             }
         }
         Some(f)
@@ -398,7 +408,7 @@ impl Properties for Object<'_> {
         let codepage = self.codepage;
         self.files
             .iter()
-            .filter_map(move |f| Object::file(f, codepage))
+            .filter_map(move |f| Object::file(&self.attributes[f.clone()], codepage))
     }
 
     fn embedded(&self) -> Option<Self> {
@@ -410,8 +420,8 @@ impl Properties for Object<'_> {
         self.unread
     }
 
-    fn dropped(&self) -> Vec<String> {
-        self.dropped.clone()
+    fn dropped(&self) -> Option<&LeftOut> {
+        Some(&self.dropped)
     }
 }
 

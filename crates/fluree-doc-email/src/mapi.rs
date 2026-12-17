@@ -101,9 +101,10 @@ pub trait Properties: Sized {
     /// The properties its container holds and that were passed over, each
     /// list from one whose value nothing says the length of, said in
     /// [`Msg::left_out`]: of a file as of it, prefixed with the file's name.
-    /// What else it holds is read all the same.
-    fn dropped(&self) -> Vec<String> {
-        Vec::new()
+    /// What else it holds is read all the same. Its notes are bounded as
+    /// those of a message are, however many lists a file passes over.
+    fn dropped(&self) -> Option<&LeftOut> {
+        None
     }
 
     /// A string property, from its UTF-16 value or its 8-bit one.
@@ -165,7 +166,7 @@ impl LeftOut {
     }
 
     /// A note made only where it is kept: one past the bound is counted.
-    fn push_with(&mut self, note: impl FnOnce() -> String) {
+    pub(crate) fn push_with(&mut self, note: impl FnOnce() -> String) {
         if self.said.len() < MAX_NOTES {
             self.said.push(note());
         } else {
@@ -173,9 +174,9 @@ impl LeftOut {
         }
     }
 
-    /// The notes of a message attached whole in this one, each said with
-    /// `of`, and those it counts.
-    fn lift(&mut self, inner: LeftOut, of: impl Fn(&str) -> String) {
+    /// The notes of a message attached whole in this one, or of a list of
+    /// properties passed over, each said with `of`, and those it counts.
+    fn lift(&mut self, inner: &LeftOut, of: impl Fn(&str) -> String) {
         for note in &inner.said {
             self.push_with(|| of(note));
         }
@@ -298,7 +299,9 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
             None => Body::None,
         },
     };
-    left_out.extend(props.dropped());
+    if let Some(dropped) = props.dropped() {
+        left_out.lift(dropped, str::to_string);
+    }
     Msg {
         own,
         header,
@@ -400,8 +403,10 @@ pub fn files(
             .find_map(|&id| a.string(id))
             .and_then(|n| crate::base_name(&n));
         let name = noted(filename.as_deref().unwrap_or("with no name"));
-        let of = |what| format!("attachment {name}: {what}");
-        left_out.extend(a.dropped().into_iter().map(of));
+        let of = |what: &str| format!("attachment {name}: {what}");
+        if let Some(dropped) = a.dropped() {
+            left_out.lift(dropped, of);
+        }
         if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
@@ -437,7 +442,7 @@ pub fn files(
             }
             // The `.eml` written has no place to say it.
             let (from, counted) = (left_out.len(), left_out.more);
-            left_out.lift(inner.left_out, |what| format!("in {stem}.eml: {what}"));
+            left_out.lift(&inner.left_out, |what| format!("in {stem}.eml: {what}"));
             nested.push(Nested {
                 at: out.len(),
                 held,

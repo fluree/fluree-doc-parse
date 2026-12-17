@@ -583,7 +583,11 @@ size and by bounds of its own:
   in long subjects, is not said at thousands of times its size;
 - a `winmail.dat` is read in place, each count and length in it held to the
   bytes left; the files it carries are copied, and a message attached in it
-  is written back as a `.msg`'s is, down to 8 levels;
+  is written back as a `.msg`'s is, down to 8 levels. The lists of properties
+  it passes over are said in those 21 notes too, a note made only where it
+  is kept, so a stream that repeats a short list ending in a type of no
+  stated length, millions of times, is held at a few times its size, not at
+  a note per few bytes of it;
 - a body in compressed RTF inflates to at most nine times its size, and its
   elements are spent from the budget, as an HTML body's are. A message
   attached whole has its RTF body read into elements for their text alone:
