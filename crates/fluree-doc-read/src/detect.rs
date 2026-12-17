@@ -709,6 +709,9 @@ fn opens_as_xml(data: &[u8]) -> bool {
     match xml_windows(data) {
         Some((head, tail)) => fluree_doc_text::is_xml_at_ends(&head, &tail),
         None => {
+            // Past a UTF-8 byte-order mark, as the windows look past it: a
+            // UTF-16 text written after one is told by its first tag.
+            let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
             // UTF-16 of an odd length ends on half a unit: left out, as the
             // windows leave it out, rather than decoded to a replacement
             // character. Any other one, a lone surrogate's, is kept, as the
@@ -1750,6 +1753,34 @@ mod tests {
                 input_kind(Path::new("app"), &long),
                 "{at}"
             );
+        }
+    }
+
+    #[test]
+    fn utf_16_xml_after_a_utf8_mark_is_xml_however_long() {
+        // A UTF-8 byte-order mark ahead of UTF-16 with no mark of its own,
+        // told by its first tag: looked past in a short file decoded whole
+        // as in a long one told by its ends.
+        let short = "<r>\n<v>a</v>\n</r>\n".to_string();
+        let long = format!("<r>\n{}</r>\n", "<v>a</v>\n".repeat(20_000));
+        for little in [true, false] {
+            for xml in [&short, &long] {
+                let data: Vec<u8> = b"\xEF\xBB\xBF"
+                    .iter()
+                    .copied()
+                    .chain(xml.encode_utf16().flat_map(|u| {
+                        if little {
+                            u.to_le_bytes()
+                        } else {
+                            u.to_be_bytes()
+                        }
+                    }))
+                    .collect();
+                let at = format!("little {little}, {} bytes", data.len());
+                assert_eq!(xml_windows(&data).is_none(), xml == &short, "{at}");
+                assert!(opens_as_xml(&data), "{at}");
+                assert_eq!(input_kind(Path::new("app"), &data), Kind::Text, "{at}");
+            }
         }
     }
 
