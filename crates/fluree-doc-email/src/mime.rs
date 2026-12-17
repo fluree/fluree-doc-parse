@@ -267,26 +267,9 @@ fn rfc2231(parts: &[Part]) -> String {
                 }
             }
         }
-        bytes.extend(percent_decode(v.as_bytes()));
+        bytes.extend(fluree_doc_model::percent_decode(v.as_bytes()));
     }
     decode_charset(&bytes, charset.as_deref())
-}
-
-fn percent_decode(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        if s[i] == b'%' {
-            if let (Some(h), Some(l)) = (hex(s.get(i + 1)), hex(s.get(i + 2))) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(s[i]);
-        i += 1;
-    }
-    out
 }
 
 /// Split at `sep` outside double quotes.

@@ -48,6 +48,7 @@ const FIXTURES: &[(&str, Kind, Option<&str>)] = &[
     ),
     ("ppt/ppt_ok.ppt", Kind::Ppt, None),
     ("rtf/seed_text.rtf", Kind::Rtf, None),
+    ("epub/seed.epub", Kind::Epub, Some("Chapter Two")),
     ("pdf/seed_text.pdf", Kind::Pdf, None),
     ("xps/seed.xps", Kind::Xps, None),
     ("email/seed.eml", Kind::Email, None),
@@ -113,6 +114,7 @@ fn a_file_with_a_signature_is_told_without_its_name() {
                 | Kind::Xlsb
                 | Kind::Xps
                 | Kind::Rtf
+                | Kind::Epub
                 | Kind::Email
         );
         let bytes = bytes(path);
@@ -182,4 +184,37 @@ fn a_record_s_seeds_go_to_the_record_reader() {
         assert_eq!(kind, Kind::Text, "{name}");
         assert_eq!(route(&bytes, &hint, kind, false), Route::Kind, "{name}");
     }
+}
+
+#[test]
+fn a_page_declared_xhtml_is_read_as_xml_means_it() {
+    let page = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title/></head>\
+                <body><p>Text</p></body></html>";
+    let read = |hint: &Hint| {
+        let read = fluree_doc_read::read_any(page.into(), hint, &Options::default()).unwrap();
+        fluree_doc_model::to_text(&read.elements)
+    };
+    assert_eq!(read(&Hint::named("page.xhtml")).trim(), "Text");
+    let typed = Hint::default().with_media_type("application/xhtml+xml; charset=utf-8");
+    assert_eq!(read(&typed).trim(), "Text");
+    // Named `.html`, it is HTML, whose `<title/>` opens a title.
+    assert_eq!(read(&Hint::named("page.html")).trim(), "");
+}
+
+#[test]
+fn what_a_book_leaves_out_is_handed_back() {
+    // The seed's spine names a page set apart and an SVG page.
+    let reading = read_any(
+        bytes("epub/seed.epub"),
+        &Hint::named("book.epub"),
+        &Options::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        reading.left_out,
+        [
+            "pages set apart from the reading order",
+            "pages that are images or SVG"
+        ]
+    );
 }

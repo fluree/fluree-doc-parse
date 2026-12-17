@@ -211,10 +211,10 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 ///
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
-/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF and
-/// transcripts. Their elements carry no geometry. A PDF, an XPS document,
-/// an image and an e-mail are [`ReadError::OwnReader`]; a format no reader
-/// reads is [`ReadError::Unsupported`], with [`refusal`]'s reason.
+/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB
+/// and transcripts. Their elements carry no geometry. A PDF, an XPS
+/// document, an image and an e-mail are [`ReadError::OwnReader`]; a format
+/// no reader reads is [`ReadError::Unsupported`], with [`refusal`]'s reason.
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
 /// to an output lighter than DoCO says so around the call
@@ -275,8 +275,14 @@ pub fn read_with(
             reading(elements, Notes::default())
         }
         Kind::Html => {
-            let text = fluree_doc_html::decode(&data);
-            let elements = fluree_doc_html::parse(&text).map_err(too_large("HTML"))?;
+            let mut text = fluree_doc_html::decode(&data);
+            let mut budget = Budget::default();
+            if hint.is_xhtml() {
+                let html = fluree_doc_html::xhtml(&text, &mut budget);
+                text = html.map_err(too_large("HTML"))?.into_owned();
+            }
+            let elements =
+                fluree_doc_html::parse_within(&text, &mut budget).map_err(too_large("HTML"))?;
             reading(elements, declared(fluree_doc_html::info(&text)))
         }
         Kind::Docx => read_docx(&data, options, images)?,
@@ -309,6 +315,16 @@ pub fn read_with(
             reading(elements, declared(info))
         }
         Kind::Ppt => read_ppt(&data, images)?,
+        // A book: its spine's pages in reading order, each read as a web
+        // page is.
+        Kind::Epub => {
+            let read = fluree_doc_epub::parse(&data).map_err(reader)?;
+            Reading {
+                elements: read.elements,
+                notes: declared(read.info),
+                left_out: read.left_out,
+            }
+        }
         // A Word 97-2003 document's text, through its piece table, and
         // what its summary information declares.
         Kind::Doc => {

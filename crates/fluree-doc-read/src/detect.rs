@@ -35,6 +35,8 @@ pub enum Kind {
     Ppt,
     /// A Rich Text Format document.
     Rtf,
+    /// An EPUB book.
+    Epub,
     /// A WebVTT or SubRip transcript.
     Transcript,
     /// An `.eml` or `.msg` message.
@@ -128,6 +130,28 @@ impl<'a> Hint<'a> {
             .or_else(|| self.media_type.and_then(Kind::by_media_type))
     }
 
+    /// Whether the file is declared XHTML: named `.xhtml`, or typed so where
+    /// its name names no reader. A browser reads such a page as XML, and one
+    /// named `.html` as HTML, whatever it opens with.
+    pub(crate) fn is_xhtml(&self) -> bool {
+        self.declares("xhtml", &["application/xhtml+xml"])
+    }
+
+    /// Whether the file is named `.ext`, or typed as one of `types` where its
+    /// name names no reader.
+    fn declares(&self, ext: &str, types: &[&str]) -> bool {
+        let named = self
+            .name
+            .and_then(Path::extension)
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+        let typed = self.name.and_then(Kind::by_name).is_none()
+            && self.media_type.is_some_and(|m| {
+                let essence = m.split(';').next().unwrap_or("").trim();
+                types.iter().any(|t| essence.eq_ignore_ascii_case(t))
+            });
+        named || typed
+    }
+
     /// Whether the file is declared tab-separated: named `.tsv`, or typed
     /// `text/tab-separated-values`. A `.csv`'s delimiter is sniffed.
     pub fn tab_separated(&self) -> bool {
@@ -166,6 +190,7 @@ pub const EXTENSIONS: &[(Kind, &[&str])] = &[
     (Kind::Xlsb, &["xlsb"]),
     (Kind::Ppt, &["ppt", "pps", "pot"]),
     (Kind::Rtf, &["rtf"]),
+    (Kind::Epub, &["epub"]),
     (Kind::Transcript, &["vtt", "srt"]),
     (Kind::Email, &["eml", "msg"]),
     (Kind::Image, fluree_doc_pdf::image::EXTENSIONS),
@@ -230,6 +255,7 @@ const MEDIA_TYPES: &[(Kind, &[&str])] = &[
     ),
     (Kind::Ppt, &["application/vnd.ms-powerpoint"]),
     (Kind::Rtf, &["application/rtf", "text/rtf"]),
+    (Kind::Epub, &["application/epub+zip"]),
     (
         Kind::Transcript,
         &["text/vtt", "application/x-subrip", "text/srt"],
@@ -327,7 +353,7 @@ fn is_pdf(data: &[u8], table: bool) -> bool {
 /// image; an OLE compound file by the stream that makes it an Outlook
 /// message, an Excel, Word or PowerPoint 97-2003 file; a zip by the part
 /// that makes it an XPS document, an OpenDocument file, an Excel binary
-/// workbook or an Office package; RTF by `{\rtf`. `None` for anything
+/// workbook, an EPUB book or an Office package; RTF by `{\rtf`. `None` for anything
 /// else, a compound file or a zip none of them included.
 pub(crate) fn by_signature(data: &[u8]) -> Option<Kind> {
     if data.starts_with(b"%PDF-") {
@@ -355,6 +381,9 @@ pub(crate) fn by_signature(data: &[u8]) -> Option<Kind> {
         }
         if fluree_doc_xls::is_xlsb(data) {
             return Some(Kind::Xlsb);
+        }
+        if fluree_doc_epub::is_epub(data) {
+            return Some(Kind::Epub);
         }
         return by_content(data, false);
     }

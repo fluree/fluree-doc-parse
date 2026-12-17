@@ -6,6 +6,7 @@ members = [
     "crates/fluree-doc-text",
     "crates/fluree-doc-docx",
     "crates/fluree-doc-html",
+    "crates/fluree-doc-epub",
     "crates/fluree-doc-pptx",
     "crates/fluree-doc-ooxml",
     "crates/fluree-doc-xlsx",
@@ -42,6 +43,7 @@ fluree-doc-markdown = { path = "crates/fluree-doc-markdown" }
 fluree-doc-text = { path = "crates/fluree-doc-text" }
 fluree-doc-docx = { path = "crates/fluree-doc-docx" }
 fluree-doc-html = { path = "crates/fluree-doc-html" }
+fluree-doc-epub = { path = "crates/fluree-doc-epub" }
 fluree-doc-pptx = { path = "crates/fluree-doc-pptx" }
 fluree-doc-xlsx = { path = "crates/fluree-doc-xlsx" }
 fluree-doc-csv = { path = "crates/fluree-doc-csv" }

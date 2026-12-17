@@ -1076,6 +1076,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluree-doc-epub"
+version = "1.0.0"
+dependencies = [
+ "fluree-doc-html",
+ "fluree-doc-model",
+ "fluree-doc-ooxml",
+ "quick-xml 0.36.2",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "fluree-doc-html"
 version = "1.0.0"
 dependencies = [
@@ -1184,6 +1196,7 @@ dependencies = [
  "fluree-doc-doc",
  "fluree-doc-docx",
  "fluree-doc-email",
+ "fluree-doc-epub",
  "fluree-doc-html",
  "fluree-doc-image",
  "fluree-doc-markdown",

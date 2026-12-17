@@ -38,6 +38,24 @@ pub use media::{
 pub use merges::{denormalize, Merges};
 pub use message::{Mailbox, Message};
 
+/// `bytes` with their `%XX` escapes decoded, as a URL or a mail header writes
+/// the bytes it cannot hold; a `%` that escapes nothing is kept.
+pub fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let hex = |at: usize| (*bytes.get(at)? as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if let (b'%', Some(h), Some(l)) = (bytes[i], hex(i + 1), hex(i + 2)) {
+            out.push(h << 4 | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The SHA-256 of some bytes, as lowercase hex: how a document and each file
 /// it carries are identified, whatever they are named.
 pub fn sha256_hex(bytes: &[u8]) -> String {
