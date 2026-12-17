@@ -412,6 +412,7 @@ fn number_from(before: usize, elements: &mut [Element]) {
 /// pages declared as Latin-1 actually use, and `x-user-defined` as
 /// Windows-1252 too.
 pub fn decode(bytes: &[u8]) -> String {
+    use encoding_rs::{WINDOWS_1252, X_USER_DEFINED};
     let marked = encoding_rs::Encoding::for_bom(bytes).or_else(|| {
         let opens = |utf16: &[u8]| bytes.starts_with(utf16);
         if opens(b"<\0?\0x\0m\0l\0") {
@@ -439,13 +440,7 @@ pub fn decode(bytes: &[u8]) -> String {
         // A page cannot declare itself UTF-16 from inside its own bytes.
         .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
         // A browser reads `x-user-defined` in a `<meta>` as Windows-1252.
-        .map(|e| {
-            if e == encoding_rs::X_USER_DEFINED {
-                encoding_rs::WINDOWS_1252
-            } else {
-                e
-            }
-        });
+        .map(|e| if e == X_USER_DEFINED { WINDOWS_1252 } else { e });
     match declared {
         Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
         None => fluree_doc_model::charset::decode_undeclared(bytes),
