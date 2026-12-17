@@ -288,7 +288,7 @@ pub fn parse_package_within(
                     for (index, rid) in pic.rids.iter().enumerate() {
                         media.push(Media {
                             figure: id.clone(),
-                            source: names.resolve(&drawing_rels, rid),
+                            source: names.resolve(&drawing_rels, rid, budget)?,
                             index,
                         });
                     }

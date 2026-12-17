@@ -313,6 +313,41 @@ What the measure does not see, and the parser may still walk unbounded:
   by the file's size only;
 - the parser's time, which nothing bounds.
 
+## A Word equation
+
+The DOCX reader holds an equation (`m:oMath`) as a tree while it writes it
+as linear text, and walks the tree by recursion:
+
+- it nests at most 256 elements: 5,000 nested roots (a 1.2 KB `.docx`)
+  overflowed a batch worker's 2 MiB stack, and 35,000 (2.9 KB) overflowed
+  a 16 MiB one. An equation past that is not refused; it reads as its
+  runs in a row;
+- each node is spent from the document's memory budget before it is made:
+  60 million of `<a/>`, a 234 KB `.docx`, aborted at 8 GB;
+- a delimiter's separator is one character, as the format has it: one of 80
+  KB between 20,000 parts, a 621-byte `.docx`, asked for 1.6 GB.
+
+## A name written once and copied
+
+An Office file writes a name or a text once and refers to it from many
+places, and a reader that copies it at each has the file choose the
+product of the two. Where the copy says nothing the reader needs, it is
+not made: a numbered paragraph keeps its list's number, not its name (1 MB
+of name over 10,000 paragraphs, a 6.2 KB `.docx`, aborted at 8 GB), and
+borrows the levels it is numbered with, where it copied them and the names
+that lead from its style to them (a 2 MB bullet over 40,000 paragraphs, a
+14 KB `.docx`, took 18 s). Where it is:
+
+- a list's label is spent from the document's memory budget on each
+  paragraph it heads: one of 1 MB on 10,000 paragraphs of one cell, a 4.4
+  KB `.docx`, aborted at 8 GB;
+- the name of an image's part is spent for each figure that draws it:
+  20,000 pictures of one 1 MB name, a 6.6 KB `.docx`, aborted at 8 GB;
+- a part's relationships, each target resolved against the part's
+  directory, are refused once their targets come to more than 64 MiB, the
+  bound their part has: 200,000 of a part 60,000 characters deep, a 260 KB
+  `.docx`, aborted at 8 GB.
+
 ## Renders
 
 At the model's 2x, a 3,000 x 3,000 pt page is 36 million pixels, a 6,000

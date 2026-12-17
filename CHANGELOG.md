@@ -37,6 +37,13 @@
   the `detect` target calls `fluree_doc_read::detect` and `refusal`, and
   `fluree_doc_cli::dispatch` for where a file goes, the PDF reader given
   it first where no plan is given.
+- Small hostile `.docx`, `.pptx` and `.xlsx` files that made their reader
+  abort or run for seconds are read, or refused as too large
+  ([Limits](docs/reference/limits.md)).
+- For library callers: `fluree_doc_ooxml::relationships` and
+  `Package::relationships` return a `Result`, and `PartNames::resolve`
+  takes the document's `&mut Budget` and returns
+  `Result<MediaSource, TooLarge>`.
 
 ## 1.0.0 - 2026-12-04
 
