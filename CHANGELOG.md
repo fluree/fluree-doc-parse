@@ -13,8 +13,11 @@
   the document's memory (`--max-memory`) while it is made, and the PNG's
   size to the 512 MiB of images one document sends. A
   GIF or BMP logo, listed `UnsupportedFormat` until now, is listed, and
-  counted on stderr, as a PNG one is. `fluree_doc_image::is_big_tiff` is
-  gone: `Format::sniff` tells a BigTIFF.
+  counted on stderr, as a PNG one is. `fluree_doc_image::may_decode` tells
+  from its header whether an image may be decoded, `fitted_size` the size it
+  is reduced to for a number of pixels, and `reduced` reduces it (an area
+  average). `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a
+  BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
   page.mht`): the page a browser, Word or Excel saved in one file, by the
   HTML reader, as its `.html` would be, and a frameset's frames in its
