@@ -67,7 +67,8 @@ pub(crate) struct ImagesRead {
 /// document has left, while the PNG is made ([`write_as_png`]); one it has
 /// no room left for is not sent, and why is its answer
 /// ([`NotPng::PastBudget`]): the budget can have filled up since the image
-/// was counted.
+/// was counted. One reduced to the pixels of a render is said to be, with
+/// `verbose`, as `fdoc render` says a page it drew smaller ([`Reduced`]).
 ///
 /// Returns what came of each image: its reading, keyed by crop, that it
 /// held no text, or why it could not be read (its bytes among them). Fails
@@ -110,10 +111,14 @@ pub(crate) fn read_images<'b>(
     };
     let prompt = escalate::prompt_for_crop(&page, &[]);
     let workers = config.escalation.concurrency.clamp(1, 32);
-    let mut load = |i| {
-        load(i)
+    let mut load = |i: usize| {
+        let sent = load(i)
             .map_err(NotPng::Failed)
-            .and_then(|b| Sent::of(b, budget))
+            .and_then(|b| Sent::of(b, budget))?;
+        if let Some(r) = sent.reduced.filter(|_| verbose) {
+            eprintln!("{}: {}", file.display(), r.said(images[i]));
+        }
+        Ok(sent)
     };
     let read = in_batches(images.len(), workers, HELD_BYTES, &mut load, |batch| {
         read_each(batch, workers, |(_, image)| {
@@ -138,27 +143,35 @@ pub(crate) fn read_images<'b>(
 struct Sent<'b> {
     bytes: std::borrow::Cow<'b, [u8]>,
     mime: &'static str,
+    /// The size it was reduced from and to, if it was ([`write_as_png`]).
+    reduced: Option<Reduced>,
 }
 
 impl<'b> Sent<'b> {
     /// `bytes` as they are, told by what they hold: encoding them again
     /// would spend a decode to lose what the model could have used. A GIF
     /// and a BMP, which the model does not take, go as a PNG, which loses
-    /// nothing of either ([`write_as_png`], what that holds charged to
-    /// `budget` while it is made).
+    /// nothing of either but, past the pixels of a render, its size
+    /// ([`write_as_png`], what that holds charged to `budget` while it is
+    /// made).
     fn of(bytes: std::borrow::Cow<'b, [u8]>, budget: &mut Budget) -> Result<Self, NotPng> {
         use fluree_doc_pdf::image::Format;
         let format = Format::sniff(&bytes)
             .ok_or_else(|| NotPng::Failed("not an image a model is sent".into()))?;
         if !goes_as_png(format) {
             let mime = format.mime();
-            return Ok(Sent { bytes, mime });
+            return Ok(Sent {
+                bytes,
+                mime,
+                reduced: None,
+            });
         }
         let mut png = Vec::new();
-        write_as_png(&bytes, &mut png, budget)?;
+        let reduced = write_as_png(&bytes, &mut png, budget)?;
         Ok(Sent {
             bytes: png.into(),
             mime: Format::Png.mime(),
+            reduced,
         })
     }
 }
@@ -175,7 +188,7 @@ fn goes_as_png(format: fluree_doc_pdf::image::Format) -> bool {
 pub(crate) enum NotPng {
     /// Making the PNG would take more memory than the document has left.
     PastBudget(TooLarge),
-    /// It does not decode, or states more pixels than a model is sent; or
+    /// It does not decode, or states more pixels than may be decoded; or
     /// its bytes could not be loaded, or the model could not read it.
     Failed(String),
 }
@@ -199,7 +212,8 @@ impl From<NotPng> for String {
 }
 
 /// The bytes a model is sent for `bytes`, as [`Sent::of`] sends them:
-/// their own length, or, for a GIF and a BMP, that of the PNG they go as,
+/// their own length, or, for a GIF and a BMP, that of the PNG they go as
+/// (reduced as it is sent, past the pixels of a render),
 /// encoded into a count rather than kept ([`write_as_png`], charged to
 /// `budget` while it is made). What a document sends is charged by it: a
 /// GIF of a few kilobytes can go as a PNG of many megabytes.
@@ -217,36 +231,114 @@ pub(crate) fn sent_size(bytes: &[u8], budget: &mut Budget) -> Result<u64, NotPng
 
 /// `bytes`, a GIF or a BMP, written to `to` as a PNG.
 ///
-/// Its stated size is read before anything is decoded, and one of more
-/// pixels than a page is rendered with for a model
+/// Its stated size is read before anything is decoded. One of more pixels
+/// than a page is rendered with for a model
 /// ([`render_pixels`](fluree_doc_model::budget::Limits::render_pixels)) is
-/// refused: a few kilobytes of GIF can state a hundred million pixels.
-/// What making the PNG holds at its peak ([`png_peak`]) is then spent from
-/// `budget` before anything is decoded, and given back once it is made: an
-/// image the document has no memory left for is refused
-/// ([`NotPng::PastBudget`]), the budget left as it was.
-fn write_as_png(bytes: &[u8], to: impl std::io::Write, budget: &mut Budget) -> Result<(), NotPng> {
+/// reduced to fit them, its sides in the same ratio
+/// ([`fluree_doc_image::fitted_size`]), as a page that would render larger
+/// is drawn at the scale that fits: a few kilobytes of GIF can state a
+/// hundred million pixels, and a model is sent no more than a render. What
+/// the decoder takes on at all is bounded by its own caps
+/// ([`fluree_doc_image::may_decode`]): one past them is refused from its
+/// header.
+///
+/// What decoding it, reducing it and making the PNG hold at their peak
+/// ([`sent_peak`]) is then spent from `budget` before anything is decoded,
+/// and given back once the PNG is made: an image the document has no memory
+/// left for is refused ([`NotPng::PastBudget`]), the budget left as it was.
+/// Returns the size it was reduced from and to, if it was.
+fn write_as_png(
+    bytes: &[u8],
+    to: impl std::io::Write,
+    budget: &mut Budget,
+) -> Result<Option<Reduced>, NotPng> {
     let (w, h) = fluree_doc_image::upright_size(bytes).map_err(NotPng::Failed)?;
+    fluree_doc_image::may_decode(bytes).map_err(NotPng::Failed)?;
     let most = fluree_doc_model::budget::limits().render_pixels;
-    if u64::from(w) * u64::from(h) > most {
-        return Err(NotPng::Failed(format!(
-            "the image is {w} × {h} pixels, more than the {most} a model is sent"
-        )));
-    }
-    let held = png_peak(w, h);
+    let fitted = fluree_doc_image::fitted_size(w, h, most);
+    let held = sent_peak((w, h), fitted);
     budget
         .attempt(|b| b.spend_blocks(held))
         .map_err(|e| NotPng::PastBudget(e.within("sending it as a PNG:")))?;
     let made = fluree_doc_image::decode(bytes).and_then(|d| {
         let mut pixels = d.pixels;
-        crate::commands::common::write_png(to, &mut pixels)
+        // Laid over white before it is reduced: averaged as it is stored,
+        // what is transparent would bleed its hidden colour into the edge.
+        crate::commands::common::over_white(&mut pixels);
+        // What was charged was for the size the header states.
+        let from = (pixels.width, pixels.height);
+        if from != (w, h) {
+            return Err(format!(
+                "the image decodes to {} × {} pixels, not the {w} × {h} its header states",
+                from.0, from.1
+            ));
+        }
+        let (fw, fh) = fitted;
+        let reduced = (from != fitted).then_some(Reduced { from, to: fitted });
+        if reduced.is_some() {
+            pixels = fluree_doc_image::reduced(&pixels, fw, fh)
+                .ok_or("the decoded image does not hold its pixels")?;
+        }
+        crate::commands::common::write_png(to, &mut pixels).map(|()| reduced)
     });
     budget.free_blocks(held);
     made.map_err(NotPng::Failed)
 }
 
+/// A GIF or a BMP sent to a model smaller than it is ([`write_as_png`]):
+/// the size it is, and the size it is sent at, both in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reduced {
+    pub(crate) from: (u32, u32),
+    pub(crate) to: (u32, u32),
+}
+
+impl Reduced {
+    /// What is said of image `crop` sent smaller, in the words `fdoc
+    /// render` says a page drawn smaller in: the scale it is sent at, its
+    /// size, and the bound that held it.
+    fn said(&self, crop: &str) -> String {
+        let scale = self.to.0 as f32 / self.from.0.max(1) as f32;
+        format!(
+            "{crop} sent at {scale}x ({}x{} px), the most {} pixels allow (--max-render-pixels)",
+            self.to.0,
+            self.to.1,
+            fluree_doc_model::budget::limits().render_pixels
+        )
+    }
+}
+
+/// What sending a GIF or a BMP of `size` pixels as a PNG of `fitted`
+/// ([`write_as_png`]) holds at its peak, in bytes, at most, counted as the
+/// allocator's blocks are: the most of its three steps, each over once the
+/// next is under way.
+///
+/// - Decoding it: seven bytes a pixel of `size` at most, a 32-bit BMP
+///   whose alpha is unset (RGBA, then the RGB it is made); a GIF holds
+///   five (its frame's indices beside its RGBA).
+/// - Reducing it, where `fitted` is smaller: the decoded pixels, four
+///   bytes each at most, and the reduced ones beside them; the box filter
+///   holds nothing else.
+/// - Making the PNG of `fitted` ([`png_peak`]).
+///
+/// Unreduced, making the PNG is the most (24 bytes a pixel against
+/// seven). Reduced to the default 64 million from the 128 million a decode
+/// may hold, it still is: 1.5 GB against 0.9.
+fn sent_peak(size: (u32, u32), fitted: (u32, u32)) -> usize {
+    let pixels = |(w, h): (u32, u32)| u64::from(w).saturating_mul(u64::from(h));
+    let (whole, sent) = (pixels(size), pixels(fitted));
+    let decode = whole.saturating_mul(7);
+    let reduce = if fitted == size {
+        0
+    } else {
+        whole.saturating_add(sent).saturating_mul(4)
+    };
+    let held = usize::try_from(decode.max(reduce)).unwrap_or(usize::MAX);
+    held.max(png_peak(fitted.0, fitted.1))
+}
+
 /// What decoding a GIF or a BMP of `w` × `h` pixels and encoding it as a
-/// PNG ([`write_as_png`]) holds at its peak, in bytes, at most, counted
+/// PNG ([`sent_peak`]) holds at its peak, in bytes, at most, counted
 /// as the allocator's blocks are (a list's capacity, not its length):
 /// 24 bytes a pixel, some 1.5 GB at the default 64 million pixels.
 ///
@@ -303,8 +395,8 @@ impl AsRef<[u8]> for Sent<'_> {
 /// first of a batch: 64 MiB, the most one image part is read to
 /// (`MAX_MEDIA_BYTES`). With the image loaded last, a batch never holds more
 /// than twice that, however many images a document sends (a GIF or a BMP
-/// loaded as its PNG, more: what its pixels make, within those of a render,
-/// [`write_as_png`]): a DOCX of two
+/// loaded as its PNG, more: what its pixels make, reduced to those of a
+/// render, [`write_as_png`]): a DOCX of two
 /// hundred parts of 64 MiB each, a few megabytes zipped, would otherwise be
 /// held whole, some 12.8 GiB, until its last image was read.
 const HELD_BYTES: usize = 64 << 20;
@@ -589,38 +681,120 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_sent_as_a_png_is_held_to_the_pixels_of_a_render() {
+    fn a_gif_past_the_pixels_of_a_render_is_sent_reduced_to_them() {
         let mut limits = fluree_doc_model::budget::Limits::default();
         limits.render_pixels = 200;
         fluree_doc_model::budget::limited_to(limits, || {
             let budget = &mut Budget::default();
-            assert!(Sent::of(gif_stating(20, 10).into(), budget).is_ok());
-            assert!(sent_size(&gif_stating(20, 10), budget).is_ok());
-            for refused in [
-                Sent::of(gif_stating(21, 10).into(), budget)
-                    .err()
-                    .map(String::from),
-                sent_size(&gif_stating(21, 10), budget)
-                    .err()
-                    .map(String::from),
-            ] {
-                let e = refused.expect("refused");
-                assert!(e.contains("21 × 10 pixels"), "{e}");
-            }
+            // Within them, sent as it is.
+            let sent = Sent::of(gif_stating(20, 10).into(), budget).unwrap();
+            assert_eq!(sent.reduced, None);
+            let png = fluree_doc_image::decode(&sent.bytes).unwrap();
+            assert_eq!((png.pixels.width, png.pixels.height), (20, 10));
+            // Past them, reduced, its sides in the same ratio: 400 × 100,
+            // four to one, is sent at 28 × 7, 196 pixels.
+            let gif = gif_stating(400, 100);
+            let sent = Sent::of(gif.as_slice().into(), budget).unwrap();
+            assert_eq!(sent.mime, "image/png");
+            let png = fluree_doc_image::decode(&sent.bytes).unwrap();
+            assert_eq!((png.pixels.width, png.pixels.height), (28, 7));
+            let reduced = Reduced {
+                from: (400, 100),
+                to: (28, 7),
+            };
+            assert_eq!(sent.reduced, Some(reduced));
+            // The bytes counted to what the document sends are the reduced
+            // PNG's.
+            assert_eq!(sent_size(&gif, budget).unwrap(), sent.bytes.len() as u64);
+            // Said as `fdoc render` says a page it drew smaller.
+            assert_eq!(
+                reduced.said("p0_full"),
+                "p0_full sent at 0.07x (28x7 px), the most 200 pixels allow \
+                 (--max-render-pixels)"
+            );
+            // Nothing stays spent.
+            assert_eq!(budget.memory_spent(), 0);
         });
     }
 
     #[test]
-    fn a_small_gif_stating_a_hundred_million_pixels_is_refused_before_it_is_decoded() {
-        // 120 million pixels, under what any decode may hold (480 MB of
-        // RGBA), past what a model is sent: refused from its header.
-        let gif = gif_stating(12_000, 10_000);
+    fn a_transparent_gif_is_laid_over_white_before_it_is_reduced() {
+        // A pixel left transparent and one white, reduced to one: white,
+        // as the page they are laid on is, not the grey the transparent
+        // pixel's hidden black would make of an average taken first.
+        let shown = image::RgbaImage::from_raw(2, 1, vec![0, 0, 0, 0, 255, 255, 255, 255]).unwrap();
+        let mut gif = std::io::Cursor::new(Vec::new());
+        shown.write_to(&mut gif, image::ImageFormat::Gif).unwrap();
+        let mut limits = fluree_doc_model::budget::Limits::default();
+        limits.render_pixels = 1;
+        fluree_doc_model::budget::limited_to(limits, || {
+            let sent = Sent::of(gif.get_ref().as_slice().into(), &mut Budget::default()).unwrap();
+            let png = fluree_doc_image::decode(&sent.bytes).unwrap();
+            assert_eq!((png.pixels.width, png.pixels.height), (1, 1));
+            assert_eq!(png.pixels.to_rgb(), vec![255, 255, 255]);
+        });
+    }
+
+    #[test]
+    fn a_gif_reduced_is_refused_past_the_memory_limit_when_its_decode_does_not_fit() {
+        let mut limits = fluree_doc_model::budget::Limits::default();
+        limits.render_pixels = 200;
+        fluree_doc_model::budget::limited_to(limits, || {
+            // Decoding 400 × 100 pixels, seven bytes each at most, is the
+            // most it holds: more than the reduced image's PNG.
+            let held = sent_peak((400, 100), (28, 7));
+            assert_eq!(held, 7 * 400 * 100);
+            assert!(held > png_peak(28, 7));
+            let gif = gif_stating(400, 100);
+            let mut budget = Budget::new(held as u64 - 1, 1 << 20);
+            for e in [
+                sent_size(&gif, &mut budget).unwrap_err(),
+                Sent::of(gif.as_slice().into(), &mut budget).err().unwrap(),
+            ] {
+                match e {
+                    NotPng::PastBudget(e) => {
+                        assert_eq!(e.limit(), fluree_doc_model::budget::Limit::Memory);
+                        assert!(e.to_string().starts_with("sending it as a PNG:"), "{e}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(budget.memory_spent(), 0);
+            // With room for it, sent.
+            let mut budget = Budget::new(held as u64, 1 << 20);
+            assert!(Sent::of(gif.into(), &mut budget).unwrap().reduced.is_some());
+            assert_eq!(budget.memory_spent(), 0);
+        });
+    }
+
+    #[test]
+    fn a_small_gif_stating_more_pixels_than_may_be_decoded_is_refused_before_it_is() {
+        // 132 million pixels, past the 128 million any decode may hold: a
+        // few dozen bytes refused from its header, whatever the budget, and
+        // nothing charged for it.
+        let gif = gif_stating(12_000, 11_000);
         assert!(gif.len() < 64);
-        assert_eq!(fluree_doc_image::upright_size(&gif), Ok((12_000, 10_000)));
-        let budget = &mut Budget::default();
+        assert_eq!(fluree_doc_image::upright_size(&gif), Ok((12_000, 11_000)));
+        let budget = &mut Budget::new(1 << 20, 1 << 20);
         let e = String::from(sent_size(&gif, budget).unwrap_err());
-        assert!(e.contains("more than the 64000000 a model is sent"), "{e}");
-        assert!(Sent::of(gif.into(), budget).is_err());
+        assert!(e.contains("that may be decoded"), "{e}");
+        assert!(matches!(
+            Sent::of(gif.into(), budget).err(),
+            Some(NotPng::Failed(_))
+        ));
+        assert_eq!(budget.memory_spent(), 0);
+        // A hundred million, within it and past the pixels of a render, is
+        // charged what reducing it holds: past a budget with less, refused
+        // before it is decoded.
+        let gif = gif_stating(10_000, 10_000);
+        let fitted = fluree_doc_image::fitted_size(10_000, 10_000, 64_000_000);
+        assert_eq!(fitted, (8_000, 8_000));
+        let held = sent_peak((10_000, 10_000), fitted);
+        let mut budget = Budget::new(held as u64 - 1, 1 << 20);
+        assert!(matches!(
+            sent_size(&gif, &mut budget),
+            Err(NotPng::PastBudget(_))
+        ));
         assert_eq!(budget.memory_spent(), 0);
     }
 
@@ -631,6 +805,8 @@ mod tests {
         let gif = gif_stating(400, 300);
         let held = png_peak(400, 300);
         assert_eq!(held, 24 * 400 * 300 + 5 * 300);
+        // Not reduced, making the PNG is the most sending it holds.
+        assert_eq!(sent_peak((400, 300), (400, 300)), held);
         // With room for it, it is spent while the PNG is made, then given
         // back: what was spent before is all that stays.
         let mut budget = Budget::new(10 << 20, 1 << 20);
