@@ -313,6 +313,20 @@ What the measure does not see, and the parser may still walk unbounded:
   by the file's size only;
 - the parser's time, which nothing bounds.
 
+## A Word equation
+
+The DOCX reader holds an equation (`m:oMath`) as a tree while it writes it
+as linear text, and walks the tree by recursion:
+
+- it nests at most 256 elements: 5,000 nested roots (a 1.2 KB `.docx`)
+  overflowed a batch worker's 2 MiB stack, and 35,000 (2.9 KB) overflowed
+  a 16 MiB one. An equation past that is not refused; it reads as its
+  runs in a row;
+- each node is spent from the document's memory budget before it is made:
+  60 million of `<a/>`, a 234 KB `.docx`, aborted at 8 GB;
+- a delimiter's separator is one character, as the format has it: one of 80
+  KB between 20,000 parts, a 621-byte `.docx`, asked for 1.6 GB.
+
 ## Renders
 
 At the model's 2x, a 3,000 x 3,000 pt page is 36 million pixels, a 6,000
