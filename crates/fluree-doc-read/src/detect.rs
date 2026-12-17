@@ -708,11 +708,17 @@ fn opens_as_xml(data: &[u8]) -> bool {
     }
     match xml_windows(data) {
         Some((head, tail)) => fluree_doc_text::is_xml_at_ends(&head, &tail),
-        // UTF-16 of an odd length ends on half a unit, which decodes to a
-        // replacement character, as the windows leave it out.
-        None => fluree_doc_text::is_xml(
-            fluree_doc_text::decode(data).trim_end_matches(char::REPLACEMENT_CHARACTER),
-        ),
+        None => {
+            // UTF-16 of an odd length ends on half a unit: left out, as the
+            // windows leave it out, rather than decoded to a replacement
+            // character. Any other one, a lone surrogate's, is kept, as the
+            // windows keep it.
+            let whole = match utf16(data) {
+                Some((_, mark)) if (data.len() - mark) % 2 == 1 => &data[..data.len() - 1],
+                _ => data,
+            };
+            fluree_doc_text::is_xml(&fluree_doc_text::decode(whole))
+        }
     }
 }
 
@@ -1696,14 +1702,12 @@ mod tests {
 
     #[test]
     fn utf_16_xml_of_an_odd_length_is_xml_however_long() {
-        // A last byte that is half a unit: left out of the tail window of a
-        // long file, decoded to U+FFFD in a short one, and XML both ways.
+        // A last byte that is half a unit: left out of a short file decoded
+        // whole as of the tail window of a long one, and XML both ways.
         let utf16 = |text: &str, little: bool, mark: bool| -> Vec<u8> {
-            let units = mark
-                .then_some(0xFEFF)
+            mark.then_some(0xFEFF)
                 .into_iter()
-                .chain(text.encode_utf16());
-            let mut bytes: Vec<u8> = units
+                .chain(text.encode_utf16())
                 .flat_map(|u| {
                     if little {
                         u.to_le_bytes()
@@ -1711,20 +1715,41 @@ mod tests {
                         u.to_be_bytes()
                     }
                 })
-                .collect();
-            bytes.push(0);
-            bytes
+                .collect()
         };
         let short = "<r>\n<v>a</v>\n</r>\n".to_string();
         let long = format!("<r>\n{}</r>\n", "<v>a</v>\n".repeat(20_000));
         for (little, mark) in [(true, true), (false, true), (true, false), (false, false)] {
             for xml in [&short, &long] {
-                let data = utf16(xml, little, mark);
+                let mut data = utf16(xml, little, mark);
+                data.push(0);
                 assert_eq!(data.len() % 2, 1);
                 let at = format!("little {little}, mark {mark}, {} bytes", data.len());
                 assert!(opens_as_xml(&data), "{at}");
                 assert_eq!(input_kind(Path::new("app"), &data), Kind::Text, "{at}");
             }
+            // A last unit that is a lone high surrogate is no half unit: it
+            // is not left out, in a short file as in a long one.
+            let lone = |xml: &str| {
+                let mut data = utf16(xml, little, mark);
+                let unit = 0xD800u16;
+                data.extend(if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+                assert_eq!(data.len() % 2, 0);
+                data
+            };
+            let (short, long) = (lone(&short), lone(&long));
+            let at = format!("little {little}, mark {mark}, lone surrogate");
+            assert!(!opens_as_xml(&short), "{at}, short");
+            assert!(!opens_as_xml(&long), "{at}, long");
+            assert_eq!(
+                input_kind(Path::new("app"), &short),
+                input_kind(Path::new("app"), &long),
+                "{at}"
+            );
         }
     }
 
