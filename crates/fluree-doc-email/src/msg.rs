@@ -505,8 +505,11 @@ fn attachments(
             ));
             continue;
         }
+        // Whether the data did not read, told apart from a name that did not.
+        let name_damaged = std::mem::take(&mut file.damaged);
         let data = a.binary(file, ATTACH_DATA);
         let damaged = file.damaged;
+        file.damaged |= name_damaged;
         let Some(bytes) = data else {
             file.leave_out(true, || match damaged {
                 true => format!("{label} (it does not read)"),
@@ -833,6 +836,19 @@ pub(crate) mod tests {
         cf.into_inner().into_inner()
     }
 
+    /// A message of these streams, the storages they are in made.
+    fn holding(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut cf =
+            CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+        for (path, bytes) in streams {
+            let (dir, _) = path.rsplit_once('/').unwrap();
+            cf.create_storage_all(format!("{dir}/")).unwrap();
+            put(&mut cf, path, bytes);
+        }
+        cf.flush().unwrap();
+        cf.into_inner().into_inner()
+    }
+
     #[test]
     fn streams_named_again_past_twice_the_file_are_refused() {
         // `n` small attachments after a large one, their entries made to
@@ -905,6 +921,25 @@ pub(crate) mod tests {
             let head = email.elements[0].message.as_deref().unwrap();
             assert_eq!(head.to[0].name.as_deref(), Some("Kai"));
         }
+    }
+
+    #[test]
+    fn an_attachment_the_message_does_not_hold_is_said_whatever_its_name() {
+        // Its name does not read, which says nothing of its data.
+        let mut bytes = holding(&[
+            ("/__properties_version1.0", vec![0u8; 32]),
+            ("/__substg1.0_0037001F", unicode("Plan")),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                vec![b'n'; 6_000],
+            ),
+        ]);
+        let at = places(&bytes, 6_000)[0];
+        bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        assert_eq!(
+            crate::parse(&bytes).unwrap().left_out,
+            ["attachment with no name (the message does not hold it)"]
+        );
     }
 
     #[test]

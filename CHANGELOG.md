@@ -6,8 +6,7 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read. Its 8-bit text is read in the
-  language it states where its declared code page does not read it.
+  a warning, the rest of the message read.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
