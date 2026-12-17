@@ -29,6 +29,7 @@ fluree-doc-text = { path = "../crates/fluree-doc-text" }
 fluree-doc-record = { path = "../crates/fluree-doc-record" }
 fluree-doc-image = { path = "../crates/fluree-doc-image" }
 fluree-doc-vision = { path = "../crates/fluree-doc-vision" }
+fluree-doc-read = { path = "../crates/fluree-doc-read" }
 # Without the built-in OCR engine: detection, and the conversion of a
 # message's attachments, need none of it.
 fluree-doc-cli = { path = "../crates/fluree-doc-cli", default-features = false }

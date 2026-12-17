@@ -17,7 +17,8 @@ use std::path::Path;
 
 use fluree_doc_model::budget::{Output, CELL_BYTES};
 
-use super::common::{self, SourceKind};
+use super::common;
+use fluree_doc_read::Kind;
 
 /// What a batch counts a document to take at the least, whatever its
 /// content: the process's own memory and a reader's first allocations.
@@ -136,9 +137,9 @@ pub(crate) fn content_of(path: &Path, look: &Look) -> Content {
 
 /// Whether the file at `path`, opening with `head`, is a media asset: named
 /// one, or written as one whatever its name, as `convert` routes it
-/// ([`common::route`]).
+/// ([`fluree_doc_read::route`]).
 fn is_media_asset(path: &Path, head: &[u8]) -> bool {
-    common::named_an_asset(path) || common::holds_an_asset(head)
+    fluree_doc_read::Hint::named(path).names_an_asset() || fluree_doc_read::holds_an_asset(head)
 }
 
 /// [`content_of`] for `src`, of `len` bytes, which opens with `head` and
@@ -147,7 +148,7 @@ fn look_at(
     src: &mut (impl Read + Seek),
     len: u64,
     head: &[u8],
-    kind: SourceKind,
+    kind: Kind,
     look: &Look,
 ) -> Content {
     let mut content = Content::default();
@@ -169,22 +170,18 @@ fn look_at(
         return content;
     }
     match kind {
-        SourceKind::Image => {
+        Kind::Image => {
             if let Ok(h) = fluree_doc_image::header(head) {
                 content.pixels = u64::from(h.width) * u64::from(h.height);
             }
         }
-        SourceKind::Text
-        | SourceKind::Markdown
-        | SourceKind::Csv
-        | SourceKind::Html
-        | SourceKind::Transcript => {
+        Kind::Text | Kind::Markdown | Kind::Csv | Kind::Html | Kind::Transcript => {
             content.nodes = text_nodes(src, kind).map_or(0, |(elements, cells, rows)| {
                 nodes_cost(look.output, kind, elements, cells)
                     .saturating_add(rows.saturating_mul(look.output.csv_row_bytes()))
             });
         }
-        SourceKind::Email => {
+        Kind::Email => {
             let Some(bytes) = whole(src, len) else {
                 return content;
             };
@@ -206,8 +203,8 @@ fn look_at(
 /// ([`CELL_BYTES`]), a CSV record's at [`Output::csv_cell_bytes`]. These
 /// were measured as the most one takes in each output, so a file of a million one-letter paragraphs is
 /// counted at what its paragraphs take, not its bytes.
-fn nodes_cost(output: Output, kind: SourceKind, elements: u64, cells: u64) -> u64 {
-    let cell = if kind == SourceKind::Csv {
+fn nodes_cost(output: Output, kind: Kind, elements: u64, cells: u64) -> u64 {
+    let cell = if kind == Kind::Csv {
         output.csv_cell_bytes()
     } else {
         output.text_cell_bytes()
@@ -226,7 +223,7 @@ fn nodes_cost(output: Output, kind: SourceKind, elements: u64, cells: u64) -> u6
 /// by its pipes; an HTML page's, by its start tags, a `<td>` or `<th>` a
 /// cell and any other an element. Each counts at least what its reader
 /// makes: a line is one element at the most, a start tag one node.
-fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u64, u64)> {
+fn text_nodes(src: &mut (impl Read + Seek), kind: Kind) -> Option<(u64, u64, u64)> {
     src.seek(SeekFrom::Start(0)).ok()?;
     let mut lines = Lines::default();
     let mut tags = Tags::default();
@@ -242,11 +239,11 @@ fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u6
         };
         for &b in &buf[..n] {
             match kind {
-                SourceKind::Html => tags.feed(b, html_node),
-                SourceKind::Csv => records.feed(b),
+                Kind::Html => tags.feed(b, html_node),
+                Kind::Csv => records.feed(b),
                 _ => {
                     lines.feed(b);
-                    if kind == SourceKind::Markdown && b == b'|' {
+                    if kind == Kind::Markdown && b == b'|' {
                         cells += 1;
                     }
                 }
@@ -254,8 +251,8 @@ fn text_nodes(src: &mut (impl Read + Seek), kind: SourceKind) -> Option<(u64, u6
         }
     }
     Some(match kind {
-        SourceKind::Html => (tags.elements, tags.cells, 0),
-        SourceKind::Csv => {
+        Kind::Html => (tags.elements, tags.cells, 0),
+        Kind::Csv => {
             let cells = records.end();
             (0, cells, records.rows)
         }

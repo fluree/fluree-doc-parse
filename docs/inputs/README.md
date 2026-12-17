@@ -122,6 +122,13 @@ scan lists `.axf` files, an e-mail's media asset is read, and a note
 counts a directory's `.xml` and `.json` files left out. See
 [Records](records.md#detection).
 
+This detection is a library's, `fluree-doc-read` (`fluree_doc_read::detect`,
+and `fluree_doc_read::route` for records), which `fdoc` calls for every
+input: a program reading files with the crates
+sends each to the reader `fdoc` does. It also takes a declared media type (an
+upload's `Content-Type`) where the caller has no name, read as an extension
+is; see [Read a non-PDF source](../getting-started/rust-library.md#read-a-non-pdf-source).
+
 ## Pages
 
 - **PDF, XPS** — real pages, 0-based. An [XPS](xps.md) document is read by
