@@ -1213,6 +1213,67 @@ pub(crate) mod tests {
         assert_eq!(kept(&email), (6, 6));
     }
 
+    #[test]
+    fn a_larger_budget_keeps_no_fewer_messages_nor_bodies() {
+        // Three forwarded in each, five deep: 364 messages in 1.4 MB. An
+        // `.eml` too large was left out with all it held, after all of it
+        // was read: 4 MiB kept 3 messages, 16 MiB none, 64 MiB 242.
+        let bytes = forwarding(5, 3, "L0");
+        let mut before = (0, 0);
+        for mib in [1, 2, 4, 8, 16, 32, 64] {
+            let budget = mib << 20;
+            let email = fluree_doc_model::budget::within(budget, || parse(&bytes)).unwrap();
+            let held: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
+            assert!(held as u64 <= budget, "{mib} MiB: {held} bytes held");
+            let now = kept(&email);
+            assert!(
+                now.0 >= before.0 && now.1 >= before.1,
+                "{mib} MiB: {now:?} after {before:?}"
+            );
+            before = now;
+        }
+        assert_eq!(before.0, 364);
+    }
+
+    #[test]
+    fn a_file_a_forwarded_message_carries_is_spent_as_its_eml_holds_it() {
+        let inner = stream(&[
+            attribute(1, ATT_MESSAGE_PROPS, &list(&[text(SUBJECT, "Scan")])),
+            opens_file(),
+            attribute(2, ATT_ATTACH_DATA, &vec![7u8; 600_000]),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[text(ATTACH_LONG_FILENAME, "scan.tif")]),
+            ),
+        ]);
+        let object = [&IID_MESSAGE[..], &inner].concat();
+        let bytes = stream(&[
+            attribute(1, ATT_BODY, b"Forwarded."),
+            opens_file(),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[sized(ATTACH_DATA, OBJECT, &object)]),
+            ),
+        ]);
+        // In base64 in its message's `.eml`, then held with it while the
+        // file is too: 1.4 MB.
+        let email = fluree_doc_model::budget::within(1 << 20, || parse(&bytes)).unwrap();
+        let forwarded = parse(&email.attachments[0].bytes).unwrap();
+        assert!(forwarded.attachments.is_empty());
+        assert_eq!(email.left_out.len(), 1, "{:?}", email.left_out);
+        assert!(
+            email.left_out[0].starts_with("in Scan.eml: attachment scan.tif (its .eml would hold"),
+            "{}",
+            email.left_out[0]
+        );
+        let email = fluree_doc_model::budget::within(2 << 20, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        let forwarded = parse(&email.attachments[0].bytes).unwrap();
+        assert_eq!(forwarded.attachments[0].bytes.len(), 600_000);
+    }
+
     fn parse_tnef(bytes: &[u8]) -> Result<crate::Email, EmailError> {
         crate::assemble(read(bytes, Reading::Elements)?)
     }

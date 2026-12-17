@@ -17,15 +17,15 @@
   and the rest of the list is said, not the message refused; in a recipient,
   every recipient after it is said lost with it.
 - A message attached whole in a `.msg` or a `winmail.dat` is spent from the
-  message's budget as the `.eml` it is written into, before it is written:
-  one that does not fit is attached without its body, said in
-  `Email::left_out`. A message's own body is read before the files it
-  carries, so what it forwards takes what the body leaves. An RTF body read for its text gives back what its
-  elements spent once the text is made
-  (`fluree_doc_model::budget::Budget::released`), and the text is spent
-  before it is made (`fluree_doc_model::doco::text_len`, the length of
-  `to_text`'s string without making it), then made in a string of that
-  length (`fluree_doc_model::to_text_into`).
+  message's budget as it is read, at what it comes to in the `.eml`s it is
+  written into: its body, a file, or the message itself, that does not fit is
+  left out, said in `Email::left_out`, before more of it is read. A message's
+  own body is read before the files it carries, so what it forwards takes what
+  the body leaves. An RTF body read for its text gives back what its elements
+  spent once the text is made (`fluree_doc_model::budget::Budget::released`),
+  and the text is spent before it is made (`fluree_doc_model::doco::text_len`,
+  the length of `to_text`'s string without making it), then made in a string
+  of that length (`fluree_doc_model::to_text_into`).
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

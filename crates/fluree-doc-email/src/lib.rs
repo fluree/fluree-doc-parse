@@ -339,7 +339,7 @@ pub(crate) struct Read {
     /// enclose each, where the reader made them before reading the files
     /// ([`Reading::Elements`]): [`assemble`] takes them rather than make
     /// them from the body.
-    pub formatted: Option<Result<(Vec<Element>, Vec<usize>), EmailError>>,
+    pub formatted: Option<Result<Formatted, EmailError>>,
 }
 
 impl Read {
@@ -381,13 +381,14 @@ impl Read {
             }
         }
         // Held with the message, the `.eml`s stay spent.
-        let mut held = 0;
+        let (mut nested, mut ahead) = (Vec::new(), 0);
         read.attachments = mapi::files(
             properties,
             0,
             &mut read.budget,
             &mut read.left_out,
-            &mut held,
+            &mut nested,
+            &mut ahead,
         );
         read.left_out.extend(properties.unread().map(String::from));
         read
@@ -415,9 +416,13 @@ pub fn body_of(bytes: &[u8]) -> Result<Body, EmailError> {
     Ok(read(bytes, Reading::Files)?.body)
 }
 
+/// The elements of a formatted body, and how many cited quotations
+/// enclose each.
+type Formatted = (Vec<Element>, Vec<usize>);
+
 /// The elements of a formatted `body` of the message `read`, and how many
 /// cited quotations enclose each.
-fn formatted(body: &Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), EmailError> {
+fn formatted(body: &Body, read: &mut Read) -> Result<Formatted, EmailError> {
     match body {
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(html, &mut read.budget)
