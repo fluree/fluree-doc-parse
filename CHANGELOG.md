@@ -3,16 +3,15 @@
 ## Unreleased
 
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
-  XHTML pages in reading order, each by the HTML reader, within the book's
-  one budget; title, creators (at most 256) and dates from the package
-  document. Pages of
-  the spine that are not read (an SVG page, one the archive does not hold)
-  are said in a warning, and a book whose pages are encrypted is refused as
-  such. It is
-  recognised by its `mimetype` whatever its name (`fluree_doc_read::Kind::Epub`),
-  so a caller of `fluree_doc_read::read` reads it without a change.
-  `fluree_doc_ooxml::Package::read_bytes_within` reads a part's bytes
-  within the document's budget, as `read_within` reads its text.
+  XHTML pages in reading order, each by the HTML reader, within the book's one
+  budget; title, creators (at most 256) and dates from the package document.
+  Pages of the spine that are not read (an SVG page, one the archive does not
+  hold) are said in a warning, and a book whose pages are encrypted is refused
+  as such. It is recognised by its `mimetype` whatever its name
+  (`fluree_doc_read::Kind::Epub`), so a caller of `fluree_doc_read::read`
+  reads it without a change. `fluree_doc_ooxml::Package::read_bytes_within`
+  reads a part's bytes within the document's budget, as `read_within` reads
+  its text.
 - An `.xhtml` page is read as XML means it (`fluree_doc_html::xhtml`), and so
   are an EPUB's: `<title/>` or `<script src="…"/>` no longer takes in the rest
   of the page, a CDATA section is text, and an entity the document type
