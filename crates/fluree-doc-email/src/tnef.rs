@@ -165,11 +165,12 @@ enum End {
     Unknown(u16),
 }
 
-/// What is said of a list of properties passed over from one of type `ty`.
-fn passed_over(what: &str, ty: u16) -> String {
+/// What is said of a list of properties passed over from one of type `ty`,
+/// and of what is lost with it: `then`, after it.
+fn passed_over(what: &str, ty: u16, then: &str) -> String {
     format!(
-        "{what} from one of type {ty:#06X} on (the format does not say how long \
-         a value of that type is)"
+        "{what} from one of type {ty:#06X} on{then} (the format does not say \
+         how long a value of that type is)"
     )
 }
 
@@ -206,7 +207,8 @@ impl<'a> Object<'a> {
             match id {
                 ATT_MESSAGE_PROPS => {
                     if let End::Unknown(ty) = m.properties(&mut Reader(value))? {
-                        m.dropped.push(passed_over("the message's properties", ty));
+                        m.dropped
+                            .push(passed_over("the message's properties", ty, ""));
                     }
                 }
                 ATT_RECIPIENT_TABLE => {
@@ -219,8 +221,10 @@ impl<'a> Object<'a> {
                         read += 1;
                         let end = Object::new(codepage).properties(&mut rows)?;
                         if let End::Unknown(ty) = end {
-                            let what = "the recipients' properties";
-                            m.dropped.push(passed_over(what, ty));
+                            // Nothing says where the next row starts.
+                            let what = "a recipient's properties";
+                            let then = ", and every recipient after it";
+                            m.dropped.push(passed_over(what, ty, then));
                             break;
                         }
                     }
@@ -262,7 +266,7 @@ impl<'a> Object<'a> {
                 ATT_ATTACH_TITLE => f.legacy(ATTACH_FILENAME, STRING8, value),
                 _ => {
                     if let End::Unknown(ty) = f.properties(&mut Reader(value))? {
-                        f.dropped.push(passed_over("its properties", ty));
+                        f.dropped.push(passed_over("its properties", ty, ""));
                     }
                 }
             }
@@ -1025,7 +1029,10 @@ pub(crate) mod tests {
             email.left_out,
             [
                 said("the message's properties", SERVER_ID),
-                said("the recipients' properties", 0x0000),
+                "a recipient's properties from one of type 0x0000 on, and every \
+                 recipient after it (the format does not say how long a value of \
+                 that type is)"
+                    .to_string(),
                 format!("attachment FIGURES.CSV: {}", said("its properties", 0x1077)),
             ]
         );
@@ -1087,6 +1094,65 @@ pub(crate) mod tests {
         for a in &email.attachments {
             let inner = parse(&a.bytes).unwrap();
             assert_eq!(inner.elements.last().unwrap().text, "Figures.");
+        }
+    }
+
+    #[test]
+    fn messages_attached_with_text_merged_down_are_held_to_the_budget() {
+        // A value merged down a table is copied on every row it covers:
+        // 3.8 KB of RTF make 36 KB of text, and an `.eml` of 50 KB.
+        let value = "Quarterly figures ".repeat(20);
+        let rows = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(100);
+        let body = rtf(&format!(
+            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {rows}}}"
+        ));
+        let forwarded = |n: usize| {
+            let inner = stream(&[attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    text(SUBJECT, &format!("Report {n}")),
+                    sized(RTF_COMPRESSED, BINARY, &body),
+                ]),
+            )]);
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            [
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]
+            .concat()
+        };
+        let mut attributes = vec![attribute(1, ATT_BODY, b"Outer.")];
+        attributes.extend((0..30).map(forwarded));
+        let bytes = stream(&attributes);
+        const BUDGET: usize = 1 << 20;
+        let email = fluree_doc_model::budget::within(BUDGET as u64, || parse(&bytes)).unwrap();
+        // Thirty would hold 1.5 MB.
+        let kept: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
+        assert!(kept <= BUDGET, "{kept} bytes kept");
+        assert_eq!(email.attachments.len(), 30);
+        assert_eq!(email.elements.last().unwrap().text, "Outer.");
+        // Those read are read whole, each row its copy of the value; those
+        // past the budget lose their body, and say so.
+        let figures = |a: &crate::AttachedFile| -> usize {
+            let inner = parse(&a.bytes).unwrap();
+            inner
+                .elements
+                .iter()
+                .map(|e| e.text.matches("Quarterly figures").count())
+                .sum()
+        };
+        let read: Vec<usize> = email.attachments.iter().map(figures).collect();
+        assert!(read.iter().all(|&n| n == 0 || n == 20 * 101), "{read:?}");
+        let unread = read.iter().filter(|&&n| n == 0).count();
+        assert!((1..30).contains(&unread), "{read:?}");
+        assert_eq!(email.left_out.len(), unread, "{:?}", email.left_out);
+        for said in &email.left_out {
+            assert!(
+                said.starts_with("in Report ") && said.contains(".eml: the body ("),
+                "{said}"
+            );
         }
     }
 

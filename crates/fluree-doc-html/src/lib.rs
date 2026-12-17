@@ -358,7 +358,8 @@ fn number_from(before: usize, elements: &mut [Element]) {
 /// charset, and text in a legacy encoding that uses any byte above ASCII is
 /// almost never valid UTF-8 by accident. Labels resolve as browsers resolve
 /// them, so `iso-8859-1` is read as Windows-1252, which has the curly quotes
-/// pages declared as Latin-1 actually use.
+/// pages declared as Latin-1 actually use, and `x-user-defined` as
+/// Windows-1252 too.
 pub fn decode(bytes: &[u8]) -> String {
     let marked = encoding_rs::Encoding::for_bom(bytes)
         .or_else(|| charset::markup_utf16(bytes).map(|enc| (enc, 0)));
@@ -386,6 +387,14 @@ pub fn decode(bytes: &[u8]) -> String {
                 encoding_rs::REPLACEMENT,
             ]
             .contains(e)
+        })
+        // A browser reads `x-user-defined` in a `<meta>` as Windows-1252.
+        .map(|e| {
+            if e == encoding_rs::X_USER_DEFINED {
+                encoding_rs::WINDOWS_1252
+            } else {
+                e
+            }
         });
     match declared {
         Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
@@ -1647,9 +1656,16 @@ fn is_citation(h: &Handle) -> bool {
 
 /// Whether a page is a frameset: what it shows is its `<frame>`s, other
 /// pages, and the text it holds is for a browser that shows none. Parsed no
-/// further than its head, as [`info`] is.
-pub fn is_frameset(src: &str) -> bool {
-    build_to(src, &mut Budget::default(), true).is_ok_and(|d| page_part(&d, "frameset").is_some())
+/// further than its head, as [`info`] is, the work spent from `budget`, the
+/// document's; the memory of the tree, let go at once, is given back.
+pub fn is_frameset(src: &str, budget: &mut Budget) -> Result<bool, TooLarge> {
+    let before = budget.memory_spent();
+    let dom = build_to(src, budget, true)?;
+    let frameset = page_part(&dom, "frameset").is_some();
+    drop(dom);
+    let made = budget.memory_spent().saturating_sub(before);
+    budget.free_blocks(usize::try_from(made).unwrap_or(usize::MAX));
+    Ok(frameset)
 }
 
 /// The first child of the page's `<html>` of this tag: its `head`, its
@@ -5225,6 +5241,39 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn whether_a_page_is_a_frameset_is_told_within_the_documents_work() {
+        let frameset = "<html><head><title>Plan</title></head>\
+            <frameset><frame src=a></frameset></html>";
+        let page = format!("<p>{}</p>", "<b>x</b>".repeat(10_000));
+        let mut budget = Budget::new(MAX_MEMORY, MAX_WORK);
+        assert_eq!(is_frameset(frameset, &mut budget), Ok(true));
+        assert_eq!(is_frameset(&page, &mut budget), Ok(false));
+        // The tree is let go: its memory is given back.
+        assert_eq!(budget.memory_spent(), 0);
+        // Its work is the document's: a page that passes it is refused.
+        let mut spent = Budget::new(MAX_MEMORY, 100);
+        assert!(is_frameset(&page, &mut spent).is_err());
+    }
+
+    #[test]
+    fn a_page_declared_x_user_defined_is_read_as_windows_1252() {
+        // As a browser reads it, whatever the text shows: decoded as
+        // declared, each byte past ASCII would be a private-use character.
+        let cyrillic = encoding_rs::WINDOWS_1251.encode("<p>Привет</p>").0;
+        for head in [
+            "<meta charset=x-user-defined>",
+            "<meta http-equiv=Content-Type content=\"text/html; charset=x-user-defined\">",
+        ] {
+            let page = [head.as_bytes(), &cyrillic].concat();
+            assert_eq!(
+                decode(&page),
+                encoding_rs::WINDOWS_1252.decode(&page).0,
+                "{head}"
+            );
+        }
     }
 
     #[test]

@@ -660,7 +660,8 @@ Latin-1, which is how `l’art` becomes `l\u0092art`. A file is decoded by its
 byte-order mark, then as UTF-8 when its bytes are valid UTF-8 (a saved page is
 often re-encoded while its `<meta>` still names the old charset), then by the
 charset it declares (in its `<meta>`, else in an XML declaration), resolved as
-browsers resolve labels (`iso-8859-1` reads as Windows-1252), then in the
+browsers resolve labels (`iso-8859-1` reads as Windows-1252, and so does
+`x-user-defined`), then in the
 encoding a page that declares none most likely is in
 ([Text encodings](#text-encodings)). A page in UTF-16 with no mark is told by
 its first tag, its XML declaration or its root.

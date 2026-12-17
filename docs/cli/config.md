@@ -188,8 +188,9 @@ readings a document asks for](../concepts/escalation.md#how-many-readings-a-docu
 
 The images a DOCX, an XLSX or an e-mail places are also held to the bytes
 they send: at most 512 MiB of them for one document, counted as each is sent,
-a GIF or a BMP by the PNG it is sent as. A part's header can state a few pixels for 64 MiB of bytes, and one that does
-not decode is sent all the same, so their pixels do not bound what goes out.
+a GIF or a BMP by the PNG it is sent as. A part's header can state a few
+pixels for 64 MiB of bytes, and one that does not decode is sent all the
+same, so their pixels do not bound what goes out.
 Past it the rest are not sent, are listed as `NotRead`, and a note says how
 many:
 
