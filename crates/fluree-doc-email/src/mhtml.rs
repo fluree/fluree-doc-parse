@@ -219,7 +219,10 @@ fn show(
             None => page.read(budget)?,
         };
         let base = page.location.as_deref();
-        if fluree_doc_html::is_frameset(&html, budget)? {
+        // Parsed once, whether it is read or, a frameset or navigation, its
+        // memory given back.
+        let parsed = fluree_doc_html::Page::parse(&html, budget)?;
+        if parsed.is_frameset() {
             let frames: Vec<(usize, Option<String>)> = tags(&html, &["frame"], &["src", "name"])
                 .into_iter()
                 .filter_map(|mut a| {
@@ -228,6 +231,7 @@ fn show(
                 })
                 .collect();
             if !frames.is_empty() {
+                parsed.discard(budget);
                 for (at, name) in frames.into_iter().rev() {
                     names.extend(name.clone());
                     frame_of[at] = frame_of[at].take().or(name);
@@ -258,6 +262,7 @@ fn show(
             }
         }
         if !opens.is_empty() {
+            parsed.discard(budget);
             // A page opened is set in the frame its link targets, where no
             // frame sets it already: a link it holds to that frame is then
             // its own, and does not make it navigation in turn.
@@ -279,7 +284,7 @@ fn show(
                 .iter()
                 .filter_map(|a| index.find(base, a[0].as_deref()?)),
         );
-        fluree_doc_html::parse_after(elements, &html, budget)?;
+        parsed.append_to(elements);
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
 }
@@ -1258,6 +1263,31 @@ mod tests {
             parse_within(&bytes(100), &mut budget()),
             Err(MhtmlError::TooLarge(_))
         ));
+    }
+
+    #[test]
+    fn a_page_takes_the_work_in_an_archive_it_takes_alone() {
+        // Its tags' attributes most of its work: counted twice (once to
+        // tell whether it is a frameset), it was refused in an archive and
+        // read as a saved page.
+        let attrs: String = (0..300).map(|n| format!(" a{n}=1")).collect();
+        let page = format!("<html><head><title>T</title></head><body><p>A</p><div{attrs}>B</div>");
+        let least = |read: &dyn Fn(&mut Budget) -> bool| {
+            let (mut lo, mut hi) = (0u64, 1 << 28);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if read(&mut Budget::new(1 << 30, mid)) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            lo
+        };
+        let alone = least(&|b| fluree_doc_html::parse_within(&page, b).is_ok());
+        let bytes = archive(BLINK, "", &[(PAGE.0, page.as_str())]);
+        let archived = least(&|b| parse_within(&bytes, b).is_ok());
+        assert_eq!(archived, alone);
     }
 
     #[test]

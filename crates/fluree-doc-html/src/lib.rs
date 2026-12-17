@@ -288,11 +288,21 @@ pub fn parse(src: &str) -> Result<Vec<Element>, TooLarge> {
 /// HTML versions of an e-mail do; a page refused spends all of it, since
 /// the parser did that much work before it stopped.
 pub fn parse_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, false, b))?.0;
+    Ok(read_page(src, budget)?.0)
+}
+
+/// [`parse_within`], and whether the page is a frameset, told from the
+/// same tree.
+fn read_page(src: &str, budget: &mut Budget) -> Result<(Vec<Element>, bool), TooLarge> {
+    let (mut elements, frameset) = shared(budget, |b| {
+        let dom = build(src, b)?;
+        let frameset = page_part(&dom, "frameset").is_some();
+        Ok((read_dom(&dom, b, false)?.0, frameset))
+    })?;
     if fluree_doc_model::outline::infer_headings(&mut elements) {
         number(&mut elements);
     }
-    Ok(elements)
+    Ok((elements, frameset))
 }
 
 /// Run `read` on `budget`, which is left with what it leaves; or, where
@@ -321,10 +331,51 @@ pub fn parse_after(
     src: &str,
     budget: &mut Budget,
 ) -> Result<(), TooLarge> {
-    let mut page = parse_within(src, budget)?;
-    number_from(elements.len(), &mut page);
-    elements.append(&mut page);
+    Page::parse(src, budget)?.append_to(elements);
     Ok(())
+}
+
+/// A page of a document of several pages, parsed once and read as
+/// [`parse_within`] reads it, and not yet set after the pages before it:
+/// for a reader that must know first whether the page is a frameset, whose
+/// frames are other pages, to read those in its place (a web archive).
+pub struct Page {
+    elements: Vec<Element>,
+    frameset: bool,
+    /// The memory its tree and its elements took of the budget.
+    memory: u64,
+}
+
+impl Page {
+    /// Parse and read `src`, spending `budget`, as [`parse_within`] does.
+    pub fn parse(src: &str, budget: &mut Budget) -> Result<Page, TooLarge> {
+        let before = budget.memory_spent();
+        let (elements, frameset) = read_page(src, budget)?;
+        Ok(Page {
+            elements,
+            frameset,
+            memory: budget.memory_spent().saturating_sub(before),
+        })
+    }
+
+    /// Whether it is a frameset: what it shows is its `<frame>`s, other
+    /// pages, and the text it holds is for a browser that shows none.
+    pub fn is_frameset(&self) -> bool {
+        self.frameset
+    }
+
+    /// Set its elements after `elements`, those of the pages read before
+    /// it, its ids numbered on from theirs ([`parse_after`]).
+    pub fn append_to(mut self, elements: &mut Vec<Element>) {
+        number_from(elements.len(), &mut self.elements);
+        elements.append(&mut self.elements);
+    }
+
+    /// Let it go unread, the memory it took given back to `budget`, the
+    /// one it was parsed on; the work it took stays spent.
+    pub fn discard(self, budget: &mut Budget) {
+        budget.free_blocks(usize::try_from(self.memory).unwrap_or(usize::MAX));
+    }
 }
 
 fn number(elements: &mut [Element]) {
@@ -1662,20 +1713,6 @@ fn is_citation(h: &Handle) -> bool {
         }),
         _ => false,
     }
-}
-
-/// Whether a page is a frameset: what it shows is its `<frame>`s, other
-/// pages, and the text it holds is for a browser that shows none. Parsed no
-/// further than its head, as [`info`] is, the work spent from `budget`, the
-/// document's; the memory of the tree, let go at once, is given back.
-pub fn is_frameset(src: &str, budget: &mut Budget) -> Result<bool, TooLarge> {
-    let before = budget.memory_spent();
-    let dom = build_to(src, budget, true)?;
-    let frameset = page_part(&dom, "frameset").is_some();
-    drop(dom);
-    let made = budget.memory_spent().saturating_sub(before);
-    budget.free_blocks(usize::try_from(made).unwrap_or(usize::MAX));
-    Ok(frameset)
 }
 
 /// The first child of the page's `<html>` of this tag: its `head`, its
@@ -5248,18 +5285,23 @@ mod tests {
     }
 
     #[test]
-    fn whether_a_page_is_a_frameset_is_told_within_the_documents_work() {
+    fn a_page_is_parsed_once_and_told_a_frameset_from_its_tree() {
         let frameset = "<html><head><title>Plan</title></head>\
             <frameset><frame src=a></frameset></html>";
-        let page = format!("<p>{}</p>", "<b>x</b>".repeat(10_000));
+        let page = "<html><head><title>T</title></head><body><p>Text</p></body></html>";
         let mut budget = Budget::new(MAX_MEMORY, MAX_WORK);
-        assert_eq!(is_frameset(frameset, &mut budget), Ok(true));
-        assert_eq!(is_frameset(&page, &mut budget), Ok(false));
-        // The tree is let go: its memory is given back.
+        let read = Page::parse(frameset, &mut budget).unwrap();
+        assert!(read.is_frameset());
+        // Let go unread, its memory is given back.
+        read.discard(&mut budget);
         assert_eq!(budget.memory_spent(), 0);
-        // Its work is the document's: a page that passes it is refused.
-        let mut spent = Budget::new(MAX_MEMORY, 100);
-        assert!(is_frameset(&page, &mut spent).is_err());
+        let read = Page::parse(page, &mut budget).unwrap();
+        assert!(!read.is_frameset());
+        let mut elements = parse_within("<p>Before</p>", &mut Budget::default()).unwrap();
+        read.append_to(&mut elements);
+        let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["elem-00001", "elem-00002"]);
+        assert_eq!(elements[1].text, "Text");
     }
 
     #[test]
