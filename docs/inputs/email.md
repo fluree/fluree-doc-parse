@@ -478,7 +478,12 @@ Russian alphabet (`Қ`, `Ә`, whose first bytes are `D2` and `D3`) after
 letters of it alone is not taken for a cut, as `D3` is also what two
 letters of Windows-1250 read as (`ÓŁ` in `DÓŁ Ń`); and a
 code page that reads a message's every byte (Windows-1252, KOI8-R, or GBK
-reading Cyrillic) is taken as its page whatever its language. Where a
+reading Cyrillic) is taken as its page whatever its language: a German
+message named Windows-1251 whose subject holds `F6 E4 FC` reads `цдь`, not
+`öäü`. Telling the two apart by the letters of the language would misread
+others: a French sentence under a Russian locale whose only accented letter
+is a word alone (`à`, `è`) would turn Cyrillic, and a short Arabic, Hebrew
+or Greek string under a Latin locale would turn Latin. Where a
 message is in its language's page, a short string of that page that reads
 whole as UTF-8 by chance (`Её` in Windows-1251, which UTF-8 reads as `Ÿ`)
 is still read as UTF-8, and so are internet headers of that page in which
