@@ -23,7 +23,8 @@
   elements spent once the text is made
   (`fluree_doc_model::budget::Budget::released`), and the text is spent
   before it is made (`fluree_doc_model::doco::text_len`, the length of
-  `to_text`'s string without making it).
+  `to_text`'s string without making it), then made in a string of that
+  length (`fluree_doc_model::to_text_into`).
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

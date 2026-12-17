@@ -403,14 +403,16 @@ fn attachments(
 /// from `budget` and kept spent. Its elements are let go once their text is
 /// made, so what they spent is given back ([`Budget::released`]): a message
 /// forwarding many in rich text keeps the budget for its own body. The text
-/// is spent while they are still counted, so the peak checked is both.
+/// is spent while they are still counted, so the peak checked is both, and
+/// made in the one block spent for it.
 fn rtf_text(body: &[u8], budget: &mut Budget) -> Result<String, RtfError> {
     let text = budget.released(|budget| {
         let (els, _) = fluree_doc_rtf::parse_within(body, budget)?;
         let len = fluree_doc_model::doco::text_len(&els);
         budget.spend_block(len).map_err(RtfError::TooLarge)?;
-        let mut text = fluree_doc_model::to_text(&els);
-        text.shrink_to_fit();
+        let mut text = String::with_capacity(len);
+        fluree_doc_model::to_text_into(&els, &mut text);
+        debug_assert_eq!(text.len(), len);
         Ok(text)
     })?;
     // Given back with the elements, the text is spent again as it is kept.
