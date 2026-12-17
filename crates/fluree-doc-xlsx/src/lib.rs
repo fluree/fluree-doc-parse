@@ -4504,8 +4504,9 @@ mod tests {
 
     #[test]
     fn a_numbers_text_is_spent_as_made_whatever_the_cell_keeps_of_it() {
-        // A format that puts 100,000 spaces before each number, of which
-        // the cell keeps none.
+        // A format that puts 100,000 spaces before each number, read as
+        // the 255 a format's literal is cut to, of which the cell keeps
+        // none: each number is spent as made, all 256 characters of it.
         let styles = Styles {
             xfs: vec![CellStyle {
                 format: Arc::new(custom_fmt(&format!("\"{}\"0", " ".repeat(100_000)))),
@@ -4518,13 +4519,15 @@ mod tests {
             styles: &styles,
             date1904: false,
         };
-        let read = |cells: usize| {
+        let spent = |cells: usize| {
             let cells: Vec<String> = (1..=cells).map(|i| num(&format!("A{i}"), 0, "7")).collect();
             let mut budget = Budget::new(64 << 20, 0);
-            read_sheet(&sheet(&cells, ""), &ctx, &mut budget)
+            let all = budget.memory_left();
+            read_sheet(&sheet(&cells, ""), &ctx, &mut budget).unwrap();
+            all - budget.memory_left()
         };
-        assert!(read(1).is_ok());
-        assert!(read(100).is_err());
+        let made = format!("{}7", " ".repeat(MAX_FORMAT_LITERAL));
+        assert!(spent(101) - spent(1) >= 100 * text_cost(&made) * TEXT_BYTES);
     }
 
     #[test]
