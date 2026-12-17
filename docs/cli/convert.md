@@ -55,7 +55,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
 | `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
 | `--max-pages <N>` | the pages a PDF or XPS document is read to (default 10,000); those past it are listed unread, `PastPageLimit`, and warned about, under `-q` too where the output carries no notes (`-f json`, `-f text`). Past 250,000, it also raises the pages a document may list before it is refused. Env: `FDOC_MAX_PAGES` |
-| `--max-render-pixels <N>` | the pixels a page is rendered with for a crop (default 64 million); a larger page is drawn at the scale that fits. Env: `FDOC_MAX_RENDER_PIXELS` |
+| `--max-render-pixels <N>` | the pixels a page is rendered with for a crop (default 64 million); a larger page is drawn at the scale that fits, and a larger GIF or BMP sent to a model as a PNG is reduced to fit ([Images](../inputs/images.md#read-by-a-model)). Env: `FDOC_MAX_RENDER_PIXELS` |
 
 The `--max-*` flags are taken by every command, over the `FDOC_MAX_*`
 variables, over the config's [`[limits]`](config.md#limits); see
