@@ -57,9 +57,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         shown_unread: false,
         budget,
         around: Vec::new(),
-        left_out: Vec::new(),
+        left_out: Default::default(),
         provenance: "eml",
-        formatted: None,
     })
 }
 
