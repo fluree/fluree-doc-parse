@@ -30,14 +30,23 @@ use fluree_doc_model::{charset, outline, Element};
 /// document, a first tag readable as UTF-16 alone; then UTF-8, when the
 /// bytes are valid UTF-8; then the encoding an XML declaration names; then
 /// the legacy encoding they most likely are in (`fluree_doc_model::charset`),
-/// Windows-1252 where nothing is likelier.
+/// Windows-1252 where nothing is likelier. Past a UTF-8 mark, a UTF-16 mark
+/// or first tag still decides, as the reader's detection reads them: a
+/// converter that marks what it writes as UTF-8 leaves UTF-16 so.
 ///
 /// Bytes handed over owned that are UTF-8 become the string as they are,
 /// not copied: a file read whole is then held once.
 pub fn decode(bytes: impl Into<Vec<u8>>) -> String {
     let mut bytes = bytes.into();
-    let marked = encoding_rs::Encoding::for_bom(&bytes)
-        .or_else(|| charset::markup_utf16(&bytes).map(|enc| (enc, 0)));
+    // A UTF-8 mark, then what decides past it (a second UTF-8 mark is a
+    // character, as it always was).
+    let rest = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let utf8 = bytes.len() - rest.len();
+    let marked = match encoding_rs::Encoding::for_bom(rest) {
+        Some((enc, bom)) if enc != encoding_rs::UTF_8 => Some((enc, utf8 + bom)),
+        _ => charset::markup_utf16(rest).map(|enc| (enc, utf8)),
+    }
+    .or((utf8 > 0).then_some((encoding_rs::UTF_8, utf8)));
     if let Some((enc, bom)) = marked {
         if let std::borrow::Cow::Owned(s) = enc.decode_without_bom_handling(&bytes[bom..]).0 {
             return s;
@@ -931,6 +940,22 @@ mod tests {
         assert_eq!(decode(xml.as_bytes()), xml);
         // Classic Mac line ends.
         assert_eq!(read("one\rtwo\r\rthree").len(), 2);
+    }
+
+    #[test]
+    fn past_a_utf8_mark_a_utf16_mark_or_tag_still_decides() {
+        let le = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let be = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+        let utf8 = b"\xEF\xBB\xBF".as_slice();
+        for text in ["Déjà vu\n", "<r>\n<v>café</v>\n</r>\n"] {
+            assert_eq!(decode([utf8, b"\xFF\xFE", &le(text)].concat()), text);
+            assert_eq!(decode([utf8, b"\xFE\xFF", &be(text)].concat()), text);
+        }
+        // A first tag in UTF-16, unmarked past the UTF-8 mark.
+        let xml = "<r>café</r>";
+        assert_eq!(decode([utf8, &le(xml)].concat()), xml);
+        // A second UTF-8 mark is a character, as it was.
+        assert_eq!(decode([utf8, utf8, b"a"].concat()), "\u{FEFF}a");
     }
 
     #[test]

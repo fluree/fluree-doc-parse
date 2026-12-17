@@ -935,7 +935,9 @@ that closes at the end and is XML's: one that declares a namespace, or one
 that is not HTML's and most of whose lines are tags. Markdown set whole in a
 `<div>`, a `<details>` or a model's `<answer>` is Markdown.
 
-A file is decoded by its byte-order mark, then as UTF-8 when it is valid
+A file is decoded by its byte-order mark (past a UTF-8 one, a UTF-16 one,
+or a first tag in UTF-16, still decides: a converter that marks what it
+writes as UTF-8 leaves UTF-16 so), then as UTF-8 when it is valid
 UTF-8, then, an XML document, in the encoding its declaration names
 (`encoding="ISO-8859-2"`), then in the legacy encoding it most likely is in
 ([Text
