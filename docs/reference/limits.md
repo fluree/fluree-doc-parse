@@ -513,7 +513,9 @@ read: a 9 KB `.docx` whose three main parts each declared 1.3 GB for 1 MB
 was refused under a 3 GB address space as though it were that large. The parts read beside the document (relationships, core
 properties, settings, notes, comments) have a bound of their own, 64 MiB.
 A document whose relationships pass it is refused, naming the part: read
-as none, its headers, notes and pictures were left out without a word.
+as none, its headers, notes and pictures were left out without a word. So
+is one whose relationships' targets, each resolved against its part's
+directory, come to more than 64 MiB together, in any one part.
 The core properties past it are read as saying nothing.
 
 What an `.xlsx` keeps of its parts while its sheets are read is spent as
@@ -562,7 +564,10 @@ size and by bounds of its own:
   of its own, its body and files in base64 at 76 characters a line, so
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8;
+  into the outermost one, (4/3 × 78/76)^8. The streams may share their
+  bytes in the file: a message whose streams come to more than twice its
+  file is refused. The bytes read are counted, not the size a stream
+  states: one that states more than it holds is left out, and said so;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 

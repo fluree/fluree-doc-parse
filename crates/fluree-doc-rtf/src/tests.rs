@@ -394,3 +394,17 @@ fn a_text_box_in_a_cell_is_read_in_its_cell() {
     let got: Vec<String> = parse(doc).unwrap().into_iter().map(|e| e.text).collect();
     assert_eq!(got, ["A Box", "Next"]);
 }
+
+#[test]
+fn a_comment_takes_its_own_author_and_not_the_last_ones() {
+    // Each comment copied the last author named: one of 1 MB over 4,000
+    // comments that name none, a 1.07 MB file, aborted at 8 GB.
+    let doc = br"{\rtf1 Text{\*\atnauthor Alex Sample}{\*\annotation\pard One?\par}{\*\annotation\pard Two?\par}{\*\atnauthor Sam Example}\chatn{\*\annotation{\*\atnref 0}\pard Three?}\par}";
+    let got: Vec<String> = parse(doc)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.evidence == "comment")
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(got, ["Alex Sample: One?", "Two?", "Sam Example: Three?"]);
+}

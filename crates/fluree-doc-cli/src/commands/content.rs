@@ -505,7 +505,7 @@ fn carried(bytes: &[u8], look: &Look) -> Option<u64> {
         attachments: false,
         ..*look
     };
-    let children = fluree_doc_email::parse_attachments_of(
+    let (children, _) = fluree_doc_email::parse_attachments_of(
         bytes,
         &fluree_doc_email::AttachmentLimits::default(),
         &mut |f: &fluree_doc_email::AttachedFile, _| {
