@@ -17,15 +17,19 @@
 //! * **No escalation.** There is nothing for a model tier to arbitrate: the
 //!   structure is not a hypothesis.
 
+mod fields;
 mod math;
 mod numbering;
+mod reads;
 
+use fields::Fields;
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{symbols, DocumentInfo, Element};
 use fluree_doc_ooxml::{attr, local};
 use numbering::Numbering;
 use quick_xml::events::Event;
 use quick_xml::Reader;
+use reads::{Numbered, Reads};
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
@@ -358,14 +362,14 @@ pub fn parse_package_within(
     let media = figure_rids
         .into_iter()
         .map(|(figure, rid, index)| {
-            let source = names.resolve(&relations, &rid);
-            Media {
+            let source = names.resolve(&relations, &rid, budget)?;
+            Ok(Media {
                 figure,
                 source,
                 index,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, TooLarge>>()?;
     Ok((elements, pkg.info(), media))
 }
 
@@ -917,8 +921,8 @@ struct Para {
     label: Option<String>,
     /// The list level that number is counted at, from 0.
     level: Option<usize>,
-    /// The list it is counted in.
-    list: Option<String>,
+    /// The list it is counted in ([`Numbering::list_of`]).
+    list: Option<usize>,
     /// The list level it sits at, from 0, numbered or bulleted: its
     /// `w:ilvl`, or its style's. `None` off a list.
     depth: Option<usize>,
@@ -984,12 +988,12 @@ fn parse_body(
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<FigureImage>), DocxError> {
     // Equations read as the linear text they say, not their runs in a row.
-    let linear = math::linearize(xml);
+    let linear = math::linearize(xml, budget)?;
     let xml: &str = &linear;
     let mut r = Reader::from_str(xml);
     r.config_mut().trim_text(false);
 
-    let mut out: Vec<Element> = Vec::new();
+    let mut out = Reads::default();
     let mut buf = Vec::new();
 
     let mut para = Para::default();
@@ -1027,11 +1031,10 @@ fn parse_body(
     // Where the paragraph being read starts in its cell's text, so a
     // numbered one's label goes at its head.
     let mut cell_para_start = 0usize;
-    // Fields being read: each one's instruction, and whether its result
-    // (the text Word last computed for it) is being read. A page number's
-    // result is the page Word last laid out, `Page 3 of 7` whatever page
-    // document, and is no part of the text.
-    let mut fields: Vec<(String, bool)> = Vec::new();
+    // Fields being read. A page number's result (the text Word last computed
+    // for it) is the page Word last laid out, `Page 3 of 7` whatever page
+    // it is shown on, and is no part of the text.
+    let mut fields = Fields::default();
     let mut in_instr = false;
     // Inside `mc:Fallback`: what Word reads in place of content it cannot,
     // a second copy of what `mc:Choice` already holds.
@@ -1050,19 +1053,16 @@ fn parse_body(
     // Drawings opened inside a deletion, which are no figure: their ends
     // close nothing.
     let mut skipped = 0usize;
-    let mut following = Following::default();
+    let mut following = Reads::default();
     // Where in `following` the picture being read goes: before the content
     // of its own text boxes, which is read before the picture ends.
     let mut pic_at = 0usize;
     // Where in `following` the cell being read starts: what its text boxes
     // hold comes after it, and goes back into the cell when the cell has
-    // no text of its own (see [`Following::take_text`]).
+    // no text of its own (see [`Reads::take_text`]).
     let mut cell_following = 0usize;
     let mut figure_count = 0usize;
     let mut media: Vec<FigureImage> = Vec::new();
-    // Each list item read, by its place in `out`: the level its number is
-    // counted at and whether it reads as a title, where it is numbered.
-    let mut outline: Vec<Outlined> = Vec::new();
     // The paragraphs a text box is anchored in, innermost last, each set
     // aside while its box is read (see [`Anchor`]).
     let mut anchors: Vec<Anchor> = Vec::new();
@@ -1073,7 +1073,6 @@ fn parse_body(
         ($a:expr) => {{
             let a: &mut Anchor = $a;
             std::mem::swap(&mut out, &mut a.out);
-            std::mem::swap(&mut outline, &mut a.outline);
             std::mem::swap(&mut following, &mut a.following);
             std::mem::swap(&mut para, &mut a.para);
             std::mem::swap(&mut table_depth, &mut a.table_depth);
@@ -1101,17 +1100,11 @@ fn parse_body(
         ($a:expr) => {{
             let mut a: Anchor = $a;
             flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
-            following.place(&mut out, &mut outline);
+            out.join(&mut following);
             swap_anchor!(&mut a);
-            following.extend(a.out, a.outline);
+            following.join(&mut a.out);
         }};
     }
-    let page_field = |instr: &str| {
-        let i = instr.trim_start().to_ascii_uppercase();
-        ["PAGE", "NUMPAGES", "SECTIONPAGES"]
-            .iter()
-            .any(|f| i.split_whitespace().next() == Some(f))
-    };
 
     loop {
         let event = r.read_event_into(&mut buf);
@@ -1205,21 +1198,15 @@ fn parse_body(
                         anchors.push(a);
                     }
                     "fldChar" => match attr(&e, "fldCharType").as_deref() {
-                        Some("begin") => fields.push((String::new(), false)),
-                        Some("separate") => {
-                            if let Some(f) = fields.last_mut() {
-                                f.1 = true;
-                            }
-                        }
-                        Some("end") => {
-                            fields.pop();
-                        }
+                        Some("begin") => fields.begin(),
+                        Some("separate") => fields.separate(),
+                        Some("end") => fields.end(),
                         _ => {}
                     },
                     // A simple field holds its result as its runs; an
                     // empty one has none to read.
                     "fldSimple" if matches!(ev_kind, Kind::Start) => {
-                        fields.push((attr(&e, "instr").unwrap_or_default(), true));
+                        fields.simple(&attr(&e, "instr").unwrap_or_default());
                     }
                     "p" => {
                         // A paragraph's properties are its own: a style or a
@@ -1343,14 +1330,9 @@ fn parse_body(
             }
             Ok(Event::Text(t)) => {
                 if in_instr {
-                    if let Some(f) = fields.last_mut() {
-                        f.0.push_str(&t.unescape().unwrap_or_default());
-                    }
+                    fields.instruct(&t.unescape().unwrap_or_default());
                 }
-                let page_number = fields
-                    .iter()
-                    .any(|(instr, result)| *result && page_field(instr));
-                if in_text && !page_number {
+                if in_text && !fields.in_page_number() {
                     let mut s = t.unescape().unwrap_or_default().to_string();
                     // Text in a symbol font is the font's codes: `m` in
                     // Symbol shows `μ`. A code the font maps to nothing
@@ -1424,9 +1406,7 @@ fn parse_body(
                             leave_box!(a);
                         }
                     }
-                    "fldSimple" => {
-                        fields.pop();
-                    }
+                    "fldSimple" => fields.end(),
                     "pPrChange" => in_ppr_change = false,
                     _ if in_ppr_change => {}
                     "rPrChange" => in_rpr_change = false,
@@ -1436,13 +1416,15 @@ fn parse_body(
                         // properties are; its number is counted here, shown
                         // or not, as Word counts it.
                         let style = (!para.style.is_empty()).then_some(para.style.as_str());
-                        if let Some((id, level)) =
+                        if let Some((num, level)) =
                             numbering.resolve(para.num_id.as_deref(), para.ilvl, style)
                         {
                             para.depth = Some(level);
-                            para.label = numbering.next(&id, level);
-                            para.level = para.label.is_some().then_some(level);
-                            para.list = numbering.list_of(&id).map(str::to_string);
+                            if let Some(num) = num {
+                                para.label = numbering.next(num, level, budget)?;
+                                para.level = para.label.is_some().then_some(level);
+                                para.list = Some(numbering.list_of(num));
+                            }
                         }
                     }
                     "p" => {
@@ -1462,12 +1444,17 @@ fn parse_body(
                         } else {
                             let at = out.len();
                             let (level, label) = (para.level, para.label.clone());
-                            let list = para.list.clone().unwrap_or_default();
+                            let list = para.list.unwrap_or_default();
                             flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
                             // Whether it reads as a title is a question about
                             // the element it became: a paragraph's lines after
                             // a blank one are paragraphs of their own.
-                            let numbered_at = level.zip(out.get(at)).map(|(level, e)| {
+                            // Numbered on the paragraph or by its style, a
+                            // list item or not.
+                            let item = out.get(at).filter(|e| {
+                                matches!(e.kind.as_str(), "doc:ListItem" | "doco:Paragraph")
+                            });
+                            let numbered = level.zip(item).map(|(level, e)| {
                                 let label = label.as_deref().unwrap_or("").trim_end();
                                 let text = e.text.strip_prefix(label).unwrap_or(&e.text);
                                 Numbered {
@@ -1477,20 +1464,13 @@ fn parse_body(
                                     capitals: titled(text) && !text.chars().any(char::is_lowercase),
                                 }
                             });
-                            // Numbered on the paragraph or by its style, a
-                            // list item or not.
-                            if out.len() > at
-                                && matches!(
-                                    out[at].kind.as_str(),
-                                    "doc:ListItem" | "doco:Paragraph"
-                                )
-                            {
-                                outline.push((at, numbered_at));
+                            if let Some(numbered) = numbered {
+                                out.number(at, numbered);
                             }
                             // The paragraph's pictures and text boxes
                             // follow its text.
                             if table_depth == 0 {
-                                following.place(&mut out, &mut outline);
+                                out.join(&mut following);
                             }
                         }
                     }
@@ -1532,7 +1512,7 @@ fn parse_body(
                             emit_table(&mut out, rows, styled, std::mem::take(&mut held), budget)?;
                             // A picture or a text box in a cell has no
                             // place in a grid of text; it follows the table.
-                            following.place(&mut out, &mut outline);
+                            out.join(&mut following);
                         }
                     }
                     _ => {}
@@ -1547,7 +1527,8 @@ fn parse_body(
         leave_box!(a);
     }
     flush_para(&mut out, &mut para, title_styles, &mut subtitled, budget)?;
-    following.place(&mut out, &mut outline);
+    out.join(&mut following);
+    let (mut out, outline) = out.into_parts();
     promote_numbered_titles(&mut out, &outline);
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
@@ -1570,7 +1551,7 @@ fn spend(budget: &mut Budget, e: &Element) -> Result<(), TooLarge> {
 }
 
 /// `e` kept, spent from `budget` first.
-fn keep(out: &mut Vec<Element>, e: Element, budget: &mut Budget) -> Result<(), TooLarge> {
+fn keep(out: &mut Reads, e: Element, budget: &mut Budget) -> Result<(), TooLarge> {
     spend(budget, &e)?;
     out.push(e);
     Ok(())
@@ -1656,40 +1637,36 @@ fn titled(text: &str) -> bool {
 /// title only among siblings that are mostly titles heading something —
 /// the same list, at the same level, under the same parent — which is what
 /// an outline's sections are and a list's entries are not.
-fn promote_numbered_titles(out: &mut [Element], outline: &[Outlined]) {
-    let numbered: Vec<(usize, &Numbered)> = outline
-        .iter()
-        .filter_map(|(i, n)| n.as_ref().map(|n| (*i, n)))
-        .collect();
+fn promote_numbered_titles(out: &mut [Element], numbered: &[(usize, Numbered)]) {
     // Levels are counted per list: the next item of another list is no
     // deeper than this one whatever its level.
     let heads: Vec<bool> = numbered
         .iter()
         .enumerate()
-        .map(|(k, &(i, n))| match numbered.get(k + 1) {
-            Some(&(j, next)) => (next.list == n.list && next.level > n.level) || j > i + 1,
+        .map(|(k, &(i, ref n))| match numbered.get(k + 1) {
+            Some(&(j, ref next)) => (next.list == n.list && next.level > n.level) || j > i + 1,
             None => i + 1 < out.len(),
         })
         .collect();
     // Each item's siblings, as a run of the items in its list at its level,
     // broken where the list goes back to a shallower one.
     let mut group = vec![0usize; numbered.len()];
-    let mut open: HashMap<(&str, usize), usize> = HashMap::new();
+    let mut open: HashMap<(usize, usize), usize> = HashMap::new();
     let mut groups = 0usize;
-    for (k, &(_, n)) in numbered.iter().enumerate() {
+    for (k, (_, n)) in numbered.iter().enumerate() {
         open.retain(|&(list, level), _| list != n.list || level <= n.level);
-        group[k] = *open.entry((n.list.as_str(), n.level)).or_insert_with(|| {
+        group[k] = *open.entry((n.list, n.level)).or_insert_with(|| {
             groups += 1;
             groups - 1
         });
     }
     let mut sections = vec![(0usize, 0usize); groups];
-    for (k, &(_, n)) in numbered.iter().enumerate() {
+    for (k, (_, n)) in numbered.iter().enumerate() {
         let g = &mut sections[group[k]];
         g.0 += usize::from(n.titled && heads[k]);
         g.1 += 1;
     }
-    for (k, &(i, n)) in numbered.iter().enumerate() {
+    for (k, &(i, ref n)) in numbered.iter().enumerate() {
         let (titles, of) = sections[group[k]];
         let outline = n.capitals || titles * 2 > of;
         if n.titled && heads[k] && outline {
@@ -1699,113 +1676,14 @@ fn promote_numbered_titles(out: &mut [Element], outline: &[Outlined]) {
     }
 }
 
-/// A list item read, by its place among the elements read: the level its
-/// number is counted at and whether it reads as a title, where it is
-/// numbered.
-type Outlined = (usize, Option<Numbered>);
-
-/// What follows the paragraph or table being read, in reading order: its
-/// figures and the content of its text boxes, whose list items keep their
-/// place in the outline once they are placed.
-#[derive(Default)]
-struct Following {
-    elements: Vec<Element>,
-    /// The list items among `elements`, by their place in it.
-    outline: Vec<Outlined>,
-}
-
-impl Following {
-    fn len(&self) -> usize {
-        self.elements.len()
-    }
-
-    /// A figure, at `at`: before the content of its own text boxes, read
-    /// before the figure ends.
-    fn insert(&mut self, at: usize, e: Element) {
-        let at = at.min(self.elements.len());
-        self.elements.insert(at, e);
-        for (i, _) in &mut self.outline {
-            if *i >= at {
-                *i += 1;
-            }
-        }
-    }
-
-    /// A text box's content, after what is already here.
-    fn extend(&mut self, elements: Vec<Element>, outline: Vec<Outlined>) {
-        let base = self.elements.len();
-        self.outline
-            .extend(outline.into_iter().map(|(i, n)| (base + i, n)));
-        self.elements.extend(elements);
-    }
-
-    /// The text of the paragraphs from `start` on, taken out, joined as a
-    /// cell's paragraphs are; the figures among them stay. None when there
-    /// is no text, or a table is among them: a table has no place in a
-    /// cell's text, nor its text boxes' text away from it.
-    fn take_text(&mut self, start: usize) -> Option<String> {
-        let start = start.min(self.elements.len());
-        let text_kind = |e: &Element| {
-            matches!(
-                e.kind.as_str(),
-                "doco:Paragraph"
-                    | "doc:ListItem"
-                    | "doco:SectionTitle"
-                    | "doco:Title"
-                    | "doco:Subtitle"
-            )
-        };
-        let taken = &self.elements[start..];
-        if taken.iter().any(|e| e.kind == "doco:Table") || !taken.iter().any(text_kind) {
-            return None;
-        }
-        let mut texts: Vec<String> = Vec::new();
-        let mut kept: Vec<Element> = Vec::new();
-        // Each element's new place, for the outline: None for those taken.
-        let mut at: Vec<Option<usize>> = Vec::new();
-        for e in self.elements.drain(start..) {
-            if text_kind(&e) {
-                at.push(None);
-                let t = e.text.trim();
-                if !t.is_empty() {
-                    texts.push(t.to_string());
-                }
-            } else {
-                at.push(Some(start + kept.len()));
-                kept.push(e);
-            }
-        }
-        self.elements.extend(kept);
-        self.outline = std::mem::take(&mut self.outline)
-            .into_iter()
-            .filter_map(|(i, n)| {
-                if i < start {
-                    Some((i, n))
-                } else {
-                    at[i - start].map(|j| (j, n))
-                }
-            })
-            .collect();
-        Some(texts.join(" "))
-    }
-
-    /// Place it all after `out`, leaving it empty.
-    fn place(&mut self, out: &mut Vec<Element>, outline: &mut Vec<Outlined>) {
-        let base = out.len();
-        outline.extend(self.outline.drain(..).map(|(i, n)| (base + i, n)));
-        out.append(&mut self.elements);
-    }
-}
-
 /// The paragraph a text box is anchored in, with the table and picture it
 /// sits in, set aside while the box is read: the box's paragraphs are its
 /// own, and do not take the anchor's text, style or numbering, nor its
 /// table's cell. Each field is the `parse_body` local of the same name.
 #[derive(Default)]
 struct Anchor {
-    out: Vec<Element>,
-    outline: Vec<Outlined>,
-    following: Following,
+    out: Reads,
+    following: Reads,
     para: Para,
     table_depth: usize,
     rows: Vec<Row>,
@@ -1817,7 +1695,7 @@ struct Anchor {
     run_bold: bool,
     run_font: Option<String>,
     run_vert: Vert,
-    fields: Vec<(String, bool)>,
+    fields: Fields,
     pic_depth: usize,
     pic: Pic,
     in_pic: usize,
@@ -1828,24 +1706,12 @@ struct Anchor {
     held: u64,
 }
 
-/// A numbered paragraph, as the outline sees it.
-struct Numbered {
-    /// The level its number is counted at, from 0.
-    level: usize,
-    /// The list it is counted in.
-    list: String,
-    /// Reads as a title: see [`titled`].
-    titled: bool,
-    /// A title set in capitals.
-    capitals: bool,
-}
-
 /// Make `para` into elements at the end of `out`. `subtitled` says whether
 /// a subtitle is among them already, kept rather than looked for in `out`
 /// at each paragraph after a title: a title and a subtitle repeated made
 /// that a scan of everything before for each.
 fn flush_para(
-    out: &mut Vec<Element>,
+    out: &mut Reads,
     para: &mut Para,
     title_styles: &TitleStyles,
     subtitled: &mut bool,
@@ -1939,7 +1805,7 @@ fn flush_para(
 /// `styled` says the table's style draws its first row as a header. The
 /// cells and rows `held` as they were read are spent already.
 fn emit_table(
-    out: &mut Vec<Element>,
+    out: &mut Reads,
     rows: Vec<Row>,
     styled: bool,
     held: u64,
@@ -2060,7 +1926,7 @@ fn emit_table(
 /// element, its cells that hold text, their text, and what DoCO copies of
 /// them are spent from `budget`.
 fn push_table(
-    out: &mut Vec<Element>,
+    out: &mut Reads,
     cells: Vec<Vec<String>>,
     (m_left, m_down, full_width): (Vec<bool>, Vec<bool>, Vec<bool>),
     header_rows: usize,
@@ -2607,6 +2473,32 @@ mod tests {
              <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
         );
         assert_eq!(els[0].text, "Page of the record, see step 4");
+    }
+
+    #[test]
+    fn the_fields_open_around_a_text_are_not_read_again_for_it() {
+        // Each text read every open field's instruction: 80,000 in a field
+        // of a 400 KB one, a 2.8 KB .docx, took 40 s, and 40,000 in as many
+        // fields, 5.5 KB, 22 s.
+        let one = |n: usize| {
+            doc(&format!(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>{}</w:instrText>\
+                 <w:fldChar w:fldCharType=\"separate\"/>{}</w:r></w:p>",
+                "A".repeat(5 * n),
+                "<w:t>x</w:t>".repeat(n)
+            ))
+        };
+        let nested = |n: usize| {
+            doc(&format!(
+                "<w:p>{}{}{}</w:p>",
+                "<w:fldSimple w:instr=\"A\">".repeat(n),
+                "<w:r><w:t>x</w:t></w:r>".repeat(n),
+                "</w:fldSimple>".repeat(n)
+            ))
+        };
+        let read = |x: &String| assert!(!parse_document_xml(x).unwrap().is_empty());
+        assert_linear("texts in one field", 1_000, one, read);
+        assert_linear("texts in nested fields", 1_000, nested, read);
     }
 
     #[cfg(feature = "ocr")]
@@ -4136,6 +4028,94 @@ mod tests {
     }
 
     #[test]
+    fn a_lists_name_is_kept_once_however_long() {
+        // Kept by each paragraph, a name of 1 MB over 10,000 of them, a 6
+        // KB .docx, aborted the process at 8 GB.
+        let name = "A".repeat(1_000);
+        let numbering = numbering_xml(
+            &[(&name, OUTLINE), ("0", OUTLINE)],
+            &format!(
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"{name}\"/></w:num>\
+                 <w:num w:numId=\"2\"><w:abstractNumId w:val=\"{name}\"/></w:num>\
+                 <w:num w:numId=\"3\"><w:abstractNumId w:val=\"0\"/></w:num>"
+            ),
+        );
+        let n = Numbering::new(Some(&numbering), None);
+        let list = |id: &str| -> Option<usize> {
+            let (num, _) = n.resolve(Some(id), None, None)?;
+            num.map(|num| n.list_of(num))
+        };
+        assert!(list("1").is_some() && list("1") == list("2"));
+        assert!(list("3").is_some() && list("3") != list("1"));
+        assert_eq!(list("4"), None);
+    }
+
+    #[test]
+    fn a_label_is_spent_as_it_is_made() {
+        // In a cell, a label was kept with its text, which is spent once
+        // the table ends: one of 1 MB on 10,000 paragraphs, a 4.4 KB .docx,
+        // aborted the process at 8 GB. One of spaces is made and not shown.
+        // A document cut short in its cell spends no cell at all: only the
+        // labels, as they are made, refuse it.
+        let whole = "</w:tc></w:tr></w:tbl></w:body></w:document>";
+        for text in ["A".repeat(100_000), " ".repeat(100_000)] {
+            let numbering = numbering_xml(
+                &[("0", &[("decimal", &text, "")])],
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>",
+            );
+            let read = |paragraphs: usize, end: &str| {
+                let body = item("1", 0, "").repeat(paragraphs);
+                parse_body(
+                    &format!("<w:document {NS}><w:body><w:tbl><w:tr><w:tc>{body}{end}"),
+                    &HashSet::new(),
+                    &TitleStyles::new(),
+                    Numbering::new(Some(&numbering), None),
+                    &mut Budget::new(64 << 20, 0),
+                )
+            };
+            assert!(read(1, whole).is_ok());
+            for end in [whole, ""] {
+                let refused = matches!(read(100, end), Err(DocxError::TooLarge(_)));
+                assert!(
+                    refused,
+                    "{:?} label, cut short: {}",
+                    &text[..1],
+                    end.is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_paragraph_copies_none_of_the_numbering_it_names() {
+        // A bullet's text, or the name of a style's base, of hundreds of
+        // characters for each of the `n` paragraphs, so that one copy of it
+        // at each costs more than reading them. One of 2 MB over 40,000
+        // empty ones, a 14 KB .docx, took 18 s.
+        let bullets = |n: usize| {
+            let numbering = numbering_xml(
+                &[("0", &[("bullet", &"A".repeat(500 * n), "")])],
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>",
+            );
+            (doc(&item("1", 0, "").repeat(n)), numbering, String::new())
+        };
+        let styled = |n: usize| {
+            let base = "S".repeat(100 * n);
+            let styles = format!(
+                "<w:styles {NS}><w:style w:type=\"paragraph\" w:styleId=\"a\"><w:basedOn w:val=\"{base}\"/></w:style>\
+                 <w:style w:type=\"paragraph\" w:styleId=\"{base}\"><w:basedOn w:val=\"b\"/></w:style></w:styles>"
+            );
+            (doc(&para(Some("a"), "").repeat(n)), String::new(), styles)
+        };
+        let read = |(x, numbering, styles): &(String, String, String)| {
+            let n = Numbering::new(Some(numbering), Some(styles));
+            parse_with_styles(x, &HashSet::new(), &TitleStyles::new(), n).unwrap();
+        };
+        assert_linear("a bullet's text", 1_000, bullets, read);
+        assert_linear("a style's base", 1_000, styled, read);
+    }
+
+    #[test]
     fn lists_drawn_from_one_numbering_count_on_unless_one_restarts() {
         let nx = numbering_xml(
             &[("0", OUTLINE)],
@@ -4155,6 +4135,31 @@ mod tests {
             numbered(&body, &nx, None),
             ["1. one", "2. carries on", "5. starts at five", "6. six"]
         );
+    }
+
+    #[test]
+    fn a_lists_own_level_stands_for_the_one_it_is_drawn_from() {
+        let nx = numbering_xml(
+            &[("0", OUTLINE)],
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">
+                 <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperLetter"/>
+                   <w:lvlText w:val="(%1)"/></w:lvl></w:lvlOverride></w:num>"#,
+        );
+        let body = [item("1", 0, "its own"), item("1", 0, "again")].concat();
+        assert_eq!(numbered(&body, &nx, None), ["(A) its own", "(B) again"]);
+    }
+
+    #[test]
+    fn an_item_of_a_list_the_file_does_not_define_keeps_its_depth() {
+        let nx = numbering_xml(&[("0", OUTLINE)], "");
+        let n = Numbering::new(Some(&nx), None);
+        let body = doc(&item("7", 2, "deep"));
+        let els = parse_with_styles(&body, &HashSet::new(), &TitleStyles::new(), n).unwrap();
+        assert_eq!(
+            (els[0].kind.as_str(), els[0].text.as_str()),
+            ("doc:ListItem", "deep")
+        );
+        assert_eq!(els[0].depth, 2);
     }
 
     #[test]
@@ -4933,16 +4938,105 @@ mod tests {
     #[test]
     fn what_follows_keeps_each_list_item_on_its_element() {
         let p = |t: &str| element("doco:Paragraph", t.into(), None);
-        let mut f = Following::default();
+        // Each element with a number it is told by, or none at 0.
+        let reads = |texts: &[(&str, usize)]| {
+            let mut r = Reads::default();
+            for (at, &(t, level)) in texts.iter().enumerate() {
+                r.push(p(t));
+                if level > 0 {
+                    let n = Numbered {
+                        level,
+                        list: 0,
+                        titled: false,
+                        capitals: false,
+                    };
+                    r.number(at, n);
+                }
+            }
+            r
+        };
         // A box of a note and an item, then its group's figure before it.
-        f.extend(vec![p("note"), p("item")], vec![(1, None)]);
+        let mut f = Reads::default();
+        f.join(&mut reads(&[("note", 0), ("item", 2)]));
         f.insert(0, element("doco:Figure", String::new(), None));
-        let mut out = vec![p("anchor")];
-        let mut outline: Vec<Outlined> = vec![(0, None)];
-        f.place(&mut out, &mut outline);
-        let at: Vec<&str> = outline.iter().map(|(i, _)| out[*i].text.as_str()).collect();
-        assert_eq!(at, ["anchor", "item"]);
-        assert_eq!(f.len(), 0);
+        // Placed after less and after more than it holds.
+        let anchors: Vec<String> = (0..9).map(|i| format!("anchor {i}")).collect();
+        for before in [1, 2, 9] {
+            let anchors = &anchors[..before];
+            let mut follows = Reads::default();
+            follows.join(&mut f);
+            let numbered: Vec<(&str, usize)> = anchors
+                .iter()
+                .zip(1..)
+                .map(|(t, n)| (t.as_str(), n))
+                .collect();
+            let mut out = reads(&numbered);
+            out.join(&mut follows);
+            assert_eq!((f.len(), follows.len()), (0, 0));
+            let (elements, outline) = out.into_parts();
+            let texts: Vec<&str> = elements.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(texts[..before], *anchors);
+            assert_eq!(texts[before..], ["", "note", "item"]);
+            let levels: Vec<(usize, usize)> = outline.iter().map(|(i, n)| (*i, n.level)).collect();
+            let mut want: Vec<(usize, usize)> = (0..before).map(|i| (i, i + 1)).collect();
+            want.push((before + 2, 2));
+            assert_eq!(levels, want);
+            f.join(&mut reads(&[("note", 0), ("item", 2)]));
+            f.insert(0, element("doco:Figure", String::new(), None));
+        }
+    }
+
+    #[test]
+    fn a_cells_text_taken_leaves_what_is_no_text_as_it_was() {
+        let n = || Numbered {
+            level: 2,
+            list: 0,
+            titled: false,
+            capitals: false,
+        };
+        let mut r = Reads::default();
+        for (at, kind) in ["doco:Paragraph", "doco:Figure", "doc:ListItem"]
+            .iter()
+            .enumerate()
+        {
+            r.push(element(kind, format!("{at}"), None));
+            r.number(at, n());
+        }
+        assert_eq!(r.take_text(0).as_deref(), Some("0 2"));
+        let (elements, outline) = r.into_parts();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].kind, "doco:Figure");
+        assert_eq!((outline[0].0, outline[0].1.level), (0, 2));
+    }
+
+    #[test]
+    fn text_boxes_in_one_another_are_read_in_linear_time() {
+        // Each level moved all the deeper ones held: 40,000 levels, a 7.7
+        // KB .docx, took over 60 s.
+        let nested = |n: usize| {
+            let open = "<w:p><w:r><w:t>x</w:t><w:txbxContent>".repeat(n);
+            doc(&(open + &"</w:txbxContent></w:r></w:p>".repeat(n)))
+        };
+        assert_linear("nested text boxes", 1_000, nested, |x| {
+            assert!(!parse_document_xml(x).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_figure_is_placed_without_a_pass_over_the_list_items_before_it() {
+        // Each went over every item waiting in the table: 160,000 of each,
+        // a 37 KB .docx, took 8.6 s.
+        let figures = |n: usize| {
+            let items = "<w:p><w:pPr><w:numPr/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>".repeat(n);
+            doc(&format!(
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>y</w:t><w:txbxContent>{items}</w:txbxContent>\
+                 {}</w:r></w:p></w:tc></w:tr></w:tbl>",
+                "<w:object></w:object>".repeat(n)
+            ))
+        };
+        assert_linear("figures after a list", 2_000, figures, |x| {
+            assert!(!parse_document_xml(x).unwrap().is_empty());
+        });
     }
 
     #[test]
