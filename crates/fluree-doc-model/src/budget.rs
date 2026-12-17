@@ -862,10 +862,12 @@ impl Budget {
     /// whether it succeeds or is refused: for what is made and let go
     /// before the document goes on, a message attached to another whose
     /// body is read into elements for their text alone. Within it, `read`
-    /// is held to what is left, so its peak is too; once it returns, what
-    /// it made must be gone, or the document holds more than its budget.
-    /// The work it did stays spent, and the tables it counted are its own,
-    /// as in [`Budget::apart`].
+    /// is held to what is left, so its peak is too: what it means to keep
+    /// is spent in it while what it reads from still is. What it returns
+    /// is given back with the rest, so the caller spends again what it
+    /// keeps of it, or the document holds more than its budget. The work
+    /// it did stays spent, and the tables it counted are its own, as in
+    /// [`Budget::apart`].
     pub fn released<R>(&mut self, read: impl FnOnce(&mut Budget) -> R) -> R {
         let memory = self.memory;
         let r = self.apart(read);
