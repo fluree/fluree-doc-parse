@@ -89,7 +89,10 @@ pub struct Email {
     /// What the file holds that is not read, in words: an Outlook message's
     /// body whose RTF does not read, or an attachment it names and does not
     /// hold (a file kept online). For a caller to say, rather than have it
-    /// lost without a word.
+    /// lost without a word. Of an Outlook message, with what the messages
+    /// attached whole in it leave out, the first 20 are said and the rest
+    /// counted (`and 12 more`); a message attached whole is named by the
+    /// first 100 characters of its subject.
     pub left_out: Vec<String>,
 }
 
@@ -360,10 +363,13 @@ impl Read {
             shown_unread: false,
             budget,
             around: Vec::new(),
-            left_out: m.left_out,
+            left_out: Vec::new(),
             provenance,
             formatted: None,
         };
+        // What it leaves out, bounded with what the messages in it do; a
+        // body that does not read adds to it as it is made.
+        let mut notes = m.left_out;
         // The body is made into elements before the files are read: the
         // `.eml`s written of the messages attached whole in it stay spent
         // while they are held, and take what the body leaves, rather than
@@ -376,7 +382,9 @@ impl Read {
             // files are not read for nothing.
             let refused = made.is_err();
             read.formatted = Some(made);
+            notes.extend(std::mem::take(&mut read.left_out));
             if refused {
+                read.left_out = notes.into_vec();
                 return read;
             }
         }
@@ -386,11 +394,12 @@ impl Read {
             properties,
             0,
             &mut read.budget,
-            &mut read.left_out,
+            &mut notes,
             &mut nested,
             &mut ahead,
         );
-        read.left_out.extend(properties.unread().map(String::from));
+        notes.extend(properties.unread().map(String::from));
+        read.left_out = notes.into_vec();
         read
     }
 }

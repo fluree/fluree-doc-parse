@@ -1058,6 +1058,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_messages_attached_deep_leave_out_is_said_in_a_bounded_list() {
+        // Four messages each attached in the one before, each with a
+        // subject of 2,000 characters; the last carries 500 files, each
+        // with a property of no known length. Each subject prefixed whole
+        // to each note of the messages in it made 8.1 MB of notes from
+        // 44 KB; a subject of 50,000 characters over 20,000 files, 2 GB.
+        const SERVER_ID: u16 = 0x00FB;
+        let subject = |d: usize| format!("{d}{}", "s".repeat(2_000));
+        let file = [
+            opens_file(),
+            attribute(2, ATT_ATTACHMENT_PROPS, &list(&[typed(0x6740, SERVER_ID)])),
+        ]
+        .concat();
+        let mut inner = stream(
+            &[
+                vec![attribute(
+                    1,
+                    ATT_MESSAGE_PROPS,
+                    &list(&[text(SUBJECT, &subject(4))]),
+                )],
+                vec![file; 500],
+            ]
+            .concat(),
+        );
+        for d in (0..4).rev() {
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            inner = stream(&[
+                attribute(1, ATT_MESSAGE_PROPS, &list(&[text(SUBJECT, &subject(d))])),
+                opens_file(),
+                attribute(
+                    2,
+                    ATT_ATTACHMENT_PROPS,
+                    &list(&[sized(ATTACH_DATA, OBJECT, &object)]),
+                ),
+            ]);
+        }
+        let email = parse(&inner).unwrap();
+        let said: usize = email.left_out.iter().map(String::len).sum();
+        assert_eq!(email.left_out.len(), mapi::MAX_NOTES + 1, "{said} bytes");
+        assert!(said < 30_000, "{said} bytes");
+        // The first notes, each naming the messages it is in by the start
+        // of their subjects, then how many more there are in all.
+        let note = &email.left_out[0];
+        assert!(
+            note.starts_with(&format!("in 1{}….eml: in 2", "s".repeat(99)))
+                && note.ends_with("attachment with no name: its properties from one of type 0x00FB on (the format does not say how long a value of that type is)"),
+            "{note}"
+        );
+        // Two notes a file: the property, and the file it does not hold.
+        assert_eq!(
+            email.left_out[mapi::MAX_NOTES],
+            format!("and {} more", 2 * 500 - mapi::MAX_NOTES)
+        );
+    }
+
+    #[test]
     fn messages_attached_in_rich_text_leave_the_budget_to_the_body() {
         // Twenty paragraphs, about 45 KB of the budget read.
         let body = |what: &str| {
@@ -1147,8 +1203,14 @@ pub(crate) mod tests {
         assert!(read.iter().all(|&n| n == 0 || n == 20 * 101), "{read:?}");
         let unread = read.iter().filter(|&&n| n == 0).count();
         assert!((1..30).contains(&unread), "{read:?}");
-        assert_eq!(email.left_out.len(), unread, "{:?}", email.left_out);
-        for said in &email.left_out {
+        // The first said, the rest counted.
+        let said = unread.min(mapi::MAX_NOTES);
+        let mut notes = email.left_out.clone();
+        if unread > said {
+            assert_eq!(notes.pop(), Some(format!("and {} more", unread - said)));
+        }
+        assert_eq!(notes.len(), said, "{notes:?}");
+        for said in &notes {
             assert!(
                 said.starts_with("in Report ") && said.contains(".eml: the body ("),
                 "{said}"

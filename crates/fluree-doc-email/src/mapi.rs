@@ -15,6 +15,17 @@ use std::ops::Range;
 /// on how deep that goes keeps a hostile file finite.
 pub const MAX_DEPTH: usize = 8;
 
+/// The most notes [`crate::Email::left_out`] keeps of an Outlook message,
+/// the rest counted in one more ([`Notes`]). A file can name far more that
+/// it does not hold than anyone reads, and each message attached whole
+/// lifts its notes into those of the message it is in.
+pub const MAX_NOTES: usize = 20;
+
+/// The most characters of a name a note gives ([`noted`]): a subject of
+/// any length names a message attached whole, and is said before each
+/// note of what that message leaves out.
+const NOTED_CHARS: usize = 100;
+
 // Property identifiers, from [MS-OXPROPS].
 pub const SUBJECT: u16 = 0x0037;
 pub const SENT_REPRESENTING_NAME: u16 = 0x0042;
@@ -132,10 +143,68 @@ pub struct Msg {
     pub body: Body,
     pub attachments: Vec<AttachedFile>,
     /// [`crate::Email::left_out`].
-    pub left_out: Vec<String>,
+    pub left_out: Notes,
     /// The messages attached whole in it, in the order of
     /// [`Msg::attachments`].
     pub nested: Vec<Nested>,
+}
+
+/// What a message leaves out, in words ([`crate::Email::left_out`]): the
+/// first [`MAX_NOTES`] notes, then how many more there are. Those of a
+/// message attached whole in it count as its own, so however many and
+/// however deep, a message says at most [`MAX_NOTES`] and one more.
+#[derive(Debug, Default)]
+pub struct Notes {
+    said: Vec<String>,
+    more: usize,
+}
+
+impl Notes {
+    pub fn push(&mut self, note: String) {
+        self.push_with(|| note);
+    }
+
+    /// A note made only where it is kept: one past the bound is counted.
+    fn push_with(&mut self, note: impl FnOnce() -> String) {
+        if self.said.len() < MAX_NOTES {
+            self.said.push(note());
+        } else {
+            self.more += 1;
+        }
+    }
+
+    /// The notes of a message attached whole in this one, each said with
+    /// `of`, and those it counts.
+    fn lift(&mut self, inner: Notes, of: impl Fn(&str) -> String) {
+        for note in &inner.said {
+            self.push_with(|| of(note));
+        }
+        self.more = self.more.saturating_add(inner.more);
+    }
+
+    /// The notes as [`crate::Email::left_out`] gives them.
+    pub fn into_vec(self) -> Vec<String> {
+        let mut said = self.said;
+        if self.more > 0 {
+            said.push(format!("and {} more", self.more));
+        }
+        said
+    }
+}
+
+impl Extend<String> for Notes {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, notes: I) {
+        notes.into_iter().for_each(|n| self.push(n));
+    }
+}
+
+impl std::ops::Deref for Notes {
+    type Target = [String];
+
+    /// The notes kept.
+    fn deref(&self) -> &[String] {
+        &self.said
+    }
 }
 
 /// A message attached whole in another, as the `.eml` it is written into.
@@ -148,6 +217,9 @@ pub struct Nested {
     held: usize,
     /// What the outer message's `left_out` says of it.
     notes: Range<usize>,
+    /// How many of its notes the outer message's `left_out` counts rather
+    /// than says.
+    counted: usize,
 }
 
 /// The message `props` holds: its header and its body. The files it
@@ -208,7 +280,7 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
     let shown = raw_date.or_else(|| own.date.as_deref().and_then(date::to_rfc5322));
     let header = crate::header_text(&own, shown.as_deref());
 
-    let mut left_out = Vec::new();
+    let mut left_out = Notes::default();
     // The plain text, unless a sender's converter left markup in it.
     let body = match (
         props.string(BODY).map(|b| b.replace("\r\n", "\n")),
@@ -317,7 +389,7 @@ pub fn files(
     props: &impl Properties,
     depth: usize,
     budget: &mut Budget,
-    left_out: &mut Vec<String>,
+    left_out: &mut Notes,
     nested: &mut Vec<Nested>,
     ahead: &mut usize,
 ) -> Vec<AttachedFile> {
@@ -327,7 +399,7 @@ pub fn files(
             .iter()
             .find_map(|&id| a.string(id))
             .and_then(|n| crate::base_name(&n));
-        let name = filename.as_deref().unwrap_or("with no name");
+        let name = noted(filename.as_deref().unwrap_or("with no name"));
         let of = |what| format!("attachment {name}: {what}");
         left_out.extend(a.dropped().into_iter().map(of));
         if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
@@ -357,19 +429,20 @@ pub fn files(
                 false,
                 bytes,
             );
+            let stem = noted(&stem);
             if let Err(e) = spend_part(&file, depth, false, budget, ahead) {
                 budget.free_blocks(held);
                 left_out.push(format!("attachment {stem}.eml ({e})"));
                 continue;
             }
             // The `.eml` written has no place to say it.
-            let of = |what: &String| format!("in {stem}.eml: {what}");
-            let from = left_out.len();
-            left_out.extend(inner.left_out.iter().map(of));
+            let (from, counted) = (left_out.len(), left_out.more);
+            left_out.lift(inner.left_out, |what| format!("in {stem}.eml: {what}"));
             nested.push(Nested {
                 at: out.len(),
                 held,
                 notes: from..left_out.len(),
+                counted: left_out.more - counted,
             });
             out.push(file);
             continue;
@@ -524,6 +597,15 @@ fn embed(
     (m, written)
 }
 
+/// `name` as a note gives it: its first [`NOTED_CHARS`] characters, and
+/// `…` where it goes on.
+fn noted(name: &str) -> Cow<'_, str> {
+    match name.char_indices().nth(NOTED_CHARS) {
+        Some((at, _)) => Cow::Owned(format!("{}…", &name[..at])),
+        None => Cow::Borrowed(name),
+    }
+}
+
 /// The text of an attached message's RTF `body`, for its `.eml`, spent
 /// from `budget` and kept spent. Its elements are let go once their text is
 /// made, so what they spent is given back ([`Budget::released`]): a message
@@ -640,7 +722,7 @@ fn write_fitting(
     leave_out(m, 0, &e, budget);
     budget.free_blocks(std::mem::take(files_held));
     for a in std::mem::take(&mut m.attachments) {
-        let name = a.info.filename.as_deref().unwrap_or("with no name");
+        let name = noted(a.info.filename.as_deref().unwrap_or("with no name"));
         m.left_out.push(format!("attachment {name} ({e})"));
     }
     write_eml(m, budget)
@@ -661,6 +743,7 @@ fn leave_out(m: &mut Msg, keep: usize, e: &TooLarge, budget: &mut Budget) {
         budget.free_blocks(n.held);
         file[n.at] = true;
         note[n.notes.clone()].fill(true);
+        m.left_out.more -= n.counted;
         names.push(m.attachments[n.at].info.filename.clone());
     }
     let mut i = 0;
@@ -669,7 +752,7 @@ fn leave_out(m: &mut Msg, keep: usize, e: &TooLarge, budget: &mut Budget) {
         !file[i - 1]
     });
     let mut i = 0;
-    m.left_out.retain(|_| {
+    m.left_out.said.retain(|_| {
         i += 1;
         !note[i - 1]
     });
@@ -677,7 +760,7 @@ fn leave_out(m: &mut Msg, keep: usize, e: &TooLarge, budget: &mut Budget) {
         .clone()
         .within("left out: with it, this message's .eml would hold");
     for name in names {
-        let name = name.as_deref().unwrap_or("with no name");
+        let name = noted(name.as_deref().unwrap_or("with no name"));
         m.left_out.push(format!("attachment {name} ({why})"));
     }
 }
@@ -1002,18 +1085,20 @@ mod tests {
             header: String::new(),
             body: Body::Plain("b".repeat(body)),
             attachments: Vec::new(),
-            left_out: vec!["the sender's address".into()],
+            left_out: Notes::default(),
             nested: Vec::new(),
         };
+        m.left_out.push("the sender's address".into());
         for k in 0..nested {
             let held = block_footprint(forwarded);
             budget.spend_blocks(held).unwrap();
-            let at = m.left_out.len();
+            let (at, counted) = (m.left_out.len(), m.left_out.more);
             m.left_out.push(format!("in Fwd{k}.eml: a note"));
             m.nested.push(Nested {
                 at: m.attachments.len(),
                 held,
-                notes: at..at + 1,
+                notes: at..m.left_out.len(),
+                counted: m.left_out.more - counted,
             });
             let (name, bytes) = (format!("Fwd{k}.eml"), vec![b'f'; forwarded]);
             let eml = AttachedFile::new(Some(name), "message/rfc822".into(), false, bytes);
@@ -1118,6 +1203,35 @@ mod tests {
         // Not even that: none written.
         let (_, written, _) = fitted([0, 0, 0, 10], 64);
         assert!(written.is_err());
+    }
+
+    #[test]
+    fn notes_counted_of_a_message_left_out_are_counted_no_more() {
+        // Twenty-five forwarded, their `.eml`s held, and room to write two
+        // of them: the notes of the last six were counted, not said, and
+        // go with them, each said in its place as far as there is room.
+        let shape = [10_000, 1_000, 25, 1_000];
+        let mut probe = Budget::new(u64::MAX, u64::MAX);
+        let (two, _, _) = outer([10_000, 1_000, 2, 1_000], &mut probe);
+        let mut all = Budget::new(u64::MAX, u64::MAX);
+        outer(shape, &mut all);
+        let (m, written, _) = fitted(shape, all.memory_spent() + eml_size(&two));
+        assert!(written.is_ok());
+        let kept = m.nested.len();
+        assert!((1..19).contains(&kept), "{kept} kept");
+        let notes = m.left_out.into_vec();
+        assert_eq!(notes.len(), MAX_NOTES + 1);
+        assert_eq!(notes[kept], format!("in Fwd{}.eml: a note", kept - 1));
+        assert!(notes[kept + 1].starts_with(&format!("attachment Fwd{kept}.eml (left out")));
+        assert_eq!(notes[MAX_NOTES], "and 6 more");
+    }
+
+    #[test]
+    fn a_name_in_a_note_is_cut_after_its_first_characters() {
+        assert_eq!(noted("Q3 report.pdf"), "Q3 report.pdf");
+        let long = "é".repeat(NOTED_CHARS);
+        assert_eq!(noted(&long), long);
+        assert_eq!(noted(&format!("{long}x")), format!("{long}…"));
     }
 
     #[test]
