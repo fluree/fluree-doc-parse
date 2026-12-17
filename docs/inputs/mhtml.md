@@ -29,11 +29,12 @@ HTML reader's.
   pages it opens are read in its place (each sheet of the workbook), each as
   the page of the frame its link targets, and its links are not. A page whose
   links open no page the archive holds (a browser saves the pages shown, not
-  the others a menu names) is read as a page. A page so opened that links
-  within its own frame (a sheet to the next, an article back to the home
-  page) is read as a page, not taken for navigation too, and the pages it
-  opens there that nothing else does (a table of contents' chapters) are read
-  once the rest is. A frameset none of whose frames the archive holds is read
+  the others a menu names) is read as a page. A page so opened is read as a
+  page whatever it links to, never taken for navigation in turn: a news page
+  linking to a sub-menu keeps its text, and only the sub-menu is not read. The
+  pages it opens in its own frame that nothing else does (a sheet's link to
+  the next, a table of contents' chapters) are read once the rest is, as pages
+  too. A frameset none of whose frames the archive holds is read
   as the page it is.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
