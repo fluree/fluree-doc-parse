@@ -6,7 +6,29 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read.
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  page of the language it states where its declared code page does not
+  read it, the message's strings deciding together, and where it declares
+  none. Its HTML body, where the message names no code page for it, or one
+  unknown, is read in the charset its `<meta>` declares, else in the page
+  its 8-bit strings are found in; where no string past ASCII tells (a
+  message of Unicode strings), in the page it declares for them, or in its
+  language's where that is Windows-1252; it was read as Windows-1252,
+  unless valid UTF-8. Under UTF-16 the same, unless its bytes show UTF-16
+  from their first character, and under US-ASCII, Latin-1 or Windows-1252
+  valid UTF-8 and its `<meta>` come first. Code pages 51949 (EUC-KR) and
+  38598 (Hebrew) are read.
+- An HTML file, and an Outlook message's HTML body, that declares UTF-8 in
+  its `<meta>` and of which UTF-8 reads next to nothing (a page in
+  Windows-1252 saved under a template's `<meta charset="utf-8">`) is read as
+  declaring nothing: an HTML file in Windows-1252, a message's body in the
+  page its strings are found in, where most of its accented letters were
+  U+FFFD; so is one of Windows-1250 whose capitals read as letters of
+  another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
+  first that declares one known and fitting: `charset=` in a page's text, or
+  in a description, declares nothing. `iso-2022-kr` and the other labels of
+  the `replacement` encoding declare nothing, where they made the page one
+  U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -18,7 +40,8 @@
   takes the document's `&mut Budget` and returns
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
+  files, as a pair; `fluree_doc_ooxml::short_name` and
+  `fluree_doc_html::decode_or` are new.
 
 ## 1.0.0 - 2026-12-04
 
