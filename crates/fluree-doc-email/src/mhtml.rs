@@ -15,7 +15,9 @@
 //! * **A frameset** (Excel saves a workbook so, a sheet a frame) is read as
 //!   the pages its frames show, in the order it sets them. A frame whose
 //!   links open pages in another frame (Excel's sheet tabs, a site's menu)
-//!   is navigation: the pages it opens are read in its place. Frames set in
+//!   is navigation: the pages it opens are read in its place, each as in
+//!   the frame its link targets, so that a page's link within its own frame
+//!   (from sheet to sheet) does not make it navigation too. Frames set in
 //!   a page (`<iframe>`), for the most part a site's advertising and
 //!   widgets, are left out, and [`Archive::left_out`] says so. An HTML part
 //!   no frame names (Word's `header.htm`) is not read.
@@ -172,10 +174,12 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Archive, MhtmlE
 /// order it sets them, a frame that is a frameset in turn read as its own.
 /// A frame whose links open pages in another frame (Excel's sheet tabs, a
 /// site's menu) is the frameset's navigation: what it opens, where the
-/// archive holds it, is read in its place, and its links are not. A
-/// frameset none of whose frames the archive holds is read as the page it
-/// is, for the text it holds for a browser that shows no frames. A part no
-/// frame names (Word's `header.htm`, whose header and footer a page draws
+/// archive holds it, is read in its place, as in the frame its link
+/// targets (a link of its own to that frame, Excel's from sheet to sheet,
+/// does not make it navigation too), and its links are not. A frameset
+/// none of whose frames the archive holds is read as the page it is, for
+/// the text it holds for a browser that shows no frames. A part no frame
+/// names (Word's `header.htm`, whose header and footer a page draws
 /// through its style sheet) is not read. Whether a page read sets in a
 /// frame a page the archive holds that is not read.
 fn show(
@@ -228,10 +232,20 @@ fn show(
             })
             .collect();
         if !elsewhere.is_empty() {
-            let opens = elsewhere
-                .iter()
-                .filter_map(|a| index.find(base, a[0].as_deref()?));
-            next.extend(opens.collect::<Vec<_>>().into_iter().rev());
+            // A page opened is set in the frame its link targets, where no
+            // frame sets it already: a link it holds to that frame is then
+            // its own, and does not make it navigation in turn.
+            let opens: Vec<usize> = elsewhere
+                .into_iter()
+                .filter_map(|mut a| {
+                    let at = index.find(base, a[0].as_deref()?)?;
+                    if frame_of[at].is_none() {
+                        frame_of[at] = a[1].take();
+                    }
+                    Some(at)
+                })
+                .collect();
+            next.extend(opens.into_iter().rev());
             continue;
         }
         framed.extend(
@@ -694,6 +708,49 @@ mod tests {
         let read = parse(&archive("", "", &parts)).unwrap();
         assert_eq!(texts(&read), ["Sheet one", "Sheet two", "Sheet three"]);
         assert_eq!(read.info.title.as_deref(), Some("Plan"));
+        assert!(read.left_out.is_empty());
+        // A sheet the tab bar opens that links to another sheet, in the
+        // sheet's frame, is still a sheet, not navigation.
+        let mut linked = parts;
+        linked[2].1 = "<table><tr><td>Sheet two</td>\
+             <td><a href=\"sheet003.htm#RANGE!A1\" target=\"frSheet\">go</a></td></tr></table>";
+        let read = parse(&archive("", "", &linked)).unwrap();
+        assert_eq!(
+            texts(&read),
+            ["Sheet one", "Sheet two", "go", "Sheet three"],
+            "{:?}",
+            texts(&read)
+        );
+    }
+
+    #[test]
+    fn a_page_a_menu_opens_is_read_whatever_it_links_to() {
+        // A site's menu opens its pages in the frame `main`; the page it
+        // opens links back to another in that frame, its own.
+        let part = |path: &str, text: &'static str| {
+            (
+                format!("Content-Type: text/html\r\nContent-Location: http://x/{path}"),
+                text,
+            )
+        };
+        let parts = [
+            part(
+                "",
+                "<frameset cols=\"20%,*\"><frame src=menu name=menu><frame src=home name=main></frameset>",
+            ),
+            part(
+                "menu",
+                "<a href=home target=main>Home</a> <a href=news target=main>News</a>",
+            ),
+            part("home", "<p>Home text</p>"),
+            part(
+                "news",
+                "<p>News text</p><p><a href=home target=main>Back</a></p>",
+            ),
+        ];
+        let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (h.as_str(), *b)).collect();
+        let read = parse(&archive("", "", &parts)).unwrap();
+        assert_eq!(texts(&read), ["Home text", "News text", "Back"]);
         assert!(read.left_out.is_empty());
     }
 
