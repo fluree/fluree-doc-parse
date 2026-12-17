@@ -204,9 +204,11 @@ Bodies are decoded from base64 and quoted-printable, and from their declared
 charset. Text labelled `us-ascii` or `iso-8859-1` that is valid UTF-8 is
 read as UTF-8, since that mislabelling is common. A body that names no
 charset and is not valid UTF-8 is read as Windows-1252, not guessed at as
-an undeclared [text file](office-and-web.md#text-encodings) is: the mail
-standard (RFC 2045) gives such a body US-ASCII, which is read, as browsers
-read the label, as Windows-1252, the same as a body labelled `us-ascii`.
+an undeclared [text file](office-and-web.md#text-encodings) is: the MIME
+standard gives a text part with no charset parameter US-ASCII (RFC 2046
+§4.1.2; RFC 2045 §5.2 does the same for a part with no Content-Type),
+which is read, as browsers read the label, as Windows-1252, the same as a
+body labelled `us-ascii`.
 Headers encoded as `=?utf-8?Q?…?=`, and attachment names encoded as
 `filename*=utf-8''…`, are decoded.
 
