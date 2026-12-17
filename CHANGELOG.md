@@ -35,6 +35,11 @@
   Markdown, which dropped the tags of some of its blocks and ran their lines
   together. A path's pattern or a power (`2**3**2`) is no longer taken for
   bold in any text.
+- Text marked as UTF-8 and then marked as UTF-16 (`EF BB BF FF FE`), or
+  whose first tag past the UTF-8 mark is in UTF-16, is decoded in UTF-16
+  (`fluree_doc_text::decode`), as detection already read it. It was decoded
+  as UTF-8: the UTF-16 mark came out as two replacement characters and every
+  character past ASCII was lost. A second UTF-8 mark is still a character.
 - `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
   in rich text as, is read as a `.msg` is: its header where it has one, its
   body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
