@@ -1728,6 +1728,26 @@ mod tests {
     }
 
     #[test]
+    fn a_utf8_character_a_window_cuts_does_not_change_what_is_xml() {
+        // The head window ends within `数`, the tail window starts within
+        // one: the head's last line and the tail's first are cut, and are
+        // the lines each end leaves out.
+        let body = "<e>数据</e>\n".repeat(20_000);
+        let data = (0..14)
+            .flat_map(|p| (0..14).map(move |q| (p, q)))
+            .map(|(p, q)| format!("<log{}>\n{body}</log>{}\n", " ".repeat(p), " ".repeat(q)))
+            .find(|d| !d.is_char_boundary(XML_WINDOW) && !d.is_char_boundary(d.len() - XML_WINDOW))
+            .unwrap();
+        let (head, tail) = xml_windows(data.as_bytes()).unwrap();
+        assert!(head.ends_with(char::REPLACEMENT_CHARACTER));
+        assert!(tail.starts_with(char::REPLACEMENT_CHARACTER));
+        assert!(opens_as_xml(data.as_bytes()));
+        // Its words, cut as well, are as many lines of words.
+        let words = format!("<notes>\n{}</notes>\n", "数据和文字。\n".repeat(20_000));
+        assert!(!opens_as_xml(words.as_bytes()));
+    }
+
+    #[test]
     fn an_xml_file_in_utf_16_is_told_by_its_text() {
         let utf16 = |text: &str, little: bool, mark: bool| -> Vec<u8> {
             let mut bytes = Vec::new();
