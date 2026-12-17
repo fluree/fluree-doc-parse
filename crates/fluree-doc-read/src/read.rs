@@ -129,17 +129,16 @@ pub enum ReadError {
     /// source, as no reader's malformed input is.
     NotUtf8(std::string::FromUtf8Error),
     /// A Markdown, text or HTML document past its budget (`what` names it:
-    /// `"Markdown"`, `"text"`, `"HTML"`). The bound passed is its source,
-    /// and in its message, as every reader's is.
+    /// `"Markdown"`, `"text"`, `"HTML"`). Its message says the bound passed;
+    /// [`ReadError::limit_passed`] gives it.
     TooLarge {
         what: &'static str,
         source: TooLarge,
     },
     /// What the format's reader says: a file that is not what it was taken
-    /// for, or one past its budget. It stands for the reader's error: its
-    /// message is that error's, and its source that error's source (the
-    /// [`TooLarge`] of a reader past its budget), so a chain of sources says
-    /// each once.
+    /// for, or one past its budget. Its message is the reader's error's,
+    /// which says the bound passed where there is one;
+    /// [`ReadError::limit_passed`] finds it among that error's sources.
     Reader(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -160,13 +159,29 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-impl std::error::Error for ReadError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+/// No variant has a source: each message already says all its cause says
+/// (a reader's error, the bound passed, where the text is not UTF-8), so a
+/// chain of sources (`{:#}`, an error report) says each once.
+impl std::error::Error for ReadError {}
+
+impl ReadError {
+    /// The bound a document passed, where that is why it was not read: the
+    /// [`TooLarge`] of a Markdown, text or HTML document, or the one a
+    /// reader's error holds as itself or among its sources. None where the
+    /// file was refused for another reason.
+    pub fn limit_passed(&self) -> Option<&TooLarge> {
         match self {
             ReadError::TooLarge { source, .. } => Some(source),
-            // Its message is the reader's own, so the reader's error is not
-            // its source too: what is after it, a limit passed, is.
-            ReadError::Reader(e) => e.source(),
+            ReadError::Reader(e) => {
+                let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e.as_ref());
+                while let Some(c) = cause {
+                    if let Some(t) = c.downcast_ref::<TooLarge>() {
+                        return Some(t);
+                    }
+                    cause = c.source();
+                }
+                None
+            }
             ReadError::NotUtf8(_) | ReadError::Unsupported(_) | ReadError::OwnReader(_) => None,
         }
     }

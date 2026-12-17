@@ -232,6 +232,10 @@ set as they are, and they are built by `Hint::named(…)`,
 `read`. The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in
 its flow are listed unread (`notes.unread_images`, `NotRead`) unless an
 `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.
+A `ReadError`'s message says all its cause says, so it has no source and a
+chain of sources says each cause once; `ReadError::limit_passed` gives the
+bound a document passed (`TooLarge`, its `limit()` and `max()`), where that
+is why it was not read.
 
 Records are told by `fluree_doc_read::route(&bytes, &hint, kind, planned)`,
 which says where a file of the kind `detect` told goes once records are

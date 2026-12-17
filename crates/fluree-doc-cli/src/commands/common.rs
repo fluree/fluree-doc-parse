@@ -335,12 +335,20 @@ pub(crate) fn refused(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// The limit `e` says was passed, where it is the error itself or one of
-/// its sources: none where the reader refused for another reason.
+/// its sources, or one a [`fluree_doc_read::ReadError`] among them holds (it
+/// has no source: its message says its cause): none where the reader
+/// refused for another reason.
 pub(crate) fn limit_passed<'a>(
     e: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a fluree_doc_model::budget::TooLarge> {
     let mut cause = Some(e);
     while let Some(c) = cause {
+        if let Some(t) = c
+            .downcast_ref::<fluree_doc_read::ReadError>()
+            .and_then(fluree_doc_read::ReadError::limit_passed)
+        {
+            return Some(t);
+        }
         if let Some(t) = c.downcast_ref::<fluree_doc_model::budget::TooLarge>() {
             return Some(t);
         }
