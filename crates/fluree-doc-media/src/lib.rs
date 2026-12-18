@@ -43,6 +43,7 @@ mod bytes;
 pub mod hear;
 mod probe;
 mod request;
+mod screen;
 mod split;
 pub mod subtitles;
 
@@ -60,10 +61,11 @@ pub use request::{
     DEFAULT_MAX_VIDEO_DURATION_MS, ENVELOPE_BYTES, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES,
     VIDEO_TOKENS_PER_SECOND,
 };
+pub use screen::{legible, merge_screen_text, MIN_CONFIDENCE};
 pub use split::{
     frame_figure, frame_part, one_sound_track, read_split, segment, sendable, split, split_with,
     time_frame_readings, Cut, Decoder, Frame, FrameOptions, FrameReport, Kept, Part, Split,
-    SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, THRESHOLD,
+    SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, TEXT_FRAMES, THRESHOLD,
     VIDEO_SOUND_PART_MS,
 };
 

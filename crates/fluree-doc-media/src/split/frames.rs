@@ -27,6 +27,11 @@ use std::path::Path;
 /// 0.1, and 54 of the 84 at 0.3.
 pub const THRESHOLD: f64 = 0.02;
 
+/// The most frames of one video looked at for their text
+/// ([`FrameOptions::for_text`]): twenty minutes at one a second. Past it
+/// they are further apart.
+pub const TEXT_FRAMES: usize = 1_200;
+
 /// What frames are kept of a video, and the bounds on them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -77,6 +82,29 @@ impl FrameOptions {
             max_frames: n,
             ..self
         }
+    }
+
+    /// The same, a frame's longest side `pixels` at most.
+    pub fn with_max_side(self, pixels: u32) -> Self {
+        FrameOptions {
+            max_side: pixels,
+            ..self
+        }
+    }
+
+    /// The frames of a video of `duration_ms` looked at for the text they
+    /// show, rather than for what the picture is: one at least every two
+    /// seconds and at most every second, so that a caption of two seconds
+    /// is in one, and its end is told; at most [`TEXT_FRAMES`], spread over
+    /// the whole of a longer video; and larger, as small print is read in
+    /// them.
+    pub fn for_text(duration_ms: Option<u64>) -> Self {
+        let spread = duration_ms.unwrap_or(0).div_ceil(TEXT_FRAMES as u64 - 1);
+        let gap = spread.max(1_000);
+        FrameOptions::default()
+            .with_gaps(gap, gap * 2)
+            .with_max_frames(TEXT_FRAMES)
+            .with_max_side(1280)
     }
 
     /// The same, a change told by a score of `threshold` or more.

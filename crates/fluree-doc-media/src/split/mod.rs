@@ -47,7 +47,7 @@ mod ts;
 mod webm;
 
 pub use demux::MAX_PACKETS;
-pub use frames::{Frame, FrameOptions, FrameReport, Kept, THRESHOLD};
+pub use frames::{Frame, FrameOptions, FrameReport, Kept, TEXT_FRAMES, THRESHOLD};
 pub use segment::{one_sound_track, segment};
 
 use crate::answer::{place_parts, PartAnswer, Reading};

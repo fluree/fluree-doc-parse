@@ -13,7 +13,8 @@
 //!   not where a voice changes;
 //! - no text on the screen and no shot: a video's pictures are not read.
 //!   Its sound is heard, and its notes say its picture was not
-//!   ([`PICTURE_NOT_READ`]);
+//!   ([`PICTURE_NOT_READ`]), for a caller that reads the text of its frames
+//!   beside it ([`merge_screen_text`](crate::merge_screen_text)) to drop;
 //! - provenance `asr`, evidence `speech` (a model's elements are `vlm`,
 //!   `model`);
 //! - the reading ([`TranscriptionReading`]) names the engine and its model
