@@ -500,7 +500,7 @@ pub const MIN_OCR_TEXT_CONFIDENCE: f64 = 0.95;
 /// described as what it is. A reading set aside as noise took no word.
 /// The lowest confidence is not weighed: one line of a typed letter is
 /// read at 0.84, where the worst words of the generated bar and line
-/// charts and of the flowchart are read at 0.95 or more, so a floor on it
+/// charts and of the flowchart are read at 0.948 or more, so a floor on it
 /// would turn the letter away before those charts. Measured in
 /// `docs/design/image-description.md` (`examples/describe_probe.rs`).
 pub fn ocr_verdict(read: &OcrEvidence) -> DescribeVerdict {
