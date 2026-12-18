@@ -45,9 +45,9 @@ Read as a [Word file](office-and-web.md#docx) is:
 - `text:s` is a space, a line break a line, a tab a space; the paragraphs
   and list items of a table cell are its text, one after the other.
 
-Not read: pictures and drawings, a text box inside a table cell, tracked
+Not read: drawings (shapes), a text box inside a table cell, tracked
 changes as such (the text as it stands is read), indexes' own generated
-entries beyond their text.
+entries beyond their text. Pictures are figures ([below](#pictures)).
 
 ## Spreadsheets (`.ods`)
 
@@ -69,15 +69,55 @@ a merge, laid out as far as the sheet's cells reach. So a few hundred bytes
 cannot ask for the sixteen billion cells a repeated row of repeated cells
 describes, nor for the copies of one long cell repeated across them. Rows
 past 1,048,576 and columns past 16,384 are not read.
-Frozen panes (in `settings.xml`) are not read.
+Frozen panes (in `settings.xml`) are not read. A picture is a figure
+([below](#pictures)) placed by the cell it is anchored to, as an XLSX
+sheet's is: after what starts above it or on its row to its left; one
+anchored to the sheet rather than a cell (`table:shapes`) comes last on it.
 
 ## Presentations (`.odp`)
 
 Read as a [deck](office-and-web.md#pptx) is: each slide a page, its title
 frame (`presentation:class="title"`) a level-1 heading, an outline frame's
 paragraphs list items, other frames' and shapes' text paragraphs, tables
-tables, in the slide's order. Speaker notes, pictures and charts are not
+tables, in the slide's order, and its pictures figures ([below](#pictures))
+where the slide places them. Speaker notes, and a chart's data, are not
 read.
+
+## Pictures
+
+**Output change:** a picture is a `doco:Figure`, in all three kinds, where
+it is read: after the paragraph it is anchored to (as a text box is), after
+the table whose cell holds it, where the body or the slide places a frame
+anchored to the page, or on a sheet by its cell. Before, pictures were left
+out. Its text is its description (`svg:desc`), else its title
+(`svg:title`), on one line, as a [DOCX picture](office-and-web.md#docx)'s
+alternative text is; its id is `figure-<page>-<n>`, `n` counted through the
+document from 1. Its image is read by the rules a DOCX picture's is: OCR
+(mode `ocr`, `--ocr-words` `<stem>_m<n>.json`), a reading supplied
+(`--tier-results`), or the configured model, the text placed after the
+figure; `fdoc dev render-routed` writes `<stem>_m<n>.png`; one nothing read
+is listed in [`doc:unreadImages`](../formats/doco.md#images-nothing-read),
+and counted in the note on stderr. A document with pictures does not
+convert as it did, in mode `deterministic` either: each is a figure in
+every format, the elements after it numbered one further.
+
+- A picture is a frame (`draw:frame`) holding an image (`draw:image`), or an
+  object's replacement image (a chart's or an embedded document's, under
+  `ObjectReplacements/`, often a StarView metafile no reader decodes: listed
+  as `UnsupportedFormat`). A frame giving the image in several formats is
+  one figure, its first image that is not SVG listed; a frame holding a
+  table or a text box is read as that, and the image after it, a preview,
+  is no figure.
+- An image linked rather than held (`xlink:href` naming a file outside the
+  package, `../photo.jpg`, a URL) is a figure whose image is not in the file
+  (`Missing`): nothing outside the package is read. A part name is matched
+  ignoring case where it does not match exactly.
+- An image several frames show is read once, by the first figure's name,
+  its text after each of them.
+- Not figures: a picture in the page header or footer (a logo), in a
+  comment, on a master page or in a slide's notes, a shape's or a page's
+  fill, and an image the frame holds as `office:binary-data` (a flat
+  `.fodt`'s).
 
 ## Bounds
 
@@ -99,6 +139,10 @@ its own in DoCO, a cell of its row in the others), and a short row's
 padding to the table's width; a table's text; and the copies DoCO writes of
 a table's cells (a merged value in each cell it covers, each cell's labels):
 a cell of a few kilobytes repeated a thousand times asks for gigabytes. A
-document past it fails as too large. In a library,
-`fluree_doc_odf::parse_with_info` returns the elements, the declared info
-and the kind; `Format::sniff` tells the kind from the bytes.
+document past it fails as too large. Each figure,
+and the name of its image, is spent as a paragraph and an image a figure
+names are. In a library, `fluree_doc_odf::parse_with_info` returns the
+elements, the declared info and the kind; `Format::sniff` tells the kind
+from the bytes; `parse_package_within` reads an opened package within a
+budget, with the pictures its frames place (`Odf::media`), and `read_media`
+reads one's bytes.

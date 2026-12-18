@@ -1182,7 +1182,8 @@ pub(crate) fn render_routed(
         // image itself, decoded upright, at its own resolution. A DOCX's
         // crops are the images placed in its flow, one per figure; an
         // XLSX's, the pictures anchored to its sheets' cells; a deck's, the
-        // pictures on its slides; an e-mail's, the images its body shows. A
+        // pictures on its slides; an OpenDocument file's, the pictures its
+        // frames place; an e-mail's, the images its body shows. A
         // source with no pixels to crop (Markdown, HTML, a transcript) has
         // none.
         let bytes = match std::fs::read(f) {
@@ -1201,6 +1202,7 @@ pub(crate) fn render_routed(
             Kind::Xps => Some(xps_crops),
             Kind::Ppt => Some(ppt_crops),
             Kind::Pptx => Some(pptx_crops),
+            Kind::Odf => Some(odf_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1558,11 +1560,30 @@ fn pptx_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json:
     let mut pkg = fluree_doc_pptx::Package::open(bytes)
         .map_err(|e| fluree_doc_pptx::PptxError::Zip(e).to_string())?;
     let mut budget = fluree_doc_model::budget::Budget::default();
-    let (_, _, media) = fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget)
-        .map_err(|e| e.to_string())?;
+    let (_, _, media) =
+        fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget).map_err(|e| e.to_string())?;
     media_crops(
         media,
         &mut |part| fluree_doc_pptx::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// An OpenDocument file's crops ([`media_crops`]): each picture its frames
+/// place, `<stem>_m<n>.png` for the figure `figure-<page>-<n>`, with its
+/// package part, read from its package, opened once.
+fn odf_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let format = fluree_doc_odf::Format::sniff(bytes)
+        .ok_or_else(|| fluree_doc_odf::OdfError::NotOdf.to_string())?;
+    let mut pkg = fluree_doc_odf::Package::open(bytes)
+        .map_err(|e| fluree_doc_odf::OdfError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let odf = fluree_doc_odf::parse_package_within(&mut pkg, format, &mut budget)
+        .map_err(|e| e.to_string())?;
+    media_crops(
+        odf.media,
+        &mut |part| fluree_doc_odf::read_media(&mut pkg, part),
         stem,
         outdir,
     )

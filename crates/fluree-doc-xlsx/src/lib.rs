@@ -342,13 +342,32 @@ pub struct GridSheet {
     pub merges: Vec<(u32, u32, u32, u32)>,
     /// Rows frozen at the top, which name the columns.
     pub frozen_rows: u32,
+    /// The pictures anchored to its cells, each a figure placed among the
+    /// sheet's elements as an XLSX sheet's picture is.
+    pub figures: Vec<GridFigure>,
+}
+
+/// A picture another workbook format's reader found anchored to a sheet's
+/// cells, for [`grid_elements`] to place as a `doco:Figure`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GridFigure {
+    /// The cell its top-left corner is anchored to (row, column), 0-based;
+    /// `(u32::MAX, u32::MAX)` for one anchored to no cell, placed after
+    /// everything on its sheet.
+    pub at: (u32, u32),
+    /// Its figure's id (`figure-<sheet>-<n>`), which its image is listed
+    /// under (`fluree_doc_model::Media::figure`).
+    pub figure: String,
+    /// Its alternative text.
+    pub text: String,
 }
 
 /// Sheets read by another workbook format's reader, laid out exactly as an
 /// XLSX workbook's are: each a page opened by its name, its islands of
 /// cells tables with their titles and notes peeled off, merges as
-/// continuations. Every element's provenance and evidence is `source`
-/// (`xls`, `xlsb`). A cell set larger than the rest is not known here, so
+/// continuations, and a picture anchored to a cell a figure placed by it
+/// ([`GridSheet::figures`]). Every element's provenance and evidence is
+/// `source` (`xls`, `xlsb`, `odf`). A cell set larger than the rest is not known here, so
 /// only weight (`bold`) sets a title apart. A cell past Excel's grid
 /// ([`MAX_ROWS`], [`MAX_COLUMNS`]) is no cell, as in an XLSX sheet, and a
 /// merge is cut at the grid's edge.
@@ -398,7 +417,16 @@ pub fn grid_elements(
             })
             .filter(|m| m.r0 < MAX_ROWS && m.c0 < MAX_COLUMNS)
             .collect();
-        out.extend(sheet_elements(&g.name, &sheet, page, Vec::new(), budget)?);
+        // Its figures, each and its text spent before it is made.
+        let mut figures = Vec::with_capacity(g.figures.len());
+        for f in g.figures {
+            budget.spend_elements(1)?;
+            budget.spend_text(&f.text)?;
+            let mut e = element("doco:Figure", f.text, None, page);
+            e.figure = Some(f.figure);
+            figures.push((f.at, e));
+        }
+        out.extend(sheet_elements(&g.name, &sheet, page, figures, budget)?);
     }
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
@@ -2432,6 +2460,7 @@ mod tests {
             ],
             merges: vec![(0, 0, 1, u32::MAX), (MAX_ROWS, 0, MAX_ROWS, 1)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xlsb");
         let all: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
@@ -2470,6 +2499,7 @@ mod tests {
             // `Region West` spans the table: a band inside it.
             merges: vec![(4, 0, 4, 1)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xls");
         let kinds: Vec<(&str, &str)> = els
@@ -2553,6 +2583,7 @@ mod tests {
             cells: vec![text_cell(0, 0, "Total"), text_cell(1, 0, "7")],
             merges: vec![(0, 0, u32::MAX, u32::MAX), (5, 5, 9, 9)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xls");
         assert!(els.iter().any(|e| e.text == "Total"), "{els:#?}");

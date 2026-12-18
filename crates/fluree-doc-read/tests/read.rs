@@ -263,7 +263,19 @@ fn read_with_places_what_its_images_reader_read_after_each_figure() {
 
 /// The seeds of the formats whose pictures are listed as a DOCX's are, each
 /// with its kind and the part its one picture is.
-const PLACED: &[(&str, Kind, &str)] = &[("pptx/seed_deck.pptx", Kind::Pptx, "ppt/media/image1.png")];
+const PLACED: &[(&str, Kind, &str)] = &[
+    ("pptx/seed_deck.pptx", Kind::Pptx, "ppt/media/image1.png"),
+    (
+        "odf/seed_text.odt",
+        Kind::Odf,
+        "Pictures/10000000000000080000000603F7E715.png",
+    ),
+    (
+        "odf/seed_deck.odp",
+        Kind::Odf,
+        "Pictures/10000000000000080000000603F7E715.png",
+    ),
+];
 
 #[test]
 fn each_formats_picture_is_listed_unread_with_no_images_reader() {
@@ -279,7 +291,11 @@ fn each_formats_picture_is_listed_unread_with_no_images_reader() {
         let unread = &reading.notes.unread_images;
         assert_eq!(unread.len(), figures.len(), "{path}: {unread:?}");
         for u in unread {
-            assert_eq!((u.reason.as_str(), u.part.as_str()), ("NotRead", part), "{path}");
+            assert_eq!(
+                (u.reason.as_str(), u.part.as_str()),
+                ("NotRead", part),
+                "{path}"
+            );
             assert!(figures.contains(&u.figure.as_str()), "{path}: {u:?}");
         }
     }

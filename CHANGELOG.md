@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Output changes (OpenDocument):** a picture in an `.odt`, `.ods` or
+  `.odp` is a `doco:Figure` where it is read (after the paragraph it is
+  anchored to, after the table whose cell holds it, in a slide's order, on a
+  sheet by its cell), its text its description (`svg:desc`) else its title
+  (`svg:title`), its id `figure-<page>-<n>`; its image is listed as media and
+  read as a DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a
+  model), the text read after the figure, or listed in `doc:unreadImages`.
+  Pictures were left out before. A chart's or an embedded object's
+  replacement image is one; a table's or a text box's preview image, a
+  header's or footer's logo, a comment's or the notes' picture is not; a
+  linked image is a figure whose image is not in the file.
+  `fluree_doc_odf::parse_package_within` reads an opened package within a
+  budget with its pictures (`Odf`); `fluree_doc_xlsx::GridSheet` gains
+  `figures` (`GridFigure`), placed by `grid_elements`;
+  `fluree_doc_ooxml::href_part` and `PartNames::href` resolve a relative
+  URI reference to a part, never to anything outside the package.
 - **Output changes (PPTX):** a picture on a slide (`p:pic`) is a
   `doco:Figure` where the slide places it, its text the picture's
   alternative text (`descr`, else its `title`, as a DOCX picture's) and its

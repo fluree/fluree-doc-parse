@@ -297,10 +297,7 @@ pub fn read_with(
         }
         // An OpenDocument text, spreadsheet or presentation, by its
         // `mimetype`.
-        Kind::Odf => {
-            let (elements, info, _) = fluree_doc_odf::parse_with_info(&data).map_err(reader)?;
-            reading(elements, declared(info))
-        }
+        Kind::Odf => read_odf(&data, images)?,
         // An Excel binary workbook, laid out as an XLSX one is.
         Kind::Xlsb => {
             let (elements, info) = fluree_doc_xls::parse_xlsb(&data).map_err(reader)?;
@@ -456,6 +453,38 @@ fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
             unread_images: media.unread,
             ocr: media.ocr,
             info,
+            ..Default::default()
+        },
+        left_out: Vec::new(),
+    })
+}
+
+/// An OpenDocument text, spreadsheet or presentation, by its `mimetype`.
+/// A picture its frames place is read as a DOCX's is, its text placed
+/// after its figure, from the package opened once.
+fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadError> {
+    let format =
+        fluree_doc_odf::Format::sniff(data).ok_or(reader(fluree_doc_odf::OdfError::NotOdf))?;
+    let mut pkg = fluree_doc_odf::Package::open(data)
+        .map_err(|e| reader(fluree_doc_odf::OdfError::Zip(e)))?;
+    let mut budget = Budget::default();
+    let odf =
+        fluree_doc_odf::parse_package_within(&mut pkg, format, &mut budget).map_err(reader)?;
+    let mut elements = odf.elements;
+    let pkg = std::cell::RefCell::new(pkg);
+    let media = images.read(
+        odf.media,
+        &mut |part| fluree_doc_odf::read_media_head(&mut pkg.borrow_mut(), part),
+        &mut |part| fluree_doc_odf::read_media(&mut pkg.borrow_mut(), part),
+        &mut budget,
+    );
+    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    Ok(Reading {
+        elements,
+        notes: Notes {
+            unread_images: media.unread,
+            ocr: media.ocr,
+            info: odf.info,
             ..Default::default()
         },
         left_out: Vec::new(),
