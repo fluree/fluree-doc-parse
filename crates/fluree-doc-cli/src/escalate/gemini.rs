@@ -166,41 +166,61 @@ impl Reader {
         mime: &str,
         prompt: &str,
     ) -> Result<Option<String>, String> {
+        self.generate(&Ask {
+            media: bytes,
+            mime,
+            prompt,
+            ..Ask::default()
+        })
+    }
+
+    /// Send one media part and a prompt, as [`Ask`] says, and return the
+    /// model's text, or `None` where it returned nothing.
+    pub fn generate(&self, ask: &Ask<'_>) -> Result<Option<String>, String> {
         let url = format!(
             "https://aiplatform.googleapis.com/v1/projects/{}/locations/global\
              /publishers/google/models/{}:generateContent",
             self.project, self.model
         );
+        let mut config = serde_json::json!({
+            // Transcription, not composition: the same pixels should give
+            // the same reading every time.
+            "temperature": 0,
+            "maxOutputTokens": ask.max_output_tokens,
+            // Thinking is capped deliberately. Measured across reasoning
+            // levels, more of it makes transcription *worse* -- the model
+            // starts reconciling what it reads with what it expects a
+            // document to say -- as well as several times slower.
+            "thinkingConfig": if self.model.starts_with("gemini-3") {
+                serde_json::json!({ "thinkingLevel": "LOW" })
+            } else {
+                serde_json::json!({ "thinkingBudget": 0 })
+            },
+        });
+        // Structured output: the answer is JSON that follows the schema.
+        if let Some(schema) = ask.schema {
+            config["responseMimeType"] = "application/json".into();
+            config["responseSchema"] = schema.clone();
+        }
         let body = serde_json::json!({
             "contents": [{
                 "role": "user",
                 "parts": [
-                    { "inlineData": { "mimeType": mime,
-                                      "data": base64::engine::general_purpose::STANDARD.encode(bytes) } },
-                    { "text": prompt },
+                    { "inlineData": { "mimeType": ask.mime,
+                                      "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
+                    { "text": ask.prompt },
                 ],
             }],
-            "generationConfig": {
-                // Transcription, not composition: the same pixels should give
-                // the same reading every time.
-                "temperature": 0,
-                "maxOutputTokens": 8000,
-                // Thinking is capped deliberately. Measured across reasoning
-                // levels, more of it makes transcription *worse* -- the model
-                // starts reconciling what it reads with what it expects a
-                // document to say -- as well as several times slower.
-                "thinkingConfig": if self.model.starts_with("gemini-3") {
-                    serde_json::json!({ "thinkingLevel": "LOW" })
-                } else {
-                    serde_json::json!({ "thinkingBudget": 0 })
-                },
-            },
+            "generationConfig": config,
         });
         let v = with_retries(
             || {
                 let token = self.token()?;
                 self.agent
                     .post(&url)
+                    .config()
+                    .timeout_global(Some(ask.timeout))
+                    .build()
                     .header("Authorization", &format!("Bearer {token}"))
                     .content_type("application/json")
                     .send_json(&body)
@@ -218,6 +238,36 @@ impl Reader {
             return Err(format!("reading stopped early: {reason}"));
         }
         Ok(text_of(&v))
+    }
+}
+
+/// One request [`Reader::generate`] sends: a media part, a prompt after
+/// it, and what the answer may be.
+pub struct Ask<'a> {
+    pub media: &'a [u8],
+    /// The media type declared for it.
+    pub mime: &'a str,
+    pub prompt: &'a str,
+    /// The schema the answer follows, asked as JSON; `None` for text.
+    pub schema: Option<&'a serde_json::Value>,
+    pub max_output_tokens: u32,
+    /// How long the request may take, its response read whole, before it
+    /// is given up and made again.
+    pub timeout: std::time::Duration,
+}
+
+impl Default for Ask<'_> {
+    /// An image's reading: text, at most 8,000 tokens, in
+    /// [`REQUEST_TIMEOUT_SECS`].
+    fn default() -> Self {
+        Ask {
+            media: &[],
+            mime: "",
+            prompt: "",
+            schema: None,
+            max_output_tokens: 8000,
+            timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
+        }
     }
 }
 

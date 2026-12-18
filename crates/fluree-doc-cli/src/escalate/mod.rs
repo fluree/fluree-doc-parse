@@ -41,6 +41,55 @@ pub(crate) fn read_image(
     }
 }
 
+/// How long a recording's reading may take, its answer read whole: ten
+/// minutes. The model listens to the whole recording and writes its
+/// transcript, tens of thousands of tokens for an hour of talk, and a
+/// request given up and made again is paid for again, so the bound is
+/// set well past the slowest reading rather than near an image's.
+const MEDIA_TIMEOUT_SECS: u64 = 600;
+
+/// The configured model, as `fluree-doc-media` asks one: the recording sent
+/// inline as one part, the engine's prompt after it, the answer asked as
+/// JSON that follows the engine's schema.
+pub(crate) struct MediaReader {
+    reader: gemini::Reader,
+    model: String,
+}
+
+impl MediaReader {
+    /// The configured reader, or why there is none.
+    pub(crate) fn open(config: &Config) -> Result<MediaReader, String> {
+        let gemini = &config.escalation.gemini;
+        let credentials = gemini
+            .credentials
+            .as_deref()
+            .ok_or("no credentials are set for gemini")?;
+        Ok(MediaReader {
+            reader: gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?,
+            model: config.model().to_string(),
+        })
+    }
+}
+
+impl fluree_doc_media::Model for MediaReader {
+    fn name(&self) -> Option<&str> {
+        Some(&self.model)
+    }
+
+    fn answer(&self, media: &[u8], request: &fluree_doc_media::Request) -> Result<String, String> {
+        self.reader
+            .generate(&gemini::Ask {
+                media,
+                mime: request.mime,
+                prompt: &request.prompt,
+                schema: Some(&request.schema),
+                max_output_tokens: request.max_output_tokens,
+                timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
+            })?
+            .ok_or_else(|| "the model answered nothing".into())
+    }
+}
+
 /// What [`read_images`] gives, by crop.
 #[derive(Default)]
 pub(crate) struct ImagesRead {

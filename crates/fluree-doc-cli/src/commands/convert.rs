@@ -935,6 +935,7 @@ fn read_source(
         Kind::Email => return convert_email(&data, src, cfg, args, plan, quiet),
         Kind::Image => return convert_image(data, src, cfg, args, quiet),
         Kind::Xps => return convert_xps(&data, src, cfg, args, pages, quiet),
+        Kind::Media => return convert_media(&data, src, cfg, args, quiet),
         _ => {}
     }
     let (route, data) = match dispatch(path, data, kind, plan.is_some(), cfg, args) {
@@ -1008,6 +1009,107 @@ fn read_source(
         );
     }
     Ok(render(read.elements, src, args, Vec::new(), &read.notes))
+}
+
+/// What `convert` says when a recording is given and no model reads it.
+const MEDIA_NEEDS_A_MODEL: &str = "a recording is read by a multimodal model, which hears its \
+    speech and sees its pictures: run with --mode vlm and Gemini configured \
+    (escalation.provider = \"gemini\" and escalation.gemini.credentials; see `fdoc config`), \
+    or give the model's answer with --tier-results DIR (DIR/<stem>_media.json)";
+
+/// An audio or video recording, read by one call to a multimodal model:
+/// its container read (`fluree_doc_media::probe`), the request the engine
+/// makes for it, the answer from the configured model, or from
+/// `<stem>_media.json` in `--tier-results`, placed on one timeline.
+fn convert_media(
+    data: &[u8],
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    use fluree_doc_media::Model;
+    let stem = src.stem;
+    let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
+    let options = fluree_doc_media::Options::default().with_describe_shots(args.describe_shots);
+    if args.describe_shots && !probe.has_video() && !quiet {
+        eprintln!("note: {stem}: a recording with no picture has no shots to describe");
+    }
+    let request = fluree_doc_media::request(&probe, &options).map_err(|e| e.to_string())?;
+    let (answer, model) = if let Some(dir) = cfg.tier_results.as_deref() {
+        let path = dir.join(format!("{stem}_media.json"));
+        let answer =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        (answer, None)
+    } else if cfg.escalate {
+        let reader = crate::escalate::MediaReader::open(&cfg.config)?;
+        // Said before the call: it is paid for.
+        if !quiet {
+            eprintln!(
+                "note: {stem}: sending {} of {} ({}, {:.1} MB) to {}, some {} input tokens at most",
+                media_clock(request.duration_ms),
+                if request.on_screen { "video" } else { "audio" },
+                request.mime,
+                request.request_bytes as f64 / 1e6,
+                cfg.config.model(),
+                request.estimated_input_tokens
+            );
+        }
+        let answer = reader
+            .answer(data, &request)
+            .map_err(|e| format!("the model gave no reading: {e}"))?;
+        (answer, Some(cfg.config.model().to_string()))
+    } else {
+        return Err(MEDIA_NEEDS_A_MODEL.into());
+    };
+    let reading = fluree_doc_media::place(&probe, &request, &answer, model.as_deref())
+        .map_err(|e| e.to_string())?;
+    if !quiet {
+        for w in &reading.notes.warnings {
+            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+        }
+        if reading.elements.is_empty() {
+            eprintln!(
+                "note: {stem}: the model heard no speech and saw no text, so the output is empty"
+            );
+        }
+    }
+    Ok(render(
+        reading.elements,
+        src,
+        args,
+        Vec::new(),
+        &reading.notes,
+    ))
+}
+
+/// `ms` as `fluree-doc-media` writes a time.
+fn media_clock(ms: u64) -> String {
+    let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// What a kind of note on a model's answer means, `count` times.
+fn media_warning(kind: &str, count: usize) -> String {
+    use fluree_doc_media as m;
+    let what = match kind {
+        m::INVALID_ENTRY => "malformed entries of the model's answer, dropped",
+        m::INVALID_TIME => "entries whose time does not parse, dropped",
+        m::END_BEFORE_START => "entries ending before they start, dropped",
+        m::PAST_DURATION => "entries starting after the recording ends, dropped",
+        m::CLAMPED_TO_DURATION => "entries running past the recording's end, cut at it",
+        m::EMPTY_TEXT => "entries holding no text, dropped",
+        m::ENTRY_TOO_LONG => "entries holding more text than one turn can, dropped",
+        m::PAST_ENTRY_LIMIT => "entries past the most an answer is read to, dropped",
+        m::NOT_ASKED => "entries of a list not asked for, dropped",
+        m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
+        _ => "entries noted",
+    };
+    format!("{kind} ({count}): {what}")
 }
 
 /// What tells a file from any other whatever path names it, for the
@@ -1533,6 +1635,8 @@ pub(crate) fn convert_carried(
     match common::input_kind(path, &f.bytes) {
         Kind::Unsupported => return None,
         Kind::Image if f.info.inline || !readable_images => return None,
+        // A recording is read only by a model, called or read from a file.
+        Kind::Media if !(cfg.escalate || cfg.tier_results.is_some()) => return None,
         _ => {}
     }
     let child = Source {

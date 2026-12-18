@@ -233,7 +233,8 @@ pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
     /// transcript, an email, a PNG, JPEG or TIFF image, a Word, Excel or
     /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
-    /// file, an EPUB book, RTF, a media asset or a record)
+    /// file, an EPUB book, RTF, an audio or video recording, a media asset
+    /// or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 
@@ -387,6 +388,16 @@ pub struct ConvertArgs {
     /// highlight's note often repeats the text it marks.
     #[arg(long)]
     pub comments: bool,
+
+    /// Also ask for a description of each shot of a video, each placed at
+    /// its time as a description (`doc:Description`)
+    ///
+    /// A recording's speech, and a video's text on the screen, are always
+    /// asked for: they are its content. A shot's description is the
+    /// model's text, not the recording's, so it is asked for only with
+    /// this flag. Needs a model (`--mode vlm`), as every recording does.
+    #[arg(long)]
+    pub describe_shots: bool,
 
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own
