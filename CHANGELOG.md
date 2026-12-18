@@ -4,7 +4,7 @@
 
 - A recording's speech can be heard on the machine by Whisper, with nothing
   sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
-  --whisper-model ggml-base.bin`, in a build with the `whisper` feature (off
+  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature (off
   by default; it builds whisper.cpp 1.8.3 through `whisper-rs` 0.16, and
   needs cmake and a C++ compiler). Unset, `--transcribe` keeps the model
   where one is configured and picks Whisper where none is (or with
@@ -12,13 +12,12 @@
   `transcribe` in the config set it too. The new crate `fluree-doc-speech`
   holds the engine interface (`SpeechEngine`: 16 kHz mono samples heard
   into timed segments), the walk that feeds an engine ten minutes at a time
-  so the decoded sound held does not grow with the recording (the file
-  itself is held whole), and a duration limit (`whisper.max_minutes`, four
-  hours); its `decode` feature decodes the
-  sound of audio files and of videos' sound tracks with symphonia
-  (MPL-2.0, unmodified; no Opus, HE-AAC, 5.1 AAC, AC-3, DTS or WMA, and no
-  AVI, MPEG-TS/PS, FLV or ASF container, each refused by name) and
-  resamples with rubato. The model file is never built in: it is loaded at
+  so the decoded sound held does not grow with the recording, and a duration
+  limit (`whisper.max_minutes`, four hours). The sound is decoded by the
+  ffmpeg the user installs, of any container and codec it reads, from the
+  sound track chosen, and the file is not held: 3.3 GiB were heard in 348 MiB.
+  `fdoc` maps a recording past 64 MiB, whatever reads it. The model file is
+  never built in: it is loaded at
   run time from a path and checked against the SHA-256 the build pins,
   `tools/whisper-assets/fetch.py` fetching the pinned ggml models (OpenAI's
   weights, MIT) and the Silero voice activity detector (`whisper.vad`), with
@@ -29,11 +28,22 @@
   evidence `speech`; `doc:transcriptionReadings` records `engine`, the model
   file, the language heard and the sound given, and gains `engine` and
   `language` (unset for a model's reading, whose output does not change).
-  `fluree-doc-media` places a transcript (`hear::place_heard`) and, with
-  `decode`, hears a recording through any engine (`hear::hear`).
+  `fluree-doc-media` hears a recording through any engine (`hear::hear`)
+  and places its transcript (`hear::place_heard`).
   `docs/design/speech-engines.md` measures the five models against the
   model's reading, in English, French, German and noise, and in a 2 GB,
   one- or two-CPU limit like a function's.
+
+- Whisper's small model is pinned in two quantized forms, `small-q8_0` and
+  `small-q5_1`. `small-q8_0` is the one recommended, and what
+  `tools/whisper-assets/fetch.py` fetches unless told otherwise: it kept
+  small's words in 710 MiB of memory against 920
+  ([measured](docs/design/speech-engines.md#small-quantized)).
+
+- With a Whisper model named, the language of a recording whose container
+  declares none is told from its first thirty seconds of speech, and the
+  subtitles in that language are read, where the default ones were taken
+  (`fluree_doc_media::hear::language`).
 
 - A recording is decoded by an ffmpeg the user installs, 5.1 or later, run
   as a bounded subprocess (`fluree-doc-ffmpeg`); it is never shipped, and

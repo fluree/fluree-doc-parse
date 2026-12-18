@@ -20,7 +20,7 @@ deployment can choose.
 | what leaves the machine | the whole file, to the provider | nothing |
 | cost | about 32 tokens a second of audio, 300 of video, billed | the machine's CPU |
 | the same file twice | may differ | the same text (same build, model and settings: measured) |
-| formats | every container and codec the provider takes | what symphonia decodes: no Opus, HE-AAC or 5.1 AAC, AC-3, DTS, WMA; no AVI, MPEG-TS/PS, FLV, ASF |
+| formats | every container and codec the provider takes | what the [ffmpeg installed](ffmpeg.md) decodes: in practice all of them |
 | limits | one inline request of 20 MB (about 15 MB of file); an hour of audio, 45 minutes of video | `whisper.max_minutes` (four hours by default); memory bounded by a ten-minute window |
 
 So the model is the reader of a recording **as a document**: speakers,
@@ -112,6 +112,70 @@ pair of runs gave the same text; their times differed by up to 19 times
 builds started during it, and its user time was 159 s against 31 s in the
 other run, whisper.cpp's threads spinning while they waited for a core.)
 
+### Decoded by ffmpeg
+
+The tables above were measured when symphonia decoded the sound. ffmpeg
+resamples it otherwise, and Whisper, which a sample changes, writes a few
+words otherwise. Measured again with ffmpeg 8.0.1, the detector on, four
+threads, two runs each giving the same text:
+
+| | | wall (load) | peak memory | vs the model | vs faster-whisper |
+| --- | --- | ---: | ---: | ---: | ---: |
+| report (2:17) | tiny | 3.3 s (8.9), 3.3 s (10.3) | 278 MiB | 5.2 % | 2.6 % |
+| | base | 5.8 s (9.2), 5.8 s (10.5) | 409 MiB | 4.3 % | 1.6 % |
+| | small | 16.1 s (9.4), 20.4 s (10.7) | 919 MiB | 3.9 % | 1.6 % |
+| extract (0:57) | tiny | 1.6 s (8.9), 1.6 s (10.5) | 267 MiB | 2.1 % | 1.4 % |
+| | base | 2.9 s (9.4), 3.7 s (10.6) | 398 MiB | 2.8 % | 0.7 % |
+| | small | 8.9 s (10.2), 10.3 s (11.9) | 909 MiB | 2.1 % | 0 |
+
+Peak memory is `fdoc`'s; ffmpeg's own 16 MiB are beside it.
+
+### Small, quantized
+
+whisper.cpp's author also publishes small with its weights in 8 bits
+(`small-q8_0`) and in 5 (`small-q5_1`). Both against small, with base as the
+low mark, on the same recordings as below and above, decoded by ffmpeg; the
+models taken in turn, two passes, each giving the same text. Words otherwise
+than the model's reading:
+
+| | base | small | small-q8_0 | small-q5_1 |
+| --- | ---: | ---: | ---: | ---: |
+| model file | 141 MiB | 465 MiB | 252 MiB | 181 MiB |
+| peak memory, three minutes | 414 MiB | 924 MiB | 712 MiB | 640 MiB |
+| French | 20.0 % | 8.4 % | 7.9 % | 8.2 % |
+| German | 8.8 % | 5.5 % | 5.5 % | 6.9 % |
+| English, clean | 5.1 % | 6.2 % | 6.2 % | 5.9 % |
+| English, noisy | 11.0 % | 5.6 % | 5.6 % | 8.5 % |
+| the report | 4.3 % | 3.9 % | 5.2 % | 5.0 % |
+| the extract | 2.8 % | 2.1 % | 2.1 % | 2.1 % |
+
+Wall time in seconds, the load average at the start in brackets, both passes:
+
+| | base | small | small-q8_0 | small-q5_1 |
+| --- | --- | --- | --- | --- |
+| French | 10.6 (13.6), 8.3 (5.4) | 21.7 (13.2), 21.8 (5.4) | 20.9 (12.4), 21.7 (6.0) | 25.8 (12.4), 30.9 (5.1) |
+| German | 8.7 (12.3), 9.0 (6.0) | 21.8 (12.4), 32.8 (6.0) | 22.2 (11.6), 24.2 (12.6) | 26.1 (12.5), 58.4 (8.2) |
+| English, clean | 6.6 (9.7), 6.8 (13.4) | 20.8 (9.3), 21.1 (12.2) | 19.7 (7.0), 20.5 (9.5) | 23.2 (8.0), 26.3 (10.9) |
+| English, noisy | 6.7 (6.4), 6.9 (8.7) | 18.9 (6.3), 19.9 (8.3) | 23.1 (6.2), 19.3 (6.9) | 21.4 (5.7), 22.3 (7.5) |
+| the report | 6.2 (6.8), 6.2 (6.8) | 16.6 (7.1), 17.3 (6.6) | 15.6 (6.3), 17.1 (6.3) | 19.5 (6.7), 19.0 (6.3) |
+| the extract | 3.1 (5.8), 2.9 (6.1) | 9.3 (5.8), 8.9 (5.9) | 8.8 (5.4), 8.6 (5.8) | 10.0 (5.7), 10.4 (5.9) |
+| 15:00, 2 CPUs, 2 GB | 51.7 (5.3), 61.2 (10.5) | 173.3 (7.5), 174.7 (5.2) | 183.4 (4.9), 168.5 (10.1) | 231.4 (5.4), 205.7 (11.3) |
+
+Over the 15 minutes the peaks were 480, 994, 782 and 725 MiB.
+
+- **`small-q8_0` is the one to take.** It is the smallest that keeps small's
+  words: the same share in German, in both English readings and on the
+  extract, less in French. On the report it is six words of 437 further from
+  the model, all of them slight ("gonna" for "going to", twice; "is", "the").
+  It takes small's time, half its file and 210 MiB less.
+- **`small-q5_1` is not.** It loses words in German and in noise ("person on
+  this" for "parsimonious"), and is slower on this CPU by a tenth to a
+  third, more when the machine is loaded.
+
+These are small measurements: **one extract of three minutes a language**,
+one voice each, and a reference that is **a model's reading, not a person's
+transcript**, so a difference of a point or less says nothing.
+
 ### Other languages, and noise
 
 Public-domain LibriVox recordings (not in this repository): three minutes
@@ -166,12 +230,14 @@ hours of speech (reckoned, not run), less sound that is not speech, which
 takes longer. Medium (2.3
 GiB) and large-v3-turbo (2.1 GiB) do not fit in 2 GB.
 
-The file is read whole before it is heard (the window bounds the
-*decoded* sound, not the file). A WAV of 1.42 GiB (2:11:52, 48 kHz stereo)
-was heard by tiny under a 2 GB cap at a peak of 1,816 MiB, in 171 s; one of
-1.70 GiB (2:38) was killed under 2 GB and heard under 4 GB at a peak of
-2,095 MiB, in 266 s. Peak memory is the file plus some 360 MiB: a
-recording is heard only where its file fits in memory beside the model.
+The file is not held: ffmpeg reads it by its path, and `fdoc` maps it to
+read its container. A WAV of 3.26 GiB (1:41:08, 96 kHz stereo, 24 bits) was
+heard by tiny, detector on, under a 2 GB cap in 148 s (load 13): `fdoc`
+itself took 348 MiB, ffmpeg 16 MiB. The cgroup filled to its 2 GB with the
+file's pages, which the kernel takes back as it needs them, and nothing was
+killed. A tool that counts resident memory counts those pages too. Before
+this, when the file was read whole, one of 1.70 GiB was killed under the same
+cap.
 
 ### What the numbers say
 
@@ -187,7 +253,9 @@ recording is heard only where its file fits in memory beside the model.
   2.3 GiB.
 - **Times.** With the detector, the first turn starts at 3.58 s, where the
   model places it (0:03); without it, at 0:00: Whisper times the stretch it
-  heard, silence before the speech included. Turns are longer than the
+  heard, silence before the speech included. As ffmpeg decodes it, the
+  detector takes some of the loud sounds before the first word for speech,
+  and that turn starts at 0:01. Turns are longer than the
   model's, which cuts at each change of voice: the report is two or three
   turns, against the model's four, of three speakers.
 - **Speed.** Base heard these recordings 13 to 29 times faster than they
@@ -201,10 +269,10 @@ recording is heard only where its file fits in memory beside the model.
   53 s); on base it changed little. It costs about 10 MiB. It lost one word once ("risk", at the join of two
   stretches of speech, small with five beams).
 - **Memory** is the model file, whisper.cpp's state (about 110 MiB tiny,
-  175 base, 380 small), the file read and one window of sound. The report
+  175 base, 380 small) and one window of sound. The report
   repeated 26 times (59:46, an 86 MB MP3) was heard by base with the
-  detector in 2:02 at a peak of 572 MiB, against 408 MiB for 2:17: the
-  difference is the file held and a ten-minute window (38 MB of samples,
+  detector in 2:02 at a peak of 572 MiB, against 408 MiB for 2:17, when
+  the file was still held: the difference is the file and a ten-minute window (38 MB of samples,
   and the detector's copy of its speech), not the hour's 230 MB. Its every
   repetition's last sentence was heard, 23 of 26 first sentences word for
   word (the others at a join), 98 % of the words of 26 times one hearing.
@@ -213,24 +281,29 @@ recording is heard only where its file fits in memory beside the model.
 
 - Speakers, slides or titles matter, the file fits one request, and the
   recording may be sent: **the model**.
-- Nothing may leave the machine, or there is no provider: **Whisper base
-  with the detector** for English; **small** for other languages or hard
-  sound; large-v3-turbo where 2 GiB and the time are there.
+- Nothing may leave the machine, or there is no provider: **Whisper
+  `small-q8_0` with the detector** ([why](#small-quantized)). Base is three
+  times faster and as good on clear English, and loses words in other
+  languages and in noise; large-v3-turbo where 2 GiB and the time are there.
 - A recording past 15 MB or an hour: **Whisper**, or cut it for the model.
-- Lambda (900 s): base and the detector (small with two vCPUs),
+- Lambda (900 s): base and the detector (`small-q8_0` with two vCPUs),
   `whisper.threads` the vCPUs the function has, and `whisper.max_minutes`
   what it hears in 900 s with a margin: measured, 15 minutes took base
   113 s on one CPU ([above](#a-lambdas-share-and-a-file-of-gigabytes)).
-  A file must fit in the function's memory beside the model.
+  The function needs an ffmpeg: a layer, or an image that holds one.
 
 ## How it is built
 
 - `fluree-doc-speech` holds the engine interface (`SpeechEngine`: 16 kHz
   mono `f32` samples in, segments with start, end and text out, and the
-  language), the walk over windows (`transcribe`), and behind features the
-  decoder (`decode`: symphonia, rubato) and Whisper (`whisper`:
-  whisper-rs 0.16, whisper.cpp 1.8.3). Engines are interchangeable: a test
+  language), the walk over windows (`transcribe`), the language of a
+  recording's first speech (`detect_language`), and behind a feature
+  Whisper (`whisper`: whisper-rs 0.16, whisper.cpp 1.8.3). Engines are interchangeable: a test
   engine, or another recogniser, hears through the same walk.
+- `fluree-doc-media` decodes the sound track chosen, through
+  [ffmpeg](ffmpeg.md), as samples read from a pipe as the engine asks for
+  them: ffmpeg waits while the engine hears, and neither the file nor its
+  sound is held.
 - `fluree-doc-media` places what was heard (`hear::place_heard`) as it
   places a model's answer, through the transcript reader's turn builder, so
   a turn is the same element from either.

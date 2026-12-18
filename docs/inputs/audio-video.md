@@ -6,7 +6,7 @@ fdoc convert demo.mp4 -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
 fdoc convert lecture.mp4 -f doco --split        # cut at its keyframes, each segment sent whole
 fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames read as pictures
-fdoc convert talk.mp3 -f md  --transcribe whisper --whisper-model ggml-base.bin  # on this machine
+fdoc convert talk.mp3 -f md  --transcribe whisper --whisper-model ggml-small-q8_0.bin  # on this machine
 fdoc convert film.mkv -f md                     # its English subtitle track: no model call
 fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
 fdoc convert demo.mp4 --on-screen               # speech from subtitles, the screen's text from the model
@@ -19,8 +19,8 @@ speech and sees its pictures, or, past what one call takes inline,
 feature, its speech is heard **on this machine by Whisper**, with nothing
 sent anywhere ([below](#whisper-on-this-machine)). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
-call. What has to be decoded (a video's frames, a sound no model takes) is
-decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
+call. What has to be decoded (a video's frames, a sound no model takes, all
+that Whisper hears) is decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
 gemini`](../cli/config.md)), in any mode: there is no other reading of a
 recording to fall back on. Both services are sent the same request, and the
@@ -329,8 +329,8 @@ frame's description is not asked for on this path yet.
 
 ### ffmpeg
 
-Frames, and a sound no model takes, are decoded by an
-[ffmpeg](https://ffmpeg.org) **you install**. It is not part of this
+Frames, a sound no model takes, and all that [Whisper](#whisper-on-this-machine)
+hears are decoded by an [ffmpeg](https://ffmpeg.org) **you install**. It is not part of this
 project: no release holds it and nothing downloads it.
 
 ```bash
@@ -417,7 +417,8 @@ talk.srt`) is a transcript, its dashes kept as written and its notes read.
 
 `--transcript subtitles` takes any track read where the rule takes none
 (the default first, then the most covering) and fails where there is none;
-`--transcript model` calls the model whatever there is. `fdoc` says on
+`--transcript model` has the speech transcribed whatever there is, by the
+model or by [Whisper](#choosing-it). `fdoc` says on
 stderr where the speech came from (`note: film: its speech is read from its
 subtitle track 3 (SubRip, eng, "English"), not transcribed by a model`); `-v` names
 the speech's language, each track and why it was or was not taken, and the
@@ -434,7 +435,9 @@ is **in the language of the speech** and is **not partial**:
   the [sound track read](#several-sound-tracks) declares. Where either is
   not declared, only the **default** track is taken; where the speech's is
   not, that track may be a translation, which stderr and
-  `doc:parseWarnings` say (`SpeechLanguageUnknown`).
+  `doc:parseWarnings` say (`SpeechLanguageUnknown`). A language neither
+  states is [heard by Whisper](#the-language-of-the-speech) where its model
+  is set.
 - *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
   `urn:mpeg:dash:role:2011` `forced-subtitle` (as FFmpeg writes a forced
   disposition), a `tx3g` all-samples-forced flag, a `forc` track reference
@@ -574,14 +577,14 @@ carries.
 
 ```bash
 cargo build --release -p fluree-doc-cli --features whisper      # cmake and a C++ compiler
-python3 -I tools/whisper-assets/fetch.py ~/assets/whisper --models base --vad
-fdoc config set whisper.model ~/assets/whisper/ggml-base.bin    # or --whisper-model, FDOC_WHISPER_MODEL
+python3 -I tools/whisper-assets/fetch.py ~/assets/whisper --models small-q8_0 --vad
+fdoc config set whisper.model ~/assets/whisper/ggml-small-q8_0.bin    # or --whisper-model, FDOC_WHISPER_MODEL
 fdoc convert talk.mp3 -f md --transcribe whisper
 ```
 
 [Whisper](https://github.com/openai/whisper), OpenAI's speech recogniser,
 run by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in the
-process: the recording's sound is decoded, resampled to 16 kHz mono and
+process: the recording's sound is decoded by [ffmpeg](#ffmpeg), resampled to 16 kHz mono and
 heard on the machine's CPU. Nothing leaves the machine, nothing is billed,
 and the same file gives the same text on the same build, model and
 settings. It is an
@@ -602,11 +605,18 @@ alternative to the model, not its equal: it hears **speech only**.
   Markdown and text; its `provenance` is `asr`, its `evidence` `speech`. The
   reading is recorded in
   [`doc:transcriptionReadings`](../formats/doco.md#transcription-readings)
-  with `engine: "whisper"`, the model file, the language heard, and what
-  the engine was given (`audio/pcm`, its bytes and duration).
+  with `engine: "whisper"`, the model file, the language heard, what
+  the engine was given (`audio/pcm`, its bytes and duration), and the ffmpeg
+  that decoded it (`decoder`).
 
-What each costs and gets right, measured against the model on the same
-recordings, is in [speech engines](../design/speech-engines.md).
+**Which model.** `small-q8_0`, small with its weights in 8 bits: 264 MB, some
+710 MiB of memory, and small's words in French, German and English, clear or
+noisy. Base is three times faster and as good on clear English only. That is
+measured on one three-minute extract a language, against a model's reading
+and not a person's transcript: try it on your own recordings. What each model
+costs and gets right is in [speech
+engines](../design/speech-engines.md#small-quantized). None is taken by
+default: `whisper.model` names the file.
 
 ### Choosing it
 
@@ -627,32 +637,41 @@ the same rule.
 | --- | --- |
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
-| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
+| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
 | `whisper.threads` | the threads whisper.cpp uses (default the cores, at most 8). On a machine shared with other work, fewer: whisper.cpp's threads wait on each other spinning, so a busy machine slows it far more than its share |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 16 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240) |
 
 ### What it decodes
 
-The sound is decoded by [symphonia](https://github.com/pdeljanov/Symphonia)
-(MPL-2.0, used unmodified) and resampled by
-[rubato](https://github.com/HEnquist/rubato) (MIT or Apache-2.0), every
-channel mixed into one (the bass channel left out, the centre counted twice).
+The sound is decoded by [the ffmpeg you install](#ffmpeg), which Whisper
+always needs: every container in the [table above](#formats), and every codec
+that ffmpeg reads, Opus, HE-AAC, AC-3, DTS and WMA among them. It is made
+16 kHz mono, its channels mixed into one, a stretch the container leaves
+empty kept as silence so that times stay the recording's. Of several sound
+tracks [the one chosen](#several-sound-tracks) is heard.
 
-| | heard |
-| --- | --- |
-| containers | WAV, AIFF, CAF, MP3 and other MPEG audio, ADTS AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM |
-| codecs | PCM (integer, float, A-law, µ-law), ADPCM, MP1, MP2, MP3, AAC-LC in one or two channels, ALAC, FLAC, Vorbis |
-| **not** decoded | **Opus** (symphonia has no Opus decoder: most WebM and `.opus` files), HE-AAC and 5.1 AAC, AC-3, E-AC-3, DTS, WMA; the AVI, MPEG transport and program stream, FLV and ASF containers |
+Errors ffmpeg reports while decoding are counted (`SoundDamaged`); a file
+cut short is heard to where it ends (`CutShort`); stretches Whisper itself
+marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
+are dropped and counted (`NonSpeech`). With no ffmpeg installed, the
+conversion fails and says how to install it.
 
-A recording it cannot decode is refused before anything is heard, naming
-the codec or container, with what to do: convert its sound
-(`ffmpeg -i IN -vn -c:a flac OUT.flac`), or have it read by the model,
-which takes all of them. Packets that do not decode are skipped and
-counted (`UndecodedPackets`); a file cut short is heard to where it ends
-(`CutShort`); stretches Whisper itself marks as no speech (`[BLANK_AUDIO]`,
-`(music)`, a word written over silence) are dropped and counted
-(`NonSpeech`).
+### The language of the speech
+
+A recording whose container declares no language, with
+[subtitles](#subtitles) that declare theirs, leaves a question: is the
+default track what is spoken, or a translation? In a build with the
+`whisper` feature and a Whisper model named (`whisper.model`,
+`FDOC_WHISPER_MODEL` or `--whisper-model`), Whisper answers it from the
+**first thirty seconds of speech**, looked for in the first ten minutes, and
+the subtitles in that language are read. stderr says so (`note: talk: its
+speech is in en, as Whisper hears it`). It is done whatever transcribes the
+recording, and only where it decides something: not where
+`--audio-language` or the container says the language, nor where a file
+beside the recording is named for it alone. Where Whisper gives no language
+half its confidence or more, or the model is a `.en` one, none is told, and
+the default track is read with the warning as before.
 
 ### Memory and time
 
@@ -660,14 +679,17 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
   decoded and heard ten minutes at a time (38 MB of samples); an hour,
   decoded whole, would be 230 MB. A window's last sentence, cut by the
   window's end, is heard again whole at the start of the next. Beside the
-  window, the process holds the file read, the model (78 MB tiny, 148 MB
+  window, the process holds the model (78 MB tiny, 148 MB
   base, 488 MB small) and whisper.cpp's state: in all about 280 MiB with
-  tiny, 410 MiB with base and 920 MiB with small for a recording of a few
-  minutes, and 572 MiB for an hour with base, the file held and the
-  window added ([speech engines](../design/speech-engines.md)). **The file
-  itself is held whole**: a 1.42 GiB WAV peaked at 1.8 GiB with tiny, one
-  of 1.70 GiB was killed under a 2 GB limit, so a recording must fit in
-  memory beside the model. Medium takes 2.3 GiB and large-v3-turbo 2.1
+  tiny, 410 MiB with base, 710 MiB with small-q8_0 and 920 MiB with small for a recording of a few
+  minutes ([speech engines](../design/speech-engines.md)). ffmpeg takes some
+  15 MiB more, in its own process. **The file is not held**: ffmpeg
+  reads it itself, and past 64 MiB `fdoc` maps it, pages the system takes
+  back when it needs them. A 3.3 GiB WAV of 1 h 41 was heard under a 2 GB
+  limit with 348 MiB of the process's own. (A file made shorter by another
+  program while it is mapped ends `fdoc` by a signal; a recording from
+  standard input or an e-mail is held, and written to a private temporary
+  file for ffmpeg.) Medium takes 2.3 GiB and large-v3-turbo 2.1
   GiB for a few minutes of sound.
 - **Time grows with the sound heard**, so it is bounded by
   `whisper.max_minutes` (four hours by default): a recording whose
@@ -678,7 +700,7 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
   detector (`whisper.vad`) keeps it from hearing it at all.
 - One recording is heard at a time per process; `--jobs` runs other
   documents beside it, not a second hearing. A recording waiting its turn
-  holds its file and one window decoded, so a batch of many long
+  holds one window decoded, so a batch of many long
   recordings with many jobs takes a window's 38 MB per job beside the
   model.
 
@@ -686,7 +708,7 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
 tiny, base and small fit in 2 GB, medium and large-v3-turbo do not. In a
 cgroup of 2 GB standing in for a function (not run on Lambda), 15 minutes
 of speech took tiny 52 s and base 113 s on one CPU, and base 58 s and small
-155 s on two ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
+155 s on two, small-q8_0 as long as small in 782 MiB ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
 Lambda
 gives a 2 GB function about one vCPU, and a 10 GB one six, so a function
 should set `whisper.threads` to the vCPUs it has and `whisper.max_minutes`
@@ -702,7 +724,7 @@ model. The whisper.cpp in the build is compiled for the CPU it was built on
 
 The `whisper` feature is off by default: it builds whisper.cpp 1.8.3 from
 the source `whisper-rs-sys` vendors, which needs **cmake**, a C++ compiler
-and libclang (for bindgen). It adds 4.6 MB to `fdoc` (31.0 MB to 35.6 MB,
+and libclang (for bindgen). It adds 1.6 MB to `fdoc` (31.8 MB to 33.4 MB,
 release, symbols stripped) and some 25 seconds to a clean release build
 on twelve cores (45 for a debug one: whisper.cpp is optimised either way).
 No model is built in: models are fetched by `tools/whisper-assets/fetch.py`
@@ -755,9 +777,10 @@ takes are left out, with why. `split_with` cuts without asking a model, and
 recording again with it alone.
 
 A local engine is anything implementing `fluree_doc_speech::SpeechEngine`
-(it hears 16 kHz mono samples into timed segments); with the `decode`
-feature `fluree_doc_media::hear::hear(&bytes, &options, &engine)` decodes,
-windows, hears and places, and `hear::place_heard` places a transcript a
+(it hears 16 kHz mono samples into timed segments);
+`fluree_doc_media::hear::hear(&bytes, &hearing, &options, &engine)` decodes,
+windows, hears and places (`Hearing`: the `Decoder`, and the sound track),
+`hear::language` tells the language spoken, and `hear::place_heard` places a transcript a
 caller made its own way. Whisper is `fluree_doc_speech::whisper::WhisperEngine`
 (feature `whisper`).
 

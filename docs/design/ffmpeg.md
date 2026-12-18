@@ -14,8 +14,8 @@ no crate links to it, and nothing downloads it.
 | a recording sent whole to a model, inline or uploaded | a video's frames (`--split=frames`) |
 | a video cut at its keyframes into segments, packets copied | the sound of a codec no model takes (AC-3, DTS, WMA, ALAC, AMR, AIFF-C of a codec…) |
 | the sound of AAC, MP3, Opus, Vorbis, FLAC or PCM, copied out and cut into parts | the sound of a container whose packets are not read here (ASF) |
-| one sound track of several written as a recording of its own | a second sound track a program stream does not tell from the first |
-| text subtitles, in the container or beside it | |
+| one sound track of several written as a recording of its own | all that Whisper hears: 16 kHz mono samples |
+| text subtitles, in the container or beside it | a second sound track a program stream does not tell from the first |
 
 So the way most recordings take, read by a model, works with nothing
 installed. Where ffmpeg is needed and missing, the reading says what it did
@@ -28,8 +28,9 @@ Three things were tried or weighed before.
 
 - **A Rust media library.** `symphonia` covers the common sound codecs,
   and is under the MPL-2.0. This repository holds no copyleft, as a
-  [release constraint](../reference/crate-map.md#third-party), and
-  it reads no video.
+  [release constraint](../reference/crate-map.md#third-party). It reads no
+  video, and Whisper, which it first fed, heard no Opus, HE-AAC or AC-3 and
+  nothing in AVI, MPEG-TS, FLV or ASF.
 - **A crate for each codec.** The permissive pure-Rust AAC decoders are
   months old, with little behind them to say what they do on the files people
   have. For pictures the repository had three: VP8 (`image-webp`), AV1
@@ -153,3 +154,25 @@ A recording that is **sound alone** keeps parts as long as a request takes,
 and its times can drift. Cutting it shorter costs something else: a speaker
 nobody names is numbered afresh in each part. `--max-part-seconds 60` asks
 for it.
+
+## Samples for Whisper
+
+`Ffmpeg::pcm` gives the sound track chosen as 16 kHz mono 32-bit floats, read
+from ffmpeg's output as the engine asks for them
+([speech engines](speech-engines.md)). Nothing is written to disk, and a pipe
+that is full has ffmpeg wait, so memory does not grow with the recording.
+Where a container's packets leave a hole, or the sound starts after the
+picture, silence is put in its place (`aresample=async=1:first_pts=0`): a
+time heard is the recording's.
+
+ffmpeg reports damage and reads on. `fdoc` counts what it reports, hears what
+was decoded, and says of a recording that decodes to two seconds less than it
+states, with errors, that it was cut short. One stopped by its time or memory
+limit is an error, not a shorter reading.
+
+Each container and codec is tested against a tone whose frequency and length
+are measured in what comes out: PCM, FLAC, MP3, AAC, HE-AAC, Vorbis, Opus,
+AC-3, MP2 and WMA, in WAV, AIFF, MP4, QuickTime, 3GP, Ogg, Matroska, WebM,
+AVI, MPEG transport and program streams, FLV and ASF. The HE-AAC file is
+signalled as such and has no replicated upper band, for want of a free
+encoder: the band's reconstruction is ffmpeg's and is not checked here.
