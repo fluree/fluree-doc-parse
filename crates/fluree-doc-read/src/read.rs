@@ -341,6 +341,27 @@ pub fn read_with(
     Ok(read)
 }
 
+/// Read the pictures `media` names in the opened package `pkg` with
+/// `images`, within what the document left of `budget`, and place the text
+/// read after the figures drawing them in `elements`.
+fn read_placed(
+    pkg: fluree_doc_ooxml::Package<'_>,
+    media: Vec<Media>,
+    elements: &mut Vec<Element>,
+    images: &mut dyn ImagesReader,
+    budget: &mut Budget,
+) -> ImagesRead {
+    let pkg = std::cell::RefCell::new(pkg);
+    let mut read = images.read(
+        media,
+        &mut |part| fluree_doc_ooxml::read_media_head(&mut pkg.borrow_mut(), part),
+        &mut |part| fluree_doc_ooxml::read_media(&mut pkg.borrow_mut(), part),
+        budget,
+    );
+    fluree_doc_image::place_after_figures(elements, std::mem::take(&mut read.read));
+    read
+}
+
 /// A DOCX: its body, header, footer and notes, the images placed in its
 /// flow read by `images` from the package opened once, each image's first
 /// bytes alone telling its format without decompressing the rest.
@@ -359,14 +380,7 @@ fn read_docx(
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_docx::parse_package_within(&mut pkg, &docx, &mut budget).map_err(reader)?;
-    let pkg = std::cell::RefCell::new(pkg);
-    let media = images.read(
-        media,
-        &mut |part| fluree_doc_docx::read_media_head(&mut pkg.borrow_mut(), part),
-        &mut |part| fluree_doc_docx::read_media(&mut pkg.borrow_mut(), part),
-        &mut budget,
-    );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
     // The page header and footer are read into the text, marked as what
     // they are; their lines are also the running text a PDF's identity
     // block is kept in, so a graph finds a document's identity in one place
@@ -404,14 +418,7 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_xlsx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
-    let pkg = std::cell::RefCell::new(pkg);
-    let media = images.read(
-        media,
-        &mut |part| fluree_doc_xlsx::read_media_head(&mut pkg.borrow_mut(), part),
-        &mut |part| fluree_doc_xlsx::read_media(&mut pkg.borrow_mut(), part),
-        &mut budget,
-    );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -433,14 +440,7 @@ fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
-    let pkg = std::cell::RefCell::new(pkg);
-    let media = images.read(
-        media,
-        &mut |part| fluree_doc_pptx::read_media_head(&mut pkg.borrow_mut(), part),
-        &mut |part| fluree_doc_pptx::read_media(&mut pkg.borrow_mut(), part),
-        &mut budget,
-    );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -465,14 +465,7 @@ fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
     let odf =
         fluree_doc_odf::parse_package_within(&mut pkg, format, &mut budget).map_err(reader)?;
     let mut elements = odf.elements;
-    let pkg = std::cell::RefCell::new(pkg);
-    let media = images.read(
-        odf.media,
-        &mut |part| fluree_doc_odf::read_media_head(&mut pkg.borrow_mut(), part),
-        &mut |part| fluree_doc_odf::read_media(&mut pkg.borrow_mut(), part),
-        &mut budget,
-    );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    let media = read_placed(pkg, odf.media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -494,14 +487,7 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let book = fluree_doc_epub::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
     let mut elements = book.elements;
-    let pkg = std::cell::RefCell::new(pkg);
-    let media = images.read(
-        book.media,
-        &mut |part| fluree_doc_epub::read_media_head(&mut pkg.borrow_mut(), part),
-        &mut |part| fluree_doc_epub::read_media(&mut pkg.borrow_mut(), part),
-        &mut budget,
-    );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    let media = read_placed(pkg, book.media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
