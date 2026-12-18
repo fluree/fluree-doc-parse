@@ -88,6 +88,18 @@ pub struct ReadingPlan {
     /// one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<TrackRule>,
+    /// The kind's repeating groups, by the names their tables take
+    /// (`authors/author`, `authors`, `AUTHORS`): the union a consumer
+    /// gathered over the kind's records ([`groups`](crate::groups)), as
+    /// [`tables`](fn@crate::tables) takes it. Each element read from a
+    /// field inside a group states the occurrence it was read from
+    /// ([`Element::group`](fluree_doc_model::Element::group)), of the groups
+    /// this record shows and of these. XML shows a group only where it
+    /// repeats, so a record holding one author shows no group of authors:
+    /// named here, the group is stated there too, and every record of the
+    /// kind says alike which author a field is of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
 }
 
 impl ReadingPlan {
