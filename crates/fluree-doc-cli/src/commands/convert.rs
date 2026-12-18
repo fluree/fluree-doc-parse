@@ -1303,8 +1303,8 @@ fn convert_media(
         if probe.has_video() && args.on_screen && args.split.is_none() && !readable {
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
-        // Beside Whisper it costs less than the hearing; beside subtitles,
-        // read in no time, it is waited for only where it is asked.
+        // Beside Whisper it takes about as long as the hearing; beside
+        // subtitles, read in no time, it is waited for only where asked.
         let picture =
             probe.has_video() && (asked || (whisper.is_some() && subtitles.is_none() && readable));
         let said = match (&whisper, subtitles) {

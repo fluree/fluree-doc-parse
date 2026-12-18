@@ -192,11 +192,12 @@ channel's logo) and some ten misread: words set in a circle on a mission
 patch (`HURMLAEGYNUS`), or caught in a transition (`Hatocone`). A card of
 eight lines is up to eight elements here, and one from the model.
 
-Reading the documentary's 450 frames took 54 and 62 s in two runs, decoding
-included, and 182 and 168 s of CPU (four images at once, on a machine under a
-load of 13 to 15): with the speech heard by Whisper small-q8_0 too, 234 s and
-1,381 s of CPU. The process peaked at 1.4 GiB
-with both, 1.1 GiB with the picture alone.
+Reading the documentary's 450 frames took 44 s, decoding included, and 153 s of
+CPU (load 6, four images at once). With the speech heard by Whisper small-q8_0
+too, 90 s and 495 s of CPU: the picture takes about as long as the hearing, a
+third of its CPU, and doubles the wait. The news took 12 s in all. The process
+peaked at 1.5 GiB with both, 1.2 GiB with the picture alone. On a machine under
+a load of 15, the same run took 234 s: Whisper's threads suffer most.
 
 ## Keeping times near the frames
 

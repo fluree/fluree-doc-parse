@@ -683,8 +683,10 @@ reads with OCR: mode `ocr` or above, with the [OCR assets](images.md), or
 `--ocr-words`. `--no-escalate` makes of a configured `vlm` mode `ocr`. ffmpeg
 decodes its frames, the OCR engine reads them as a document's pictures, and no
 frame is sent to a model, even one configured. A video with no sound track is
-read by its picture alone. A recording with no picture pays nothing for it:
-the engine is not even loaded.
+read by its picture alone. It takes [about as long as the
+hearing](../design/ffmpeg.md#reading-the-text-of-frames); `--mode
+deterministic` leaves it out, and the notes say so. A recording with no
+picture pays nothing for it: the engine is not even loaded.
 
 The output is the model's: each text a `doco:Paragraph` marked `doc:onScreen`,
 on the timeline with the speech, and no figure. `--split=frames` adds the

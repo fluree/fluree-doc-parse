@@ -3,8 +3,9 @@
 //! they show made elements of the timeline
 //! (`fluree_doc_media::merge_screen_text`). No frame is sent to a model.
 //!
-//! Read where Whisper hears the recording and the run reads with OCR: what
-//! it costs is less than the hearing. Where subtitles give the speech, which
+//! Read where Whisper hears the recording and the run reads with OCR: it
+//! takes about as long as the hearing, and what a video shows is its content
+//! as what it says is. Where subtitles give the speech, which
 //! takes milliseconds, only where it is asked for (`--on-screen`,
 //! `--split=frames`).
 
