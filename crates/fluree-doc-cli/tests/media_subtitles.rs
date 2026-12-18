@@ -754,6 +754,19 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(out.contains("noon"), "{out}");
     assert!(out.contains("\"engine\": \"whisper\""), "{out}");
     assert!(!out.contains("PictureNotRead"), "{out}");
+    // Cut short, its file says so and its sound and picture do: said once.
+    let data = std::fs::read(&talk).unwrap();
+    let half = d.join("half.mkv");
+    std::fs::write(&half, &data[..data.len() / 2]).unwrap();
+    let (out, err) = ok(&convert(&d, &half, &hear));
+    assert!(err.contains("cut short: it states 4 s"), "{err}");
+    let about = |l: &&str| {
+        ["short", "ends before", "errors", "damaged", "no frame is"]
+            .iter()
+            .any(|w| l.contains(w))
+    };
+    assert_eq!(err.lines().filter(about).count(), 1, "{err}");
+    assert!(out.contains("CutShort"), "{out}");
     // Without ffmpeg the language is not told, and the default is taken.
     let (out, err) = ok(&fdoc_without_ffmpeg(
         &d,

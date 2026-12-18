@@ -179,24 +179,51 @@ fn engine(
         .map_err(|e| format!("Whisper: {e}"))
 }
 
-/// What is noted of a local hearing that is no loss to warn of, or that the
-/// file's own state explains.
-pub(super) const NOTED: &[&str] = &[
-    fluree_doc_media::hear::PICTURE_NOT_READ,
-    fluree_doc_media::hear::NON_SPEECH,
-    fluree_doc_media::hear::SOUND_DAMAGED,
-    fluree_doc_media::hear::CUT_SHORT,
-    fluree_doc_media::hear::SOUND_SHORTER,
-];
+/// What a kind of note on a local hearing means, `count` times; `None` of
+/// any other.
+fn warning(kind: &str, count: usize) -> Option<String> {
+    use fluree_doc_media::hear as h;
+    let what = match kind {
+        h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
+        h::SOUND_DAMAGED => format!("{count} errors decoding its sound, read past"),
+        h::CUT_SHORT => "the file ends before its sound does: heard to there".to_string(),
+        h::SOUND_SHORTER => "its sound ends before the duration it states: the file may be cut \
+                             short, and is heard to there"
+            .to_string(),
+        _ => return None,
+    };
+    Some(format!("{kind}: {what}"))
+}
+
+/// Whether [`hear`] says what it notes of this `kind`.
+pub(super) fn said(kind: &str) -> bool {
+    warning(kind, 1).is_some()
+}
+
+/// The notes of a hearing to say, of a file that ends early once only: not
+/// its end where it is said already (`cut_short`), nor, of one that ends
+/// early, the damage ffmpeg finds there.
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+fn to_say(warnings: &[fluree_doc_model::ParseWarning], cut_short: bool) -> Vec<String> {
+    use fluree_doc_media::hear as h;
+    let ends = |k: &str| k == h::CUT_SHORT || k == h::SOUND_SHORTER;
+    let early = cut_short || warnings.iter().any(|w| ends(&w.kind));
+    (warnings.iter())
+        .filter(|w| !(cut_short && ends(&w.kind)) && !(early && w.kind == h::SOUND_DAMAGED))
+        .filter_map(|w| warning(&w.kind, w.count))
+        .collect()
+}
 
 /// Hear the recording `data` named `stem` with Whisper, as `settings`
-/// say. What it noted is said with the rest of the reading's (`heard`).
+/// say; what it noted said on stderr unless `quiet`. `cut_short`: that its file
+/// ends early is said already.
 #[cfg(feature = "whisper")]
 pub(crate) fn hear(
     data: &[u8],
     stem: &str,
     hearing: &fluree_doc_media::hear::Hearing<'_>,
     settings: &WhisperSettings,
+    cut_short: bool,
     verbose: bool,
     quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
@@ -209,8 +236,13 @@ pub(crate) fn hear(
     let started = std::time::Instant::now();
     let reading =
         fluree_doc_media::hear::hear(data, hearing, &options, engine).map_err(|e| e.to_string())?;
-    if !quiet && reading.elements.is_empty() {
-        eprintln!("note: {stem}: Whisper heard no speech");
+    if !quiet {
+        for w in to_say(&reading.notes.warnings, cut_short) {
+            eprintln!("note: {stem}: {w}");
+        }
+        if reading.elements.is_empty() {
+            eprintln!("note: {stem}: Whisper heard no speech");
+        }
     }
     if verbose {
         let r = &reading.notes.transcriptions[0];
@@ -232,6 +264,7 @@ pub(crate) fn hear(
     _stem: &str,
     _hearing: &fluree_doc_media::hear::Hearing<'_>,
     _settings: &WhisperSettings,
+    _cut_short: bool,
     _verbose: bool,
     _quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
@@ -277,6 +310,31 @@ mod tests {
             config: toml::from_str(toml).unwrap(),
             ..TierConfig::default()
         }
+    }
+
+    #[test]
+    fn a_file_that_ends_early_is_said_to_once() {
+        use fluree_doc_media::hear as h;
+        let noted = |kinds: &[&str]| -> Vec<_> {
+            let of = |k: &&str| fluree_doc_model::ParseWarning {
+                page: 0,
+                kind: k.to_string(),
+                count: 1,
+            };
+            kinds.iter().map(of).collect()
+        };
+        for end in [h::CUT_SHORT, h::SOUND_SHORTER] {
+            let w = noted(&[end, h::SOUND_DAMAGED, h::NON_SPEECH]);
+            // By its container, or by what was decoded.
+            let said = to_say(&w, true);
+            assert!(said.len() == 1 && said[0].contains("no speech"), "{said:?}");
+            let said = to_say(&w, false);
+            assert!(
+                said.len() == 2 && said[0].contains("heard to there"),
+                "{said:?}"
+            );
+        }
+        assert_eq!(to_say(&noted(&[h::SOUND_DAMAGED]), false).len(), 1);
     }
 
     const PROVIDER: &str =

@@ -41,8 +41,8 @@ pub const SOUND_DAMAGED: &str = "SoundDamaged";
 /// size it states: a file cut short, heard to there.
 pub const CUT_SHORT: &str = "CutShort";
 /// The sound ended, with no error, well before the duration the recording
-/// states: a file cut short where its container does not show it (an MP3), or
-/// one whose sound ends before its picture.
+/// states: a file cut short where its container does not show it, or one
+/// whose sound ends before its picture.
 pub const SOUND_SHORTER: &str = "SoundShorterThanStated";
 
 /// The media type recorded for what a local engine is given: the sound
@@ -248,7 +248,10 @@ pub fn hear(
         // some containers, and of others (MP3, WAV, AVI) says nothing.
         let stated = probe.duration_ms.unwrap_or(0);
         let short = transcript.duration_ms.saturating_add(SHORT_MS) < stated;
-        let cut_short = sound.failed || (errors > 0 && short) || riff_cut_short(data);
+        let cut_short = sound.failed
+            || (errors > 0 && short)
+            || riff_cut_short(data)
+            || crate::held_ms(data, &probe).is_some();
         let decoding = Decoding {
             decoder: Some(ffmpeg.label()),
             errors,
@@ -701,7 +704,21 @@ mod tests {
             .position(|w| w == b"Info" || w == b"Xing")
             .unwrap();
         mp3[at + 8..at + 12].copy_from_slice(&1_000u32.to_be_bytes());
-        assert_eq!(noted(&mp3), [SOUND_SHORTER]);
+        assert_eq!(noted(&mp3), [CUT_SHORT]);
+        // A whole file whose sound ends before its picture.
+        let dir = std::env::temp_dir().join(format!("fdoc-shorter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shorter.mkv");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .args(["color=s=64x64:r=2:d=6", "-f", "lavfi", "-i", "sine=d=2"])
+            .args(["-c:v", "mpeg4", "-c:a", "flac"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(noted(&std::fs::read(&path).unwrap()), [SOUND_SHORTER]);
+        let _ = std::fs::remove_dir_all(dir);
         // A third of a WAV; an AVI that states more than it holds.
         let (wav, mut avi) = (fixture("tone.wav"), fixture("pcm.avi"));
         assert_eq!(noted(&wav), [""; 0]);

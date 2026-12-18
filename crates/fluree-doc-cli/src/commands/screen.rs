@@ -120,7 +120,7 @@ pub(super) fn read(
             split.frames.len() - unread,
             split.frame_report.decoder.as_deref().unwrap_or("ffmpeg"),
         );
-        super::convert::frame_notes(stem, &split);
+        super::convert::frame_notes(stem, &split, r.cut_short);
         if unread > 0 {
             let hint = match readable(cfg) {
                 true => String::new(),

@@ -771,10 +771,11 @@ tracks [the one chosen](#several-sound-tracks) is heard.
 
 Errors ffmpeg reports while decoding are counted (`SoundDamaged`); a file
 cut short is heard to where it ends (`CutShort`), and where nothing but the
-duration it states tells so, as of an MP3, that is said
+duration it states tells so, that is said
 (`SoundShorterThanStated`: a video whose sound ends two seconds or more before
-its picture says it too); stretches Whisper itself
-marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
+its picture says it too). A file that ends early is said to once on stderr,
+however many of these tell it, and all of them are in the notes; stretches
+Whisper itself marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
 are dropped and counted (`NonSpeech`). With no ffmpeg installed, the
 conversion fails and says how to install it.
 

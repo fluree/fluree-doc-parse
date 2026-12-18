@@ -1143,6 +1143,9 @@ pub(super) struct Recording<'a> {
     /// The sound track read, where it holds several
     /// (`fluree_doc_media::SplitOptions::audio_track`).
     track: Option<usize>,
+    /// Its file ends before it should, which is said already: what decoding
+    /// it then meets at the end is not said again.
+    pub(super) cut_short: bool,
     /// What one call is sent: itself, or, of several sound tracks, the same
     /// with the one read alone. `None` where it cannot be written again so.
     whole: Option<(&'a [u8], &'a fluree_doc_media::Probe)>,
@@ -1256,11 +1259,9 @@ fn convert_media(
     let rewrapped = matches!(data, std::borrow::Cow::Owned(_));
     let file = src.path.filter(|p| decodable(p, rewrapped));
     let data = &*data;
-    if let (Some(held), Some(stated), false) = (
-        fluree_doc_media::held_ms(data, &probe),
-        probe.duration_ms,
-        quiet,
-    ) {
+    let held = fluree_doc_media::held_ms(data, &probe);
+    let cut_short = held.is_some();
+    if let (Some(held), Some(stated), false) = (held, probe.duration_ms, quiet) {
         eprintln!(
             "warning: {stem}: cut short: it states {} s and holds {}; the rest is not read",
             stated / 1000,
@@ -1315,6 +1316,7 @@ fn convert_media(
                 stem,
                 &hearing,
                 w,
+                cut_short,
                 cfg.verbose,
                 quiet,
             )?),
@@ -1326,6 +1328,7 @@ fn convert_media(
                 file,
                 probe: &probe,
                 track: sound.track,
+                cut_short,
                 whole: None,
             };
             return super::screen::read(&r, src, cfg, args, said.as_ref(), quiet);
@@ -1378,6 +1381,7 @@ fn convert_media(
         file,
         probe: &probe,
         track: sound.track,
+        cut_short,
         whole: match (&alone, sound.track) {
             (Some((bytes, p)), _) => Some((bytes, p)),
             (None, Some(_)) => None,
@@ -1526,8 +1530,13 @@ pub(super) fn heard(
         None => elements,
     };
     if !quiet {
-        for w in &notes.warnings {
-            let level = match super::hear::NOTED.contains(&w.kind.as_str()) {
+        // What was met hearing it is said by what heard it (`hear::hear`).
+        for w in notes
+            .warnings
+            .iter()
+            .filter(|w| !super::hear::said(&w.kind))
+        {
+            let level = match w.kind == fluree_doc_media::hear::PICTURE_NOT_READ {
                 true => "note",
                 false => "warning",
             };
@@ -1881,7 +1890,16 @@ fn convert_segments(
     // Whether a model can be had is said before anything is cut.
     media_answer(cfg, args)?;
     match fluree_doc_media::segment(r.data, &split_options(r, args, options)) {
-        Ok(split) => convert_parts(split, src, cfg, args, options, subtitles, quiet),
+        Ok(split) => convert_parts(
+            split,
+            r.cut_short,
+            src,
+            cfg,
+            args,
+            options,
+            subtitles,
+            quiet,
+        ),
         Err(e @ fluree_doc_media::MediaError::NotSegmented { .. }) => {
             let upload = args.split.is_none() && upload_fits(r, options) && uploads(cfg, args);
             if !quiet {
@@ -1965,7 +1983,16 @@ fn convert_split(
             }
             Err(e) => return Err(e.to_string()),
         };
-    convert_parts(split, src, cfg, args, options, subtitles, quiet)
+    convert_parts(
+        split,
+        r.cut_short,
+        src,
+        cfg,
+        args,
+        options,
+        subtitles,
+        quiet,
+    )
 }
 
 /// The parts of a recording cut (its sound's, or its segments), each read
@@ -1975,6 +2002,7 @@ fn convert_split(
 #[allow(clippy::too_many_arguments)]
 fn convert_parts(
     split: fluree_doc_media::Split,
+    cut_short: bool,
     src: &Source,
     cfg: &TierConfig,
     args: &ConvertArgs,
@@ -1985,7 +2013,7 @@ fn convert_parts(
     use fluree_doc_media::Model;
     let stem = src.stem;
     if !quiet {
-        split_notes(stem, &split, options.speech);
+        split_notes(stem, &split, options.speech, cut_short);
     }
     let what = match split.cut {
         fluree_doc_media::Cut::Segments => "segment",
@@ -2080,7 +2108,7 @@ fn convert_parts(
 
 /// What cutting a recording came to, on stderr: its parts, its frames, and
 /// why either is missing.
-fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool) {
+fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool, cut_short: bool) {
     if s.cut == fluree_doc_media::Cut::Segments {
         eprintln!(
             "note: {stem}: cut at its keyframes into {} segment(s), each sent whole, picture and \
@@ -2113,13 +2141,14 @@ fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool) {
     if let Some(why) = &s.frames_left_out {
         eprintln!("warning: {stem}: its pictures are not read: {why}");
     }
-    frame_notes(stem, s);
+    frame_notes(stem, s, cut_short);
 }
 
-/// What decoding a video's frames met, on stderr.
-pub(super) fn frame_notes(stem: &str, s: &fluree_doc_media::Split) {
+/// What decoding a video's frames met, on stderr; not the end of a file
+/// `cut_short`, said already.
+pub(super) fn frame_notes(stem: &str, s: &fluree_doc_media::Split, cut_short: bool) {
     let r = &s.frame_report;
-    if !s.frames.is_empty() {
+    if !s.frames.is_empty() && !cut_short {
         let why = r.error.as_deref().unwrap_or("");
         if r.cut_short {
             eprintln!(
@@ -2173,13 +2202,6 @@ fn media_warning(kind: &str, count: usize) -> String {
         m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
         m::hear::PICTURE_NOT_READ => {
             "its picture is not read: that takes OCR (--mode ocr, with its assets) or a model"
-        }
-        m::hear::NON_SPEECH => "stretches heard as no speech, dropped",
-        m::hear::SOUND_DAMAGED => "errors decoding its sound, read past",
-        m::hear::CUT_SHORT => "the file ends before its sound does: heard to there",
-        m::hear::SOUND_SHORTER => {
-            "its sound ends before the duration it states: the file may be cut short, and is \
-             heard to there"
         }
         m::PART_NOT_READ => "parts of the recording the model gave no reading of, left out",
         _ => "entries noted",
