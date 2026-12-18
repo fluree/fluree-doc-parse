@@ -51,6 +51,9 @@ const MEDIA_TIMEOUT_SECS: u64 = 600;
 /// The configured model, as `fluree-doc-media` asks one: the recording sent
 /// inline as one part, the engine's prompt after it, the answer asked as
 /// JSON that follows the engine's schema.
+/// The largest recording uploaded through the Files API.
+pub(crate) use gemini::MAX_UPLOAD_BYTES;
+
 pub(crate) struct MediaReader {
     reader: gemini::Reader,
     model: String,
@@ -68,6 +71,35 @@ impl MediaReader {
     /// What its requests were billed so far.
     pub(crate) fn usage(&self) -> gemini::Usage {
         self.reader.usage()
+    }
+
+    /// Read a recording through the Files API: upload `media`, wait until
+    /// it is processed, send `request` referring to it, and delete it
+    /// whatever came of the request. The answer, and why the file could
+    /// not be deleted, if it could not (the provider deletes it after 48
+    /// hours).
+    pub(crate) fn answer_uploaded(
+        &self,
+        media: &[u8],
+        request: &fluree_doc_media::Request,
+    ) -> (Result<String, String>, Option<String>) {
+        let file = match self.reader.upload(media, request.mime, "fdoc recording") {
+            Ok(f) => f,
+            Err(e) => return (Err(format!("the upload failed: {e}")), None),
+        };
+        let answer = self
+            .reader
+            .generate(&gemini::Ask {
+                media: &[],
+                mime: request.mime,
+                file_uri: Some(&file.uri),
+                prompt: &request.prompt,
+                schema: Some(&request.schema),
+                max_output_tokens: request.max_output_tokens,
+                timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
+            })
+            .and_then(|a| a.ok_or_else(|| "the model answered nothing".into()));
+        (answer, self.reader.delete(&file).err())
     }
 }
 
@@ -87,6 +119,7 @@ impl fluree_doc_media::Model for MediaReader {
             .generate(&gemini::Ask {
                 media,
                 mime: request.mime,
+                file_uri: None,
                 prompt: &request.prompt,
                 schema: Some(&request.schema),
                 max_output_tokens: request.max_output_tokens,

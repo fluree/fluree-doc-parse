@@ -211,6 +211,15 @@ pub enum Format {
     Conform,
 }
 
+/// How `--split` cuts a recording.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitHow {
+    /// A video cut at its keyframes into segments, each sent whole
+    Segments,
+    /// The sound cut into parts, a video's frames read as pictures
+    Frames,
+}
+
 /// How `--format md` writes a link.
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MdLinks {
@@ -401,23 +410,56 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub describe_shots: bool,
 
-    /// Read a recording in parts even when one request would take it
+    /// Read a recording in parts even when one request would take it:
+    /// `--split` or `--split=segments` cuts a video at its keyframes,
+    /// `--split=frames` reads its sound and its frames apart
     ///
     /// A recording past what one request takes inline (20 MB, or the
-    /// longest a recording is sent whole) is read in parts on its own: its
-    /// sound separated from the video without decoding, cut at its frames
-    /// into parts each read by one call, the answers put back on one
-    /// timeline; a video's frames kept at its shot changes (at least one a
-    /// minute, at most one every five seconds), each read as a picture and
-    /// placed at its time. With this flag a recording that fits is read so
-    /// too, for its frames.
-    #[arg(long, conflicts_with = "no_split")]
-    pub split: bool,
+    /// longest a recording is sent whole) is read on its own, in this
+    /// order: uploaded whole through the Gemini API's Files API (with an
+    /// API key; not with --no-upload); else, a video, cut at its keyframes
+    /// into segments, each a video of its own sent whole, picture and
+    /// sound, copied without decoding; else its sound alone separated and
+    /// cut into parts, a video's frames kept at its shot changes where this
+    /// build decodes its codec. Each part is one call, the answers put back
+    /// on one timeline.
+    ///
+    /// `segments` is the default whatever the build: the model sees every
+    /// second of the picture. `frames` sends the sound alone and reads the
+    /// frames kept (at most one every five seconds, at least one a minute)
+    /// as pictures; it sends less of the picture, and needs a decoder of
+    /// the video's codec (VP8 by default; `av1`, `h264` features).
+    #[arg(
+        long,
+        value_enum,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "segments",
+        value_name = "HOW",
+        conflicts_with = "no_split"
+    )]
+    pub split: Option<SplitHow>,
 
     /// Refuse a recording too large for one request rather than read it in
     /// parts
     #[arg(long)]
     pub no_split: bool,
+
+    /// The longest a part of a recording read in parts lasts, in seconds
+    ///
+    /// A video's segments are cut at its keyframes, so a part lasts up to
+    /// this, as far as the keyframes before it allow. Without it, a part is
+    /// as long as one request takes.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub max_part_seconds: Option<u64>,
+
+    /// Never upload a recording through the provider's Files API: read one
+    /// past one inline request in parts instead
+    ///
+    /// An uploaded file is deleted once read, and kept by the provider for
+    /// 48 hours at most if it cannot be.
+    #[arg(long)]
+    pub no_upload: bool,
 
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own

@@ -442,10 +442,10 @@ fn a_video_split_on_request_places_its_frames_at_their_times() {
     let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
     let dir = workdir("frames", &[]);
     std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
-    let doco = stdout(&convert(&dir, "bars.webm", "doco", &["--split"]));
+    let doco = stdout(&convert(&dir, "bars.webm", "doco", &["--split=frames"]));
     assert!(doco.contains("doco:Figure"), "{doco}");
     assert!(doco.contains("Ada: Bars."), "{doco}");
-    let conform = stdout(&convert(&dir, "bars.webm", "conform", &["--split"]));
+    let conform = stdout(&convert(&dir, "bars.webm", "conform", &["--split=frames"]));
     assert_eq!(conform.trim(), "[]");
 }
 
@@ -457,7 +457,7 @@ fn a_split_s_frames_are_read_by_the_ocr_engine_where_its_assets_are_named() {
     std::fs::create_dir_all(dir.join("no-assets")).unwrap();
     // A recording builds on no OCR: with no assets named, the frames are
     // left to the readings given and the run goes on.
-    let bare = convert(&dir, "bars.webm", "doco", &["--split"]);
+    let bare = convert(&dir, "bars.webm", "doco", &["--split=frames"]);
     assert!(stdout(&bare).contains("Ada: Bars."));
     // Named, the engine is opened for the frames as for any picture, so a
     // directory without the assets is said at once, not taken for no OCR.
@@ -465,9 +465,74 @@ fn a_split_s_frames_are_read_by_the_ocr_engine_where_its_assets_are_named() {
         &dir,
         "bars.webm",
         "doco",
-        &["--split", "--models", "no-assets"],
+        &["--split=frames", "--models", "no-assets"],
     ));
     assert!(named.contains("no-assets"), "{named}");
+}
+
+#[test]
+fn a_video_split_is_cut_at_its_keyframes_into_videos_sent_whole() {
+    let dir = workdir("segments", &[]);
+    for (k, at) in [(1, "0:00.2"), (2, "0:00.1"), (3, "0:00.1"), (4, "0:00.1")] {
+        let answer = format!(
+            r#"{{"turns": [{{"speaker": "Ada", "start": "{at}", "end": "0:00.5", "text": "Part {k}."}}], "on_screen": [{{"start": "0:00.0", "end": "0:00.9", "text": "Bars {k}"}}]}}"#
+        );
+        std::fs::write(dir.join(format!("answers/seg_media_{k}.json")), answer).unwrap();
+    }
+    let out = convert(
+        &dir,
+        "seg.mp4",
+        "doco",
+        &["--split", "--max-part-seconds", "2"],
+    );
+    let doco = stdout(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Keyframes a second apart, the last segment 1.1 s: three segments.
+    assert!(stderr.contains("into 3 segment(s)"), "{stderr}");
+    assert!(!stderr.contains("not read"), "{stderr}");
+    for k in 1..=3 {
+        assert!(doco.contains(&format!("Bars {k}")), "{doco}");
+    }
+    // Each segment starts on a keyframe, a whole second, and its answer's
+    // times are put back from there.
+    let starts: Vec<u64> = doco
+        .split("\"doc:startMs\":")
+        .skip(1)
+        .filter_map(|r| {
+            r.trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    let mut shown: Vec<u64> = starts.iter().copied().filter(|t| t % 1000 == 0).collect();
+    shown.dedup();
+    assert_eq!(shown.len(), 3, "{starts:?}");
+    assert!(shown.windows(2).all(|w| w[1] >= w[0] + 1000), "{starts:?}");
+    assert!(!doco.contains("doco:Figure"), "no frame is decoded: {doco}");
+    assert_eq!(doco.matches("video/mp4").count(), 3, "{doco}");
+}
+
+#[test]
+fn a_video_whose_keyframes_are_too_far_apart_is_read_by_its_sound_and_frames() {
+    let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
+    let dir = workdir("gap", &[]);
+    std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
+    // One keyframe in two seconds, segments of one second at most.
+    let out = convert(
+        &dir,
+        "bars.webm",
+        "doco",
+        &["--split", "--max-part-seconds", "1"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not cut into segments"), "{stderr}");
+    assert!(
+        stderr.contains("its sound is read in parts instead"),
+        "{stderr}"
+    );
+    assert!(stdout(&out).contains("Ada: Bars."));
 }
 
 #[test]

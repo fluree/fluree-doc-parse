@@ -401,6 +401,230 @@ impl Reader {
     }
 }
 
+/// The Gemini API's Files API: where a file is uploaded, and where an
+/// uploaded file is read and deleted (`{API_FILES}/{name}`, `name` being
+/// `files/<id>`). Checked 2026-12-18 on the "Prompting with media" page
+/// (the resumable upload, its headers, the `x-goog-upload-url` answered)
+/// and the API reference for files (the `File` resource, its `state`).
+const UPLOAD_URL: &str = "https://generativelanguage.googleapis.com/upload/v1beta/files";
+const API_FILES: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+/// The largest file the Files API takes: "2 GB per file" (checked
+/// 2026-12-18), read as decimal gigabytes, the smaller.
+pub const MAX_UPLOAD_BYTES: u64 = 2_000_000_000;
+
+/// How often an uploaded file's state is asked while it is processed, and
+/// for how long at most: the provider's own examples wait 5 seconds
+/// between checks; a video of an hour is processed in a minute or two.
+const POLL_SECS: u64 = 5;
+const POLL_LIMIT_SECS: u64 = 900;
+
+/// A file uploaded through the Files API: its resource name, to read its
+/// state and delete it, and its URI, to refer to it in a request. The
+/// provider keeps it 48 hours unless it is deleted first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uploaded {
+    pub name: String,
+    pub uri: String,
+}
+
+/// A `File` resource's name, URI and state, as an upload or a read
+/// answers it (the upload wraps it in `file`).
+fn file_of(v: &serde_json::Value) -> Option<(Uploaded, String)> {
+    let f = v.get("file").unwrap_or(v);
+    let field = |k: &str| {
+        f.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(String::from)
+    };
+    let name = field("name").filter(|n| {
+        n.strip_prefix("files/").is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+    })?;
+    Some((
+        Uploaded {
+            name,
+            uri: field("uri")?,
+        },
+        field("state").unwrap_or_else(|| "STATE_UNSPECIFIED".into()),
+    ))
+}
+
+impl Reader {
+    /// Upload `bytes`, of type `mime`, through the Files API's resumable
+    /// protocol (a start request answered with the URL to send the bytes
+    /// to, then the bytes, finalized), and wait until the file is
+    /// `ACTIVE`: a video is processed before it can be read. The file is
+    /// named by no more than `display`, never by the file's own name.
+    pub fn upload(&self, bytes: &[u8], mime: &str, display: &str) -> Result<Uploaded, String> {
+        let Service::Api(key) = &self.service else {
+            return Err("Vertex AI has no Files API here; a recording past one inline request is read in segments".into());
+        };
+        if bytes.len() as u64 > MAX_UPLOAD_BYTES {
+            return Err(format!(
+                "{:.1} GB is past the {:.0} GB a file the Files API takes",
+                bytes.len() as f64 / 1e9,
+                MAX_UPLOAD_BYTES as f64 / 1e9
+            ));
+        }
+        // A minute, and a second for each half megabyte sent.
+        let timeout =
+            std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + bytes.len() as u64 / 500_000);
+        let v = with_retries(
+            || {
+                let start = self
+                    .agent
+                    .post(UPLOAD_URL)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .header("X-Goog-Upload-Protocol", "resumable")
+                    .header("X-Goog-Upload-Command", "start")
+                    .header(
+                        "X-Goog-Upload-Header-Content-Length",
+                        &bytes.len().to_string(),
+                    )
+                    .header("X-Goog-Upload-Header-Content-Type", mime)
+                    .content_type("application/json")
+                    .send_json(serde_json::json!({ "file": { "display_name": display } }))
+                    .map_err(|e| Failure::Request("upload", e))?;
+                let status = start.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(status_failure("upload", start));
+                }
+                let url = start
+                    .headers()
+                    .get("x-goog-upload-url")
+                    .and_then(|u| u.to_str().ok())
+                    .filter(|u| u.starts_with("https://"))
+                    .ok_or_else(|| {
+                        Failure::Fatal(
+                            "the upload was answered with no URL to send the file to".into(),
+                        )
+                    })?
+                    .to_string();
+                let mut sent = self
+                    .agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .header("X-Goog-Upload-Offset", "0")
+                    .header("X-Goog-Upload-Command", "upload, finalize")
+                    .send(bytes)
+                    .map_err(|e| Failure::Request("upload", e))?;
+                let status = sent.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(status_failure("upload", sent));
+                }
+                sent.body_mut()
+                    .read_json::<serde_json::Value>()
+                    .map_err(|e| Failure::Request("upload", e))
+            },
+            std::thread::sleep,
+        )
+        .map_err(|e| key.redact(&e))?;
+        let (file, mut state) =
+            file_of(&v).ok_or_else(|| "the upload was answered with no file".to_string())?;
+        let mut waited = 0;
+        while state != "ACTIVE" {
+            if state == "FAILED" {
+                let _ = self.delete(&file);
+                return Err("the provider could not process the file uploaded".into());
+            }
+            if waited >= POLL_LIMIT_SECS {
+                let _ = self.delete(&file);
+                return Err(format!(
+                    "the file uploaded was still {state} after {POLL_LIMIT_SECS} s"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(POLL_SECS));
+            waited += POLL_SECS;
+            state = self.state(&file)?;
+        }
+        Ok(file)
+    }
+
+    /// An uploaded file's state (`PROCESSING`, `ACTIVE`, `FAILED`).
+    fn state(&self, file: &Uploaded) -> Result<String, String> {
+        let Service::Api(key) = &self.service else {
+            return Err("no Files API".into());
+        };
+        let url = format!("{API_FILES}/{}", file.name);
+        let v = with_retries(
+            || {
+                let mut r = self
+                    .agent
+                    .get(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .call()
+                    .map_err(|e| Failure::Request("file state", e))?;
+                if !(200..300).contains(&r.status().as_u16()) {
+                    return Err(status_failure("file state", r));
+                }
+                r.body_mut()
+                    .read_json::<serde_json::Value>()
+                    .map_err(|e| Failure::Request("file state", e))
+            },
+            std::thread::sleep,
+        )
+        .map_err(|e| key.redact(&e))?;
+        file_of(&v)
+            .map(|(_, s)| s)
+            .ok_or_else(|| "the file's state was answered with no file".into())
+    }
+
+    /// Delete an uploaded file, rather than leave it the 48 hours the
+    /// provider keeps it.
+    pub fn delete(&self, file: &Uploaded) -> Result<(), String> {
+        let Service::Api(key) = &self.service else {
+            return Err("no Files API".into());
+        };
+        let url = format!("{API_FILES}/{}", file.name);
+        with_retries(
+            || {
+                let r = self
+                    .agent
+                    .delete(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .call()
+                    .map_err(|e| Failure::Request("delete", e))?;
+                if !(200..300).contains(&r.status().as_u16()) {
+                    return Err(status_failure("delete", r));
+                }
+                Ok(())
+            },
+            std::thread::sleep,
+        )
+        .map_err(|e| key.redact(&e))
+    }
+}
+
+/// A response's error status, with what the service said.
+fn status_failure(what: &'static str, mut resp: ureq::http::Response<ureq::Body>) -> Failure {
+    let status = resp.status().as_u16();
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(ERROR_BODY_BYTES)
+        .read_to_string()
+        .unwrap_or_default();
+    Failure::Status(what, status, error_message(&text))
+}
+
 /// What an error response says went wrong: the `error.status` and
 /// `error.message` Google's services answer with, else the start of the
 /// body as it came.
@@ -444,14 +668,15 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
         config["responseMimeType"] = "application/json".into();
         config["responseSchema"] = schema.clone();
     }
+    let media = match ask.file_uri {
+        Some(uri) => serde_json::json!({ "fileData": { "mimeType": ask.mime, "fileUri": uri } }),
+        None => serde_json::json!({ "inlineData": { "mimeType": ask.mime,
+            "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } }),
+    };
     serde_json::json!({
         "contents": [{
             "role": "user",
-            "parts": [
-                { "inlineData": { "mimeType": ask.mime,
-                                  "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
-                { "text": ask.prompt },
-            ],
+            "parts": [media, { "text": ask.prompt }],
         }],
         "generationConfig": config,
     })
@@ -463,6 +688,9 @@ pub struct Ask<'a> {
     pub media: &'a [u8],
     /// The media type declared for it.
     pub mime: &'a str,
+    /// The media uploaded through the Files API ([`Reader::upload`]),
+    /// referred to by its URI as `fileData` in place of `media` inline.
+    pub file_uri: Option<&'a str>,
     pub prompt: &'a str,
     /// The schema the answer follows, asked as JSON; `None` for text.
     pub schema: Option<&'a serde_json::Value>,
@@ -479,6 +707,7 @@ impl Default for Ask<'_> {
         Ask {
             media: &[],
             mime: "",
+            file_uri: None,
             prompt: "",
             schema: None,
             max_output_tokens: 8000,
@@ -672,6 +901,44 @@ mod tests {
         let image = request_body("gemini-2.5-flash", &Ask::default());
         assert!(image["generationConfig"].get("responseSchema").is_none());
         assert_eq!(image["generationConfig"]["maxOutputTokens"], 8000);
+    }
+
+    #[test]
+    fn an_uploaded_recording_is_referred_to_by_its_uri_not_sent_inline() {
+        let ask = Ask {
+            media: b"ignored",
+            mime: "video/mp4",
+            file_uri: Some("https://generativelanguage.googleapis.com/v1beta/files/abc-1"),
+            prompt: "p",
+            ..Ask::default()
+        };
+        let body = request_body("gemini-3-flash-preview", &ask);
+        let part = &body["contents"][0]["parts"][0];
+        assert!(part.get("inlineData").is_none(), "{part}");
+        assert_eq!(part["fileData"]["mimeType"], "video/mp4");
+        assert_eq!(
+            part["fileData"]["fileUri"],
+            "https://generativelanguage.googleapis.com/v1beta/files/abc-1"
+        );
+    }
+
+    #[test]
+    fn a_file_is_read_from_an_upload_s_answer_and_its_name_is_held_to_files_id() {
+        let up = serde_json::json!({ "file": {
+            "name": "files/abc-1", "uri": "https://x/files/abc-1", "state": "PROCESSING" } });
+        let (f, state) = file_of(&up).unwrap();
+        assert_eq!(
+            (f.name.as_str(), f.uri.as_str(), state.as_str()),
+            ("files/abc-1", "https://x/files/abc-1", "PROCESSING")
+        );
+        // A read answers the resource bare.
+        let got = serde_json::json!({ "name": "files/abc-1", "uri": "u", "state": "ACTIVE" });
+        assert_eq!(file_of(&got).unwrap().1, "ACTIVE");
+        // A name that would reach another path is no file of ours.
+        for bad in ["files/../models", "files/", "abc", "files/a?key=1"] {
+            let v = serde_json::json!({ "name": bad, "uri": "u" });
+            assert!(file_of(&v).is_none(), "{bad}");
+        }
     }
 
     #[test]

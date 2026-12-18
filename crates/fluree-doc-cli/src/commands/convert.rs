@@ -1,6 +1,6 @@
 //! `fdoc convert` — the product command: PDFs in, Markdown/XHTML/JSON out.
 
-use crate::cli::{ConvertArgs, Format};
+use crate::cli::{ConvertArgs, Format, SplitHow};
 use crate::commands::common::{self, TierConfig};
 use crate::commands::content::ESTIMATE_BASE;
 use fluree_doc_pdf::document::Element;
@@ -1070,14 +1070,30 @@ fn convert_media(
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
     }
-    // A recording past what one request takes inline is read in parts, as
-    // one asked to be split is.
+    // A recording past what one request takes inline is uploaded or read in
+    // parts, as one asked to be split is.
     let request = match fluree_doc_media::request(&probe, &options) {
-        Err(
-            fluree_doc_media::MediaError::TooLarge { .. }
-            | fluree_doc_media::MediaError::TooLong { .. },
-        ) if !args.no_split => return convert_split(data, &probe, src, cfg, args, options, quiet),
-        _ if args.split => return convert_split(data, &probe, src, cfg, args, options, quiet),
+        _ if args.split == Some(SplitHow::Frames) => {
+            return convert_split(data, &probe, src, cfg, args, options, quiet)
+        }
+        _ if args.split == Some(SplitHow::Segments) => {
+            return convert_segments(data, &probe, src, cfg, args, options, quiet)
+        }
+        Err(e @ fluree_doc_media::MediaError::TooLarge { .. }) if !args.no_split => {
+            if upload_fits(data, &probe, options) && uploads(cfg, args) {
+                return convert_uploaded(data, &probe, src, cfg, args, options, quiet);
+            }
+            if !quiet {
+                eprintln!(
+                    "note: {stem}: {}",
+                    e.to_string().split(';').next().unwrap_or("")
+                );
+            }
+            return convert_segments(data, &probe, src, cfg, args, options, quiet);
+        }
+        Err(fluree_doc_media::MediaError::TooLong { .. }) if !args.no_split => {
+            return convert_segments(data, &probe, src, cfg, args, options, quiet)
+        }
         r => r.map_err(|e| e.to_string())?,
     };
     // After what the file is and whether it can be sent: a file that is no
@@ -1134,13 +1150,167 @@ fn convert_media(
     ))
 }
 
+/// Whether a recording past one inline request may be uploaded through the
+/// provider's Files API: the configured service is the Gemini API (an API
+/// key), and `--no-upload` is not given. Read from the configuration, not
+/// a reader, so that an answer given with `--tier-results` takes the same
+/// path a call would.
+fn uploads(cfg: &TierConfig, args: &ConvertArgs) -> bool {
+    use crate::config::GeminiAuth;
+    !args.no_upload
+        && matches!(
+            cfg.config.gemini_auth(),
+            Ok(GeminiAuth::ApiKeyFile(_) | GeminiAuth::ApiKeyEnv)
+        )
+}
+
+/// Whether a recording is one the Files API takes and one call reads: the
+/// file 2 GB at most, its duration within what one request reads, whatever
+/// its size.
+fn upload_fits(
+    data: &[u8],
+    probe: &fluree_doc_media::Probe,
+    options: fluree_doc_media::Options,
+) -> bool {
+    data.len() as u64 <= crate::escalate::MAX_UPLOAD_BYTES
+        && fluree_doc_media::request(probe, &options.with_max_request_bytes(u64::MAX)).is_ok()
+}
+
+/// The bounds a recording read in parts is cut to: each part's request,
+/// and `--max-part-seconds`.
+fn split_options(
+    args: &ConvertArgs,
+    options: fluree_doc_media::Options,
+) -> fluree_doc_media::SplitOptions {
+    fluree_doc_media::SplitOptions::default()
+        .with_request(options)
+        .with_max_part_ms(args.max_part_seconds.map(|s| s.saturating_mul(1000)))
+}
+
+/// A recording past one inline request read by one call all the same: the
+/// file uploaded through the Gemini API's Files API, read by its URI, then
+/// deleted (`MediaReader::answer_uploaded`); or answered from
+/// `<stem>_media.json` in `--tier-results`, as a recording sent inline is.
+/// Its duration is bounded as one sent inline is.
+fn convert_uploaded(
+    data: &[u8],
+    probe: &fluree_doc_media::Probe,
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    options: fluree_doc_media::Options,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    let stem = src.stem;
+    // The request as if inline, its size the Files API's to bound.
+    let request = fluree_doc_media::request(probe, &options.with_max_request_bytes(u64::MAX))
+        .map_err(|e| e.to_string())?;
+    let (answer, model) = match media_answer(cfg, args)? {
+        MediaAnswer::File(dir) => {
+            let path = dir.join(format!("{stem}_media.json"));
+            let answer =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            (answer, None)
+        }
+        MediaAnswer::Call => {
+            let reader = crate::escalate::MediaReader::open(&cfg.config)?;
+            if !quiet {
+                eprintln!(
+                    "note: {stem}: uploading {} of {} ({}, {:.1} MB) through the Gemini API's \
+                     Files API, past the {:.0} MB one request takes inline, to read with {}, some \
+                     {} input tokens at most; the file is deleted once read",
+                    media_clock(request.duration_ms),
+                    if request.on_screen { "video" } else { "audio" },
+                    request.mime,
+                    data.len() as f64 / 1e6,
+                    options.max_request_bytes as f64 / 1e6,
+                    cfg.config.model(),
+                    request.estimated_input_tokens
+                );
+            }
+            let (answer, undeleted) = reader.answer_uploaded(data, &request);
+            if let (Some(why), false) = (undeleted, quiet) {
+                eprintln!(
+                    "warning: {stem}: the file uploaded could not be deleted ({why}); the \
+                     provider deletes it after 48 hours"
+                );
+            }
+            let answer = answer.map_err(|e| format!("the model gave no reading: {e}"))?;
+            if cfg.verbose {
+                eprintln!("{stem}: {}", reader.usage());
+            }
+            (answer, Some(cfg.config.model().to_string()))
+        }
+    };
+    let reading = fluree_doc_media::place(probe, &request, &answer, model.as_deref())
+        .map_err(|e| e.to_string())?;
+    if !quiet {
+        for w in &reading.notes.warnings {
+            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+        }
+    }
+    Ok(render(
+        reading.elements,
+        src,
+        args,
+        Vec::new(),
+        &reading.notes,
+    ))
+}
+
+/// A video read in segments (`fluree_doc_media::segment`): cut at its
+/// keyframes, each segment a video of its own, picture and sound, sent
+/// whole by one call or answered by `<stem>_media_<k>.json` in
+/// `--tier-results`, the answers put back on one timeline. A video that
+/// cannot be cut so (its container, its codecs, keyframes further apart
+/// than a segment holds) is said why, and read another way: uploaded where
+/// it fits one request's duration and the Files API is there, else its
+/// sound in parts and its frames (`convert_split`).
+fn convert_segments(
+    data: &[u8],
+    probe: &fluree_doc_media::Probe,
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    options: fluree_doc_media::Options,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    let stem = src.stem;
+    if !probe.has_video() {
+        return convert_split(data, probe, src, cfg, args, options, quiet);
+    }
+    // Whether a model can be had is said before anything is cut.
+    media_answer(cfg, args)?;
+    match fluree_doc_media::segment(data, &split_options(args, options)) {
+        Ok(split) => convert_parts(split, src, cfg, args, options, quiet),
+        Err(e @ fluree_doc_media::MediaError::NotSegmented { .. }) => {
+            let upload =
+                args.split.is_none() && upload_fits(data, probe, options) && uploads(cfg, args);
+            if !quiet {
+                eprintln!(
+                    "note: {stem}: {e}; {}",
+                    if upload {
+                        "uploaded whole instead"
+                    } else {
+                        "its sound is read in parts instead, its frames where this build decodes them"
+                    }
+                );
+            }
+            if upload {
+                convert_uploaded(data, probe, src, cfg, args, options, quiet)
+            } else {
+                convert_split(data, probe, src, cfg, args, options, quiet)
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// A recording read in parts (`fluree_doc_media::split`): its sound cut
-/// into parts each one request takes inline, each read by the configured
-/// model or from `<stem>_media_<k>.json` (`k` from 1) in `--tier-results`,
-/// the answers put back on one timeline; a video's frames, kept at its shot
-/// changes, read as a document's pictures are (OCR, or `<stem>_m<n>.json`
-/// in `--tier-results`), what they show placed after each frame's figure at
-/// its time.
+/// into parts each one request takes inline, and a video's frames, kept at
+/// its shot changes, read as a document's pictures are (OCR, or
+/// `<stem>_m<n>.json` in `--tier-results`), what they show placed after
+/// each frame's figure at its time.
 ///
 /// A frame's description is not asked for here: a frame is a placed
 /// picture (`fluree_doc_media::Split::media`), and describing placed
@@ -1154,27 +1324,41 @@ fn convert_split(
     options: fluree_doc_media::Options,
     quiet: bool,
 ) -> Result<Rendered, String> {
+    // Whether its sound can be read is said before the video is decoded.
+    if probe.has_audio() {
+        media_answer(cfg, args)?;
+    }
+    let split =
+        fluree_doc_media::split(data, &split_options(args, options)).map_err(|e| e.to_string())?;
+    convert_parts(split, src, cfg, args, options, quiet)
+}
+
+/// The parts of a recording cut (its sound's, or its segments), each read
+/// by the configured model or from `<stem>_media_<k>.json` (`k` from 1) in
+/// `--tier-results`, the answers put back on one timeline; its frames, if
+/// any, read as pictures.
+fn convert_parts(
+    split: fluree_doc_media::Split,
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    options: fluree_doc_media::Options,
+    quiet: bool,
+) -> Result<Rendered, String> {
     use fluree_doc_media::Model;
     let stem = src.stem;
-    // Whether its sound can be read is said before the video is decoded.
-    let source = if probe.has_audio() {
-        Some(media_answer(cfg, args)?)
-    } else {
-        None
-    };
-    let split = fluree_doc_media::split(
-        data,
-        &fluree_doc_media::SplitOptions::default().with_request(options),
-    )
-    .map_err(|e| e.to_string())?;
     if !quiet {
         split_notes(stem, &split);
     }
+    let what = match split.cut {
+        fluree_doc_media::Cut::Segments => "segment",
+        _ => "part",
+    };
     let requests = split.requests(&options).map_err(|e| e.to_string())?;
     let mut answers: Vec<Result<String, String>> = Vec::with_capacity(requests.len());
     let mut model = None;
-    if let (false, Some(source)) = (split.parts.is_empty(), source) {
-        match source {
+    if !split.parts.is_empty() {
+        match media_answer(cfg, args)? {
             MediaAnswer::File(dir) => {
                 for k in 1..=split.parts.len() {
                     let path = dir.join(format!("{stem}_media_{k}.json"));
@@ -1191,7 +1375,7 @@ fn convert_split(
                     // Said before each call: each is paid for.
                     if !quiet {
                         eprintln!(
-                            "note: {stem}: sending part {} of {n}, {} from {} ({}, {:.1} MB), to {}, \
+                            "note: {stem}: sending {what} {} of {n}, {} from {} ({}, {:.1} MB), to {}, \
                              some {} input tokens at most",
                             k + 1,
                             media_clock(request.duration_ms),
@@ -1214,7 +1398,7 @@ fn convert_split(
     if !quiet {
         for (k, a) in answers.iter().enumerate() {
             if let Err(e) = a {
-                eprintln!("warning: {stem}: part {} was not read: {e}", k + 1);
+                eprintln!("warning: {stem}: {what} {} was not read: {e}", k + 1);
             }
         }
     }
@@ -1253,6 +1437,14 @@ fn convert_split(
 /// What cutting a recording came to, on stderr: its parts, its frames, and
 /// why either is missing.
 fn split_notes(stem: &str, s: &fluree_doc_media::Split) {
+    if s.cut == fluree_doc_media::Cut::Segments {
+        eprintln!(
+            "note: {stem}: cut at its keyframes into {} segment(s), each sent whole, picture and \
+             sound, nothing decoded",
+            s.parts.len()
+        );
+        return;
+    }
     let r = &s.frame_report;
     eprintln!(
         "note: {stem}: read in parts: {} part(s) of sound, {} frame(s) kept of {} keyframe(s)",
