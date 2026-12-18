@@ -349,3 +349,112 @@ fn a_file_named_as_a_recording_and_holding_none_says_so() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not an audio or video file"));
 }
+
+/// A WAV of `seconds` of silence, 16 kHz, 16 bits, mono, written under the
+/// build's own temporary directory (not the system's: it is large).
+fn silence(name: &str, seconds: u32) -> PathBuf {
+    let rate = 16_000u32;
+    let data = seconds * rate * 2;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(44 + data as usize, 0);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.wav"));
+    std::fs::write(&path, wav).unwrap();
+    path
+}
+
+#[test]
+fn a_recording_past_the_inline_limit_is_read_in_parts_on_one_timeline() {
+    // Twelve minutes of 16-bit sound: 23 MB, past the 20 MB a request
+    // carries inline, base64 and all.
+    let path = silence("long", 12 * 60);
+    let dir = workdir("long", &[]);
+    let part = |at: &str, text: &str| {
+        format!(
+            r#"{{"turns": [{{"speaker": "Ada", "start": "{at}", "end": "{at}.5", "text": "{text}"}}]}}"#
+        )
+    };
+    std::fs::write(
+        dir.join("answers/long_media_1.json"),
+        part("0:01", "First part."),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("answers/long_media_2.json"),
+        part("0:02", "Second part."),
+    )
+    .unwrap();
+    let args = |extra: &'static [&'static str]| {
+        let mut a = vec![
+            "convert",
+            path.to_str().unwrap(),
+            "-f",
+            "doco",
+            "--tier-results",
+            "answers",
+        ];
+        a.extend(extra);
+        a
+    };
+    let out = fdoc(&dir, &args(&[]));
+    let doco = stdout(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("read in parts: 2 part(s)"), "{stderr}");
+    assert!(
+        doco.contains("First part.") && doco.contains("Second part."),
+        "{doco}"
+    );
+    // The second part's answer, timed from its own start, is put back at
+    // the part's offset: past six minutes.
+    let starts: Vec<u64> = doco
+        .split("\"doc:startMs\":")
+        .skip(1)
+        .filter_map(|r| {
+            r.trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    assert_eq!(starts.len(), 2, "{doco}");
+    assert_eq!(starts[0], 1_000);
+    assert!(starts[1] > 6 * 60_000, "{starts:?}");
+    // Refused whole with --no-split, saying why.
+    let refused = failed(&fdoc(&dir, &args(&["--no-split"])));
+    assert!(refused.contains("in parts"), "{refused}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_video_split_on_request_places_its_frames_at_their_times() {
+    let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
+    let dir = workdir("frames", &[]);
+    std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
+    let doco = stdout(&convert(&dir, "bars.webm", "doco", &["--split"]));
+    assert!(doco.contains("doco:Figure"), "{doco}");
+    assert!(doco.contains("Ada: Bars."), "{doco}");
+    let conform = stdout(&convert(&dir, "bars.webm", "conform", &["--split"]));
+    assert_eq!(conform.trim(), "[]");
+}
+
+#[test]
+fn an_aiff_is_read_as_the_wav_it_is_sent_as() {
+    let answer =
+        r#"{"turns": [{"speaker": "Ada", "start": "0:00.5", "end": "0:01.5", "text": "A tone."}]}"#;
+    let dir = workdir("aiff", &[("tone", answer)]);
+    let doco = stdout(&convert(&dir, "tone.aiff", "doco", &[]));
+    assert!(doco.contains("audio/wav"), "{doco}");
+    assert!(doco.contains("A tone."), "{doco}");
+}

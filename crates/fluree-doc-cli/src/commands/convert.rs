@@ -1065,7 +1065,16 @@ fn convert_media(
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
     }
-    let request = fluree_doc_media::request(&probe, &options).map_err(|e| e.to_string())?;
+    // A recording past what one request takes inline is read in parts, as
+    // one asked to be split is.
+    let request = match fluree_doc_media::request(&probe, &options) {
+        Err(
+            fluree_doc_media::MediaError::TooLarge { .. }
+            | fluree_doc_media::MediaError::TooLong { .. },
+        ) if !args.no_split => return convert_split(data, src, cfg, args, options, quiet),
+        _ if args.split => return convert_split(data, src, cfg, args, options, quiet),
+        r => r.map_err(|e| e.to_string())?,
+    };
     // After what the file is and whether it can be sent: a file that is no
     // recording, or one too large, is said so whether a model is set or not.
     let source = media_answer(cfg, args)?;
@@ -1117,6 +1126,150 @@ fn convert_media(
     ))
 }
 
+/// A recording read in parts (`fluree_doc_media::split`): its sound cut
+/// into parts each one request takes inline, each read by the configured
+/// model or from `<stem>_media_<k>.json` (`k` from 1) in `--tier-results`,
+/// the answers put back on one timeline; a video's frames, kept at its shot
+/// changes, read as a document's pictures are (OCR, or `<stem>_m<n>.json`
+/// in `--tier-results`), what they show placed after each frame's figure at
+/// its time.
+///
+/// A frame's description is not asked for here: a frame is a placed
+/// picture (`fluree_doc_media::Split::media`), and describing placed
+/// pictures is a request of its own, which this path does not make yet.
+fn convert_split(
+    data: &[u8],
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    options: fluree_doc_media::Options,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    use fluree_doc_media::Model;
+    let stem = src.stem;
+    let split = fluree_doc_media::split(
+        data,
+        &fluree_doc_media::SplitOptions::default().with_request(options),
+    )
+    .map_err(|e| e.to_string())?;
+    if !quiet {
+        split_notes(stem, &split);
+    }
+    let requests = split.requests(&options).map_err(|e| e.to_string())?;
+    let mut answers: Vec<Result<String, String>> = Vec::with_capacity(requests.len());
+    let mut model = None;
+    if !split.parts.is_empty() {
+        match media_answer(cfg, args)? {
+            MediaAnswer::File(dir) => {
+                for k in 1..=split.parts.len() {
+                    let path = dir.join(format!("{stem}_media_{k}.json"));
+                    answers.push(
+                        std::fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display())),
+                    );
+                }
+            }
+            MediaAnswer::Call => {
+                let reader = crate::escalate::MediaReader::open(&cfg.config)?;
+                let n = split.parts.len();
+                for (k, (part, request)) in split.parts.iter().zip(&requests).enumerate() {
+                    // Said before each call: each is paid for.
+                    if !quiet {
+                        eprintln!(
+                            "note: {stem}: sending part {} of {n}, {} from {} ({}, {:.1} MB), to {}, \
+                             some {} input tokens at most",
+                            k + 1,
+                            media_clock(request.duration_ms),
+                            media_clock(part.offset_ms),
+                            request.mime,
+                            request.request_bytes as f64 / 1e6,
+                            cfg.config.model(),
+                            request.estimated_input_tokens
+                        );
+                    }
+                    answers.push(reader.answer(&part.bytes, request));
+                }
+                model = Some(cfg.config.model().to_string());
+            }
+        }
+    }
+    if !quiet {
+        for (k, a) in answers.iter().enumerate() {
+            if let Err(e) = a {
+                eprintln!("warning: {stem}: part {} was not read: {e}", k + 1);
+            }
+        }
+    }
+    let reading = split
+        .place(&requests, &answers, model.as_deref())
+        .map_err(|e| format!("no part of the recording was read: {e}"))?;
+    let mut elements = reading.elements;
+    let mut notes = reading.notes;
+    if !split.frames.is_empty() {
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let media = read_media(
+            stem,
+            split.media(),
+            &|part| {
+                split
+                    .frame_bytes(part)
+                    .ok_or_else(|| format!("{part}: no such frame"))
+            },
+            &mut budget,
+            cfg,
+            quiet,
+        );
+        fluree_doc_image::place_after_figures(&mut elements, media.read);
+        fluree_doc_media::time_frame_readings(&mut elements);
+        notes.unread_images = media.unread;
+        notes.ocr = media.ocr;
+    }
+    if !quiet {
+        for w in &notes.warnings {
+            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+        }
+    }
+    Ok(render(elements, src, args, Vec::new(), &notes))
+}
+
+/// What cutting a recording came to, on stderr: its parts, its frames, and
+/// why either is missing.
+fn split_notes(stem: &str, s: &fluree_doc_media::Split) {
+    let r = &s.frame_report;
+    eprintln!(
+        "note: {stem}: read in parts: {} part(s) of sound, {} frame(s) kept of {} keyframe(s)",
+        s.parts.len(),
+        s.frames.len(),
+        r.candidates
+    );
+    if let Some(why) = &s.audio_left_out {
+        eprintln!("warning: {stem}: its sound is not read: {why}");
+    }
+    if let Some(why) = &s.frames_left_out {
+        eprintln!("warning: {stem}: its pictures are not read: {why}");
+    }
+    if r.decode_errors > 0 {
+        eprintln!(
+            "warning: {stem}: {} frame(s) could not be decoded, skipped: {}",
+            r.decode_errors,
+            r.first_error.as_deref().unwrap_or("")
+        );
+    }
+    if r.gaps_left > 0 {
+        eprintln!(
+            "note: {stem}: {} stretch(es) of over a minute with no frame: its keyframes are \
+             further apart than that, and this codec's frames are decoded from keyframes alone",
+            r.gaps_left
+        );
+    }
+    if let Some(at) = r.stopped_at_ms {
+        eprintln!(
+            "warning: {stem}: no frame is kept from {} on: past the most frames kept or decoded",
+            media_clock(at)
+        );
+    }
+}
+
 /// `ms` as `fluree-doc-media` writes a time.
 fn media_clock(ms: u64) -> String {
     let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
@@ -1142,6 +1295,7 @@ fn media_warning(kind: &str, count: usize) -> String {
         m::NOT_ASKED => "entries of a list not asked for, dropped",
         m::REPEATED_KEY => "entries stating a field twice, dropped",
         m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
+        m::PART_NOT_READ => "parts of the recording the model gave no reading of, left out",
         _ => "entries noted",
     };
     format!("{kind} ({count}): {what}")

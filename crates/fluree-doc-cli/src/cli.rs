@@ -400,6 +400,24 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub describe_shots: bool,
 
+    /// Read a recording in parts even when one request would take it
+    ///
+    /// A recording past what one request takes inline (20 MB, or the
+    /// longest a recording is sent whole) is read in parts on its own: its
+    /// sound separated from the video without decoding, cut at its frames
+    /// into parts each read by one call, the answers put back on one
+    /// timeline; a video's frames kept at its shot changes (at least one a
+    /// minute, at most one every five seconds), each read as a picture and
+    /// placed at its time. With this flag a recording that fits is read so
+    /// too, for its frames.
+    #[arg(long, conflicts_with = "no_split")]
+    pub split: bool,
+
+    /// Refuse a recording too large for one request rather than read it in
+    /// parts
+    #[arg(long)]
+    pub no_split: bool,
+
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own
     ///
