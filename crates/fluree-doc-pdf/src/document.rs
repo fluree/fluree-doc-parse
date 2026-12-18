@@ -63,6 +63,13 @@ pub struct Analysis {
     /// [`furniture::keep_running`].
     pub running: Vec<furniture::Running>,
     pub tables: usize,
+    /// Each figure the analysis found, by the id its elements carry
+    /// (`Element::figure`, `figure-<page>-<n>`), with the box of its drawing
+    /// and the labels taken around it, in the display frame: what a model
+    /// is sent to describe it ([`crate::describe`]). A figure all of whose
+    /// text went back to the page has no element, and is listed all the
+    /// same.
+    pub figures: Vec<crate::describe::FigureRegion>,
     /// Wall clock per stage; see [`StageTimings`].
     pub timings: StageTimings,
 }
@@ -9220,8 +9227,24 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         },
         body_font,
     );
+    let figures = page_figures
+        .iter()
+        .enumerate()
+        .flat_map(|(pi, (figures, _))| {
+            let page = raw.pages.get(pi);
+            figures
+                .iter()
+                .enumerate()
+                .map(move |(fi, f)| crate::describe::FigureRegion {
+                    id: format!("figure-{pi}-{fi}"),
+                    page: pi,
+                    bbox: page.map_or(f.bbox, |p| p.to_display(f.bbox)),
+                })
+        })
+        .collect();
     Analysis {
         elements,
+        figures,
         suspect_headings,
         suspect_figures,
         suspect_tables,

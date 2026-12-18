@@ -104,6 +104,20 @@ body — are read by these same rules, each as a one-page image named
 [Office files](office-and-web.md#docx) and
 [E-mail](email.md#images-in-the-body).
 
+## Described by a model
+
+With `fdoc convert --describe-images`, an image that is not text (a
+photograph, a chart, a diagram, even with labels or a caption in it) is
+sent to the configured model reader, shrunk to 768 pixels on its long side,
+and its description follows it, after any text OCR read in it, as a
+`doc:Description` element. An image that is text (a page, a screenshot of a
+page, a form) is OCR's and is not described: where OCR read it, that is
+decided after OCR, by how many words it read, how surely and over how much
+of the image, then, where that does not show it to be text, by the lines of
+text the pixel probe measures; where no OCR read it, by the probe alone. The
+decision changes nothing of what OCR reads, and is not made without
+`--describe-images`. See [Describing pictures](../design/image-description.md).
+
 ## Size and coordinates
 
 **Pixels are treated as PDF units at 1:1.** A bare image declares no physical

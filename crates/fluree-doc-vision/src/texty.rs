@@ -183,8 +183,49 @@ const MIN_ONE_LINE_SHARE: f64 = 0.08;
 /// for text where [`ink_on_paper`] takes 79, the photographs it takes the
 /// same.
 pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
+    measure_lines(w, h, luma).is_some_and(|l| l.hold_text())
+}
+
+/// What the lines probe measured in an image: how many lines
+/// [`lines_of_text`] finds, and how much of the image and of its ink they
+/// take up. A measurement, not a verdict: [`lines_of_text`] judges it by
+/// [`LineMeasure::hold_text`] alone, as it always has, and a caller that
+/// weighs the shares for a decision of its own (whether a picture is worth
+/// describing, `fluree_doc_image::describe`) changes nothing of that rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineMeasure {
+    /// Lines found, counted down the image: lines side by side in several
+    /// bands, at the same height, count once.
+    pub lines: usize,
+    /// Share of the image's rows that some band's line spans.
+    pub row_share: f64,
+    /// Share of the image's area inside a line: each band's line rows times
+    /// the band's width, over the image's. A page of text, a screenshot of
+    /// a page or a form is mostly lines; a chart's title, its axis labels
+    /// and its legend are a few lines in a picture that is mostly not.
+    pub cover: f64,
+    /// Share of the image's ink (its pixels off the ground) that lies
+    /// inside a line. A page, a memo, a form or a screen's text is nearly
+    /// all of its ink; a chart's bars, curves and slices, a diagram's
+    /// shapes or a photograph's subject are ink outside any line.
+    pub ink_share: f64,
+}
+
+impl LineMeasure {
+    /// Whether these lines make the image one that holds text: the rule of
+    /// [`lines_of_text`], OCR's, [`MIN_LINES`] lines, or one covering
+    /// [`MIN_ONE_LINE_SHARE`] of the height.
+    pub fn hold_text(&self) -> bool {
+        self.lines >= MIN_LINES || (self.lines >= 1 && self.row_share >= MIN_ONE_LINE_SHARE)
+    }
+}
+
+/// The lines of text [`lines_of_text`] finds in `luma`, and how much of the
+/// image and of its ink they cover ([`LineMeasure`]). `None` for an image
+/// with no ground of one colour, or too small to hold a line.
+pub fn measure_lines(w: usize, h: usize, luma: &[u8]) -> Option<LineMeasure> {
     if w < 8 || h < 8 || luma.len() < w * h {
-        return false;
+        return None;
     }
     let luma = &luma[..w * h];
     let mut hist = [0usize; 256];
@@ -202,7 +243,7 @@ pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
         }
     }
     if (most as f64) < MIN_GROUND_SHARE * (w * h) as f64 {
-        return false;
+        return None;
     }
     let ink: Vec<bool> = luma
         .iter()
@@ -210,6 +251,8 @@ pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
         .collect();
     let bands = (w / BAND_WIDTH).max(1);
     let mut line_rows = vec![false; h];
+    let mut covered = 0usize;
+    let mut in_lines = 0usize;
     let mut columns = Vec::new();
     for k in 0..bands {
         let (a, b) = (k * w / bands, (k + 1) * w / bands);
@@ -244,6 +287,8 @@ pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
                 }
                 if is_line(&columns, rows, filled) {
                     line_rows[i..j].iter_mut().for_each(|r| *r = true);
+                    covered += rows * bw;
+                    in_lines += filled;
                 }
             }
             i = j;
@@ -254,8 +299,15 @@ pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
         .zip(std::iter::once(&false).chain(&line_rows))
         .filter(|&(&r, &above)| r && !above)
         .count();
-    let share = line_rows.iter().filter(|&&r| r).count() as f64 / h as f64;
-    lines >= MIN_LINES || (lines >= 1 && share >= MIN_ONE_LINE_SHARE)
+    Some(LineMeasure {
+        lines,
+        row_share: line_rows.iter().filter(|&&r| r).count() as f64 / h as f64,
+        cover: covered as f64 / (w * h) as f64,
+        ink_share: match ink.iter().filter(|&&x| x).count() {
+            0 => 0.0,
+            all => in_lines as f64 / all as f64,
+        },
+    })
 }
 
 /// Whether a band `rows` high whose columns hold ink as `columns` does,
@@ -574,5 +626,30 @@ mod tests {
     fn too_small_or_short_buffers_hold_no_text() {
         assert!(!looks_like_text(7, 100, &[0; 700]));
         assert!(!looks_like_text(100, 100, &[0; 50]));
+    }
+
+    #[test]
+    fn the_lines_found_say_how_much_of_the_image_and_its_ink_they_hold() {
+        // Two lines of text over a white page: all its ink is in them.
+        let mut c = Canvas::new(640, 400, 255);
+        c.text(20, 40, 12, 6, 6, 0);
+        c.text(20, 80, 12, 6, 6, 0);
+        let l = measure_lines(c.w, c.h, &c.px).unwrap();
+        assert_eq!(l.lines, 2);
+        assert!(l.hold_text());
+        assert!(l.ink_share > 0.99, "{l:?}");
+        // Each line is 12 rows of a band's 320 columns, in both bands.
+        assert!((l.cover - 2.0 * 12.0 / 400.0).abs() < 1e-9, "{l:?}");
+        // The same lines over a block of colour holding most of the ink: a
+        // chart's title and labels over its bars.
+        c.rect(20, 150, 600, 200, 60);
+        let l = measure_lines(c.w, c.h, &c.px).unwrap();
+        assert_eq!(l.lines, 2);
+        assert!(l.ink_share < 0.1, "{l:?}");
+        // No ground of one colour: no lines to find.
+        assert_eq!(
+            measure_lines(8, 8, &(0..64).map(|i| (i * 4) as u8).collect::<Vec<_>>()),
+            None
+        );
     }
 }

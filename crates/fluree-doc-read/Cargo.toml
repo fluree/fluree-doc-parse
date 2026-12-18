@@ -38,4 +38,5 @@ fluree-doc-pdf.workspace = true
 fluree-doc-media.workspace = true
 
 [dev-dependencies]
+fluree-doc-vision.workspace = true
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }

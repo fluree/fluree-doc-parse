@@ -317,7 +317,9 @@ impl Reader {
         self.read_typed(png, "image/png", prompt)
     }
 
-    /// Read one image of a stated media type.
+    /// Send one image of a stated media type with a prompt, and give back
+    /// what the model wrote: a transcription asked for by escalation, a
+    /// description asked for by `--describe-images` ([`Describer`]).
     ///
     /// Separate from [`Reader::read`] because a source image is passed through
     /// as it arrived: re-encoding a JPEG to PNG to fit one code path would
@@ -433,8 +435,8 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
         // levels, more of it makes transcription *worse* -- the model
         // starts reconciling what it reads with what it expects a
         // document to say -- as well as several times slower.
-        "thinkingConfig": if model.starts_with("gemini-3") {
-            serde_json::json!({ "thinkingLevel": "LOW" })
+        "thinkingConfig": if takes_thinking_level(model) {
+            serde_json::json!({ "thinkingLevel": ask.thinking_level(model) })
         } else {
             serde_json::json!({ "thinkingBudget": 0 })
         },
@@ -443,6 +445,10 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
     if let Some(schema) = ask.schema {
         config["responseMimeType"] = "application/json".into();
         config["responseSchema"] = schema.clone();
+    }
+    // One media part a request: the global setting is that part's.
+    if let Some(r) = ask.resolution.filter(|_| takes_media_resolution(model)) {
+        config["mediaResolution"] = r.into();
     }
     serde_json::json!({
         "contents": [{
@@ -470,6 +476,26 @@ pub struct Ask<'a> {
     /// How long the request may take, its response read whole, before it
     /// is given up and made again.
     pub timeout: std::time::Duration,
+    /// The media resolution asked for, where the model takes one
+    /// ([`takes_media_resolution`]); `None` for the model's default.
+    pub resolution: Option<&'a str>,
+    /// The thinking level asked for, where the model takes it
+    /// ([`takes_minimal_thinking`] for `MINIMAL`); `None` for `LOW`, a
+    /// transcription's.
+    pub thinking: Option<&'a str>,
+}
+
+impl Ask<'_> {
+    /// The `thinkingLevel` a `model` that takes one
+    /// ([`takes_thinking_level`]) is sent: [`Ask::thinking`]
+    /// where it takes it, else `LOW`.
+    fn thinking_level(&self, model: &str) -> &str {
+        match self.thinking {
+            Some("MINIMAL") if !takes_minimal_thinking(model) => "LOW",
+            Some(level) => level,
+            None => "LOW",
+        }
+    }
 }
 
 impl Default for Ask<'_> {
@@ -483,7 +509,110 @@ impl Default for Ask<'_> {
             schema: None,
             max_output_tokens: 8000,
             timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            resolution: None,
+            thinking: None,
         }
+    }
+}
+
+/// The media resolution a picture is sent to be described at, on a model
+/// that takes one per image (Gemini 3 and later): the lowest, at most 280 tokens an
+/// image where the default is 1,120 (the provider's documentation, Dec
+/// 2026, which calls it "sufficient for most tasks" and keeps `high` for
+/// reading fine detail). A description says what kind of picture it is,
+/// what it shows and a chart's trend, and is told not to transcribe its
+/// labels: what a higher resolution adds is the small text it must not
+/// read. A transcription (escalation) keeps the model's default.
+pub const DESCRIBE_MEDIA_RESOLUTION: &str = "MEDIA_RESOLUTION_LOW";
+
+/// Whether `model` bills an image by the media resolution asked for
+/// (`generationConfig.mediaResolution`): Gemini 3 and later, as for the
+/// thinking level ([`takes_thinking_level`]). Gemini 2.x bills an image by its tiles, 258 tokens for one of the
+/// 768 pixels a description sends, and reads its `LOW` as 64 tokens, too
+/// few to tell a chart's trend; it is sent nothing.
+fn takes_media_resolution(model: &str) -> bool {
+    takes_thinking_level(model)
+}
+
+/// Whether `model` is asked to think by `thinkingConfig.thinkingLevel`:
+/// a Gemini model of generation 3 or later (`gemini-3-flash-preview`,
+/// `gemini-3.1-pro-preview`, `gemini-4-neon`). The provider's thinking page
+/// (Dec 2026) has Gemini 4 and Gemini 3 take a level, and Gemini 2.5 a
+/// `thinkingBudget` only, which it calls deprecated on Gemini 4: there it
+/// is mapped to the nearest level with a warning, and a budget of none
+/// does not turn off a thinking Gemini 4 cannot be without. Any other id
+/// (Gemini 2.x, an alias such as `gemini-flash-latest`) is sent a budget
+/// of none, as before.
+fn takes_thinking_level(model: &str) -> bool {
+    let Some(rest) = model.strip_prefix("gemini-") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let follows = rest.as_bytes().get(digits);
+    digits > 0
+        && matches!(follows, None | Some(b'.' | b'-'))
+        && rest[..digits].parse::<u32>().is_ok_and(|major| major >= 3)
+}
+
+/// The thinking level a picture is asked to be described at, on a Gemini 3
+/// model that takes it ([`takes_minimal_thinking`]; `LOW` on one that does
+/// not): the lowest, which the provider calls near-off. At `LOW`, a
+/// description thought 407 to 1,155 tokens for an answer of 57 to 89, and
+/// thinking was 80 to 90 % of its cost; at `MINIMAL` the same eight
+/// pictures thought none, and were described as well, cost about a fifth
+/// (measured on Gemini 3 Flash, `docs/design/image-description.md`). A
+/// transcription keeps `LOW`.
+pub const DESCRIBE_THINKING_LEVEL: &str = "MINIMAL";
+
+/// The Gemini 3 models the provider lists as taking the `MINIMAL` thinking
+/// level, by the start of their id (its thinking page, Dec 2026): Gemini 3
+/// Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash. Not every Flash does
+/// (`gemini-3.8-flash` takes `LOW` at least), nor any Pro (3 Pro takes
+/// `LOW` and `HIGH`, 3.1 Pro `LOW` to `HIGH`), nor any Gemini 4 (Carbon,
+/// Neon, Hydrogen: `LOW` and up).
+const MINIMAL_THINKING_MODELS: [&str; 4] = [
+    "gemini-3-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+];
+
+/// Whether `model` takes the `MINIMAL` thinking level
+/// ([`MINIMAL_THINKING_MODELS`]). A model not listed, a Pro, a later
+/// Flash, a Gemini 4, one released since, is sent `LOW`, which every
+/// Gemini 3 and 4 model that reads text takes: it thinks more than it need, but it is not
+/// refused a level it does not have.
+fn takes_minimal_thinking(model: &str) -> bool {
+    MINIMAL_THINKING_MODELS.iter().any(|m| {
+        model
+            .strip_prefix(m)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
+/// A description is asked of the model as a transcription is, the same
+/// request with the engine's prompt
+/// ([`fluree_doc_image::describe::prompt`]): at temperature 0, so the same
+/// pixels are described alike in every run, and at the lowest media
+/// resolution where the model takes one ([`DESCRIBE_MEDIA_RESOLUTION`]).
+impl fluree_doc_image::describe::Describer for Reader {
+    fn model(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
+    fn describe(
+        &self,
+        image: &fluree_doc_image::describe::Image,
+        prompt: &str,
+    ) -> fluree_doc_image::describe::Answer {
+        self.generate(&Ask {
+            media: &image.bytes,
+            mime: image.mime,
+            prompt,
+            resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+            thinking: Some(DESCRIBE_THINKING_LEVEL),
+            ..Ask::default()
+        })
     }
 }
 
@@ -828,6 +957,141 @@ mod tests {
             u.to_string(),
             "2 request(s): 4416 prompt tokens, 900 response tokens, 120 thinking tokens"
         );
+    }
+
+    #[test]
+    fn a_description_is_asked_at_the_lowest_media_resolution_a_transcription_at_the_default() {
+        let config = |b: serde_json::Value| b["generationConfig"].clone();
+        let describe = |model| {
+            request_body(
+                model,
+                &Ask {
+                    media: b"x",
+                    mime: "image/jpeg",
+                    prompt: "Describe",
+                    resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+                    thinking: Some(DESCRIBE_THINKING_LEVEL),
+                    ..Ask::default()
+                },
+            )
+        };
+        let described = describe("gemini-3-flash-preview");
+        assert_eq!(
+            config(described.clone())["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW"
+        );
+        // Thought at the lowest level where the model takes it; Gemini 3
+        // Pro takes LOW at least, and Gemini 2.x a budget of none.
+        assert_eq!(
+            config(described)["thinkingConfig"]["thinkingLevel"],
+            "MINIMAL"
+        );
+        assert_eq!(
+            config(describe("gemini-3-pro-preview"))["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        // Only the models listed as taking MINIMAL are sent it: a Flash
+        // that does not take it, a Pro, a model this build does not know,
+        // are sent LOW.
+        let level = |model| config(describe(model))["thinkingConfig"]["thinkingLevel"].clone();
+        for model in [
+            "gemini-3-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite-preview",
+            "gemini-3.6-flash",
+        ] {
+            assert_eq!(level(model), "MINIMAL", "{model}");
+        }
+        for model in [
+            "gemini-3.8-flash",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-image",
+            "gemini-3.65-flash",
+            "gemini-3.9-flash-lite",
+            // A listed id followed by more than a "-" suffix is another
+            // model: matched on the start alone, it was sent MINIMAL.
+            "gemini-3.6-flash8b",
+            "gemini-3-flashx",
+        ] {
+            assert_eq!(level(model), "LOW", "{model}");
+        }
+        assert_eq!(
+            config(describe("gemini-2.5-flash"))["thinkingConfig"]["thinkingBudget"],
+            0
+        );
+        let read = request_body(
+            "gemini-3-flash-preview",
+            &Ask {
+                media: b"x",
+                mime: "image/png",
+                prompt: "Read",
+                ..Ask::default()
+            },
+        );
+        assert!(config(read.clone()).get("mediaResolution").is_none());
+        assert_eq!(
+            config(read.clone())["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        assert_eq!(
+            read["contents"][0]["parts"][0]["inlineData"]["data"],
+            "eA=="
+        );
+        // Gemini 2.x bills by tiles, and reads LOW as too few tokens.
+        assert!(config(describe("gemini-2.5-flash"))
+            .get("mediaResolution")
+            .is_none());
+    }
+
+    #[test]
+    fn gemini_3_and_later_are_asked_a_thinking_level_earlier_models_a_budget() {
+        let config = |model, ask: &Ask<'_>| request_body(model, ask)["generationConfig"].clone();
+        let described = Ask {
+            resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+            thinking: Some(DESCRIBE_THINKING_LEVEL),
+            ..Ask::default()
+        };
+        // Gemini 4 takes a level, LOW and up, not MINIMAL, and a media
+        // resolution; a budget is deprecated on it, and none cannot turn
+        // its thinking off.
+        for model in ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"] {
+            let described = config(model, &described);
+            assert_eq!(
+                described["thinkingConfig"]["thinkingLevel"], "LOW",
+                "{model}"
+            );
+            assert!(described["thinkingConfig"].get("thinkingBudget").is_none());
+            assert_eq!(
+                described["mediaResolution"], "MEDIA_RESOLUTION_LOW",
+                "{model}"
+            );
+            let read = config(model, &Ask::default());
+            assert_eq!(read["thinkingConfig"]["thinkingLevel"], "LOW", "{model}");
+            assert!(read.get("mediaResolution").is_none(), "{model}");
+        }
+        for model in [
+            "gemini-3-flash-preview",
+            "gemini-3.1-pro-preview",
+            "gemini-10-x",
+        ] {
+            assert!(takes_thinking_level(model), "{model}");
+        }
+        // Gemini 2.x, an alias, a family the id does not number, and ids
+        // whose number is not a generation are sent a budget of none.
+        for model in [
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-flash-latest",
+            "gemini-nano-banana-3",
+            "gemini-30b",
+            "gemini-",
+            "gemma-3-27b",
+        ] {
+            assert!(!takes_thinking_level(model), "{model}");
+            let described = config(model, &described);
+            assert_eq!(described["thinkingConfig"]["thinkingBudget"], 0, "{model}");
+            assert!(described.get("mediaResolution").is_none(), "{model}");
+        }
     }
 
     #[test]
