@@ -96,13 +96,16 @@ pub fn parse_attachments<T>(
 /// without making its body into elements. What a caller reads to know what
 /// a message carries before converting it (how large each file is, of
 /// what kind): it holds the message's text and its files decoded, not the
-/// elements its body would make. `Err` where `bytes` is not a message.
+/// elements its body would make. With them, what the message holds that does
+/// not read ([`Email::left_out`]), which no child stands for. `Err` where
+/// `bytes` is not a message.
 pub fn parse_attachments_of<T>(
     bytes: &[u8],
     limits: &AttachmentLimits,
     read: &mut ReadAttachment<'_, T>,
-) -> Result<Vec<Child<T>>, crate::EmailError> {
-    Ok(walk(crate::attachments_of(bytes)?, limits, read))
+) -> Result<(Vec<Child<T>>, Vec<String>), crate::EmailError> {
+    let (files, left_out) = crate::attachments_of(bytes)?;
+    Ok((walk(files, limits, read), left_out))
 }
 
 /// [`parse_attachments`] from the message's own files, `files`.
@@ -153,7 +156,8 @@ fn walk<T>(
             // making it again here would hold a second copy of it beside
             // whatever the reader holds. Its HTML is parsed for the images
             // it shows, which are not files to read, within a budget.
-            if let Ok(inner) = crate::attachments_of(&file.bytes) {
+            // What it left out is the reader's to say, which was given it.
+            if let Ok((inner, _)) = crate::attachments_of(&file.bytes) {
                 for f in inner.into_iter().rev() {
                     stack.push((f, depth + 1, Some(file.info.sha256.clone())));
                 }
@@ -253,13 +257,14 @@ mod tests {
         );
         assert_eq!(shallow.len(), 3);
         // From its bytes, unparsed: the same files, at the same depths.
-        let unparsed = parse_attachments_of(
+        let (unparsed, left_out) = parse_attachments_of(
             outer.as_bytes(),
             &AttachmentLimits::default(),
             &mut |f: &AttachedFile, _| Some(Ok(f.bytes.len())),
         )
         .unwrap();
         assert_eq!(names(&unparsed), names(&children));
+        assert!(left_out.is_empty());
         assert!(parse_attachments_of::<()>(
             b"not a message",
             &AttachmentLimits::default(),

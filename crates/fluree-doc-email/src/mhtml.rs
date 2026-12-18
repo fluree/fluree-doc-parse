@@ -23,7 +23,8 @@
 //!   else. Frames set in a page (`<iframe>`), for the most part a site's
 //!   advertising and widgets, are left out, and [`Archive::left_out`] says
 //!   so. An HTML part no frame names (Word's `header.htm`) is not read.
-//! * **Images** are not read: an `<img>` is a figure, as on a web page.
+//! * **Images** are not read, nor listed: an `<img>` leaves nothing in the
+//!   elements, as on a web page.
 //! * **Metadata** is the page's `<title>` and author, else the archive's
 //!   `Subject`, where a browser repeats the title. Its `Date` is when the
 //!   page was saved, not a date of the page's, and is left out.

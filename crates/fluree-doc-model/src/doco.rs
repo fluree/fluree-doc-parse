@@ -2018,6 +2018,25 @@ impl<'a, W: Write> Emitter<'a, W> {
             self.at(idx)
                 .insert("doc:sourceField".into(), Value::String(field.clone()));
         }
+        // And in the occurrence of the group the field is in: the same
+        // for every notation, where the path is not.
+        if let Some(g) = &e.group {
+            self.at(idx)
+                .insert("doc:groupName".into(), Value::String(g.name.clone()));
+            self.at(idx)
+                .insert("doc:position".into(), Value::String(g.position.clone()));
+        }
+        // A track's turn or section, by the segments it was read from and
+        // its place in the track. Two properties and not one list: a JSON-LD
+        // array is a set, and would not say which segment is the first.
+        if let Some(t) = &e.track_span {
+            self.at(idx)
+                .insert("doc:firstSegment".into(), json!(t.first_segment));
+            self.at(idx)
+                .insert("doc:lastSegment".into(), json!(t.last_segment));
+            self.at(idx)
+                .insert("doc:trackOrdinal".into(), json!(t.ordinal));
+        }
     }
 
     fn set_offsets(&mut self, idx: usize, start: usize, end: usize) {
@@ -2302,6 +2321,16 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
             if let Some(v) = date_time(v) {
                 em.at(doc_idx).insert(key.into(), v);
             }
+        }
+    }
+    // A record's notation and what it says it is: evidence of the kind of
+    // record the document was read from, for a consumer choosing a mapping.
+    for (key, value) in [
+        ("doc:recordSyntax", &info.record_syntax),
+        ("doc:recordRoot", &info.record_root),
+    ] {
+        if let Some(v) = value {
+            em.at(doc_idx).insert(key.into(), Value::String(v.clone()));
         }
     }
     if !opts.attachments.is_empty() {
@@ -5351,6 +5380,69 @@ mod tests {
     }
 
     #[test]
+    fn an_element_read_from_a_group_says_which_occurrence() {
+        let mut e = el("doco:Paragraph", "Lena Holt", None);
+        e.group = Some(Box::new(crate::element::GroupOccurrence {
+            name: "episodes/guests".into(),
+            position: "2.1".into(),
+        }));
+        let g = graph(&[e, el("doco:Paragraph", "No group.", None)]);
+        let ps = find(&g, "doco:Paragraph");
+        // Plain strings: a position is a place, `2.1`, and no number.
+        assert_eq!(ps[0]["doc:groupName"], "episodes/guests");
+        assert_eq!(ps[0]["doc:position"], "2.1");
+        assert!(ps[1].get("doc:groupName").is_none());
+        assert!(ps[1].get("doc:position").is_none());
+    }
+
+    #[test]
+    fn a_turn_read_from_a_track_says_its_segments_and_its_place() {
+        let mut e = el("doco:Paragraph", "Sunny skies.", None);
+        e.track_span = Some(Box::new(crate::element::TrackSpan {
+            first_segment: 4,
+            last_segment: 6,
+            ordinal: 3,
+        }));
+        let g = graph(&[e, el("doco:Paragraph", "No track.", None)]);
+        let ps = find(&g, "doco:Paragraph");
+        // Plain integers, as a turn's times are: an `xsd:integer` each.
+        assert_eq!(ps[0]["doc:firstSegment"], json!(4));
+        assert_eq!(ps[0]["doc:lastSegment"], json!(6));
+        assert_eq!(ps[0]["doc:trackOrdinal"], json!(3));
+        for key in ["doc:firstSegment", "doc:lastSegment", "doc:trackOrdinal"] {
+            assert!(ps[1].get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_document_read_from_a_record_says_its_syntax_and_root() {
+        let doc = |syntax: &str, root: Option<&str>| {
+            let opts = DocoOptions {
+                info: DocumentInfo {
+                    record_syntax: Some(syntax.into()),
+                    record_root: root.map(Into::into),
+                    ..Default::default()
+                },
+                ..opts()
+            };
+            let v: Value = serde_json::from_str(&doco(&[], &opts)).unwrap();
+            find(v["@graph"].as_array().unwrap(), "foaf:Document")[0].clone()
+        };
+        let xml = doc("xml", Some("article"));
+        assert_eq!(xml["doc:recordSyntax"], "xml");
+        assert_eq!(xml["doc:recordRoot"], "article");
+        // JSON names no root.
+        let json = doc("json", None);
+        assert_eq!(json["doc:recordSyntax"], "json");
+        assert!(json.get("doc:recordRoot").is_none());
+        // Any other reader's document names neither.
+        let v: Value = serde_json::from_str(&doco(&[], &opts())).unwrap();
+        let other = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
+        assert!(other.get("doc:recordSyntax").is_none());
+        assert!(other.get("doc:recordRoot").is_none());
+    }
+
+    #[test]
     fn an_internal_jump_carries_a_page_rather_than_an_address() {
         let mut e = el("doco:Paragraph", "see Chapter 4", None);
         e.links = Some(vec![crate::element::Link::page(11).spanning(4, 13)]);
@@ -5439,6 +5531,8 @@ mod tests {
                 creators: vec!["Ada".into()],
                 created: Some("2026-07-17".into()),
                 modified: None,
+                record_syntax: Some("xml".into()),
+                record_root: Some("article".into()),
             },
             sha256: Some("ab".repeat(32)),
             source_name: Some("report.pdf".into()),

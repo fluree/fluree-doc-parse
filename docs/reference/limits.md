@@ -285,7 +285,9 @@ nothing, and never reads the document short:
   are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
-  `.docx`'s, an `.xlsx`'s, a `.ppt`'s, an e-mail's), by OCR or a model:
+  `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
+  file's, an EPUB's, an e-mail's, and an XPS document's that no crop of its
+  page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
   the pictures before it, left, in the order they are first drawn (a
@@ -295,8 +297,9 @@ nothing, and never reads the document short:
   counted on stderr with `--max-memory` to raise it, and no model is
   sent it; the document and the pictures before it are kept. Each picture
   spent from a budget of its own, a document of 256 pictures could take
-  256 times what one document may. An XPS document's pictures are read
-  into its pages, and spent with them, as above. 24 pages of a
+  256 times what one document may. An XPS document's pictures a page's
+  own crop is cut from (a page that is a picture, a raster region of a
+  page of text) are read into its pages, and spent with them, as above. 24 pages of a
 ruled table of 40 rows, each a header of three 46-character names, read in
 2 MiB as Markdown and the text, and to page 15 as DoCO. Only DoCO makes
 these copies: converted to text, a value merged down is counted once a row,
@@ -513,7 +516,9 @@ read: a 9 KB `.docx` whose three main parts each declared 1.3 GB for 1 MB
 was refused under a 3 GB address space as though it were that large. The parts read beside the document (relationships, core
 properties, settings, notes, comments) have a bound of their own, 64 MiB.
 A document whose relationships pass it is refused, naming the part: read
-as none, its headers, notes and pictures were left out without a word.
+as none, its headers, notes and pictures were left out without a word. So
+is one whose relationships' targets, each resolved against its part's
+directory, come to more than 64 MiB together, in any one part.
 The core properties past it are read as saying nothing.
 
 What an `.xlsx` keeps of its parts while its sheets are read is spent as
@@ -562,7 +567,10 @@ size and by bounds of its own:
   of its own, its body and files in base64 at 76 characters a line, so
   that it reaches its reader as a forwarded message does: what a message
   nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8;
+  into the outermost one, (4/3 × 78/76)^8. The streams may share their
+  bytes in the file: a message whose streams come to more than twice its
+  file is refused. The bytes read are counted, not the size a stream
+  states: one that states more than it holds is left out, and said so;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 

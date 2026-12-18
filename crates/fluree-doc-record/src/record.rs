@@ -412,7 +412,7 @@ pub(crate) fn attempt_kept<T>(
     })
 }
 
-/// Grouping captions into turns ([`fluree_doc_transcript::caption_turns_within`])
+/// Grouping captions into turns ([`fluree_doc_transcript::caption_turn_spans_within`])
 /// with the budget as its meter: each block it allocates spent at what the
 /// allocator takes for it, each it frees given back, so what it holds
 /// while it works is counted with the rest, and what stays spent is what

@@ -743,3 +743,350 @@ fn broken_or_deep_documents_read_as_far_as_they_go() {
     assert_eq!(els[0].kind, "doc:ListItem");
     assert_eq!(els[0].depth, MAX_LIST_DEPTH);
 }
+
+/// A frame showing `href`, its description `desc` where there is one.
+fn picture(href: &str, desc: &str) -> String {
+    let desc = if desc.is_empty() {
+        String::new()
+    } else {
+        format!("<svg:desc>{desc}</svg:desc>")
+    };
+    format!("<draw:frame draw:name=\"p\"><draw:image xlink:href=\"{href}\"/>{desc}</draw:frame>")
+}
+
+/// What `pkg` reads as: each figure's text and id, and each picture listed.
+fn pictures_of(pkg: &[u8]) -> (Vec<Element>, Vec<(String, fluree_doc_model::MediaSource)>) {
+    let format = Format::sniff(pkg).unwrap();
+    let mut p = Package::open(pkg).unwrap();
+    let read = parse_package_within(&mut p, format, &mut Budget::default()).unwrap();
+    let media = read
+        .media
+        .into_iter()
+        .map(|m| (m.figure, m.source))
+        .collect();
+    (read.elements, media)
+}
+
+fn kinds_and_texts(els: &[Element]) -> Vec<(&str, &str)> {
+    els.iter()
+        .map(|e| (e.kind.as_str(), e.text.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_texts_pictures_are_figures_where_they_are_anchored() {
+    use fluree_doc_model::MediaSource::{External, Part};
+    let body = format!(
+        "<office:text>\
+         <text:p>Before{}</text:p>\
+         <text:p>Choices<draw:frame><draw:image xlink:href=\"Pictures/a.svg\" draw:mime-type=\"image/svg+xml\"/>\
+         <draw:image xlink:href=\"Pictures/a.png\"/><svg:title>Fallback title</svg:title></draw:frame></text:p>\
+         <text:p>A chart<draw:frame><draw:object xlink:href=\"./Object 1\"/>\
+         <draw:image xlink:href=\"./ObjectReplacements/Object 1\"/></draw:frame></text:p>\
+         <table:table><table:table-row><table:table-cell><text:p>Cell{}</text:p></table:table-cell></table:table-row></table:table>\
+         <text:p>Linked{}{}</text:p>\
+         <text:p>Noted<text:note><text:note-citation>1</text:note-citation><text:note-body>\
+         <text:p>{}</text:p><text:p>Note text.</text:p></text:note-body></text:note>\
+         <office:annotation><dc:creator>A</dc:creator><text:p>Seen{}</text:p></office:annotation></text:p>\
+         {}</office:text>",
+        picture("Pictures/photo.png", "  A harbour\n at dusk "),
+        picture("Pictures/cell.png", ""),
+        picture("../outside.png", ""),
+        picture("https://example.org/web.png", ""),
+        picture("Pictures/photo.png", "Again"),
+        picture("Pictures/comment.png", ""),
+        picture("Pictures/page.png", ""),
+    );
+    let styles = format!(
+        "<office:document-styles {NS}><office:master-styles><style:master-page style:name=\"Standard\">\
+         <style:header><text:p>Logo{}</text:p></style:header></style:master-page></office:master-styles>\
+         </office:document-styles>",
+        picture("Pictures/logo.png", "Logo")
+    );
+    let pkg = package(
+        "text",
+        &body,
+        &[
+            ("styles.xml", styles),
+            ("Pictures/photo.png", "x".into()),
+            ("Pictures/a.png", "x".into()),
+            ("ObjectReplacements/Object 1", "x".into()),
+        ],
+    );
+    let (els, media) = pictures_of(&pkg);
+    assert_eq!(
+        kinds_and_texts(&els),
+        [
+            ("doco:Paragraph", "Logo"),
+            ("doco:Paragraph", "Before"),
+            ("doco:Figure", "A harbour at dusk"),
+            ("doco:Paragraph", "Choices"),
+            ("doco:Figure", "Fallback title"),
+            ("doco:Paragraph", "A chart"),
+            ("doco:Figure", ""),
+            ("doco:Table", "Cell"),
+            ("doco:Figure", ""),
+            ("doco:Paragraph", "Linked"),
+            ("doco:Figure", ""),
+            ("doco:Figure", ""),
+            ("doco:Paragraph", "Noted"),
+            ("doco:Figure", ""),
+            ("doco:Figure", "Again"),
+            ("doco:Paragraph", "1 Note text."),
+            ("doco:Paragraph", "A: Seen"),
+        ]
+    );
+    // The frame anchored to the page where the body places it, before the
+    // notes; the note's picture with its note, the comment's and the
+    // header's none.
+    let ids: Vec<&str> = els.iter().filter_map(|e| e.figure.as_deref()).collect();
+    assert_eq!(
+        ids,
+        [
+            "figure-0-1",
+            "figure-0-2",
+            "figure-0-3",
+            "figure-0-4",
+            "figure-0-5",
+            "figure-0-6",
+            "figure-0-7",
+            "figure-0-8"
+        ]
+    );
+    let note = els
+        .iter()
+        .find(|e| e.figure.as_deref() == Some("figure-0-8"));
+    assert_eq!(note.map(|e| e.evidence), Some("footnote"));
+    assert_eq!(
+        media,
+        [
+            ("figure-0-1".to_string(), Part("Pictures/photo.png".into())),
+            ("figure-0-2".to_string(), Part("Pictures/a.png".into())),
+            (
+                "figure-0-3".to_string(),
+                Part("ObjectReplacements/Object 1".into())
+            ),
+            ("figure-0-4".to_string(), Part("Pictures/cell.png".into())),
+            ("figure-0-5".to_string(), External("../outside.png".into())),
+            (
+                "figure-0-6".to_string(),
+                External("https://example.org/web.png".into())
+            ),
+            ("figure-0-7".to_string(), Part("Pictures/page.png".into())),
+            ("figure-0-8".to_string(), Part("Pictures/photo.png".into())),
+        ]
+    );
+}
+
+#[test]
+fn a_slides_and_a_sheets_pictures_are_figures_numbered_through_the_document() {
+    // A slide's picture where the slide places it, its title its text; the
+    // preview of a table, read as one, none, nor the notes' picture.
+    let body = format!(
+        "<office:presentation>\
+         <draw:page><draw:frame presentation:class=\"title\"><draw:text-box><text:p>Harbour</text:p></draw:text-box></draw:frame>\
+         <draw:frame><draw:image xlink:href=\"Pictures/p.png\"><text:p/></draw:image><svg:title>Logo</svg:title></draw:frame>\
+         <draw:frame presentation:class=\"outline\"><draw:text-box><text:p>Point</text:p></draw:text-box></draw:frame>\
+         <draw:frame><table:table><table:table-row><table:table-cell><text:p>Cell</text:p></table:table-cell></table:table-row></table:table>\
+         <draw:image xlink:href=\"Pictures/TablePreview1.svm\"/></draw:frame>\
+         <presentation:notes>{}</presentation:notes></draw:page>\
+         <draw:page><draw:g>{}</draw:g></draw:page></office:presentation>",
+        picture("Pictures/n.png", ""),
+        picture("Pictures/p.png", "Again"),
+    );
+    let (els, media) = pictures_of(&package("presentation", &body, &[]));
+    let got: Vec<(usize, &str, &str, Option<&str>)> = els
+        .iter()
+        .map(|e| {
+            (
+                e.page,
+                e.kind.as_str(),
+                e.text.as_str(),
+                e.figure.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0, "doco:SectionTitle", "Harbour", None),
+            (0, "doco:Figure", "Logo", Some("figure-0-1")),
+            (0, "doc:ListItem", "Point", None),
+            (0, "doco:Table", "Cell", None),
+            (1, "doco:Figure", "Again", Some("figure-1-2")),
+        ]
+    );
+    assert_eq!(media.len(), 2);
+    assert!(els.iter().all(|e| e.provenance == "odp"));
+    // A sheet's: by the cell each is anchored to, once however often its
+    // row or cell repeats; one among the sheet's shapes after the rest.
+    let body = format!(
+        "<office:spreadsheet><table:table table:name=\"S\">\
+         <table:shapes>{}</table:shapes>\
+         <table:table-row><table:table-cell><text:p>Top</text:p></table:table-cell></table:table-row>\
+         <table:table-row table:number-rows-repeated=\"1000\"><table:table-cell table:number-columns-repeated=\"3\"/>\
+         <table:table-cell table:number-columns-repeated=\"1000\">{}</table:table-cell></table:table-row>\
+         <table:table-row><table:table-cell><text:p>Below</text:p></table:table-cell></table:table-row>\
+         </table:table><table:table table:name=\"T\"><table:table-row><table:table-cell>{}</table:table-cell></table:table-row></table:table>\
+         </office:spreadsheet>",
+        picture("Pictures/free.png", "Free"),
+        picture("Pictures/cell.png", "In D2"),
+        picture("Pictures/cell.png", ""),
+    );
+    let (els, media) = pictures_of(&package("spreadsheet", &body, &[]));
+    let got: Vec<(usize, &str, &str, Option<&str>)> = els
+        .iter()
+        .map(|e| {
+            (
+                e.page,
+                e.kind.as_str(),
+                e.text.as_str(),
+                e.figure.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0, "doco:SectionTitle", "S", None),
+            (0, "doco:Paragraph", "Top", None),
+            (0, "doco:Figure", "In D2", Some("figure-0-1")),
+            (0, "doco:Paragraph", "Below", None),
+            (0, "doco:Figure", "Free", Some("figure-0-2")),
+            (1, "doco:SectionTitle", "T", None),
+            (1, "doco:Figure", "", Some("figure-1-3")),
+        ]
+    );
+    // The one image two figures draw is read once.
+    assert_eq!(media.len(), 3);
+    let media: Vec<fluree_doc_model::Media> = media
+        .into_iter()
+        .map(|(figure, source)| fluree_doc_model::Media {
+            figure,
+            source,
+            index: 0,
+        })
+        .collect();
+    assert_eq!(fluree_doc_model::pictures(media).len(), 2);
+}
+
+#[test]
+fn a_documents_many_pictures_are_spent_and_its_one_image_listed_once() {
+    // Thousands of frames drawing one image: each a figure, the image one
+    // picture to read.
+    let frames = picture("Pictures/one.png", "").repeat(5_000);
+    let pkg = package(
+        "text",
+        &format!("<office:text><text:p>Many{frames}</text:p></office:text>"),
+        &[],
+    );
+    let (els, media) = pictures_of(&pkg);
+    assert_eq!(
+        els.iter().filter(|e| e.kind == "doco:Figure").count(),
+        5_000
+    );
+    let media: Vec<fluree_doc_model::Media> = media
+        .into_iter()
+        .map(|(figure, source)| fluree_doc_model::Media {
+            figure,
+            source,
+            index: 0,
+        })
+        .collect();
+    assert_eq!(fluree_doc_model::pictures(media).len(), 1);
+    // Each figure and its image are spent: a budget that holds the parts
+    // and room to spare for the one paragraph refuses them.
+    let need = reading(&pkg) + 4_000 * fluree_doc_model::budget::MEDIA_BYTES;
+    let refused = parse_within(&pkg, &mut Budget::new(need, 0)).unwrap_err();
+    assert!(matches!(refused, OdfError::TooLarge(_)), "{refused}");
+}
+
+#[test]
+fn a_picture_a_text_box_holds_is_a_figure_where_its_frame_is_not_read_as_flow() {
+    // A text box in a table's cell, in a sheet's cell and among a sheet's
+    // shapes, and a group of shapes there: their text is not read, but the
+    // pictures they hold are the document's.
+    let boxed = |inner: &str| {
+        format!("<draw:frame draw:name=\"b\"><draw:text-box><text:p>Box{inner}</text:p></draw:text-box></draw:frame>")
+    };
+    let body = format!(
+        "<office:text><table:table><table:table-row><table:table-cell><text:p>Cell{}</text:p>\
+         </table:table-cell></table:table-row></table:table><text:p>After</text:p></office:text>",
+        boxed(&picture("Pictures/a.png", "In a cell's box"))
+    );
+    let (els, media) = pictures_of(&package("text", &body, &[]));
+    assert_eq!(
+        kinds_and_texts(&els),
+        [
+            ("doco:Table", "Cell"),
+            ("doco:Figure", "In a cell's box"),
+            ("doco:Paragraph", "After"),
+        ]
+    );
+    assert_eq!(media.len(), 1);
+    let body = format!(
+        "<office:spreadsheet><table:table table:name=\"S\">\
+         <table:shapes><draw:g>{}</draw:g>{}</table:shapes>\
+         <table:table-row><table:table-cell><text:p>Top</text:p></table:table-cell>\
+         <table:table-cell>{}</table:table-cell></table:table-row>\
+         </table:table></office:spreadsheet>",
+        picture("Pictures/a.png", "Grouped"),
+        boxed(&picture("Pictures/a.png", "In a shape's box")),
+        boxed(&picture("Pictures/a.png", "In B1's box")),
+    );
+    let (els, media) = pictures_of(&package("spreadsheet", &body, &[]));
+    let figures: Vec<(&str, Option<&str>)> = els
+        .iter()
+        .filter(|e| e.kind == "doco:Figure")
+        .map(|e| (e.text.as_str(), e.figure.as_deref()))
+        .collect();
+    assert_eq!(
+        figures,
+        [
+            ("In B1's box", Some("figure-0-1")),
+            ("Grouped", Some("figure-0-2")),
+            ("In a shape's box", Some("figure-0-3")),
+        ]
+    );
+    assert_eq!(media.len(), 3);
+}
+
+#[test]
+fn a_sheets_figure_is_spent_once() {
+    // A sheet's figure is listed by the sheet's reader and made by the
+    // grid's layout: its element and its text are spent there alone, so
+    // its text costs what a text's figure's does, which is spent once.
+    let sheet = |frame: &str| {
+        package(
+            "spreadsheet",
+            &format!(
+                "<office:spreadsheet><table:table table:name=\"S\"><table:table-row>\
+                 <table:table-cell><text:p>Top</text:p></table:table-cell>\
+                 <table:table-cell>{frame}</table:table-cell></table:table-row>\
+                 </table:table></office:spreadsheet>"
+            ),
+            &[],
+        )
+    };
+    let text = |frame: &str| {
+        package(
+            "text",
+            &format!("<office:text><text:p>Top{frame}</text:p></office:text>"),
+            &[],
+        )
+    };
+    let spent = |pkg: &[u8]| {
+        let mut b = Budget::default();
+        let left = b.memory_left();
+        let read = parse_within(pkg, &mut b).unwrap();
+        assert!(read.0.iter().any(|e| e.kind == "doco:Figure"));
+        left - b.memory_left()
+    };
+    // What a longer description costs, in each.
+    let longer = |doc: &dyn Fn(&str) -> Vec<u8>| {
+        let (short, long) = ("x".repeat(1_000), "x".repeat(11_000));
+        spent(&doc(&picture("Pictures/a.png", &long)))
+            - spent(&doc(&picture("Pictures/a.png", &short)))
+    };
+    assert_eq!(longer(&sheet), longer(&text));
+}

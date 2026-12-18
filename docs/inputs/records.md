@@ -218,6 +218,7 @@ leaves spent.
 | `created`, `modified` | field names | the fields holding when the document was created and last changed (`dcterms:created`, `dcterms:modified`), read as dates |
 | `content` | `[{ field, kind }]` | the fields to read, in the document's order. `kind` is `title` (a level-1 `doco:SectionTitle`), `heading` (level 2) or `text` (paragraphs, the default). A title or a heading names its own value: it opens no `doco:Section`, and the fields read after it are not its section's (a plan reads every group's titles before their other fields as readily as after) |
 | `tracks` | `[{ track, field, role }]` | for [media assets](media-assets.md#sections-and-turns): the tracks to read, `speech` or `sections` |
+| `groups` | group names | the kind's repeating groups, by their tables' names (`authors/author`, `authors`, `AUTHORS`): the union a consumer gathered over the kind's records, as `tables(&record, &groups)` takes it. An element read from a field inside one states its [occurrence](#group-occurrence), where this record holds it once too |
 
 A plan's order is the document's and not the record's: a record that stores
 its body before its title is still a document that opens with its title. A
@@ -312,10 +313,70 @@ Every element read from a record has:
 - `source_field` in the JSON output, `doc:sourceField` in the DoCO graph:
   the field's name (`body`, `authors/author/name`), what the plan and a
   mapping call it, so a consumer showing the element beside its field need
-  not derive the name from the path.
+  not derive the name from the path;
+- `group` in the JSON output, `doc:groupName` and `doc:position` in the
+  DoCO graph, when its field is inside a repeating group: the occurrence it
+  was read from ([Group occurrence](#group-occurrence)).
 
 The document's title and dates go where every reader puts them, on the
 document node (`dcterms:title`, `dcterms:created`, `dcterms:modified`).
+The document node states the record's notation too, `doc:recordSyntax`
+(`xml`, `json` or `axf`), and what the record says it is, `doc:recordRoot`:
+the name of an XML record's root element, the class (`mdclass`) of a media
+asset. A JSON record names no root, and its document states none. Both are
+evidence of the kind of record a document was read from, for a consumer
+choosing the mapping to read it with.
+
+### Group occurrence
+
+A path tells two authors' fields apart, but each notation writes it its
+own way: the second author's name is `/record/authors/author[2]/name` in
+XML, counted from 1 and numbered only where the element repeats, and
+`/authors/1/name` in JSON, counted from 0 and always numbered. So every
+element read from a field inside a repeating group states the occurrence
+it was read from, the same in every notation:
+
+| JSON output | DoCO | value |
+|---|---|---|
+| `group.name` | `doc:groupName` | the group, as `tables` names it: `authors/author`, `authors`, `AUTHORS` |
+| `group.position` | `doc:position` | the occurrence's place, counted from 1 within the occurrence enclosing it, each enclosing occurrence's place before it: `2`, `2.1` |
+
+Only the innermost group is stated, and its position carries the rest:
+`2.1` is the first occurrence of the inner group inside the second
+occurrence of the outer one. It is the row the field is in among the
+[tables](#tables), its `position` plus one, through each `parent` row up to
+the record's. A position is a string, a place and not a number. An
+occurrence holding no value is not counted, as it is no row: in
+`{"m": [{}, {"v": "B"}]}` the `v` at `/m/1/v` is occurrence `1`, so a
+position can be less than the index its path writes. Every
+element read from the field states it, each paragraph of a long value
+among them; a field outside every group states none, and neither does
+what a track holds.
+
+The groups stated are those the record shows and those the plan names in
+`groups`. An XML element is seen to repeat only where it does, so an
+article by one author shows no group of authors: a plan naming
+`authors/author`, as a consumer gathered it over the kind, has that author
+stated as occurrence `1` all the same, and every record of the kind says
+alike which author a field is of. A JSON array of one object is a group of
+one in any case.
+
+A group is a name, and its occurrences are counted as its table's rows
+are. A JSON array of arrays of objects (`{"m": [[{"v": 1}, {"v": 2}],
+[{"v": 3}]]}`) is one group, `m`, whose occurrences are counted through
+both arrays in the path's order: `1`, `2`, `3`, as its table holds three
+rows. The inner arrays have no name of their own to state, so no level of
+the position stands for them.
+
+```json
+{"title": "Harbour season",
+ "episodes": [{"title": "Docking", "guests": [{"name": "Lena Holt"}]},
+              {"title": "Storms", "guests": [{"name": "Omar Diaz"}, {"name": "Lena Holt"}]}]}
+```
+
+read with `episodes/guests/name`, states `episodes/guests` and `1.1` for
+Lena Holt in the first episode, `2.1` for Omar Diaz and `2.2` for Lena Holt
+in the second.
 
 ## Detection
 
@@ -541,7 +602,9 @@ on gives it back with `Budget::free_blocks`, at `record_footprint` or
   reads); every object, value and
   segment of an AXF export; every group's name, the set of groups a caller
   holds while its tables are made, the steps a field's path is told in,
-  and every field, element, table, row and cell; every
+  and every field, element, table, row and cell; where each field sits
+  among its groups' occurrences, and each element's group and position
+  (spent at the text cost, as DoCO writes them); every
   warning that quotes the record; and the message of a refusal for
   malformed text (a kilobyte, set aside while the text is read). An error
   quotes at most 80 characters of a name or a token, whatever its length:
@@ -554,7 +617,7 @@ on gives it back with `Budget::free_blocks`, at `record_footprint` or
   words) at a time and never copied whole; a warning quotes at most 80
   characters of a name or a value. Grouping captions into turns
   charges every block as it allocates it and gives back every block it
-  frees (`fluree_doc_transcript::caption_turns_within`), so a caption
+  frees (`fluree_doc_transcript::caption_turn_spans_within`), so a caption
   shaped to cost far more than its length (a voice tag every few bytes,
   words of one letter) is refused while it grows.
 
