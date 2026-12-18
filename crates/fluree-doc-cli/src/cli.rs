@@ -444,7 +444,7 @@ pub struct ConvertArgs {
     pub transcribe: Option<TranscribeEngine>,
 
     /// The Whisper model: a ggml file this build pins, as
-    /// tools/whisper-assets/fetch.py fetches it (`ggml-base.bin`)
+    /// tools/whisper-assets/fetch.py fetches it (`ggml-small-q8_0.bin`)
     /// [env: FDOC_WHISPER_MODEL]
     ///
     /// Checked against its SHA-256 before it is loaded. Overrides

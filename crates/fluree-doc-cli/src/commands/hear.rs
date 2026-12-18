@@ -37,7 +37,7 @@ const NOT_BUILT: &str = "this build has no Whisper engine (it was built without 
      feature: `cargo build --release -p fluree-doc-cli --features whisper`); use --transcribe model";
 
 const NO_MODEL: &str = "Whisper needs its model: --whisper-model FILE (or FDOC_WHISPER_MODEL, or \
-     whisper.model in the config); `python3 -I tools/whisper-assets/fetch.py DIR --models base` \
+     whisper.model in the config); `python3 -I tools/whisper-assets/fetch.py DIR --models small-q8_0` \
      fetches one";
 
 fn var(name: &str) -> Option<String> {

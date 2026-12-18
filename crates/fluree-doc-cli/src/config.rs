@@ -798,8 +798,8 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 
 [whisper]
 # A ggml model this build pins: python3 -I tools/whisper-assets/fetch.py DIR
-# --models base fetches ggml-base.bin. FDOC_WHISPER_MODEL overrides it.
-# model = "/path/to/ggml-base.bin"
+# --models small-q8_0 fetches ggml-small-q8_0.bin. FDOC_WHISPER_MODEL overrides it.
+# model = "/path/to/ggml-small-q8_0.bin"
 # Silero VAD (fetch.py --vad): heard only where there is speech.
 # vad = "/path/to/ggml-silero-v6.2.0.bin"
 # language = "auto"

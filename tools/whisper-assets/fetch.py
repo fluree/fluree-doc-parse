@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch the Whisper models `fdoc --transcribe whisper` loads.
 
-  python3 -I tools/whisper-assets/fetch.py OUT_DIR [--models tiny,base,small] [--vad] [--cache DIR]
+  python3 -I tools/whisper-assets/fetch.py OUT_DIR [--models small-q8_0,base] [--vad] [--cache DIR]
 
 Each model is the ggml conversion whisper.cpp's author publishes on Hugging Face
 (`ggerganov/whisper.cpp`), at a pinned revision, of OpenAI's Whisper weights
@@ -42,6 +42,8 @@ MODELS = {
     "ggml-base.en.bin": (147964211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"),
     "ggml-small.bin": (487601967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
     "ggml-small.en.bin": (487614201, "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"),
+    "ggml-small-q5_1.bin": (190085487, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
+    "ggml-small-q8_0.bin": (264464607, "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f"),
     "ggml-medium.bin": (1533763059, "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"),
     "ggml-medium.en.bin": (1533774781, "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356"),
     "ggml-large-v3-turbo.bin": (1624555275, "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"),
@@ -105,7 +107,7 @@ def fetch(cache, url, name, size, want):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
-    ap.add_argument("--models", default="base", help="comma-separated: " + ", ".join(
+    ap.add_argument("--models", default="small-q8_0", help="comma-separated: " + ", ".join(
         n[len("ggml-"):-len(".bin")] for n in MODELS))
     ap.add_argument("--vad", action="store_true", help="also the Silero voice activity detector")
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/fdoc-whisper-assets"))

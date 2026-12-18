@@ -71,6 +71,14 @@ pub const PINNED: &[(&str, &str)] = &[
         "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
     ),
     (
+        "ggml-small-q5_1.bin",
+        "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    ),
+    (
+        "ggml-small-q8_0.bin",
+        "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+    ),
+    (
         "ggml-medium.bin",
         "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
     ),
@@ -96,8 +104,10 @@ pub const VAD_MODELS: &[&str] = &["ggml-silero-v6.2.0.bin"];
 /// memory of `fdoc` hearing a recording of 2:17 with four threads, less
 /// that of the same process refusing it before the model is loaded and less
 /// the model file (`docs/design/speech-engines.md`); rounded up. Greedy
-/// decoding takes less (base 135 MiB, small 260 MiB). A model larger than
-/// small has not been measured and is counted at small's, which
+/// decoding takes less (base 135 MiB, small 260 MiB). A quantized model's
+/// state is its model's: small, q8_0 and q5_1 each held 459 MiB beside
+/// their file, hearing three minutes, the window and process in it. A model
+/// larger than small has not been measured and is counted at small's, which
 /// understates it; the window's samples are counted apart
 /// ([`SpeechEngine::most_memory`]).
 const STATE_MEMORY: &[(&str, u64)] = &[
@@ -105,6 +115,17 @@ const STATE_MEMORY: &[(&str, u64)] = &[
     ("ggml-base", 175 << 20),
     ("ggml-small", 380 << 20),
 ];
+
+/// [`STATE_MEMORY`] of the model file `name`, of any language and
+/// quantization.
+fn state_memory(name: &str) -> u64 {
+    let stem = name.trim_end_matches(".bin").trim_end_matches(".en");
+    let stem = stem.split_once("-q").map_or(stem, |(model, _)| model);
+    STATE_MEMORY
+        .iter()
+        .find(|(n, _)| *n == stem)
+        .map_or(STATE_MEMORY[2].1, |(_, m)| *m)
+}
 
 /// How the engine runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,15 +483,7 @@ impl SpeechEngine for WhisperEngine {
     /// The model file, and what hearing a window holds beside it
     /// ([`STATE_MEMORY`]), with the window's own samples.
     fn most_memory(&self, samples: usize) -> u64 {
-        let stem = self
-            .model
-            .name
-            .trim_end_matches(".bin")
-            .trim_end_matches(".en");
-        let state = STATE_MEMORY
-            .iter()
-            .find(|(n, _)| *n == stem)
-            .map_or(STATE_MEMORY[2].1, |(_, m)| *m);
+        let state = state_memory(self.model.name);
         // The samples, and the spectrogram: 80 bands, 100 frames a second.
         let window = samples as u64 * 4 + samples as u64 / 160 * 80 * 4;
         self.model.bytes + state + window
@@ -592,6 +605,19 @@ fn join(samples: &[f32], regions: &[(usize, usize)]) -> (Vec<f32>, Joined) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_s_state_is_counted_whatever_its_language_and_quantization() {
+        assert_eq!(state_memory("ggml-tiny.en.bin"), 110 << 20);
+        assert_eq!(state_memory("ggml-base.bin"), 175 << 20);
+        for small in [
+            "ggml-small.bin",
+            "ggml-small-q5_1.bin",
+            "ggml-small-q8_0.bin",
+        ] {
+            assert_eq!(state_memory(small), 380 << 20, "{small}");
+        }
+    }
 
     #[test]
     fn each_pin_is_the_hash_fetch_py_writes_for_its_file() {
