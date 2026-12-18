@@ -689,11 +689,47 @@ character it stands for: it appears when a page in Windows-1252 was decoded as
 Latin-1, which is how `l’art` becomes `l\u0092art`. A file is decoded by its
 byte-order mark, then as UTF-8 when its bytes are valid UTF-8 (a saved page is
 often re-encoded while its `<meta>` still names the old charset), then by the
-charset it declares (in its `<meta>`, else in an XML declaration), resolved as
-browsers resolve labels (`iso-8859-1` reads as Windows-1252, and so does
-`x-user-defined`), then in the encoding a page that declares none most likely
-is in ([Text encodings](#text-encodings)). A page in UTF-16 with no mark is
-told by its XML declaration.
+charset a `<meta>` tag near its top declares, in its `charset` or, where its
+`http-equiv` is `content-type`, in the `charset=` of its `content`, else the
+one an XML declaration names, resolved as browsers resolve labels
+(`iso-8859-1` and `x-user-defined` read as Windows-1252), then in the encoding
+a page that declares none most likely is in ([Text encodings](#text-encodings)).
+A page in UTF-16 with no mark is told by its XML declaration. In a tag, the
+first of its `charset` and of a `content` that names a charset counts
+(`charset = x`, spaces around its `=`, as well), the latter only beside
+`http-equiv=content-type`. A `content`
+names a charset only by a label an encoding has, and names none where the quote
+around its label is left open, so the tag's `charset` after
+`content="text/html; charset=bogus"` is read; the value of `http-equiv` is read
+past spaces around it, where a browser compares it as written. The first tag
+whose charset is known and fits is taken: one that declares none, an empty or
+unknown one, one of the `replacement` encoding (`iso-2022-kr`, which would read
+the page as one U+FFFD), or UTF-8 as below, leaves the search to the next. Text
+that says `charset=` declares nothing, nor does a `<meta name="description">`,
+and a `>` inside a quoted value does not end the tag. A tag in a comment
+declares nothing: a comment is passed over whole, to its first `-->`, and one
+not closed in the bytes read hides every tag after it. Tags are looked for in
+the first 4096 bytes and read up to 1024 bytes past them, so a tag the limit
+cuts is still read whole. A page that declares UTF-8 and is not valid UTF-8 is
+read as declaring nothing where UTF-8 reads next to nothing of it: less than an
+eighth of its bytes past ASCII as characters. What it reads after a byte it
+does not read counts once it reads an ASCII character, or three characters of
+three bytes or more in a row, which text of another page seldom gives by
+chance; and a letter of two bytes from U+0400 on (Cyrillic, Hebrew, Arabic and
+the rest) beside an ASCII letter does not count, where Latin and Greek letters,
+written beside ASCII ones (`10kΩ`, `100μF`), do. A page in Windows-1252,
+Windows-1250 or Windows-1251 under a template's `<meta charset="utf-8">` keeps
+almost none (two capitals of Windows-1250 such as `ÓŁ` in `WSPÓŁPRACA` read
+as the Cyrillic `ӣ`, beside ASCII letters), where a page in UTF-8 with a
+damaged character or a piece of binary pasted in keeps far more, its damage
+shown as U+FFFD: a paragraph of Chinese or Japanese with one damaged byte keeps
+all but a character or two. A page of Chinese, Japanese or Korean under such a
+declaration keeps almost none as well, and is read as declaring nothing, in
+the encoding its text shows or else in Windows-1252, rather than in UTF-8 that
+would turn most of it into U+FFFD: Windows-1252 misreads that text, but in a
+way that can be undone, where U+FFFD loses it. A page of such a language mostly
+of one or two characters between tags (a table of short cells) is not always
+told apart, and can stay in UTF-8.
 
 A page named `.xhtml`, or typed `application/xhtml+xml`, is **XML**, as a
 browser reads it, and so is every page of an [EPUB](epub.md): an element closed
