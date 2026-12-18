@@ -126,6 +126,31 @@
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
   files, as a pair; `fluree_doc_ooxml::short_name` is new.
+- XLSX: a number format that asks for more decimals than the 30 Excel's
+  Format Cells dialog offers no longer panics the reader, or spells its
+  zeros into every cell it styles. Such a format is read at 30 decimals, and
+  one that pads with more than 255 integer zeros, or quotes more than 255
+  characters of text on either side of its digits, at 255, the length of
+  Excel's longest format code. A PPTX chart's cached values, shown through
+  the same number formats, are fixed with it.
+- XLSX: a percentage is rounded as the other number formats are, from the
+  fifteen significant digits Excel keeps and half away from zero: `0.00%`
+  shows 0.02675 as 2.68%, not the binary double's 2.67%, thirty decimals
+  show no binary noise, and a negative that rounds to zero shows 0%, not
+  -0%. A percent format with optional decimals (`0.##%`) or more than one
+  `%` is read placeholder by placeholder where the number format reads it;
+  one it does not, with a condition such as `[>0]`, shows the decimals it
+  always shows. Many `%` or scaling commas no longer overflow on their
+  multiplier alone, and a value a format scales past the largest double
+  shows as General rather than as a wrong number.
+- XLSX: a percent format keeps its literals, sections and grouping, as any
+  other number format: `#,##0.00%` shows 12.345 as 1,234.50%, not
+  1234.50%, `0.00%;(0.00%)` a negative in parentheses, `0.00 %` its space,
+  and an accounting format's zero section its dash rather than 0%. One
+  whose first section has a `%` but which the number format does not read,
+  with a condition, an exponent or a fraction, is still shown as a bare
+  percentage at the decimals it always shows; one whose `%` is only in a
+  later section, as `[=0]?;0%`, shows as General, as before.
 
 ## 1.0.0 - 2026-12-04
 
