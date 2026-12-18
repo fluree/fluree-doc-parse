@@ -242,7 +242,7 @@ the same rule.
 | --- | --- |
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
-| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds. A `.en` model hears English only |
+| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
 | `whisper.threads` | the threads whisper.cpp uses (default the cores, at most 8). On a machine shared with other work, fewer: whisper.cpp's threads wait on each other spinning, so a busy machine slows it far more than its share |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 16 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240) |
@@ -279,7 +279,11 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
   base, 488 MB small) and whisper.cpp's state: in all about 280 MiB with
   tiny, 410 MiB with base and 920 MiB with small for a recording of a few
   minutes, and 572 MiB for an hour with base, the file held and the
-  window added ([speech engines](../design/speech-engines.md)).
+  window added ([speech engines](../design/speech-engines.md)). **The file
+  itself is held whole**: a 1.42 GiB WAV peaked at 1.8 GiB with tiny, one
+  of 1.70 GiB was killed under a 2 GB limit, so a recording must fit in
+  memory beside the model. Medium takes 2.3 GiB and large-v3-turbo 2.1
+  GiB for a few minutes of sound.
 - **Time grows with the sound heard**, so it is bounded by
   `whisper.max_minutes` (four hours by default): a recording whose
   container states more is refused before it is decoded, and one that
@@ -294,12 +298,16 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
   model.
 
 **On AWS Lambda** (900 seconds, up to 10 GB of memory, but 2 GB is common):
-tiny and base fit in 2 GB with room, small needs about 1 GB; time is the
-bound. Lambda
+tiny, base and small fit in 2 GB, medium and large-v3-turbo do not. In a
+cgroup of 2 GB standing in for a function (not run on Lambda), 15 minutes
+of speech took tiny 52 s and base 113 s on one CPU, and base 58 s and small
+155 s on two ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
+Lambda
 gives a 2 GB function about one vCPU, and a 10 GB one six, so a function
 should set `whisper.threads` to the vCPUs it has and `whisper.max_minutes`
-to what it can hear in 900 seconds at that speed, keeping a margin for
-sound that is not speech, rather than the four-hour default; past it, the
+to what it can hear in 900 seconds at that speed (at most two hours with
+base on one vCPU, reckoned from those 15 minutes), keeping a margin for sound that is not speech, rather than
+the four-hour default; past it, the
 standalone server, with its cores, is the place for long recordings, or the
 model. The whisper.cpp in the build is compiled for the CPU it was built on
 (`GGML_NATIVE`), so a binary built for Lambda should be built with

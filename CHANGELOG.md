@@ -12,8 +12,9 @@
   `transcribe` in the config set it too. The new crate `fluree-doc-speech`
   holds the engine interface (`SpeechEngine`: 16 kHz mono samples heard
   into timed segments), the walk that feeds an engine ten minutes at a time
-  so memory does not grow with the recording, and a duration limit
-  (`whisper.max_minutes`, four hours); its `decode` feature decodes the
+  so the decoded sound held does not grow with the recording (the file
+  itself is held whole), and a duration limit (`whisper.max_minutes`, four
+  hours); its `decode` feature decodes the
   sound of audio files and of videos' sound tracks with symphonia
   (MPL-2.0, unmodified; no Opus, HE-AAC, 5.1 AAC, AC-3, DTS or WMA, and no
   AVI, MPEG-TS/PS, FLV or ASF container, each refused by name) and
@@ -30,6 +31,9 @@
   `language` (unset for a model's reading, whose output does not change).
   `fluree-doc-media` places a transcript (`hear::place_heard`) and, with
   `decode`, hears a recording through any engine (`hear::hear`).
+  `docs/design/speech-engines.md` measures the five models against the
+  model's reading, in English, French, German and noise, and in a 2 GB,
+  one- or two-CPU limit like a function's.
 
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini

@@ -83,6 +83,96 @@ its time retrying stretches at higher temperatures.
 The model's reading of the extract also gave four titles shown on the
 screen, which Whisper does not read.
 
+### Every model, the detector on
+
+A second session, the same build rebuilt at the branch's head, the
+detector on, four threads, five beams, two runs each. The machine was
+still shared, less: the load average (one minute, at the run's start) is
+given beside each time, because it is what the time depends on most. Each
+pair of runs gave the same text; their times differed by up to 19 times
+(base on the report: 5.8 s at load 6, 109 s at load 21).
+
+| report (2:17) | wall, run 1 (load) | wall, run 2 (load) | peak memory | vs the model | vs faster-whisper |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tiny | 3.4 s (6.6) | 3.3 s (6.3) | 277 MiB | 3.9 % | 1.2 % |
+| base | 5.8 s (6.3) | 109 s (21.0) | 408 MiB | 4.1 % | 2.6 % |
+| small | 22.3 s (21.8) | 34.3 s (18.9) | 918 MiB | 3.6 % | 2.1 % |
+| medium | 78.8 s (16.3) | 88.7 s (11.4) | 2,283 MiB | 3.4 % | 1.2 % |
+| large-v3-turbo | 75.7 s (10.5) | 60.2 s (8.5) | 2,060 MiB | 2.7 % | 1.6 % |
+
+| extract (0:57) | wall, run 1 (load) | wall, run 2 (load) | peak memory | vs the model | vs faster-whisper |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tiny | 1.6 s (6.6) | 1.6 s (6.3) | 267 MiB | 2.8 % | 2.1 % |
+| base | 79.4 s (6.0) | 11.0 s (24.3) | 397 MiB | 2.1 % | 0 |
+| small | 13.6 s (21.1) | 32.4 s (16.1) | 907 MiB | 2.1 % | 0 |
+| medium | 38.0 s (13.3) | 33.1 s (13.4) | 2,272 MiB | 1.4 % | 0.7 % |
+| large-v3-turbo | 36.6 s (11.1) | 35.8 s (8.4) | 2,047 MiB | 2.1 % | 0 |
+
+(The base extract's 79 s, started at load 6, is not a misprint: other
+builds started during it, and its user time was 159 s against 31 s in the
+other run, whisper.cpp's threads spinning while they waited for a core.)
+
+### Other languages, and noise
+
+Public-domain LibriVox recordings (not in this repository): three minutes
+of a French reading (*Les anciens canadiens*, chapter 1), three of a
+German one (Storm, *Der kleine Häwelmann*), three of an English one
+(Dickens, *Bleak House*, chapter 1), and the same English three minutes
+with pink noise mixed in at about +4.5 dB signal to noise. The reference is
+the model's reading of each (`gemini-3-flash-preview`), of the clean
+English for the noisy one; the words are compared in lower case, accents
+kept. Detector on, four threads, load 3 to 13.
+
+| | base | small | medium | large-v3-turbo | wall, small (load) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| French | 16.3 % | 7.9 % | | 4.9 % | 77.5 s (3.7) |
+| German | 8.5 % | 5.5 % | | 6.5 % | 21.5 s (5.5) |
+| English, clean | 6.2 % | 6.4 % | 3.6 % | 4.6 % | 22.3 s (5.8) |
+| English, noisy | 10.5 % | 5.4 % | 5.4 % | 4.9 % | 20.7 s (5.8) |
+
+- **Language detection** heard `fr` and `de` from the first 30 seconds
+  with every model tried. `--whisper-language fr` (or `de`) gave the same text,
+  word for word, as detection.
+- **A wrong `--whisper-language`** is obeyed and recorded: the French
+  heard as `en` by small came out in French all the same (22.8 % of the
+  words wrong, against 7.9 %), and the reading says `language: "en"`,
+  the language asked, not checked. Leave it at `auto` unless the
+  language is known.
+- **Base is not enough for French**: one word in six wrong (names,
+  liaisons); small halves it, large-v3-turbo cuts it further. German held
+  better with base.
+- **Noise** at +4.5 dB cost base four points (6.2 to 10.5 %) and medium
+  two (3.6 to 5.4 %), small and large-v3-turbo nothing measurable; the
+  model's reading of the noisy file differed from its reading of the clean
+  one by one word in 390. With small on the noisy file, the detector took
+  the same time and left 5.4 % wrong against 7.4 % without it.
+
+### A Lambda's share, and a file of gigabytes
+
+A function's resources stood in for by a cgroup: `systemd-run
+-p MemoryMax=2G -p CPUQuota=100%` (or `200%`), `whisper.threads` set to
+match, detector on, the first 15 minutes of the English reading (MP3).
+
+| 15:00 of speech | 1 CPU, 2 GB | 2 CPUs, 2 GB | peak memory |
+| --- | ---: | ---: | ---: |
+| tiny | 51.9 s (load 3.5) | 43.3 s (load 6.6) | 348 MiB |
+| base | 112.8 s (load 14.2) | 58.1 s (load 12.8) | 478 MiB |
+| base, no detector | 91.0 s (load 9.3) | | 444 MiB |
+| small | | 155.1 s (load 4.5) | 1,004 MiB |
+
+All fit in 900 seconds with room: at one CPU base hears about eight times
+faster than the speech plays, so at that speed 900 s would hold about two
+hours of speech (reckoned, not run), less sound that is not speech, which
+takes longer. Medium (2.3
+GiB) and large-v3-turbo (2.1 GiB) do not fit in 2 GB.
+
+The file is read whole before it is heard (the window bounds the
+*decoded* sound, not the file). A WAV of 1.42 GiB (2:11:52, 48 kHz stereo)
+was heard by tiny under a 2 GB cap at a peak of 1,816 MiB, in 171 s; one of
+1.70 GiB (2:38) was killed under 2 GB and heard under 4 GB at a peak of
+2,095 MiB, in 266 s. Peak memory is the file plus some 360 MiB: a
+recording is heard only where its file fits in memory beside the model.
+
 ### What the numbers say
 
 - **Words.** From base up, Whisper writes what the model writes within
@@ -90,8 +180,11 @@ screen, which Whisper does not read.
   numbers set as digits. Tiny loses more ("silver rise" for "sea level
   rise", "20, 30, 20, 40" for "2030, 2040"); tiny and base hear "ways to
   protect" as "waste to protect", small does not. Base was as good as
-  small on these two recordings; on harder sound (accents, noise, crosstalk)
-  small is expected to hold better, and was not measured here.
+  small on these two recordings; on French and on noise it was not (see
+  [other languages, and noise](#other-languages-and-noise)). Medium and
+  large-v3-turbo wrote 1.4 to 3.4 % of the words otherwise than the model,
+  the fewest on the report, at one to four times small's time and 2.0 to
+  2.3 GiB.
 - **Times.** With the detector, the first turn starts at 3.58 s, where the
   model places it (0:03); without it, at 0:00: Whisper times the stretch it
   heard, silence before the speech included. Turns are longer than the
@@ -121,11 +214,14 @@ screen, which Whisper does not read.
 - Speakers, slides or titles matter, the file fits one request, and the
   recording may be sent: **the model**.
 - Nothing may leave the machine, or there is no provider: **Whisper base
-  with the detector**; small where the sound is hard and the time is there.
+  with the detector** for English; **small** for other languages or hard
+  sound; large-v3-turbo where 2 GiB and the time are there.
 - A recording past 15 MB or an hour: **Whisper**, or cut it for the model.
-- Lambda (900 s): base and the detector, `whisper.threads` the vCPUs the
-  function has, and `whisper.max_minutes` what it hears in 900 s with a
-  margin ([Audio and video](../inputs/audio-video.md#memory-and-time)).
+- Lambda (900 s): base and the detector (small with two vCPUs),
+  `whisper.threads` the vCPUs the function has, and `whisper.max_minutes`
+  what it hears in 900 s with a margin: measured, 15 minutes took base
+  113 s on one CPU ([above](#a-lambdas-share-and-a-file-of-gigabytes)).
+  A file must fit in the function's memory beside the model.
 
 ## How it is built
 
