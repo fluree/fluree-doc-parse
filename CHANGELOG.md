@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A recording's speech is read from its subtitles where they say what is
+  spoken, with no model call (`fluree_doc_media::subtitles`): text tracks
+  read without decoding (MP4 `tx3g` and `wvtt`; Matroska and WebM SubRip,
+  ASS, SSA and WebVTT, zlib or header-stripped), their language, name and
+  default, forced and hearing-impaired flags with them; a track is taken
+  when in the speech's language, neither forced nor partial (under 2 % of
+  the recording, or a third of the most covering other track), the default
+  where a language is not declared. ASS speakers and WebVTT voices are
+  kept; the cues become turns through the caption grouping of
+  `fluree-doc-transcript`. `fdoc convert` takes `--transcript
+  auto|subtitles|model`, `--subtitles FILE`, and a `.vtt` or `.srt` named
+  for the recording beside it (read with it, not alone, in a directory);
+  `--on-screen` still asks the model for a video's picture alone (prompts
+  `screen-video-v1`, `screen-video-shots-v1`; `Options::with_speech`).
+  The reading is recorded in `doc:subtitleReadings` (`SubtitleReading`,
+  `Notes::subtitles`), its turns of provenance `subtitles`. Bitmap
+  subtitles, CEA-608/708 captions and TTML are not read yet.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as

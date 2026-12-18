@@ -6,6 +6,9 @@ fdoc convert demo.mp4 -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
 fdoc convert lecture.mp4 -f doco --split        # cut at its keyframes, each segment sent whole
 fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames read as pictures
+fdoc convert film.mkv -f md                     # its English subtitle track: no model call
+fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
+fdoc convert demo.mp4 --on-screen               # speech from subtitles, the screen's text from the model
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
@@ -16,7 +19,8 @@ call and decodes no sample. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
 gemini`](../cli/config.md)), in any mode: there is no other reading of a
 recording to fall back on. Both services are sent the same request, and the
-limits below hold for both.
+limits below hold for both. A recording whose [subtitles](#subtitles) say
+what is spoken is read from them instead, with no call.
 
 ## Formats
 
@@ -348,6 +352,125 @@ enables it takes on H.264's patent licensing itself**. Without it an H.264
 video's sound is still separated and read in parts, and a video that fits
 one request is still sent whole, the provider decoding it.
 
+## Subtitles
+
+```bash
+fdoc convert film.mkv -v                          # which track, and why not the others
+fdoc convert film.mkv --transcript model          # the model, whatever subtitles it has
+fdoc convert film.mkv --transcript subtitles      # a track whatever the rule says; an error with none
+fdoc convert talk.mp4 --subtitles notes/talk.srt  # this file's cues are its speech
+fdoc convert demo.mp4 --on-screen --describe-shots
+```
+
+A recording's speech is read from its **subtitles** where they say what is
+spoken, in place of a transcription: no model is called, nothing is paid
+and the words are those the author published. `--transcript auto` (the
+default) takes, in this order:
+
+1. the WebVTT or SubRip file `--subtitles FILE` names (a single input);
+2. else a `.vtt` or `.srt` file **beside the recording, named for it**:
+   `talk.vtt`, else `talk.srt`; else one whose name gives the speech's
+   language (`talk.en.srt`, `talk.en.sdh.srt`), one not marked for the hard
+   of hearing first; else, the speech's language not declared, the one
+   file named with a language, if there is one only. A file marked
+   `forced` (`talk.en.forced.srt`) is never taken. A sidecar is taken as
+   it is, with no coverage test: one put there names itself.
+3. else a **text track of its container**, chosen by the rule below;
+4. else the model, as without subtitles.
+
+`--transcript subtitles` takes any track read where the rule takes none
+(the default first, then the most covering) and fails where there is none;
+`--transcript model` calls the model whatever there is. `fdoc` says on
+stderr where the speech came from (`note: film: its speech is read from its
+subtitle track 3 (SubRip, eng, "English"), not transcribed by a model`); `-v` names
+the speech's language, each track and why it was or was not taken, and the
+tracks of kinds not read.
+
+**The rule.** A track is taken when it is read, holds cues, is not forced,
+is **in the language of the speech** and is **not partial**:
+
+- *Language*: the track's (Matroska `LanguageBCP47`, else `Language`,
+  `eng` where absent as the format says; MP4 `elng`, else `mdhd`) and the
+  first sound track's are compared by their primary subtag, ISO 639-1 and
+  639-2 B/T alike (`en-GB` is `eng`, `fre` is `fra`); `und`, `mul`, `zxx`
+  and `mis` are not declared. Where either is not declared, only the
+  **default** track is taken.
+- *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
+  `urn:mpeg:dash:role:2011` `forced-subtitle` or a `tx3g` all-samples-forced
+  flag; or the track's name holds the word `forced`. Forced subtitles carry
+  only the lines not in the speech's language: they are not its transcript.
+- *Partial*: its cues together (their union, overlaps counted once) cover
+  **less than 2 % of the recording**, or **less than a third of what the
+  most covering other track covers** (a forced track not counted). Measured
+  on real films: dialogue-light ones are covered 8.5 to 9 % (Sintel, ten
+  tracks of 26 cues, 76 to 78 s of 888 s), 18 to 37 % (Tears of Steel, a
+  Spanish and an English track; the Matroska test suite's tracks, 29 to
+  33 %), a lecture 69 % (a NASA briefing, Whisper's segments); a full
+  track's translations stay within a few percent of one another, so a
+  third leaves room for a terser translation and none for a track of the
+  few lines a forced track holds but is not flagged so.
+
+Among the tracks that pass, one declared in the speech's language comes
+first, then one not for the hard of hearing (its text is the speech alone),
+then the default, then the most covering, then the first.
+
+**What is read.** Without decoding, as the container's packets are listed
+for a split, every cue bounded:
+
+| container | codecs read |
+| --- | --- |
+| MP4, MOV, 3GP | `tx3g` (3GPP timed text: UTF-8, or UTF-16 with its byte-order mark; style records ignored), `wvtt` (WebVTT in ISO/IEC 14496-30: each `vttc` cue's `payl`); in the movie's sample tables or in fragments |
+| Matroska, WebM | `S_TEXT/UTF8` and `S_TEXT/ASCII` (SubRip), `S_TEXT/ASS`, `S_TEXT/SSA` (and `S_ASS`, `S_SSA`), `S_TEXT/WEBVTT`, WebM's `D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`; blocks compressed by zlib or header stripping |
+
+ASS and SSA events keep their dialogue: the `Name` field is the speaker
+(written as a WebVTT voice), style overrides (`{\i1}`) and drawings
+(`{\p1}…{\p0}`) are dropped, `\N` is a line break. WebVTT voices (`<v Ada
+Park>`) are speakers; SubRip and timed text name none, and a line opening
+with a dash is another voice. The cues become turns as a caption file's do
+([Transcripts](../inputs/transcripts.md#turns)), through the same grouping.
+A track's name, language, and default, forced and hearing-impaired flags
+(Matroska `FlagHearingImpaired`, `D_WEBVTT/CAPTIONS`; MP4 `kind`
+`caption`; a name holding `SDH` or `CC`) are recorded.
+
+**Not read yet**, listed with `-v` and in the error of `--transcript
+subtitles`: bitmap subtitles (Blu-ray PGS `S_HDMV/PGS`, DVD VobSub
+`S_VOBSUB`, DVB `S_DVBSUB`, MP4 `subp`), closed captions (CEA-608/708: MP4
+`c608`/`c708`, or carried in the video's own stream), TTML (`stpp`,
+`S_TEXT/TTML`), QuickTime `text`, MPEG-4 `mp4s`, Matroska tracks compressed
+by bzip2 or LZO, or encrypted. A transport stream's, AVI's, FLV's or Ogg's
+text tracks are not read.
+
+**Sounds for the hard of hearing** (`[music]`, `(door slams)`, `♪ … ♪`)
+are kept as written, not marked or dropped: they are part of the published
+text, a track for the hard of hearing is ranked after a plain one, and the
+reading's record says `hearingImpaired` so a consumer can filter them.
+
+**Provenance.** A turn read from a track has provenance and evidence
+`subtitles`; one read from a file, the transcript reader's (`vtt`, `srt`).
+The reading is recorded in
+[`doc:subtitleReadings`](../formats/doco.md#subtitle-readings) (the track's
+ID or the file's name, its format, language, name, flags and cue count) in
+place of `doc:transcriptionReadings`: no model, no prompt. The output's
+shape is that of a transcription: the same turns, in DoCO, Markdown, text
+and JSON.
+
+**The picture.** A video's speech read from its subtitles is read from
+them alone: the text it shows is not read, and `-v` says so. `--on-screen`
+(or `--describe-shots`) still asks the model for the **picture alone**: the
+request (`screen-video-v1`, `screen-video-shots-v1`) asks for the text on
+the screen, and the shots where asked, not for the speech, and turns the
+model gives all the same are dropped and counted `NotAsked`. The subtitles'
+turns are put among what the picture shows by their start (what is shown at
+the same instant first), both readings recorded. Past one request, the
+video is uploaded or cut into segments as when the speech is asked; read in
+parts (`--split=frames`), its sound is not sent and its frames are read by
+OCR alone.
+
+**In a directory.** A `.vtt` or `.srt` file named for a recording beside
+it (forced ones aside) is read with the recording, not converted on its
+own, and stderr says so; with `--transcript model` it is converted on its
+own as a transcript.
+
 ## Cost
 
 Per the provider's documentation (checked 2026-12-18): audio is about **32
@@ -364,7 +487,8 @@ configured.
 
 ## Without a model
 
-There is no deterministic reading of a recording, so the configured model
+A recording whose [subtitles](#subtitles) are read needs no model. There is
+no other deterministic reading of a recording, so the configured model
 is called for it **in any mode**, `deterministic` included, without `--mode
 vlm`: a recording is never read short, only read or refused. Without a
 provider configured, or with `--no-escalate`, the conversion fails and says

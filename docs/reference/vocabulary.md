@@ -163,6 +163,7 @@ clears the entry, an empty one too, except an OCR reading set aside
 | `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
 | `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?, duration_ms?}, dropped?}]` — the [model readings asked for a description](../formats/doco.md#description-readings), taken or dropped |
 | `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, model?, prompt, sent: {mime, bytes, duration_ms}}]` — the [model reading of a recording](../formats/doco.md#transcription-readings): its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1` |
+| `doc:subtitleReadings` | `foaf:Document` | JSON literal: `[{time, format, track?, file?, language?, name?, cues?, default?, forced?, hearingImpaired?}]` — the [subtitles a recording's speech was read from](../formats/doco.md#subtitle-readings), with no model |
 
 **Structure**
 

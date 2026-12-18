@@ -464,6 +464,26 @@ the conversion; the entries it drops are counted in `doc:parseWarnings`).
 (`transcribe-audio-v1`, `transcribe-video-v1`, `transcribe-video-shots-v1`);
 `sent` its media type, bytes and duration, which a provider bills by.
 
+## Subtitle readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:subtitleReadings": { "@type": "@json",
+                            "@value": [
+    { "time": { "start_ms": 0, "end_ms": 888032 }, "format": "SubRip", "track": 4,
+      "language": "eng", "name": "English", "cues": 26, "default": true } ] } }
+```
+
+Present for a [recording whose speech was read from its
+subtitles](../inputs/audio-video.md#subtitles), in place of a
+`doc:transcriptionReadings` record for the speech: no model, no prompt.
+`time` is the recording; `format` `SubRip`, `ASS`, `SSA`, `WebVTT` or
+`3GPP timed text`; `track` the container's track ID (Matroska
+`TrackNumber`, MP4 `track_ID`) or `file` the subtitle file's name, without
+its directory; `language` and `name` as declared; `cues` the cues read from
+a track; `default`, `forced` and `hearingImpaired` written when true. A
+video whose picture was read too (`--on-screen`) carries both records.
+
 ## OCR readings
 
 ```json
