@@ -354,6 +354,40 @@ fn a_fragmented_file_is_shown_past_what_its_edit_list_lasts() {
     assert_eq!(pictures(&edited), pictures(&data));
 }
 
+/// A transport stream starts, for ffmpeg as for what is read here, with its
+/// pictures or the sound track read: one left out that starts before both
+/// moves nothing.
+#[test]
+fn decoded_sound_is_not_timed_from_a_track_that_is_not_read() {
+    let Some(f) = ffmpeg() else { return };
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("three-starts.ts");
+    let source =
+        |at: &'static str, what: &'static str| ["-itsoffset", at, "-f", "lavfi", "-i", what];
+    let made = std::process::Command::new(f.path())
+        .args(["-nostdin", "-y", "-v", "error"])
+        .args(source("3", "testsrc=s=64x64:r=25:d=2"))
+        .args(source("0", "sine=d=5"))
+        .args(source("3", "sine=d=2"))
+        .args(["-map", "0", "-map", "1", "-map", "2"])
+        .args(["-c:v", "mpeg2video", "-c:a", "ac3"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let data = std::fs::read(&path).unwrap();
+    for (track, lasts) in [(0, 5_000), (1, 2_000)] {
+        let mut options = SplitOptions::default();
+        options.audio_track = Some(track);
+        let decoder = Decoder {
+            ffmpeg: Ok(&f),
+            path: None,
+        };
+        let s = split_with(&data, &options, &decoder).unwrap();
+        let heard: u64 = s.parts.iter().map(|p| p.duration_ms).sum();
+        assert!(heard.abs_diff(lasts) < 200, "track {track}: {heard}");
+    }
+}
+
 #[test]
 fn what_an_edit_list_cuts_out_is_neither_heard_nor_shown() {
     // Of four seconds, from 0.5 to 1.5 and from 2 to 3 are played.
