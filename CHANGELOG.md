@@ -16,6 +16,10 @@
   hard of hearing; `talk.en.hi.srt` still is one. Of a Matroska file's
   tracks, the first 64 are looked at for subtitles.
 
+- The channels of a sound ffmpeg decodes are mixed to one no louder than they
+  were. Stereo AAC or MP3 came out 3 dB louder, past full scale and clipped,
+  which moved the times and words heard in it.
+
 - What ffmpeg started and left running when it ended is killed with it, and
   no longer holds the conversion. It is given no path that names what `fdoc`
   has open (`/dev/stdin`), nor one whose bytes were rewrapped.

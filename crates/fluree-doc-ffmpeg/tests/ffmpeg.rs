@@ -99,6 +99,31 @@ fn a_track_is_samples_on_the_recording_s_clock() {
 }
 
 #[test]
+fn channels_mixed_to_one_are_no_louder_than_they_were() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    // A tone of 0.89 of full scale in AAC, which decodes to floats.
+    let peak = |name: &str, pan: &str| {
+        let filter = format!("volume=17dB,aformat=sample_fmts=fltp,pan={pan}");
+        let path = made(
+            &ffmpeg,
+            name,
+            &["-f", "lavfi", "-i", "sine=f=440:d=2", "-af", &filter]
+                .into_iter()
+                .chain(["-c:a", "aac", "-b:a", "384k"])
+                .collect::<Vec<_>>(),
+        );
+        let input = Input::file(&path, Demuxer::Mov);
+        loudest(&samples(&ffmpeg, &input, Track::Nth(0), 60_000), 500, 1000)
+    };
+    let mono = peak("loud-1.m4a", "mono|c0=c0");
+    assert!((0.8..0.95).contains(&mono), "{mono}");
+    let stereo = peak("loud-2.m4a", "stereo|c0=c0|c1=c0");
+    assert!((stereo - mono).abs() < 0.05, "{stereo}, mono {mono}");
+    let six = peak("loud-6.m4a", "5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0");
+    assert!((0.5..1.0).contains(&six), "{six}");
+}
+
+#[test]
 fn a_file_is_read_as_the_container_named_and_names_no_other() {
     let Some(ffmpeg) = ffmpeg() else { return };
     let tone = made(&ffmpeg, "named.wav", &["-f", "lavfi", "-i", "sine=d=1"]);

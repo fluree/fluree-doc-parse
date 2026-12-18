@@ -96,6 +96,16 @@ A file given by its path is read by ffmpeg itself. One that has no path
 temporary directory, removed after. An `fdoc` interrupted or killed while
 ffmpeg reads it leaves it there.
 
+## Mixing channels
+
+A sound is given as one channel of 16 kHz samples. ffmpeg's own mix of two
+(`-ac 1`) adds them at 0.707 each where the codec decodes to floats, as AAC and
+MP3 do: speech alike in both comes out 3 dB louder, past full scale, and is
+clipped. The weights are scaled to sum to 1 at most (`rematrix_maxval=1`):
+stereo is the average of its channels, and nothing is louder than it was. In
+5.1, speech in the centre channel alone comes out about 11 dB quieter, its
+ratio to the other channels kept.
+
 ## Choosing frames
 
 ffmpeg's scene score compares each picture with the one before, from 0 to 1.

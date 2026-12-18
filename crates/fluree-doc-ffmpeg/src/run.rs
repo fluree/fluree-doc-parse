@@ -403,15 +403,18 @@ pub(crate) fn options(ffmpeg: &Ffmpeg) -> Vec<OsString> {
 }
 
 /// The filter that makes a track the samples [`Ffmpeg::pcm`] gives: what is
-/// missing of it (a late start, a hole) filled with silence.
-const SOUND: &str = "aresample=16000:async=1:first_pts=0";
+/// missing of it (a late start, a hole) filled with silence, and its
+/// channels mixed by weights that sum to 1 at most. Where a codec decodes to
+/// floats (AAC, MP3), ffmpeg's own weights (`-ac 1`) sum to more: two
+/// channels alike come out 3 dB louder, past full scale, and are clipped.
+const SOUND: &str = "aresample=16000:async=1:first_pts=0:ochl=mono:rematrix_maxval=1";
 
 fn sound_args(ffmpeg: &Ffmpeg, input: &Input<'_>, track: Track) -> Result<Vec<OsString>, Error> {
     let mut args = options(ffmpeg);
     args.extend(input.args()?);
     args.push("-map".into());
     args.push(track.map().into());
-    args.extend(["-vn", "-sn", "-dn", "-af", SOUND, "-ac", "1"].map(OsString::from));
+    args.extend(["-vn", "-sn", "-dn", "-af", SOUND].map(OsString::from));
     Ok(args)
 }
 
