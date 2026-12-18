@@ -93,38 +93,43 @@ pub fn legible(words: &[(&str, Option<f64>)]) -> Vec<bool> {
 /// words, and its numbers.
 struct Key {
     chars: Vec<char>,
-    words: Vec<String>,
+    words: Vec<Vec<char>>,
     numbers: Vec<String>,
+}
+
+/// `c` as a figure: a digit of any script, a Chinese numeral (`第一章` is
+/// not `第二章`), and the letters a figure is misread as.
+fn figure(c: char) -> Option<char> {
+    match c {
+        '０'..='９' => char::from_digit(c as u32 - '０' as u32, 10),
+        'o' => Some('0'),
+        'i' | 'l' => Some('1'),
+        '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' => Some(c),
+        c if c.is_numeric() => Some(c),
+        _ => None,
+    }
 }
 
 impl Key {
     fn of(text: &str) -> Key {
         let lower = text.to_lowercase();
-        let words: Vec<String> = lower
+        let words: Vec<Vec<char>> = lower
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
-            .map(String::from)
+            .map(|w| w.chars().collect())
             .collect();
         // `I998` and `2O00` are 1998 and 2000 misread.
+        let counts = |c: &char| c.is_numeric() || figure(*c).is_some_and(|f| f == *c);
         let numbers = (words.iter())
-            .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
+            .filter(|w| w.iter().any(counts))
             .flat_map(|w| {
-                let w: String = w
-                    .chars()
-                    .map(|c| match c {
-                        'o' => '0',
-                        'i' | 'l' => '1',
-                        c => c,
-                    })
-                    .collect();
-                w.split(|c: char| !c.is_ascii_digit())
-                    .filter(|n| !n.is_empty())
-                    .map(String::from)
-                    .collect::<Vec<_>>()
+                let figures: String = w.iter().map(|&c| figure(c).unwrap_or(' ')).collect();
+                let numbers: Vec<_> = figures.split_whitespace().map(String::from).collect();
+                numbers
             })
             .collect();
         Key {
-            chars: words.iter().flat_map(|w| w.chars()).collect(),
+            chars: words.concat(),
             words,
             numbers,
         }
@@ -140,11 +145,28 @@ impl Key {
     }
 }
 
+/// What comparing one video's texts may still take.
+struct Work(u64);
+
+impl Work {
+    /// Whether `steps` more may be taken, and takes them. Asking takes some
+    /// too: the comparisons that are too long are bounded as well.
+    fn take(&mut self, steps: usize) -> bool {
+        self.0 = self.0.saturating_sub(COMPARED);
+        let left = self.0.checked_sub(steps as u64);
+        self.0 = left.unwrap_or(self.0);
+        left.is_some() && self.0 > 0
+    }
+}
+
+/// What comparing two texts takes beside their characters.
+const COMPARED: u64 = 64;
+
 /// Whether one of `a` and `b` is the other, or a piece of it, as an engine
 /// may read it: a character in five changed at most, its numbers the same
 /// (`Step 1` is not `Step 2`). A text of under five letters is to be a word
-/// of the other, as it is. `work` is what comparing may still take.
-fn alike(a: &Key, b: &Key, work: &mut u64) -> bool {
+/// of the other, as it is.
+fn alike(a: &Key, b: &Key, work: &mut Work) -> bool {
     if a.chars == b.chars {
         return true;
     }
@@ -153,23 +175,22 @@ fn alike(a: &Key, b: &Key, work: &mut u64) -> bool {
     } else {
         (b, a)
     };
-    let mut numbers = long.numbers.clone();
+    let chars = short.chars.len() * long.chars.len();
+    if short.chars.is_empty() || !work.take(chars + short.numbers.len() * long.numbers.len()) {
+        return false;
+    }
+    let mut numbers: Vec<&String> = long.numbers.iter().collect();
     let same_numbers = short.numbers.iter().all(|n| {
-        let at = numbers.iter().position(|m| m == n);
+        let at = numbers.iter().position(|m| *m == n);
         at.map(|i| numbers.swap_remove(i)).is_some()
     });
-    if short.chars.is_empty() || !same_numbers {
+    if !same_numbers {
         return false;
     }
     if short.size() < 5 {
         let n = short.words.len();
         return long.words.windows(n).any(|w| w == short.words);
     }
-    let cost = short.chars.len() as u64 * long.chars.len() as u64;
-    if cost > *work {
-        return false;
-    }
-    *work -= cost;
     within(&short.chars, &long.chars) * 5 <= short.chars.len()
 }
 
@@ -188,44 +209,123 @@ fn within(short: &[char], long: &[char]) -> usize {
     above.into_iter().min().unwrap_or(0)
 }
 
+/// A word that numbers what it follows: a letter alone, or a Roman numeral.
+fn label(word: &[char]) -> bool {
+    word.len() == 1 || word.iter().all(|c| matches!(c, 'i' | 'v' | 'x'))
+}
+
+/// Whether every word of `a` is in `b`, as it is or, of five letters or
+/// more, one in five misread. A word of under five is another with a letter
+/// changed: `John` is not `Joan`. Its labels and its figures are compared
+/// apart.
+fn held(a: &Key, b: &Key) -> bool {
+    let word = |w: &&Vec<char>| !label(w) && !w.iter().any(|c| c.is_numeric());
+    a.words.iter().filter(word).all(|w| {
+        let changed = w.len() / 5;
+        match changed {
+            0 => b.chars.windows(w.len()).any(|x| x == w.as_slice()),
+            _ => within(w, &b.chars) <= changed,
+        }
+    })
+}
+
+/// How one text stands to another it is [`alike`].
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Stands {
+    /// The same, or a piece of it.
+    In,
+    /// It and more.
+    Over,
+    /// Each holds what the other does not: what replaced it (`Option A`,
+    /// then `Option B`), or the same lines moved on, some gone and some come.
+    Apart,
+}
+
+/// How `a` stands to `b`, where they are [`alike`].
+fn stands(a: &Key, b: &Key, work: &mut Work) -> Option<Stands> {
+    if a.chars == b.chars {
+        return Some(Stands::In);
+    }
+    if !alike(a, b, work) || !work.take(2 * a.chars.len() * b.chars.len()) {
+        return None;
+    }
+    // `Step I` read `Step l` is the same.
+    let read = |w: &[char]| -> Vec<char> { w.iter().map(|&c| figure(c).unwrap_or(c)).collect() };
+    let relabelled = a.words.len() == b.words.len()
+        && (a.words.iter().zip(&b.words)).any(|(v, w)| label(v) && label(w) && read(v) != read(w));
+    Some(match (relabelled, held(a, b), held(b, a)) {
+        (true, ..) | (_, false, false) => Stands::Apart,
+        (_, true, false) => Stands::In,
+        (_, false, true) => Stands::Over,
+        _ if a.chars.len() <= b.chars.len() => Stands::In,
+        _ => Stands::Over,
+    })
+}
+
 /// One way a text was read, and in how many frames.
 struct Variant {
     key: Key,
     element: Element,
     seen: usize,
+    /// In how many frames the text was read before it was read so.
+    before: usize,
 }
 
 /// A text shown, as it is followed from frame to frame.
 struct Showing {
     variants: Vec<Variant>,
-    /// The frames it was first and last read in, and how many it was.
-    first: usize,
-    last: usize,
-    frames: usize,
+    /// Which of them is taken ([`Showing::choose`]).
+    best: usize,
+    /// The frames it was read in, in order.
+    frames: Vec<usize>,
+    /// Its place among the texts of the first.
+    place: usize,
+    /// How many characters of it were read in the last.
+    read: usize,
 }
 
 impl Showing {
-    fn new(key: Key, element: Element, frame: usize) -> Showing {
+    fn new(key: Key, element: Element, frame: usize, place: usize) -> Showing {
         Showing {
+            read: key.chars.len(),
             variants: vec![Variant {
                 key,
                 element,
                 seen: 1,
+                before: 0,
             }],
-            first: frame,
-            last: frame,
-            frames: 1,
+            best: 0,
+            frames: vec![frame],
+            place,
         }
     }
 
-    /// The reading taken: the one seen in the most frames, a longer one
-    /// counting for more, as a text fading in is read in pieces.
+    fn first(&self) -> usize {
+        self.frames[0]
+    }
+
+    fn last(&self) -> usize {
+        self.frames[self.frames.len() - 1]
+    }
+
     fn best(&self) -> &Variant {
-        let score = |v: &&Variant| v.seen * v.key.chars.len();
-        self.variants
-            .iter()
-            .max_by_key(score)
-            .expect("read at least once")
+        &self.variants[self.best]
+    }
+
+    /// The reading taken. A text comes in pieces while it fades in, and
+    /// line by line on a slide: the whole is the longest reading that half
+    /// the frames from its first on give, or else the one seen most, a
+    /// longer one counting for more. Of readings about as long, it is the
+    /// one seen most.
+    fn choose(&mut self) {
+        let len = |v: &Variant| v.key.chars.len();
+        let stays = |v: &&Variant| 2 * v.seen >= self.frames.len().saturating_sub(v.before);
+        let longest = self.variants.iter().filter(stays).map(len).max();
+        let whole = |v: &Variant| longest.is_some_and(|l| len(v) * 10 >= l * 9);
+        let score = |v: &Variant| (whole(v), v.seen * len(v));
+        self.best = (0..self.variants.len())
+            .max_by_key(|&i| (score(&self.variants[i]), std::cmp::Reverse(i)))
+            .unwrap_or(0);
     }
 
     fn add(&mut self, v: Variant) {
@@ -244,95 +344,148 @@ impl Showing {
         }
     }
 
+    /// Read as `key` in `frame`.
+    fn see(&mut self, key: Key, element: Element, frame: usize) {
+        let before = self.frames.len();
+        if self.last() != frame {
+            self.frames.push(frame);
+            self.read = 0;
+        }
+        self.read += key.chars.len();
+        self.add(Variant {
+            key,
+            element,
+            seen: 1,
+            before,
+        });
+        self.choose();
+    }
+
+    /// Whether `size` more characters read in `frame` can be of this text:
+    /// beside all of it, they are another's that says the same words.
+    fn lacks(&self, size: usize, frame: usize) -> bool {
+        let whole = self.best().key.chars.len();
+        self.last() != frame || self.read + size <= whole + whole / 10
+    }
+
     fn join(&mut self, other: Showing) {
-        self.first = self.first.min(other.first);
-        self.frames = if other.first > self.last || self.first > other.last {
-            self.frames + other.frames
-        } else {
-            self.frames.max(other.frames)
-        };
-        self.last = self.last.max(other.last);
+        self.place = (self.first(), self.place)
+            .min((other.first(), other.place))
+            .1;
+        self.frames.extend(other.frames);
+        self.frames.sort_unstable();
+        self.frames.dedup();
         other.variants.into_iter().for_each(|v| self.add(v));
+        self.choose();
     }
 }
 
 /// The texts read in `frames`, each with its elements, as they were shown:
 /// each once, in the order they appeared.
-fn showings(read: Vec<(usize, Vec<Element>)>, frames: &[Frame]) -> Vec<Showing> {
-    let mut work = MAX_WORK;
+fn showings(read: Vec<(usize, Vec<Element>)>, frames: &[Frame], work: &mut Work) -> Vec<Showing> {
     let time = |i: usize| frames[i].time_ms;
     let mut open: Vec<Showing> = Vec::new();
     let mut done: Vec<Showing> = Vec::new();
     for (k, elements) in read {
         // Not in the frame before, and for longer than a reading missed.
-        let gone = |s: &Showing| k - s.last > 1 && time(k) - time(s.last) > MISSED_MS;
+        let gone = |s: &Showing| k - s.last() > 1 && time(k) - time(s.last()) > MISSED_MS;
         let (closed, still): (Vec<_>, Vec<_>) = open.into_iter().partition(gone);
         done.extend(closed);
         open = still;
-        for element in elements {
+        // First the texts read again as they were, so that another that
+        // holds one's words, a title with the channel's name in it, is not
+        // taken for it.
+        let mut others = Vec::new();
+        for (place, element) in elements.into_iter().enumerate() {
             let key = Key::of(&said(&element));
-            if key.chars.is_empty() {
-                continue;
+            match open.iter().position(|s| s.best().key.chars == key.chars) {
+                _ if key.chars.is_empty() => {}
+                Some(at) => open[at].see(key, element, k),
+                None => others.push((place, key, element)),
             }
-            let exact = open.iter().position(|s| s.best().key.chars == key.chars);
-            let at = exact.or_else(|| {
-                (open.iter()).position(|s| {
-                    alike(&s.best().key, &key, &mut work)
-                        || (s.variants.last()).is_some_and(|v| alike(&v.key, &key, &mut work))
-                })
+        }
+        for (place, key, element) in others {
+            let size = key.chars.len();
+            let mut over = false;
+            let at = open.iter().position(|s| {
+                let how = (s.lacks(size, k)).then(|| stands(&key, &s.best().key, work));
+                over = how == Some(Some(Stands::Over));
+                over || how == Some(Some(Stands::In))
             });
             let Some(at) = at else {
-                open.push(Showing::new(key, element, k));
+                open.push(Showing::new(key, element, k, place));
                 continue;
             };
             // The whole of what was read in pieces takes them all in.
             let mut i = at + 1;
-            while i < open.len() {
-                let piece = &open[i].best().key;
-                if piece.chars.len() < key.chars.len() && alike(piece, &key, &mut work) {
+            while over && i < open.len() {
+                let piece = &open[i];
+                if piece.last() < k && stands(&piece.best().key, &key, work) == Some(Stands::In) {
                     let piece = open.remove(i);
                     open[at].join(piece);
                 } else {
                     i += 1;
                 }
             }
-            let s = &mut open[at];
-            s.frames += usize::from(s.last != k);
-            s.last = k;
-            s.add(Variant {
-                key,
-                element,
-                seen: 1,
-            });
+            open[at].see(key, element, k);
         }
     }
     done.extend(open);
+    done.sort_by_key(|s| (s.first(), s.place));
+    let mut done = misread(done, work);
     // Read once, where a frame beside it would have shown it too.
     done.retain(|s| {
         let near = |i: usize| {
             frames
                 .get(i)
-                .is_some_and(|f| f.time_ms.abs_diff(time(s.first)) <= MISSED_MS)
+                .is_some_and(|f| f.time_ms.abs_diff(time(s.first())) <= MISSED_MS)
         };
-        s.frames > 1
+        s.frames.len() > 1
             || s.best().key.letters() >= ALONE_LETTERS
-            || !(near(s.first + 1) || s.first.checked_sub(1).is_some_and(near))
+            || !(near(s.first() + 1) || s.first().checked_sub(1).is_some_and(near))
     });
-    done.sort_by_key(|s| s.first);
-    marks(done, frames.len(), &mut work)
+    marks(done, frames.len(), work)
+}
+
+/// `shown`, in order, less what was read once in the place of a text that
+/// the frames before and after show: `Jahn Smith` between two `John Smith`.
+fn misread(shown: Vec<Showing>, work: &mut Work) -> Vec<Showing> {
+    let mut out: Vec<Showing> = Vec::with_capacity(shown.len());
+    // Those a later one may be inside of.
+    let mut around: Vec<usize> = Vec::new();
+    for s in shown {
+        let k = s.first();
+        around.retain(|&i: &usize| out[i].last() > k);
+        let inside = s.frames.len() == 1
+            && around.iter().any(|&i| {
+                let o = &out[i];
+                o.first() < k
+                    && o.frames.binary_search(&k).is_err()
+                    && alike(&o.best().key, &s.best().key, work)
+            });
+        if !inside {
+            around.push(out.len());
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// `shown`, a mark laid over the video one showing of it.
-fn marks(shown: Vec<Showing>, frames: usize, work: &mut u64) -> Vec<Showing> {
+fn marks(shown: Vec<Showing>, frames: usize, work: &mut Work) -> Vec<Showing> {
     // The texts told apart, each with its showings.
     let mut texts: Vec<Vec<usize>> = Vec::new();
     let mut by_chars: HashMap<&[char], usize> = HashMap::new();
     for (i, s) in shown.iter().enumerate() {
         let key = &s.best().key;
-        let at = by_chars
-            .get(key.chars.as_slice())
-            .copied()
-            .or_else(|| (texts.iter()).position(|t| alike(&shown[t[0]].best().key, key, work)));
+        let mut at = by_chars.get(key.chars.as_slice()).copied();
+        for (t, first) in texts.iter().enumerate() {
+            if at.is_some() || work.0 == 0 {
+                break;
+            }
+            let first = &shown[first[0]].best().key;
+            at = (stands(key, first, work) == Some(Stands::In)).then_some(t);
+        }
         match at {
             Some(t) => texts[t].push(i),
             None => {
@@ -343,7 +496,7 @@ fn marks(shown: Vec<Showing>, frames: usize, work: &mut u64) -> Vec<Showing> {
     }
     let mut into: Vec<usize> = (0..shown.len()).collect();
     for t in texts {
-        let seen: usize = t.iter().map(|&i| shown[i].frames).sum();
+        let seen: usize = t.iter().map(|&i| shown[i].frames.len()).sum();
         if t.len() >= MARK_SHOWINGS && seen as f64 >= MARK_SHARE * frames as f64 {
             t.iter().for_each(|&i| into[i] = t[0]);
         }
@@ -419,12 +572,12 @@ pub fn merge_screen_text(elements: Vec<Element>, frames: &[Frame], figures: bool
             placed.push((start, 1, e));
         }
     }
-    for s in showings(read, frames) {
-        let start = frames[s.first].time_ms;
-        let end = if s.last + 1 == frames.len() {
-            frames[s.last].end_ms
+    for s in showings(read, frames, &mut Work(MAX_WORK)) {
+        let start = frames[s.first()].time_ms;
+        let end = if s.last() + 1 == frames.len() {
+            frames[s.last()].end_ms
         } else {
-            frames[s.last].time_ms
+            frames[s.last()].time_ms
         };
         let e = Element {
             time: Some(TimeSpan::new(start, end)),
@@ -641,6 +794,136 @@ mod tests {
     }
 
     #[test]
+    fn a_title_that_holds_the_logo_s_words_is_a_text_of_its_own() {
+        let mut shown: Vec<&[&str]> = vec![&["HARBOUR"]; 30];
+        shown[10..16].fill(&["HARBOUR", "HARBOUR REPORT WITH ADA PARK"]);
+        // The title first, and the logo missed once.
+        shown[20..26].fill(&["HARBOUR SPORT", "HARBOUR"]);
+        shown[22] = &["HARBOUR SPORT"];
+        let want = [
+            one("HARBOUR", 0, 30_000),
+            one("HARBOUR REPORT WITH ADA PARK", 10_000, 15_000),
+            one("HARBOUR SPORT", 20_000, 25_000),
+        ];
+        assert_eq!(texts(&shown), want);
+        // A logo that comes and goes is one, and the titles are not it.
+        shown[2..8].fill(&[]);
+        shown[26..].fill(&[]);
+        shown.extend([&[][..], &[], &["HARBOUR"], &["HARBOUR"], &[]]);
+        let want = [one("HARBOUR", 0, 33_000), want[1].clone(), want[2].clone()];
+        assert_eq!(texts(&shown), want);
+    }
+
+    #[test]
+    fn texts_alike_shown_together_are_each_kept() {
+        let both: &[&str] = &[
+            "Martina Keller",
+            "Martino Keller",
+            "Sales",
+            "Sales by region",
+        ];
+        let got = texts(&[&[], both, both, both, &[]]);
+        let want: Vec<_> = both.iter().map(|t| one(t, 1000, 3000)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_text_replaced_by_one_like_it_is_kept() {
+        for (a, b) in [
+            ("Option A", "Option B"),
+            ("Chapter I", "Chapter II"),
+            ("Part II", "Part III"),
+            ("John Smith", "Joan Smith"),
+            ("第一章 はじめに", "第二章 はじめに"),
+            ("ステップ１を開く", "ステップ２を開く"),
+            ("الخطوة ١", "الخطوة ٢"),
+            ("الصفحة ١٢", "الصفحة ١٣"),
+        ] {
+            let got = texts(&[&[a], &[a], &[a], &[b], &[b], &[b], &[]]);
+            assert_eq!(got, [one(a, 0, 2000), one(b, 3000, 5000)]);
+        }
+        // Read so once, between two frames that read it otherwise, it is
+        // the same misread.
+        let got = texts(&[&["John Smith"], &["Jahn Smith"], &["John Smith"], &[]]);
+        assert_eq!(got, [one("John Smith", 0, 2000)]);
+        let got = texts(&[&["Step I"], &["Step l"], &["Step I"], &[]]);
+        assert_eq!(got, [one("Step I", 0, 2000)]);
+        // Accents, and letters read without theirs.
+        let got = texts(&[
+            &["Les élèves à Noël"],
+            &["Les éleves à Noel"],
+            &["Les élèves à Noël"],
+        ]);
+        assert_eq!(got, [one("Les élèves à Noël", 0, 3000)]);
+    }
+
+    #[test]
+    fn a_slide_that_fills_line_by_line_is_read_whole() {
+        let line = "Opening the valve";
+        let two = "Opening the valve Checking the pressure twice";
+        let three = "Opening the valve Checking the pressure twice Closing it for good";
+        let mut shown: Vec<&[&str]> = vec![&[]; 20];
+        shown[..10].fill(std::slice::from_ref(&line));
+        shown[10..17].fill(std::slice::from_ref(&two));
+        shown[17..19].fill(std::slice::from_ref(&three));
+        assert_eq!(texts(&shown), [one(three, 0, 18_000)]);
+        // Two texts read as one in a frame do not change the one that stays.
+        let mut shown: Vec<&[&str]> = vec![&["Harbour TV"]; 20];
+        shown[9] = &["Harbour TV Agenda"];
+        assert_eq!(texts(&shown), [one("Harbour TV", 0, 20_000)]);
+    }
+
+    #[test]
+    fn lines_that_scroll_are_all_kept() {
+        let names: Vec<String> = (0..26u8)
+            .map(|i| format!("{0}{0}ara {0}{0}olt", char::from(b'a' + i)))
+            .collect();
+        let windows: Vec<String> = names.windows(10).map(|w| w.join(" ")).collect();
+        let shown: Vec<[&str; 1]> = windows.iter().map(|w| [w.as_str()]).collect();
+        let shown: Vec<&[&str]> = shown.iter().map(|w| w.as_slice()).collect();
+        let got = texts(&shown);
+        for n in &names {
+            assert!(got.iter().any(|(t, ..)| t.contains(n)), "{n}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn texts_that_appear_together_stay_in_the_order_they_are_read() {
+        // The name stays longer than what is under it.
+        let mut shown: Vec<&[&str]> = vec![&["Ada Park"]; 12];
+        shown[..3].fill(&["Ada Park", "Director of the harbour"]);
+        let want = [
+            one("Ada Park", 0, 12_000),
+            one("Director of the harbour", 0, 2000),
+        ];
+        assert_eq!(texts(&shown), want);
+    }
+
+    #[test]
+    fn many_texts_that_never_come_back_take_bounded_time() {
+        // Each unlike the others, 250 a frame: what noise reads as.
+        let word = |n: usize| -> String {
+            let mut x = (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            (0..12)
+                .map(|_| {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    char::from(b'a' + (x >> 40) as u8 % 26)
+                })
+                .collect()
+        };
+        let f = frames(300, 1000);
+        let read = (0..300)
+            .map(|f| {
+                let of = |i| Element::new("doco:Paragraph", word(f * 100 + i), "ocr", "ocr");
+                (f, (0..100).map(of).collect())
+            })
+            .collect();
+        let mut work = Work(10_000_000);
+        assert_eq!(showings(read, &f, &mut work).len(), 30_000);
+        assert_eq!(work.0, 0);
+    }
+
+    #[test]
     fn figures_are_kept_where_asked_and_turns_stay_on_the_timeline() {
         let mut f = frames(8, 1000);
         // The picture changes at 0 and 2 s, and no more.
@@ -702,9 +985,9 @@ mod tests {
     #[test]
     fn comparing_texts_is_bounded() {
         let long = |c: char| Key::of(&c.to_string().repeat(50_000));
-        let mut work = 1000;
+        let mut work = Work(1000);
         assert!(!alike(&long('a'), &long('b'), &mut work));
-        assert_eq!(work, 1000, "not begun");
+        assert_eq!(work.0, 1000 - COMPARED, "not begun");
         assert!(alike(&long('a'), &long('a'), &mut work));
     }
 }

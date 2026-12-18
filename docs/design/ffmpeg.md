@@ -183,7 +183,7 @@ news and in segments for the documentary:
 | texts the model lists | 4 | 48 |
 | read here, whole or in part | 4 | 32 |
 | words of them read here | all | 237 of 312 |
-| elements here | 12 | 100 |
+| elements here | 12 | 101 |
 
 Both lists are readings, not a truth. The sixteen not read here are mostly a
 logo or a word painted on a hull, a suit or a crate. The other elements here

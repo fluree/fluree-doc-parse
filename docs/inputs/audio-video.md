@@ -710,8 +710,17 @@ films](../design/ffmpeg.md#reading-the-text-of-frames):
 - a text of under six letters read in one frame, and not in the frames within
   four seconds of it, is dropped;
 - the same text in one frame after another is **one element**, a character in
-  five misread at most, its numbers the same (`Step 1` is not `Step 2`), in
-  the words read most often; up to four seconds without it do not end it;
+  five misread at most, in the words read most often; up to four seconds
+  without it do not end it. A text whose number (`Step 1`, `Step 2`), letter
+  (`Option A`, `Option B`) or short word (`John`, `Joan`) is another is another
+  text, and so is one shown beside it: a title that holds the channel's name
+  is not its logo;
+- a text that **fills in**, a slide line by line or a title fading in, is one
+  element, its fullest reading, from its first words on;
+- a text that **moves**, rolling credits or a ticker, is an element again each
+  time what is in view of it has lost some words and gained others: all of it
+  is read, and some of it more than once. A counter or a clock with words
+  beside it is an element for each value read;
 - its **time** runs from the first frame that shows it to the last: not until
   the next frame, which shows it gone. One frame alone is an instant;
 - a text that comes back is an element again, but a channel's logo, seen in a
