@@ -129,10 +129,26 @@ impl Default for Allowance {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
     /// The language the descriptions are written in, as a caller names it
-    /// (`fr`, `German`): the document's, where the caller knows it. `None`
-    /// asks for the language of the text the picture shows, else English.
+    /// (`fr`, `German`): the document's, where the caller knows it, or as
+    /// guessed from its text ([`Options::in_language_of`]). `None` asks for
+    /// the language of the text the picture shows, else English.
     pub language: Option<String>,
     pub allowance: Allowance,
+}
+
+impl Options {
+    /// These options, in the language `elements` are written in where they
+    /// name none ([`fluree_doc_model::language::of_elements`]): a
+    /// document's pictures are described in the document's language. A
+    /// language named stays; a document whose language cannot be told
+    /// leaves the model the language of the text the picture shows.
+    pub fn in_language_of(&self, elements: &[Element]) -> Options {
+        let mut out = self.clone();
+        if out.language.as_deref().is_none_or(|l| l.trim().is_empty()) {
+            out.language = fluree_doc_model::language::of_elements(elements).map(str::to_string);
+        }
+        out
+    }
 }
 
 /// An image as it is sent to be described.

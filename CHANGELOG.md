@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pictures are described in the document's language where
+  `--describe-language` names none: guessed from its text by
+  `fluree_doc_model::language` (`guess`, `of_elements`: the function words
+  of ten European languages, six languages by their script), for a PDF, a
+  DOCX, an XLSX, a deck, an e-mail, and a bare image from the text OCR read
+  in it. `ImagesReader::elements_read` hands a reader the document's
+  elements before its pictures; `describe::Options::in_language_of` fills
+  the language, and a blank `--describe-language` is no longer taken as
+  one. With no guess, the model is asked for the language of the text the
+  picture shows, or English, as before.
 - A PDF's picture that has no figure of its own, and whose description is
   dropped, is named by its image in the summary and its reading
   (`image p0_d0`, no `figure`), not by a figure that was never put in

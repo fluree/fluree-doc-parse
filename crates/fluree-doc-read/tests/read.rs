@@ -320,7 +320,8 @@ fn photo_jpeg() -> Vec<u8> {
     image.bytes
 }
 
-/// A model that describes every picture alike.
+/// A model that describes every picture alike, and the prompts it was
+/// sent.
 struct Describes;
 
 impl fluree_doc_image::describe::Describer for Describes {
@@ -337,10 +338,19 @@ impl fluree_doc_image::describe::Describer for Describes {
 }
 
 /// An [`ImagesReader`] that reads no text and describes each picture, as
-/// `fdoc convert --describe-images` does with its configured model.
-struct Describing;
+/// `fdoc convert --describe-images` does with its configured model, in the
+/// document's language; the prompts it sent.
+#[derive(Default)]
+struct Describing {
+    options: fluree_doc_image::describe::Options,
+    prompts: Vec<String>,
+}
 
 impl fluree_doc_read::ImagesReader for Describing {
+    fn elements_read(&mut self, elements: &[fluree_doc_model::Element]) {
+        self.options = self.options.in_language_of(elements);
+    }
+
     fn read(
         &mut self,
         media: Vec<fluree_doc_model::Media>,
@@ -349,8 +359,10 @@ impl fluree_doc_read::ImagesReader for Describing {
         _: &mut fluree_doc_model::budget::Budget,
     ) -> fluree_doc_read::ImagesRead {
         use fluree_doc_image::describe;
-        let asked = describe::picture_requests(media, bytes, &describe::Options::default());
+        let asked = describe::picture_requests(media, bytes, &self.options);
         assert!(asked.declined.is_empty(), "{:?}", asked.declined);
+        self.prompts
+            .extend(asked.requests.iter().map(|r| r.prompt.clone()));
         let described = describe::describe_with(asked.requests, &Describes);
         let mut out = fluree_doc_read::ImagesRead::default();
         out.read.extend(
@@ -368,7 +380,7 @@ fn a_picture_described_is_described_after_each_figure_drawing_it() {
         Kind::Docx,
         &Hint::default(),
         &Options::default(),
-        &mut Describing,
+        &mut Describing::default(),
     )
     .unwrap();
     let els = &reading.elements;
@@ -450,13 +462,14 @@ fn pptx_with_photo(jpeg: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_decks_picture_is_described_after_its_figure() {
+fn a_decks_picture_is_described_in_the_decks_language() {
+    let mut describing = Describing::default();
     let reading = fluree_doc_read::read_with(
         pptx_with_photo(&photo_jpeg()),
         Kind::Pptx,
         &Hint::default(),
         &Options::default(),
-        &mut Describing,
+        &mut describing,
     )
     .unwrap();
     let kinds: Vec<&str> = reading.elements.iter().map(|e| e.kind.as_str()).collect();
@@ -470,6 +483,12 @@ fn a_decks_picture_is_described_after_its_figure() {
     );
     assert_eq!(reading.elements[2].describes, reading.elements[1].figure);
     assert_eq!(reading.notes.descriptions.len(), 1);
+    assert_eq!(describing.prompts.len(), 1);
+    assert!(
+        describing.prompts[0].contains("Write in this language: French."),
+        "{}",
+        describing.prompts[0]
+    );
 }
 
 #[test]

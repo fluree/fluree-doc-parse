@@ -997,6 +997,7 @@ fn read_source(
         stem: src.stem,
         cfg,
         quiet,
+        describe: cfg.describe.clone(),
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
@@ -1231,6 +1232,9 @@ struct Images<'a> {
     stem: &'a str,
     cfg: &'a TierConfig,
     quiet: bool,
+    /// How pictures are described (`--describe-images`), in the document's
+    /// language once its elements are read, where none is named.
+    describe: Option<fluree_doc_image::describe::Options>,
 }
 
 impl fluree_doc_read::ImagesReader for Images<'_> {
@@ -1241,7 +1245,20 @@ impl fluree_doc_read::ImagesReader for Images<'_> {
         bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
         budget: &mut fluree_doc_model::budget::Budget,
     ) -> ImagesRead {
-        read_media_with(self.stem, media, head, bytes, budget, self.cfg, self.quiet)
+        read_media_with(
+            self.stem,
+            media,
+            head,
+            bytes,
+            budget,
+            self.cfg,
+            self.describe.as_ref(),
+            self.quiet,
+        )
+    }
+
+    fn elements_read(&mut self, elements: &[Element]) {
+        self.describe = self.describe.take().map(|o| o.in_language_of(elements));
     }
 }
 
@@ -1269,6 +1286,7 @@ fn convert_email(
     // figure, read as a DOCX picture's is, within what the message left of
     // its budget.
     let mut budget = std::mem::take(&mut email.budget);
+    let describe = (cfg.describe.as_ref()).map(|o| o.in_language_of(&email.elements));
     let media = read_media(
         stem,
         email.media.clone(),
@@ -1279,6 +1297,7 @@ fn convert_email(
         },
         &mut budget,
         cfg,
+        describe.as_ref(),
         quiet,
     );
     // An image the body shows, read into the body where it is shown, is
@@ -1685,7 +1704,12 @@ fn convert_image(
     let mut out = read_image(&data, src, cfg, args, quiet)?;
     drop(data);
     match request {
-        Some(Ok(request)) => {
+        Some(Ok(mut request)) => {
+            // In the language of the text read in it, where none is named.
+            if let Some(o) = &cfg.describe {
+                let o = o.in_language_of(&out.elements);
+                request.prompt = fluree_doc_image::describe::prompt(o.language.as_deref());
+            }
             let described = crate::escalate::describe::describe(
                 src.stem,
                 vec![request],
@@ -1959,6 +1983,7 @@ fn splice_image_reading(
 /// reading is past what is left is listed unread past the limit
 /// (`PastMemoryLimit`), and the model is not sent it; the document and the
 /// images read before it are kept.
+#[allow(clippy::too_many_arguments)]
 fn read_media_with(
     stem: &str,
     media: Vec<fluree_doc_model::Media>,
@@ -1966,6 +1991,7 @@ fn read_media_with(
     bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     budget: &mut fluree_doc_model::budget::Budget,
     cfg: &TierConfig,
+    describe: Option<&fluree_doc_image::describe::Options>,
     quiet: bool,
 ) -> ImagesRead {
     use fluree_doc_model::{Picture, Unread};
@@ -1978,7 +2004,7 @@ fn read_media_with(
     let total = fluree_doc_model::pictures(media.clone()).len();
     // Described apart from their reading, once it is done: each picture's
     // bytes read again, one at a time, as they are read for it.
-    let to_describe = cfg.describe.as_ref().map(|o| (o, media.clone()));
+    let to_describe = describe.map(|o| (o, media.clone()));
     let mut reader = MediaReader {
         stem,
         cfg,
@@ -2563,12 +2589,14 @@ fn running_pages(pages: Option<&[usize]>, doc: &fluree_doc_pdf::Document) -> (us
 /// [`read_media_with`] for a source that holds its images' bytes in memory
 /// (an e-mail's): an image's first bytes are a slice of them, and only an
 /// image read is copied, one at a time.
+#[allow(clippy::too_many_arguments)]
 fn read_media<'a>(
     stem: &str,
     media: Vec<fluree_doc_model::Media>,
     bytes: &dyn Fn(&str) -> Result<&'a [u8], String>,
     budget: &mut fluree_doc_model::budget::Budget,
     cfg: &TierConfig,
+    describe: Option<&fluree_doc_image::describe::Options>,
     quiet: bool,
 ) -> ImagesRead {
     let sniffed = fluree_doc_pdf::image::Format::SNIFFED;
@@ -2579,6 +2607,7 @@ fn read_media<'a>(
         &mut |p| bytes(p).map(<[u8]>::to_vec),
         budget,
         cfg,
+        describe,
         quiet,
     )
 }
@@ -3714,6 +3743,7 @@ fn describe_pdf(
     quiet: bool,
 ) -> Vec<fluree_doc_model::DescriptionReading> {
     use fluree_doc_image::describe::{self, Declined};
+    let options = &options.in_language_of(&a.elements);
     let plan = fluree_doc_pdf::describe::plan(
         doc,
         &a.elements,

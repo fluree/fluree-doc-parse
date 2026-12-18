@@ -12,6 +12,7 @@ pub mod element;
 pub mod emit;
 pub mod geom;
 pub mod join;
+pub mod language;
 pub mod marks;
 pub mod media;
 pub mod merges;

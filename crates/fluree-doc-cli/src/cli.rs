@@ -406,8 +406,8 @@ pub struct ConvertArgs {
     pub describe_images: bool,
 
     /// The language descriptions are written in, as the model is told it
-    /// (`fr`, `German`); default: the language of the text the picture
-    /// shows, else English
+    /// (`fr`, `German`); default: the document's, guessed from its text,
+    /// else the language of the text the picture shows, else English
     #[arg(long, value_name = "LANGUAGE", requires = "describe_images")]
     pub describe_language: Option<String>,
 
