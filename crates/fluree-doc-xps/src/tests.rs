@@ -1,6 +1,7 @@
 //! Synthetic XPS packages and what the reader makes of them.
 
 use super::*;
+use fluree_doc_model::budget::Budget;
 use std::io::Write;
 
 const FDSEQ: &str = "http://schemas.microsoft.com/xps/2005/06/fixedrepresentation";
@@ -199,6 +200,7 @@ fn an_engines_words_land_where_the_picture_is_drawn() {
             x1: 500.0,
             y1: 250.0,
         },
+        alt: String::new(),
     };
     let placed = reading_on_page(reading, &image.bbox, 200, 100);
     assert_eq!(placed.coords, Coords::Page);
@@ -542,4 +544,172 @@ fn a_directory_copied_into_every_name_is_bounded() {
     let seq = format!("{dir}/s.fdseq");
     let kept = (0..=most).take_while(|_| resolved(&seq, "a", &mut names).is_ok());
     assert_eq!(kept.count(), most);
+}
+
+/// A picture of `part` drawn at `(x, y)`, `w` × `h` (XPS units), saying
+/// `name` of itself.
+fn picture_path(part: &str, (x, y, w, h): (f64, f64, f64, f64), name: &str) -> String {
+    format!(
+        "<Path AutomationProperties.Name=\"{name}\" Data=\"M {x},{y} L {},{y} L {},{} L {x},{} Z\">\
+         <Path.Fill><ImageBrush ImageSource=\"{part}\" Viewbox=\"0,0,10,10\" \
+         ViewboxUnits=\"Absolute\" Viewport=\"{x},{y},{w},{h}\" ViewportUnits=\"Absolute\"/>\
+         </Path.Fill></Path>",
+        x + w,
+        x + w,
+        y + h,
+        y + h,
+    )
+}
+
+#[test]
+fn a_pictures_path_says_what_it_shows() {
+    let page = fixed_page(&format!(
+        "{}<Path AutomationProperties.HelpText=\" A \n map \">\
+         <Path.Fill><ImageBrush ImageSource=\"map.png\" Viewport=\"0,0,50,50\"/></Path.Fill></Path>",
+        picture_path("/Resources/a.png", (10.0, 10.0, 40.0, 40.0), "Logo")
+    ));
+    let (_, images) = read_page(&page, "Documents/1/Pages/1.fpage", 0, MAX_GLYPHS).unwrap();
+    let said: Vec<(&str, &str)> = images
+        .iter()
+        .map(|i| (i.part.as_str(), i.alt.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Resources/a.png", "Logo"),
+            ("Documents/1/Pages/map.png", "A map")
+        ]
+    );
+}
+
+/// An element of `text` on `page`, its top at `y`.
+fn at(page: usize, y: f64, text: &str) -> fluree_doc_model::Element {
+    let mut e = fluree_doc_model::Element::new("doco:Paragraph", text, "rust", "layout");
+    e.page = page;
+    e.bbox = Some(BBox {
+        x0: 0.0,
+        y0: y,
+        x1: 100.0,
+        y1: y + 10.0,
+    });
+    e
+}
+
+fn image(page: usize, y: f64, part: &str) -> PageImage {
+    PageImage {
+        page,
+        part: part.into(),
+        bbox: BBox {
+            x0: 0.0,
+            y0: y,
+            x1: 50.0,
+            y1: y + 20.0,
+        },
+        alt: format!("{part} at {y}"),
+    }
+}
+
+#[test]
+fn a_picture_is_a_figure_after_what_its_page_sets_above_it() {
+    let mut els = vec![
+        at(0, 100.0, "one top"),
+        at(0, 300.0, "one low"),
+        at(1, 50.0, "two"),
+    ];
+    for (i, e) in els.iter_mut().enumerate() {
+        e.id = format!("old-{i}");
+    }
+    els[2].continues = Some("old-0".into());
+    // Listed out of order: on page 1 above its text, on page 0 between,
+    // on page 0 above all, on page 3, which sets nothing, and on page 0
+    // below all.
+    let pics = [
+        image(1, 10.0, "a.png"),
+        image(0, 200.0, "b.png"),
+        image(0, 5.0, "c.png"),
+        image(3, 0.0, "d.png"),
+        image(0, 900.0, "b.png"),
+    ];
+    let refs: Vec<&PageImage> = pics.iter().collect();
+    let media = place_figures(&mut els, &refs, &mut Budget::default()).unwrap();
+    let got: Vec<(&str, Option<&str>)> = els
+        .iter()
+        .map(|e| (e.text.as_str(), e.figure.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("c.png at 5", Some("figure-0-3")),
+            ("one top", None),
+            ("b.png at 200", Some("figure-0-2")),
+            ("one low", None),
+            ("b.png at 900", Some("figure-0-5")),
+            ("a.png at 10", Some("figure-1-1")),
+            ("two", None),
+            ("d.png at 0", Some("figure-3-4")),
+        ]
+    );
+    let ids: Vec<&str> = els.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids[0], "elem-00001");
+    assert_eq!(ids[7], "elem-00008");
+    // A reference follows its element.
+    assert_eq!(els[6].continues.as_deref(), Some("elem-00002"));
+    assert!(els
+        .iter()
+        .filter(|e| e.figure.is_some())
+        .all(|e| e.bbox.is_some()));
+    // Each figure's image, by its part; one drawn twice read once.
+    assert_eq!(media.len(), 5);
+    assert!(media
+        .iter()
+        .all(|m| matches!(&m.source, fluree_doc_model::MediaSource::Part(_))));
+    assert_eq!(fluree_doc_model::pictures(media).len(), 4);
+}
+
+#[test]
+fn thousands_of_pictures_are_spent_and_one_image_read_once() {
+    let pics: Vec<PageImage> = (0..20_000)
+        .map(|i| image(i % 7, i as f64, "one.png"))
+        .collect();
+    let refs: Vec<&PageImage> = pics.iter().collect();
+    let mut els: Vec<fluree_doc_model::Element> = (0..7).map(|p| at(p, 1.0, "text")).collect();
+    let mut probe = Budget::new(u64::MAX / 2, u64::MAX);
+    let left = probe.memory_left();
+    let media = place_figures(&mut els, &refs, &mut probe).unwrap();
+    assert_eq!(els.len(), 20_007);
+    assert_eq!(fluree_doc_model::pictures(media).len(), 1);
+    let spent = left - probe.memory_left();
+    assert!(spent >= 20_000 * fluree_doc_model::budget::MEDIA_BYTES);
+    // Refused within a budget a byte short, before the figures are placed.
+    let fresh =
+        || -> Vec<fluree_doc_model::Element> { (0..7).map(|p| at(p, 1.0, "text")).collect() };
+    let mut els = fresh();
+    assert!(place_figures(&mut els, &refs, &mut Budget::new(spent, u64::MAX)).is_ok());
+    let mut els = fresh();
+    assert!(place_figures(&mut els, &refs, &mut Budget::new(spent - 1, u64::MAX)).is_err());
+    assert_eq!(els.len(), 7);
+}
+
+#[test]
+fn a_documents_pictures_and_their_text_are_read_from_its_package() {
+    let page = fixed_page(&format!(
+        "{}{}",
+        glyphs(48.0, 40.0, 12.0, "Body text above"),
+        picture_path("/Resources/img.png", (48.0, 100.0, 300.0, 100.0), "Chart")
+    ));
+    let xps = parse(&package(&[
+        (
+            "FixedDocSeq.fdseq",
+            "<FixedDocumentSequence><DocumentReference Source=\"Doc.fdoc\"/></FixedDocumentSequence>"
+                .into(),
+        ),
+        (
+            "Doc.fdoc",
+            "<FixedDocument><PageContent Source=\"1.fpage\"/></FixedDocument>".into(),
+        ),
+        ("1.fpage", page),
+    ]))
+    .unwrap();
+    assert_eq!(xps.images.len(), 1);
+    assert_eq!(xps.images[0].alt, "Chart");
 }

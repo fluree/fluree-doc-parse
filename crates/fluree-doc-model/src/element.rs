@@ -179,6 +179,62 @@ impl Turn {
 /// document read without asking keeps exactly its text and offsets.
 pub const DESCRIPTION: &str = "doc:Description";
 
+/// The occurrence of a repeating group an element was read from, for
+/// elements read from a record: the group's name and the occurrence's
+/// place in it.
+///
+/// A record's structure is its fields and its groups, and a path writes
+/// it differently in each notation: `/record/authors/author[2]/name` in
+/// XML, counted from 1 and numbered only where the element repeats;
+/// `/authors/1/name` in JSON, counted from 0 and always numbered. A
+/// consumer telling one author's fields from another's reads this instead,
+/// the same for every notation.
+///
+/// Only the innermost group is stated. Its place carries the places of
+/// the occurrences it is inside, so that two occurrences of a nested
+/// group are told apart across their parents: `2.1` is the first
+/// occurrence of the inner group inside the second of the outer one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GroupOccurrence {
+    /// The group, as the record's tables name it: the part of the field's
+    /// name down to it (`authors/author`, `authors`, `AUTHORS`).
+    pub name: String,
+    /// The occurrence's place, counted from 1 within the occurrence of the
+    /// group enclosing it (or the record), each enclosing occurrence's
+    /// place before it and a `.` between them: `2`, `2.1`. A level is a
+    /// group, and the occurrences of one are counted as its table's rows:
+    /// a JSON array of arrays of objects is one group, counted through
+    /// both arrays. An occurrence holding no value is not counted, so a
+    /// position can be less than the index the element's path writes.
+    pub position: String,
+}
+
+/// Which segments of a recording's track an element was assembled from,
+/// and its place among the elements read from that track: for a turn or
+/// a section read from a media asset's tracks.
+///
+/// Every turn read from a track carries the track's path, and its times
+/// are not its identity: two voices in one caption (a dash change of
+/// voice) are two turns under one timing. The segments and the ordinal
+/// are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TrackSpan {
+    /// The segment the element's first words were read from: its place
+    /// in the track, counted from 1, as the track's table numbers its rows
+    /// (the table's `position` plus one). Not its place among the segments
+    /// that held text, nor among the segments sorted by time.
+    pub first_segment: usize,
+    /// The segment the element's last words were read from, counted
+    /// alike. In the order the words were said, which is not always the
+    /// order a track logs its segments in: it can come before the first.
+    pub last_segment: usize,
+    /// The element's place among the elements read from the track,
+    /// counted from 1: turns across the whole speech track, the sections
+    /// that cut it into parts notwithstanding, and sections across the
+    /// sections track.
+    pub ordinal: usize,
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -399,6 +455,24 @@ pub struct Element {
     /// as the heading it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub in_place: bool,
+    /// The occurrence of the repeating group the element's field was read
+    /// from, for elements read from a record's field inside one ([`GroupOccurrence`]).
+    /// Every element read from the field carries it, each paragraph of a
+    /// long value among them. Absent for a field outside any group, for
+    /// what a track holds, and for every other reader.
+    ///
+    /// Boxed, as [`Element::track_span`] is: every element of every
+    /// document holds the field, and almost none fills it, so it takes a
+    /// pointer's room rather than the occurrence's (8 bytes, not 48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<Box<GroupOccurrence>>,
+    /// The segments of a track a turn or a section was assembled from, and
+    /// its place among the track's elements ([`TrackSpan`]), for elements
+    /// read from a media asset's tracks. Absent everywhere else. Boxed,
+    /// for the room it would otherwise take in every element (8 bytes, not
+    /// 32).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_span: Option<Box<TrackSpan>>,
     /// Which engine produced this element. Always `"rust"` here; the VLM tier
     /// emits the same shape with `"vlm"`.
     pub provenance: &'static str,
@@ -509,6 +583,8 @@ impl Element {
             source_path: None,
             source_field: None,
             in_place: false,
+            group: None,
+            track_span: None,
             provenance,
             evidence,
         }
@@ -916,6 +992,16 @@ pub struct DocumentInfo {
     pub created: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
+    /// For a document read from a record: the notation the record is
+    /// written in (`xml`, `json`, `axf`). Absent for every other reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_syntax: Option<String>,
+    /// For a document read from a record: what the record says it is, the
+    /// name of an XML record's root element or the class of a media asset
+    /// (its `mdclass`). Absent for a JSON record, which names none, and
+    /// for every other reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_root: Option<String>,
 }
 
 impl DocumentInfo {
@@ -924,6 +1010,8 @@ impl DocumentInfo {
             && self.creators.is_empty()
             && self.created.is_none()
             && self.modified.is_none()
+            && self.record_syntax.is_none()
+            && self.record_root.is_none()
     }
 }
 
@@ -1363,6 +1451,19 @@ mod tests {
         let s = many.summary().unwrap();
         assert!(s.ends_with("figure-3; figure-4; 995 more."), "{s}");
         assert!(s.starts_with("fluree-doc-parse: 1000 descriptions"), "{s}");
+    }
+
+    #[test]
+    fn an_element_s_rarely_filled_fields_take_a_pointer_s_room() {
+        // Every element of every document holds these, and only a record's
+        // fill them: held inline they made each element 80 bytes larger.
+        // The types are pinned: this does not build if either is held
+        // inline again. An optional box takes a pointer's room.
+        fn fields(e: &Element) -> (&Option<Box<GroupOccurrence>>, &Option<Box<TrackSpan>>) {
+            (&e.group, &e.track_span)
+        }
+        let e = Element::new("Paragraph", "a", "rust", "declared");
+        assert!(fields(&e).0.is_none() && fields(&e).1.is_none());
     }
 
     #[test]

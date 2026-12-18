@@ -231,7 +231,9 @@ reading, with a note saying how many were left. The deterministic pass is
 complete on its own, so the limit truncates rather than fails; see [how many
 readings a document asks for](../concepts/escalation.md#how-many-readings-a-document-asks-for).
 
-The images a DOCX, an XLSX or an e-mail places are also held to the bytes
+The images a document places in its flow (a DOCX's, an XLSX's, a
+presentation's, an OpenDocument file's, an EPUB's, an XPS document's, an
+e-mail's) are also held to the bytes
 they send: at most 512 MiB of them for one document, counted as each is sent.
 A part's header can state a few pixels for 64 MiB of bytes, and one that does
 not decode is sent all the same, so their pixels do not bound what goes out.
