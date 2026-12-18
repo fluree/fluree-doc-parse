@@ -50,6 +50,11 @@ decoration. It is a projection *of the elements*, so anything the layout pass
 dropped (page [furniture](../design/furniture.md) on the pages it repeats on,
 watermarks) is absent from both outputs consistently.
 
+A [description](../formats/doco.md#a-models-description-is-told-apart-not-hidden)
+a model wrote, where a caller asked for one, is text-bearing like any element:
+its own block at its place, with no marker before it, told apart by its
+`doc:Description` node's offsets rather than by anything in the string.
+
 In Rust, `fluree_doc_model::doco::projection(&elements)` is the walk itself:
 each element that contributes text, with that text and its `begin..end` in
 the projection. `to_text`, the graph's offsets and the PDF span resolver all

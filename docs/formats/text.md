@@ -25,6 +25,16 @@ entity found by NER becomes a highlight on a rendered page. See [The text
 projection](../concepts/text-projection.md) and [Entity
 overlay](../integration/entity-overlay.md).
 
+## Descriptions are in it, unmarked
+
+A [description](doco.md#a-models-description-is-told-apart-not-hidden) a
+caller asked a model for is in the projection, its own block after the
+figure it describes (or at its time on a recording's timeline), so search
+chunks and a chat's context hold it. No marker opens it: what tells it from
+the document's words is its `doc:Description` node, whose offsets cut it out
+of this text. A consumer that does not want it skips what falls inside
+those offsets. A document read without asking for descriptions has none.
+
 ## Do not substitute another format
 
 Markdown adds `#` and `|` characters. XHTML adds tags. Both shift every offset

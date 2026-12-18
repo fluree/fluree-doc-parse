@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- The element model can say what a model wrote about a picture or a stretch
+  of a recording, and place more than speech in time, for the readers that
+  will describe images and read audio and video. A `doc:Description`
+  element (`Element::description`, `Element::describes`) holds a model's
+  description of a figure or a shot: in the text projection as its own block
+  at its place, with no marker, told apart by its kind, its provenance and a
+  `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
+  sent, why an answer was dropped; a dropped one is said by
+  `Notes::summary`, on stderr and in the Markdown and XHTML comment, as an
+  unread page is). DoCO writes it as a `doc:Description`
+  node with `doc:describes` to the figure's nodes and `doc:provenance`, and
+  the readings as `doc:descriptionReadings`; Markdown as a quote labelled
+  `*Description:*`; XHTML as `<p class="doc-description">`. Time is one
+  `TimeSpan`, which a `Turn` holds and `Element::time` holds for what is not
+  speech, with `Element::on_screen` for text shown on the screen
+  (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
+  `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
+  output of a document without these elements, but a media asset's JSON
+  (below). No reader produces them yet.
+- A media asset's section titles carry their span as `time`, not as a
+  `turn` with no speaker: a turn is speech. In `--format json` a section
+  title's `"turn": {"start_ms": …, "end_ms": …}` is now
+  `"time": {"start_ms": …, "end_ms": …}`; a consumer that took every
+  element with a `turn` for speech no longer counts the titles. DoCO,
+  Markdown, XHTML and the text are unchanged.
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a

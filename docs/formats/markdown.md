@@ -21,6 +21,9 @@ read without tooling, and the one an LLM consumes best.
 | `doco:List` / `ListItem` | `- ` items; a nested list is indented to where its parent item's text starts |
 | `doco:Table` | a pipe table with a header separator row |
 | `doco:Figure` | a paragraph (an [anchor](../integration/anchors.md) token, where enabled) |
+| `doc:Description` | a quote under a label: `> *Description:* words`, or `> *Description (01:05–01:12):* words` for a stretch of a recording; nothing for one with no words |
+| text a recording shows on the screen | `(01:05, on screen) words`, its start time |
+| a paragraph or a figure's text a recording places in time, but a turn | `(01:05) words` |
 | a deck's `doc:SpeakerNotes` | after the slides under `# Speaker notes`, each slide's under `## Slide 4: <its title>` |
 
 ```markdown
@@ -32,6 +35,25 @@ read without tooling, and the one an LLM consumes best.
 |---|---|---|
 |LM358B, LM358BA, LM2904B|D (SOIC,8)|4.9mm × 6mm|
 ```
+
+## Descriptions are labelled
+
+A [description](doco.md#a-models-description-is-told-apart-not-hidden) is a
+model's words about a figure or a shot, not the document's. Markdown is read
+by people, so it is set apart as a quote, under a label saying what it is:
+
+```markdown
+Sales
+
+40%
+
+> *Description:* A bar chart of sales by region, rising.
+```
+
+The label is Markdown's alone: the [text projection](text.md) and the graph
+carry the description's words without it. Its text is escaped as a block's
+is, so a description that opens `#` or `- ` stays a sentence, and each of its
+lines stays inside the quote.
 
 ## Links
 

@@ -112,7 +112,8 @@ pub fn carries_on_paragraph(elements: &[Element], i: usize) -> bool {
 
 /// Whether `e` carries on the paragraph `prev`, set just before it.
 pub fn continues_paragraph(prev: &Element, e: &Element) -> bool {
-    let plain = |e: &Element| e.kind == "doco:Paragraph" && e.turn.is_none() && e.message.is_none();
+    let plain =
+        |e: &Element| e.kind == "doco:Paragraph" && e.time_span().is_none() && e.message.is_none();
     plain(prev) && plain(e) && e.continues.as_deref() == Some(prev.id.as_str())
 }
 
