@@ -220,6 +220,18 @@ pub enum SplitHow {
     Frames,
 }
 
+/// Where `--transcript` takes a recording's speech from.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranscriptFrom {
+    /// Its subtitles where they say what is spoken, else the model
+    #[default]
+    Auto,
+    /// Its subtitles, whatever they are; an error where there are none
+    Subtitles,
+    /// The model, whatever subtitles it has
+    Model,
+}
+
 /// How `--format md` writes a link.
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MdLinks {
@@ -409,6 +421,37 @@ pub struct ConvertArgs {
     /// answer given with --tier-results, in any mode.
     #[arg(long)]
     pub describe_shots: bool,
+
+    /// Where a recording's speech is taken from: `auto` (its subtitles
+    /// where they say what is spoken, else the model), `subtitles`, or
+    /// `model`
+    ///
+    /// `auto` reads a subtitle file given with --subtitles, else a `.vtt`
+    /// or `.srt` named for the recording beside it (`talk.vtt`,
+    /// `talk.en.srt`), else a text track of its container (MP4 `tx3g` or
+    /// `wvtt`; Matroska or WebM SubRip, ASS, SSA or WebVTT) in the
+    /// language of its sound, neither forced nor partial; else the model
+    /// is called, as without subtitles. Subtitles read make no model
+    /// call, unless the picture is asked for too (--on-screen,
+    /// --describe-shots). `-v` names the track chosen and says why each
+    /// other was not.
+    #[arg(long, value_enum, default_value_t = TranscriptFrom::Auto, value_name = "FROM")]
+    pub transcript: TranscriptFrom,
+
+    /// The subtitle file (WebVTT or SubRip) a recording's speech is read
+    /// from, in place of a transcription (single input only)
+    #[arg(long, value_name = "FILE")]
+    pub subtitles: Option<PathBuf>,
+
+    /// With a video's speech read from its subtitles, still ask the model
+    /// for the text on its screen (and its shots, with --describe-shots),
+    /// its speech not asked
+    ///
+    /// Without it, a video whose subtitles are read is read from them
+    /// alone, and the text it shows is not. --describe-shots asks for the
+    /// picture too.
+    #[arg(long)]
+    pub on_screen: bool,
 
     /// Read a recording in parts even when one request would take it:
     /// `--split` or `--split=segments` cuts a video at its keyframes,

@@ -1,6 +1,6 @@
 //! `fdoc convert` — the product command: PDFs in, Markdown/XHTML/JSON out.
 
-use crate::cli::{ConvertArgs, Format, SplitHow};
+use crate::cli::{ConvertArgs, Format, SplitHow, TranscriptFrom};
 use crate::commands::common::{self, TierConfig};
 use crate::commands::content::ESTIMATE_BASE;
 use fluree_doc_pdf::document::Element;
@@ -30,6 +30,9 @@ struct Source<'a> {
     /// files it carries in turn are followed, or not, by that run, not
     /// saved by it.
     carried: bool,
+    /// The file read, where it is one on disk: what is beside it is looked
+    /// at (a recording's subtitle files).
+    path: Option<&'a Path>,
 }
 
 impl<'a> Source<'a> {
@@ -42,6 +45,7 @@ impl<'a> Source<'a> {
             name: args.source_name.clone().or(name),
             sha256: fluree_doc_model::sha256_hex(data),
             carried: false,
+            path: Some(path),
         }
     }
 
@@ -53,6 +57,7 @@ impl<'a> Source<'a> {
             name: args.source_name.clone(),
             sha256: fluree_doc_model::sha256_hex(data),
             carried: false,
+            path: None,
         }
     }
 }
@@ -226,6 +231,9 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                         .filter(not_the_plan),
                 );
                 found.sort();
+                if args.transcript != TranscriptFrom::Model {
+                    found = without_paired_subtitles(found, quiet);
+                }
                 v.extend(found);
             } else {
                 v.push(input.clone());
@@ -864,11 +872,52 @@ fn address_space(limits: &str) -> Option<u64> {
 }
 
 /// The first flag given that names a single document.
+/// `found`, the files of a directory, without the subtitle files named for
+/// a recording among them (`fluree_doc_media::subtitles::sidecar_name`,
+/// forced ones aside): those are read with the recording, as its speech,
+/// not converted alone. Each is said on stderr.
+fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
+    use fluree_doc_media::subtitles::sidecar_name;
+    let recordings: Vec<&Path> = found
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|p| Kind::by_name(p) == Some(Kind::Media))
+        .collect();
+    let paired = |p: &Path| {
+        let name = p.file_name()?.to_str()?;
+        recordings
+            .iter()
+            .find(|r| sidecar_name(common::stem_of(r), name).is_some_and(|n| !n.forced))
+    };
+    let mut kept = Vec::with_capacity(found.len());
+    for p in &found {
+        if Kind::by_name(p) != Some(Kind::Transcript) {
+            kept.push(p.clone());
+            continue;
+        }
+        match paired(p) {
+            Some(r) => {
+                if !quiet {
+                    eprintln!(
+                        "note: {} is read as the subtitles of {}, not converted alone \
+                         (--transcript model converts it alone)",
+                        p.display(),
+                        r.display()
+                    );
+                }
+            }
+            None => kept.push(p.clone()),
+        }
+    }
+    kept
+}
+
 fn single_input_flag(args: &ConvertArgs) -> Option<&'static str> {
     [
         ("--doc-iri", args.doc_iri.is_some()),
         ("--base-iri", args.base_iri.is_some()),
         ("--source-name", args.source_name.is_some()),
+        ("--subtitles", args.subtitles.is_some()),
     ]
     .into_iter()
     .find_map(|(flag, given)| given.then_some(flag))
@@ -1066,22 +1115,46 @@ fn convert_media(
     // An AIFF of PCM is sent rewrapped as WAV, which the provider lists.
     let (data, probe) = fluree_doc_media::sendable(data).map_err(|e| e.to_string())?;
     let data = &*data;
-    let options = fluree_doc_media::Options::default().with_describe_shots(args.describe_shots);
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
     }
+    // Its speech from its subtitles where they hold it: read with no call,
+    // the model asked only for a video's picture, where that is asked for.
+    let subtitles = subtitled(data, &probe, src, args, cfg.verbose, quiet)?;
+    let subtitles = subtitles.as_ref();
+    if let Some(said) = subtitles {
+        let picture = probe.has_video() && (args.on_screen || args.describe_shots);
+        if !picture {
+            if probe.has_video() && cfg.verbose {
+                eprintln!(
+                    "{stem}: the text the video shows is not read (--on-screen asks the model for it)"
+                );
+            }
+            return Ok(heard(
+                Vec::new(),
+                Default::default(),
+                Some(said),
+                src,
+                args,
+                quiet,
+            ));
+        }
+    }
+    let options = fluree_doc_media::Options::default()
+        .with_describe_shots(args.describe_shots)
+        .with_speech(subtitles.is_none());
     // A recording past what one request takes inline is uploaded or read in
     // parts, as one asked to be split is.
     let request = match fluree_doc_media::request(&probe, &options) {
         _ if args.split == Some(SplitHow::Frames) => {
-            return convert_split(data, &probe, src, cfg, args, options, quiet)
+            return convert_split(data, &probe, src, cfg, args, options, subtitles, quiet)
         }
         _ if args.split == Some(SplitHow::Segments) => {
-            return convert_segments(data, &probe, src, cfg, args, options, quiet)
+            return convert_segments(data, &probe, src, cfg, args, options, subtitles, quiet)
         }
         Err(e @ fluree_doc_media::MediaError::TooLarge { .. }) if !args.no_split => {
             if upload_fits(data, &probe, options) && uploads(cfg, args) {
-                return convert_uploaded(data, &probe, src, cfg, args, options, quiet);
+                return convert_uploaded(data, &probe, src, cfg, args, options, subtitles, quiet);
             }
             if !quiet {
                 eprintln!(
@@ -1089,10 +1162,10 @@ fn convert_media(
                     e.to_string().split(';').next().unwrap_or("")
                 );
             }
-            return convert_segments(data, &probe, src, cfg, args, options, quiet);
+            return convert_segments(data, &probe, src, cfg, args, options, subtitles, quiet);
         }
         Err(fluree_doc_media::MediaError::TooLong { .. }) if !args.no_split => {
-            return convert_segments(data, &probe, src, cfg, args, options, quiet)
+            return convert_segments(data, &probe, src, cfg, args, options, subtitles, quiet)
         }
         r => r.map_err(|e| e.to_string())?,
     };
@@ -1131,23 +1204,172 @@ fn convert_media(
     };
     let reading = fluree_doc_media::place(&probe, &request, &answer, model.as_deref())
         .map_err(|e| e.to_string())?;
-    if !quiet {
-        for w in &reading.notes.warnings {
-            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+    if !quiet && reading.elements.is_empty() && subtitles.is_none() {
+        eprintln!(
+            "note: {stem}: the model heard no speech and saw no text, so the output is empty"
+        );
+    }
+    Ok(heard(
+        reading.elements,
+        reading.notes,
+        subtitles,
+        src,
+        args,
+        quiet,
+    ))
+}
+
+/// What was read of a recording, with its speech from its subtitles where
+/// they were read (`fluree_doc_media::subtitles::with_turns`), rendered;
+/// its warnings said on stderr.
+fn heard(
+    elements: Vec<Element>,
+    mut notes: fluree_doc_model::Notes,
+    subtitles: Option<&fluree_doc_media::Reading>,
+    src: &Source,
+    args: &ConvertArgs,
+    quiet: bool,
+) -> Rendered {
+    let elements = match subtitles {
+        Some(said) => {
+            notes.subtitles.extend(said.notes.subtitles.iter().cloned());
+            notes.warnings.extend(said.notes.warnings.iter().cloned());
+            fluree_doc_media::subtitles::with_turns(elements, said.elements.clone())
         }
-        if reading.elements.is_empty() {
+        None => elements,
+    };
+    if !quiet {
+        for w in &notes.warnings {
+            eprintln!("warning: {}: {}", src.stem, media_warning(&w.kind, w.count));
+        }
+    }
+    render(elements, src, args, Vec::new(), &notes)
+}
+
+/// A recording's speech read from its subtitles, where `--transcript` and
+/// what there is say so (`fluree_doc_media::subtitles`), in this order:
+/// the file `--subtitles` names; else a WebVTT or SubRip file named for it
+/// beside it (`subtitles::sidecar`); else the text track of its container
+/// `subtitles::select` chooses (`--transcript subtitles`: any track read,
+/// `subtitles::select_any`). `None` where the model reads its speech.
+fn subtitled(
+    data: &[u8],
+    probe: &fluree_doc_media::Probe,
+    src: &Source,
+    args: &ConvertArgs,
+    verbose: bool,
+    quiet: bool,
+) -> Result<Option<fluree_doc_media::Reading>, String> {
+    use fluree_doc_media::subtitles as subs;
+    let stem = src.stem;
+    if args.transcript == TranscriptFrom::Model {
+        if args.subtitles.is_some() {
+            return Err("--subtitles names the file the speech is read from, and \
+                        --transcript model has the model read it"
+                .into());
+        }
+        return Ok(None);
+    }
+    let duration = probe.duration_ms;
+    let said = |how: &str| {
+        if !quiet {
+            eprintln!("note: {stem}: its speech is read from {how}, not transcribed by a model");
+        }
+    };
+    if let Some(file) = &args.subtitles {
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let named = subs::sidecar_name(stem, &name);
+        let reading = subs::read_subtitle_file(&bytes, &name, named.as_ref(), duration)
+            .map_err(|e| e.to_string())?;
+        said(&format!("{name}, given with --subtitles"));
+        return Ok(Some(reading));
+    }
+    let found = subs::subtitles(data);
+    if let Some(dir) = src.path.and_then(Path::parent) {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let files: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some((name, named)) = subs::sidecar(stem, &files, found.audio_language.as_deref()) {
+            let read = std::fs::read(dir.join(name))
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    subs::read_subtitle_file(&b, name, Some(&named), duration)
+                        .map_err(|e| e.to_string())
+                });
+            match read {
+                Ok(reading) => {
+                    said(&format!("{name}, beside it"));
+                    return Ok(Some(reading));
+                }
+                Err(e) if !quiet => eprintln!("warning: {stem}: {e}; not read as its subtitles"),
+                Err(_) => {}
+            }
+        }
+    }
+    let selection = subs::select(&found);
+    let chosen = match args.transcript {
+        TranscriptFrom::Subtitles => subs::select_any(&found),
+        _ => selection.chosen,
+    };
+    if verbose {
+        let speech = found.audio_language.as_deref().unwrap_or("not declared");
+        eprintln!("{stem}: the speech's language: {speech}");
+        for (t, v) in found.tracks.iter().zip(&selection.verdicts) {
+            let v = if chosen.is_some_and(|c| std::ptr::eq(&found.tracks[c], t)) {
+                "chosen".to_string()
+            } else {
+                v.to_string()
+            };
+            eprintln!("{stem}: subtitle {}: {v}", t.describe());
+        }
+        for u in &found.unread {
             eprintln!(
-                "note: {stem}: the model heard no speech and saw no text, so the output is empty"
+                "{stem}: subtitle track {} ({}, {}): a kind not read",
+                u.id,
+                u.codec,
+                u.language.as_deref().unwrap_or("no language")
             );
         }
     }
-    Ok(render(
-        reading.elements,
-        src,
-        args,
-        Vec::new(),
-        &reading.notes,
-    ))
+    match chosen {
+        Some(i) => {
+            let reading = subs::read_track(&found, i).map_err(|e| e.to_string())?;
+            said(&format!("its subtitle {}", found.tracks[i].describe()));
+            Ok(Some(reading))
+        }
+        None if args.transcript == TranscriptFrom::Subtitles => Err(format!(
+            "--transcript subtitles: it holds no subtitles read here{}",
+            if found.unread.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} of a kind not read: {})",
+                    found.unread.len(),
+                    found
+                        .unread
+                        .iter()
+                        .map(|u| u.codec.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        )),
+        None => Ok(None),
+    }
 }
 
 /// Whether a recording past one inline request may be uploaded through the
@@ -1192,6 +1414,7 @@ fn split_options(
 /// deleted (`MediaReader::answer_uploaded`); or answered from
 /// `<stem>_media.json` in `--tier-results`, as a recording sent inline is.
 /// Its duration is bounded as one sent inline is.
+#[allow(clippy::too_many_arguments)]
 fn convert_uploaded(
     data: &[u8],
     probe: &fluree_doc_media::Probe,
@@ -1199,6 +1422,7 @@ fn convert_uploaded(
     cfg: &TierConfig,
     args: &ConvertArgs,
     options: fluree_doc_media::Options,
+    subtitles: Option<&fluree_doc_media::Reading>,
     quiet: bool,
 ) -> Result<Rendered, String> {
     let stem = src.stem;
@@ -1244,17 +1468,13 @@ fn convert_uploaded(
     };
     let reading = fluree_doc_media::place(probe, &request, &answer, model.as_deref())
         .map_err(|e| e.to_string())?;
-    if !quiet {
-        for w in &reading.notes.warnings {
-            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
-        }
-    }
-    Ok(render(
+    Ok(heard(
         reading.elements,
+        reading.notes,
+        subtitles,
         src,
         args,
-        Vec::new(),
-        &reading.notes,
+        quiet,
     ))
 }
 
@@ -1266,6 +1486,7 @@ fn convert_uploaded(
 /// than a segment holds) is said why, and read another way: uploaded where
 /// it fits one request's duration and the Files API is there, else its
 /// sound in parts and its frames (`convert_split`).
+#[allow(clippy::too_many_arguments)]
 fn convert_segments(
     data: &[u8],
     probe: &fluree_doc_media::Probe,
@@ -1273,16 +1494,17 @@ fn convert_segments(
     cfg: &TierConfig,
     args: &ConvertArgs,
     options: fluree_doc_media::Options,
+    subtitles: Option<&fluree_doc_media::Reading>,
     quiet: bool,
 ) -> Result<Rendered, String> {
     let stem = src.stem;
     if !probe.has_video() {
-        return convert_split(data, probe, src, cfg, args, options, quiet);
+        return convert_split(data, probe, src, cfg, args, options, subtitles, quiet);
     }
     // Whether a model can be had is said before anything is cut.
     media_answer(cfg, args)?;
     match fluree_doc_media::segment(data, &split_options(args, options)) {
-        Ok(split) => convert_parts(split, src, cfg, args, options, quiet),
+        Ok(split) => convert_parts(split, src, cfg, args, options, subtitles, quiet),
         Err(e @ fluree_doc_media::MediaError::NotSegmented { .. }) => {
             let upload =
                 args.split.is_none() && upload_fits(data, probe, options) && uploads(cfg, args);
@@ -1297,9 +1519,9 @@ fn convert_segments(
                 );
             }
             if upload {
-                convert_uploaded(data, probe, src, cfg, args, options, quiet)
+                convert_uploaded(data, probe, src, cfg, args, options, subtitles, quiet)
             } else {
-                convert_split(data, probe, src, cfg, args, options, quiet)
+                convert_split(data, probe, src, cfg, args, options, subtitles, quiet)
             }
         }
         Err(e) => Err(e.to_string()),
@@ -1315,6 +1537,7 @@ fn convert_segments(
 /// A frame's description is not asked for here: a frame is a placed
 /// picture (`fluree_doc_media::Split::media`), and describing placed
 /// pictures is a request of its own, which this path does not make yet.
+#[allow(clippy::too_many_arguments)]
 fn convert_split(
     data: &[u8],
     probe: &fluree_doc_media::Probe,
@@ -1322,27 +1545,31 @@ fn convert_split(
     cfg: &TierConfig,
     args: &ConvertArgs,
     options: fluree_doc_media::Options,
+    subtitles: Option<&fluree_doc_media::Reading>,
     quiet: bool,
 ) -> Result<Rendered, String> {
-    // Whether its sound can be read is said before the video is decoded.
-    if probe.has_audio() {
+    // Whether its sound can be read is said before the video is decoded;
+    // its speech read from its subtitles, its sound is not sent.
+    if probe.has_audio() && options.speech {
         media_answer(cfg, args)?;
     }
     let split =
         fluree_doc_media::split(data, &split_options(args, options)).map_err(|e| e.to_string())?;
-    convert_parts(split, src, cfg, args, options, quiet)
+    convert_parts(split, src, cfg, args, options, subtitles, quiet)
 }
 
 /// The parts of a recording cut (its sound's, or its segments), each read
 /// by the configured model or from `<stem>_media_<k>.json` (`k` from 1) in
 /// `--tier-results`, the answers put back on one timeline; its frames, if
 /// any, read as pictures.
+#[allow(clippy::too_many_arguments)]
 fn convert_parts(
     split: fluree_doc_media::Split,
     src: &Source,
     cfg: &TierConfig,
     args: &ConvertArgs,
     options: fluree_doc_media::Options,
+    subtitles: Option<&fluree_doc_media::Reading>,
     quiet: bool,
 ) -> Result<Rendered, String> {
     use fluree_doc_media::Model;
@@ -1354,10 +1581,17 @@ fn convert_parts(
         fluree_doc_media::Cut::Segments => "segment",
         _ => "part",
     };
-    let requests = split.requests(&options).map_err(|e| e.to_string())?;
+    // Parts of its sound alone hold nothing to ask for where its speech is
+    // read from its subtitles: its frames are what is read of its picture.
+    let sent = options.speech || split.cut == fluree_doc_media::Cut::Segments;
+    let requests = if sent {
+        split.requests(&options).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
     let mut answers: Vec<Result<String, String>> = Vec::with_capacity(requests.len());
     let mut model = None;
-    if !split.parts.is_empty() {
+    if sent && !split.parts.is_empty() {
         match media_answer(cfg, args)? {
             MediaAnswer::File(dir) => {
                 for k in 1..=split.parts.len() {
@@ -1426,12 +1660,7 @@ fn convert_parts(
         notes.unread_images = media.unread;
         notes.ocr = media.ocr;
     }
-    if !quiet {
-        for w in &notes.warnings {
-            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
-        }
-    }
-    Ok(render(elements, src, args, Vec::new(), &notes))
+    Ok(heard(elements, notes, subtitles, src, args, quiet))
 }
 
 /// What cutting a recording came to, on stderr: its parts, its frames, and
@@ -2050,6 +2279,7 @@ pub(crate) fn convert_carried(
         name: Some(name.clone()),
         sha256: f.info.sha256.clone(),
         carried: true,
+        path: None,
     };
     Some(convert_source(
         path,
@@ -3567,6 +3797,7 @@ fn render(
                 ocr_readings: notes.ocr.clone(),
                 description_readings: notes.descriptions.clone(),
                 transcription_readings: notes.transcriptions.clone(),
+                subtitle_readings: notes.subtitles.clone(),
                 running_text: notes.running_text.clone(),
                 info: notes.info.clone(),
                 attachments: notes.attachments.clone(),
