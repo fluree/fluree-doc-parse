@@ -55,6 +55,7 @@ ureq = { version = "3.3.0", features = ["json"] }
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 base64 = "0.22"
+ctrlc = { version = "3.5", features = ["termination"] }
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
