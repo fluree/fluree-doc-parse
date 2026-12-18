@@ -1008,6 +1008,10 @@ mod tests {
             "gemini-3.1-flash-image",
             "gemini-3.65-flash",
             "gemini-3.9-flash-lite",
+            // A listed id followed by more than a "-" suffix is another
+            // model: matched on the start alone, it was sent MINIMAL.
+            "gemini-3.6-flash8b",
+            "gemini-3-flashx",
         ] {
             assert_eq!(level(model), "LOW", "{model}");
         }
