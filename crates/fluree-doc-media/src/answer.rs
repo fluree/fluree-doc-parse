@@ -464,7 +464,10 @@ fn parse(
 /// end cut goes on in the next part's first turn when the same speaker
 /// goes on, as an utterance does within a part. Never across one of
 /// `breaks`, where a part that was not read starts: what was said in it is
-/// missing, and the speech either side of it is not one turn.
+/// missing, and the speech either side of it is not one turn. Nor where the
+/// speaker is one the model could only number ([`numbered`]) and did not
+/// speak through the cut: each part's model numbers those it hears from 1,
+/// so that the `Speaker 1` of two parts is as often two people.
 fn assemble(
     parts: Vec<(u64, Parsed)>,
     breaks: &[u64],
@@ -477,7 +480,9 @@ fn assemble(
     };
     let (mut said, mut shown, mut shots) = (Vec::new(), Vec::new(), Vec::new());
     let mut parts = parts;
-    trim_repeats_at_cuts(&mut parts, breaks);
+    let mut breaks = breaks.to_vec();
+    breaks.extend(trim_repeats_at_cuts(&mut parts, &breaks));
+    breaks.sort_unstable();
     for (offset, mut p) in parts {
         for list in [&mut p.said, &mut p.shown, &mut p.shots] {
             list.iter_mut().for_each(|e| shift(e, offset));
@@ -517,7 +522,7 @@ fn assemble(
     let mut timeline: Vec<(u64, u8, u64, Element)> = Vec::new();
     let mut runs: Vec<&[Utterance]> = Vec::new();
     let mut rest = utterances.as_slice();
-    for &b in breaks {
+    for b in breaks {
         let k = rest.partition_point(|u| u.start_ms < b);
         runs.push(&rest[..k]);
         rest = &rest[k..];
@@ -596,7 +601,11 @@ fn word_key(w: &str) -> String {
 /// [`CUT_SLACK_MS`] of its part's start, the first ends as near the cut,
 /// and both are the same speaker's. Not across a part that was not read
 /// (`breaks`).
-fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) {
+///
+/// Returns the parts' starts no turn goes on across, the speakers either
+/// side sharing no more than a number.
+fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) -> Vec<u64> {
+    let mut apart = Vec::new();
     for k in 1..parts.len() {
         let (before, after) = parts.split_at_mut(k);
         let (_, prev) = &before[k - 1];
@@ -612,6 +621,10 @@ fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) {
             continue;
         };
         let cut_end = before[k - 1].0.saturating_add(last.end);
+        let through = first.start <= THROUGH_MS && offset.saturating_sub(cut_end) <= THROUGH_MS;
+        if !through && first.speaker.as_deref().is_some_and(numbered) {
+            apart.push(offset);
+        }
         if first.start > CUT_SLACK_MS
             || offset.saturating_sub(cut_end) > CUT_SLACK_MS
             || last.speaker != first.speaker
@@ -628,11 +641,24 @@ fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) {
             });
         if let Some(n) = n {
             first.text = words[n..].join(" ");
+            // The same words heard on both sides: one voice.
+            apart.retain(|&b| b != offset);
         }
     }
     for (_, p) in parts.iter_mut() {
         p.said.retain(|e| !e.text.is_empty());
     }
+    apart
+}
+
+/// How near a cut speech must end and start again to run through it.
+const THROUGH_MS: u64 = 300;
+
+/// A speaker's label that is a number the model gave, not a name or a role:
+/// `Speaker 2`, as it is asked for.
+fn numbered(label: &str) -> bool {
+    let (word, n) = label.split_once(' ').unwrap_or((label, ""));
+    word.eq_ignore_ascii_case("speaker") && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// What `tally` counted, as `doc:parseWarnings` lists it.
@@ -903,6 +929,33 @@ mod tests {
             json!({"turns": [turn("A", "00:05.000", "00:06.000", "Yes.")]}),
         ]);
         assert_eq!(got, vec!["A: Yes.", "A: Yes."]);
+    }
+
+    #[test]
+    fn speakers_two_parts_number_alike_are_joined_only_through_the_cut() {
+        let said = |who: &str, end: &str, start: &str, then: &str| {
+            joined([
+                json!({"turns": [turn(who, "00:10.000", end, "One of them.")]}),
+                json!({"turns": [turn(who, start, "00:03.000", then)]}),
+            ])
+        };
+        // Speech up to the cut and from it on.
+        assert_eq!(
+            said("Speaker 1", "00:15.000", "00:00.100", "And on.").len(),
+            1
+        );
+        // A second's silence at it: another may speak, under the same number.
+        assert_eq!(
+            said("Speaker 1", "00:14.500", "00:00.500", "Another."),
+            ["Speaker 1: One of them.", "Speaker 1: Another."]
+        );
+        // The same word heard on both sides.
+        assert_eq!(
+            said("Speaker 1", "00:14.500", "00:00.500", "them. And on."),
+            ["Speaker 1: One of them. And on."]
+        );
+        // A name is the same person's in any part.
+        assert_eq!(said("Ada", "00:14.500", "00:00.500", "And on.").len(), 1);
     }
 
     #[test]

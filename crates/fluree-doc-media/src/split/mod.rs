@@ -722,7 +722,8 @@ pub fn sendable(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Probe), Medi
     let s = d.audio.ok_or_else(|| refused("it holds no sound".into()))?;
     if matches!(s.codec, demux::Codec::Other) {
         return Err(refused(format!(
-            "{}; Vertex AI lists no media type for AIFF, and an AIFF-C file of {} is not rewrapped              as WAV without decoding it",
+            "{}; Vertex AI lists no media type for AIFF, and an AIFF-C file of {} is not \
+             rewrapped as WAV without decoding it",
             audio::not_separated(&s.name),
             s.name
         )));
