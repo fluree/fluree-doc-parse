@@ -56,7 +56,7 @@ reads it). Both are read the same ways as a PDF's:
    for a page.
 3. **The configured model**, in mode `vlm`, sent the picture's bytes as they are (PNG, JPEG
    or TIFF), for a page OCR did not read, within `escalation.max_crops` and
-   the 512 MiB of images one document sends: a page past the bytes is not
+   the 512 MiB of images one document sends: a page past either is not
    sent, is listed unread, and a note says how many. A region is read by
    OCR only.
 

@@ -3581,9 +3581,11 @@ fn convert_pdf(
 /// configured model is sent, each `(crop, bytes, mime)`, in page order:
 /// at most `max` of them (`escalation.max_crops`, 0 for no limit) and
 /// `most` bytes ([`MOST_BYTES_SENT_TO_MODEL`]), a page past the bytes left
-/// for the next, as a figure's image is. A page's picture is read to be
-/// told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and dropped when it is
-/// not sent: the pages a model is sent are held in memory until it is.
+/// for the next, as a figure's image is. Those past either are counted, for
+/// the notes, and a page past `max` is not read. A page's picture is read
+/// to be told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and dropped when
+/// it is not sent: the pages a model is sent are held in memory until it
+/// is.
 fn xps_pages_to_send(
     stem: &str,
     pictured: &[(usize, &fluree_doc_xps::PageImage)],
@@ -3595,7 +3597,8 @@ fn xps_pages_to_send(
     let mut out = PagesToSend::default();
     for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
         if max != 0 && out.sent.len() >= max {
-            break;
+            out.over_budget += 1;
+            continue;
         }
         match image(img) {
             Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
@@ -3633,6 +3636,8 @@ struct PagesToSend {
     sent: Vec<(String, Vec<u8>, &'static str)>,
     /// What they count for against the figures' images sent after them.
     counted: SentToModel,
+    /// The pages past `escalation.max_crops`.
+    over_budget: usize,
     /// The pages past the bytes one document sends.
     over_bytes: usize,
 }
@@ -3780,6 +3785,7 @@ fn convert_xps(
         let PagesToSend {
             sent,
             counted,
+            over_budget,
             over_bytes,
         } = xps_pages_to_send(
             stem,
@@ -3791,7 +3797,7 @@ fn convert_xps(
         );
         to_model = counted;
         if !quiet {
-            for note in not_sent_notes(stem, 0, over_bytes, max) {
+            for note in not_sent_notes(stem, over_budget, over_bytes, max) {
                 eprintln!("{note}");
             }
         }
@@ -4930,10 +4936,13 @@ mod tests {
             }
         );
         assert_eq!(to_send.over_bytes, 1);
-        // `escalation.max_crops` still stops it, past the bytes too.
+        // `escalation.max_crops` still stops it, past the bytes too, and
+        // the pages past it are counted, for a note, as those past the
+        // bytes are.
         let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (1, 100), true);
         assert_eq!(to_send.sent.len(), 1);
         assert_eq!(to_send.counted.images, 1);
+        assert_eq!((to_send.over_budget, to_send.over_bytes), (2, 0));
     }
 
     #[test]

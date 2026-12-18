@@ -517,3 +517,59 @@ fn an_xps_documents_pages_and_figures_are_sent_the_model_within_one_limit() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_xps_documents_pages_past_max_crops_are_counted_in_a_note() {
+    // Two pages that are pictures and room for one: the second is not
+    // sent, and a note says so, as it says of a figure's image. A model is
+    // configured whose key it cannot use, so nothing leaves the machine.
+    let dir = scratch("xps-pages-max-crops");
+    let input = dir.join("doc.xps");
+    let pictured = |part: &str| {
+        format!(
+            "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"816\" Height=\"1056\">\
+             <Path Data=\"M 0,0 L 816,0 L 816,1056 L 0,1056 Z\"><Path.Fill><ImageBrush ImageSource=\"/{part}\" \
+             Viewbox=\"0,0,600,800\" ViewboxUnits=\"Absolute\" Viewport=\"0,0,816,1056\" ViewportUnits=\"Absolute\"/>\
+             </Path.Fill></Path></FixedPage>"
+        )
+    };
+    std::fs::write(
+        &input,
+        xps_of(
+            &[pictured("one.png"), pictured("two.png")],
+            &[("one.png", screen(600, 800)), ("two.png", screen(600, 800))],
+        ),
+    )
+    .unwrap();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let key = home.join("key.json");
+    std::fs::write(&key, "{}").unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\nmax_crops = 1\n\
+             [escalation.gemini]\ncredentials = {:?}\n",
+            key.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let words = dir.join("no-words");
+    std::fs::create_dir_all(&words).unwrap();
+    let out = convert(
+        &dir,
+        &input,
+        "text",
+        &["--ocr-words".as_ref(), words.as_os_str()],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(err.matches("the configured model").count(), 1, "{err}");
+    assert!(
+        err.contains(
+            "note: doc: 1 image(s) not sent to the model, past `escalation.max_crops` (1)"
+        ),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
