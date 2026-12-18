@@ -74,7 +74,7 @@ default = ["ocr"]
 # `fdoc` still reads words an outside engine wrote (`--ocr-words`).
 ocr = ["fluree-doc-vision/oar"]
 # Whisper, on this machine (`--transcribe whisper`): whisper.cpp built from
-# source (needs cmake and a C++ compiler), symphonia (MPL-2.0) to decode
-# the sound, the ggml model loaded at run time from `--whisper-model`. Off
-# by default: without it a recording is read by the configured model only.
+# source (needs cmake and a C++ compiler), its ggml model loaded at run time
+# from `--whisper-model`, the sound decoded by the ffmpeg installed. Off by
+# default: without it a recording is read by the configured model only.
 whisper = ["fluree-doc-media/whisper", "fluree-doc-speech/whisper"]

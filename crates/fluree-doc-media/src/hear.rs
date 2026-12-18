@@ -514,7 +514,7 @@ mod tests {
         assert!(r.notes.warnings.iter().any(|w| w.kind == PICTURE_NOT_READ));
     }
 
-    /// Two seconds of a 440 Hz tone in each container probed and the codecs
+    /// A 440 Hz tone, of two seconds (one in `ac3.mkv`), in each container probed and the codecs
     /// recordings are in, those no permissive crate decodes among them.
     #[test]
     fn every_container_and_codec_is_heard() {
@@ -563,7 +563,8 @@ mod tests {
                 .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
                 .count();
             let hz = rises as f32 * 16_000.0 / middle.len() as f32;
-            if !(1_850..=2_400).contains(&ms) || (hz - 440.0).abs() > 10.0 {
+            let long = if name == "ac3.mkv" { 1_000 } else { 2_000 };
+            if !(long - 150..=long + 400).contains(&ms) || (hz - 440.0).abs() > 10.0 {
                 wrong.push(format!("{name} ({what}): {hz} Hz for {ms} ms"));
             }
             let noted: Vec<_> = r
@@ -605,9 +606,9 @@ mod tests {
         let Some(ffmpeg) = ffmpeg() else {
             return;
         };
-        // Its index first, then its packets, cut.
-        let whole = fixture("seg.mp4");
-        let cut = &whole[..whole.len() / 3];
+        // Its duration is stated first, then its packets, cut.
+        let whole = fixture("tracks.mkv");
+        let cut = &whole[..whole.len() / 4];
         let r = hear(
             cut,
             &by(&ffmpeg, None),

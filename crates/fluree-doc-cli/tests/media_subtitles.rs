@@ -64,6 +64,10 @@ fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
         "FDOC_TIER_RESULTS",
         "FDOC_VLM_ANCHORS",
         "FDOC_FFMPEG",
+        "FDOC_TRANSCRIBE",
+        "FDOC_WHISPER_MODEL",
+        "FDOC_WHISPER_VAD",
+        "FDOC_WHISPER_LANGUAGE",
     ] {
         cmd.env_remove(var);
     }
@@ -503,22 +507,45 @@ fn a_large_recording_is_read_where_it_lies() {
 fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(ffmpeg(), "the sound is decoded by ffmpeg");
     let d = workdir("whisper", &[]);
+    let model = std::env::var("FDOC_WHISPER_MODEL").expect("set FDOC_WHISPER_MODEL");
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fluree-doc-speech/tests/fixtures/speech-subtitled.mkv");
     // Its sound says no language, its default track is French: heard, it is
     // English, and that track is read.
-    let (out, err) = ok(&convert(&d, &file, &["-f", "md"]));
+    let (out, err) = ok(&convert(
+        &d,
+        &file,
+        &["--whisper-model", &model, "-f", "md"],
+    ));
     assert!(out.contains("The harbour opens"), "{out}{err}");
     assert!(err.contains("its speech is in en"), "{err}");
     // Said, it is not listened for.
-    let (out, err) = ok(&convert(&d, &file, &["-f", "md", "--audio-language", "fr"]));
+    let (out, err) = ok(&convert(
+        &d,
+        &file,
+        &[
+            "--whisper-model",
+            &model,
+            "-f",
+            "md",
+            "--audio-language",
+            "fr",
+        ],
+    ));
     assert!(out.contains("Le port ouvre"), "{out}");
     assert!(!err.contains("as Whisper hears it"), "{err}");
     // No model is configured, so the speech itself is Whisper's to hear.
     let (out, _) = ok(&convert(
         &d,
         &file,
-        &["-f", "doco", "--transcript", "model"],
+        &[
+            "--whisper-model",
+            &model,
+            "-f",
+            "doco",
+            "--transcript",
+            "model",
+        ],
     ));
     assert!(out.contains("\"engine\": \"whisper\""), "{out}");
     assert!(out.contains("\"decoder\": \"ffmpeg "), "{out}");
@@ -526,7 +553,14 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     // Without ffmpeg the language is not told, and the default is taken.
     let (out, err) = ok(&fdoc_without_ffmpeg(
         &d,
-        &["convert", file.to_str().unwrap(), "-f", "md"],
+        &[
+            "convert",
+            file.to_str().unwrap(),
+            "--whisper-model",
+            &model,
+            "-f",
+            "md",
+        ],
     ));
     assert!(out.contains("Le port ouvre"), "{out}");
     assert!(err.contains("the language it is in is not told"), "{err}");
