@@ -69,7 +69,7 @@
   (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
   `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
   output of a document without these elements, but a media asset's JSON
-  (below). No reader produces them yet.
+  (below).
 - A media asset's section titles carry their span as `time`, not as a
   `turn` with no speaker: a turn is speech. In `--format json` a section
   title's `"turn": {"start_ms": …, "end_ms": …}` is now
