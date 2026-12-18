@@ -276,7 +276,11 @@ fn a_pdfs_photograph_is_cut_from_its_page_and_sent() {
     let r = &readings[0];
     assert_eq!(r["image"], "p0_d0");
     assert_eq!(r["pageIndex"], 0);
-    assert_eq!(r["figure"], "figure-0-image0");
+    // Its description dropped, the figure it would have had is not made,
+    // and nothing names it: the reading and the summary name the picture.
+    assert!(r.get("figure").is_none(), "{r}");
+    assert!(err.contains("image p0_d0"), "{err}");
+    assert!(!err.contains("figure-0-image0"), "{err}");
     // Cut at twice its size in points, with the crop's margin, then shrunk.
     assert_eq!(r["sent"]["width"], 768);
     // Its description dropped, the page gains no figure for it.

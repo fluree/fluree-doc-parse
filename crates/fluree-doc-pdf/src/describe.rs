@@ -273,6 +273,25 @@ pub fn insert_figures(elements: &mut Vec<Element>, plan: &Plan, described: &[&st
     *elements = out;
 }
 
+/// Name by what exists the readings of `plan`'s pictures whose figure was
+/// never put in: a picture with no figure around it gets one only where its
+/// description was kept ([`insert_figures`]), so a reading dropped for it
+/// would name a figure the output does not hold. Such a reading names its
+/// picture alone (`DescriptionReading::image`, its crop's name) and its
+/// page.
+pub fn forget_unplaced_figures(readings: &mut [fluree_doc_model::DescriptionReading], plan: &Plan) {
+    let new: std::collections::HashSet<&str> = plan
+        .candidates
+        .iter()
+        .flat_map(|c| c.new_figures.iter().map(|(id, ..)| id.as_str()))
+        .collect();
+    for r in readings.iter_mut().filter(|r| r.dropped.is_some()) {
+        if r.figure.as_deref().is_some_and(|f| new.contains(f)) {
+            r.figure = None;
+        }
+    }
+}
+
 /// Each candidate of `plan` cut from its page's render at the model's scale
 /// ([`crate::escalate::VLM_RENDER_SCALE`]), handed to `f` one at a time with
 /// its pixels: a page is rendered once for all its candidates, and dropped
@@ -561,5 +580,37 @@ mod tests {
         assert_eq!(few.candidates[1].name, "p0_d1");
         let none = super::plan(&d, &[], &figures, Some(&[2]), 10);
         assert!(none.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_reading_dropped_for_a_picture_with_no_figure_names_the_picture() {
+        let reading = |figure: &str, dropped: Option<&str>| fluree_doc_model::DescriptionReading {
+            figure: Some(figure.into()),
+            image: Some("p0_d0".into()),
+            page: Some(0),
+            time: None,
+            model: None,
+            prompt: "describe-image-v1".into(),
+            sent: fluree_doc_model::Sent {
+                mime: "image/png".into(),
+                bytes: 1,
+                width: None,
+                height: None,
+            },
+            dropped: dropped.map(str::to_string),
+        };
+        let plan = Plan {
+            candidates: vec![candidate(0, "figure-0-image3", bbox(0.0, 0.0, 9.0, 9.0))],
+            ..Default::default()
+        };
+        let mut readings = [
+            reading("figure-0-image3", Some("failed")),
+            reading("figure-0-image3", None),
+            // A figure the analysis found exists, dropped or not.
+            reading("figure-0-1", Some("empty")),
+        ];
+        forget_unplaced_figures(&mut readings, &plan);
+        let figures: Vec<Option<&str>> = readings.iter().map(|r| r.figure.as_deref()).collect();
+        assert_eq!(figures, [None, Some("figure-0-image3"), Some("figure-0-1")]);
     }
 }

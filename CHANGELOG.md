@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A PDF's picture that has no figure of its own, and whose description is
+  dropped, is named by its image in the summary and its reading
+  (`image p0_d0`, no `figure`), not by a figure that was never put in
+  the output (`fluree_doc_pdf::describe::forget_unplaced_figures`).
 - A picture on a PPTX slide is a `doco:Figure` (its alt text, `figure-<slide>-<n>`)
   and is listed as media, as a DOCX's is: read by OCR or a model with
   `fdoc convert`, described with `--describe-images`, listed unread in

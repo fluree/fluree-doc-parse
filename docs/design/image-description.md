@@ -25,7 +25,9 @@ same `Describer` trait a library caller can implement).
 
 An image of a PDF that a figure mostly holds (half its area or more) is
 described as that figure; one no figure holds gains a figure of its own,
-inserted in reading order on its page, if its description is kept.
+inserted in reading order on its page, if its description is kept. A
+reading dropped for such an image names the image (`image p0_d0`) and its
+page, not the figure it would have had.
 
 Three readers do not yet list their pictures, so theirs are not described:
 

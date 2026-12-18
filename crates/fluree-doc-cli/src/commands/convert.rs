@@ -3767,7 +3767,9 @@ fn describe_pdf(
         .collect();
     fluree_doc_pdf::describe::insert_figures(&mut a.elements, &plan, &figures);
     describe::place(&mut a.elements, described.elements);
-    described.readings
+    let mut readings = described.readings;
+    fluree_doc_pdf::describe::forget_unplaced_figures(&mut readings, &plan);
+    readings
 }
 
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF
