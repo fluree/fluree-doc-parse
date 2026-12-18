@@ -198,7 +198,7 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     assert!(text.contains("\"file\": \"talk.en.srt\""), "{text}");
     // Converting the directory reads it with its recording, not alone.
     let (text, err) = ok(&fdoc(&dir, &["convert", "talks", "-f", "text"]));
-    assert!(err.contains("is read as the subtitles of"), "{err}");
+    assert!(err.contains("holds subtitles of"), "{err}");
     // Read as its track would be: a dash opening a line is another voice,
     // where `fdoc convert talk.en.srt` alone keeps it as written.
     assert_eq!(text.trim(), "Good morning.\n\nMorning.\n\nReady?", "{err}");
