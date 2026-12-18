@@ -211,7 +211,7 @@ fn clock(ms: u64) -> String {
 
 /// A stretch of a recording as clock readings: `01:05–01:12`, or `01:05`
 /// for an instant.
-fn clock_span(t: TimeSpan) -> String {
+pub(crate) fn clock_span(t: TimeSpan) -> String {
     let (a, b) = (clock(t.start_ms), clock(t.end_ms));
     if a == b {
         a
@@ -221,12 +221,12 @@ fn clock_span(t: TimeSpan) -> String {
 }
 
 /// The label Markdown sets before the text of an element that is not a
-/// turn but has one of its own: `Description` (or `Description (01:05–01:12)`,
-/// timed) over a model's description, `(01:05, on screen)` before text
+/// turn but has one of its own: `Description:` (or `Description (01:05–01:12):`,
+/// timed) before a model's description, `(01:05, on screen)` before text
 /// shown on the screen, `(01:05)` before any other text a recording places
 /// in time. `None` for every other element. The writer sets it before a
-/// description, a paragraph and a figure's text; a heading, a list item and
-/// a table keep their own form.
+/// description, a paragraph and a figure's text that hold words; a heading,
+/// a list item and a table keep their own form.
 ///
 /// A turn's time is the start alone, where to scrub to; a description's is
 /// its whole span, since it says what a shot shows from its start to its
@@ -240,7 +240,11 @@ pub fn md_label(e: &Element) -> Option<String> {
             None => "Description:".to_string(),
         });
     }
-    if e.turn.is_some() {
+    let own_form = matches!(
+        e.kind.as_str(),
+        "doco:Title" | "doco:SectionTitle" | "doc:ListItem" | "doco:Table"
+    );
+    if e.turn.is_some() || own_form {
         return None;
     }
     let t = e.time?;
@@ -312,18 +316,12 @@ fn md_message(e: &Element, m: &Message) -> String {
 /// A message's header as a paragraph whose attributes name the sender and
 /// the time, and a rule above one that is quoted.
 fn html_message(e: &Element, m: &Message) -> String {
-    let attr = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    };
     let mut attrs = String::new();
     if let Some(f) = m.from.first() {
-        attrs.push_str(&format!(" data-from=\"{}\"", attr(&f.display())));
+        attrs.push_str(&format!(" data-from=\"{}\"", esc_attr(&f.display())));
     }
     if let Some(d) = &m.date {
-        attrs.push_str(&format!(" data-sent-at=\"{}\"", attr(d)));
+        attrs.push_str(&format!(" data-sent-at=\"{}\"", esc_attr(d)));
     }
     format!(
         "{}<p{attrs}>{}</p>\n",
@@ -392,7 +390,7 @@ fn html_turn(e: &Element, t: &Turn) -> String {
     }
     let mut attrs = String::new();
     if let Some(s) = &t.speaker {
-        attrs.push_str(&format!(" data-speaker=\"{}\"", esc(s)));
+        attrs.push_str(&format!(" data-speaker=\"{}\"", esc_attr(s)));
     }
     attrs.push_str(&time_attrs(t.span));
     let body = match speaker_and_words(e, t) {
@@ -442,6 +440,13 @@ fn carries_on_table(elements: &[Element], i: usize) -> bool {
         && e.continues.as_deref() == Some(prev.id.as_str())
         && cols(prev).is_some()
         && cols(prev) == cols(e)
+}
+
+/// Text escaped for a double-quoted attribute's value: as for markup, and
+/// its quote too, or a speaker named `Ada "Red" Park` would end the
+/// attribute at `Red` and leave the rest a stray in the tag.
+fn esc_attr(s: &str) -> String {
+    esc(s).replace('"', "&quot;")
 }
 
 /// Text escaped for HTML markup.
@@ -699,8 +704,14 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
     // one inside it per slide.
     let mut notes_open = false;
     for (i, e) in elements.iter().enumerate() {
-        // A description of the drawing open goes inside it.
-        let of_open = e.kind == DESCRIPTION && e.describes.is_some() && e.describes == open_figure;
+        // A description of the drawing open goes inside it, but not across
+        // the start of a deck's speaker notes: the notes open a section of
+        // their own, which a `<figure>` left open would hold.
+        let of_open = e.kind == DESCRIPTION
+            && e.describes.is_some()
+            && e.describes == open_figure
+            && i > 0
+            && elements[i - 1].notes_for == e.notes_for;
         if open_figure.is_some() && e.kind != "doco:Figure" && !of_open {
             out.push_str("</figure>\n");
             open_figure = None;
@@ -811,15 +822,18 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                     // opens more than once, and ids must be unique.
                     match &e.figure {
                         Some(id) => {
-                            out.push_str(&format!("<figure data-figure=\"{}\">\n", esc(id)))
+                            out.push_str(&format!("<figure data-figure=\"{}\">\n", esc_attr(id)))
                         }
                         None => out.push_str("<figure>\n"),
                     }
                     open_figure = e.figure.clone();
                 }
+                let mut attrs = e.time.map(time_attrs).unwrap_or_default();
+                if e.on_screen {
+                    attrs.push_str(" data-on-screen=\"true\"");
+                }
                 out.push_str(&format!(
-                    "<div class=\"{FIGURE_TEXT_CLASS}\"{}>{}</div>\n",
-                    e.time.map(time_attrs).unwrap_or_default(),
+                    "<div class=\"{FIGURE_TEXT_CLASS}\"{attrs}>{}</div>\n",
                     html_linked(e)
                 ));
             }
@@ -833,13 +847,10 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
             DESCRIPTION => {
                 let mut attrs = format!(
                     " class=\"{DESCRIPTION_CLASS}\" data-provenance=\"{}\"",
-                    esc(e.provenance)
+                    esc_attr(e.provenance)
                 );
                 if let Some(f) = &e.describes {
-                    attrs.push_str(&format!(
-                        " data-describes=\"{}\"",
-                        esc(f).replace('"', "&quot;")
-                    ));
+                    attrs.push_str(&format!(" data-describes=\"{}\"", esc_attr(f)));
                 }
                 if let Some(t) = e.time {
                     attrs.push_str(&time_attrs(t));
@@ -859,7 +870,7 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                     if e.on_screen {
                         attrs.push_str(" data-on-screen=\"true\"");
                     }
-                    let text = html_linked(e).replace('\n', "<br/>\n");
+                    let text = html_linked(&written(e)).replace('\n', "<br/>\n");
                     out.push_str(&format!("<p{attrs}>{text}</p>\n"));
                 }
                 (None, None) => {
@@ -1150,11 +1161,15 @@ pub fn to_markdown_with_options(
                     (Some(t), _) => out.push_str(&format!("{}\n\n", md_turn(e, t))),
                     (None, Some(m)) => out.push_str(&format!("{}\n\n", md_message(e, m))),
                     // Text a recording shows or places in time, after when.
-                    (None, None) if e.time.is_some() => out.push_str(&format!(
-                        "{} {}\n\n",
-                        md_label(e).unwrap_or_default(),
-                        md_linked(e, opts, Context::Block).replace('\n', "  \n")
-                    )),
+                    // One with no words has no label either: a time over
+                    // nothing says nothing, and the projection holds none.
+                    (None, None) if e.time.is_some() && !e.text.trim().is_empty() => {
+                        out.push_str(&format!(
+                            "{} {}\n\n",
+                            md_label(e).unwrap_or_default(),
+                            md_linked(&written(e), opts, Context::Block).replace('\n', "  \n")
+                        ))
+                    }
                     // A paragraph whose lines were stacked by hand keeps their
                     // breaks, as CommonMark hard breaks: a plain line end reads
                     // as a space.
@@ -1268,6 +1283,100 @@ mod tests {
         ] {
             assert!(x.contains(want), "{want}\n{x}");
         }
+    }
+
+    #[test]
+    fn a_heading_in_time_keeps_its_own_form_and_has_no_label() {
+        let mut title = para("Part one", vec![]);
+        title.kind = "doco:SectionTitle".into();
+        title.level = Some(2);
+        title.time = Some(TimeSpan::new(0, 2_000));
+        assert_eq!(md_label(&title), None);
+        assert_eq!(to_markdown(&[title]), "\n## Part one\n\n");
+    }
+
+    #[test]
+    fn a_timed_paragraph_with_no_words_has_no_time_over_it() {
+        let blank = Element {
+            time: Some(TimeSpan::new(5_000, 6_000)),
+            on_screen: true,
+            ..para("  ", vec![])
+        };
+        let els = [para("Before.", vec![]), blank, para("After.", vec![])];
+        let md = to_markdown(&els);
+        assert!(!md.contains("00:05"), "{md}");
+        assert_eq!(crate::doco::to_text(&els), "Before.\n\nAfter.\n");
+    }
+
+    #[test]
+    fn an_attribute_holds_its_quotes_escaped() {
+        let mut said = turn("Ada \"Red\" Park: Hi.", Some("Ada \"Red\" Park"), 1_000);
+        said.figure = None;
+        let mut fig = para("Sales", vec![]);
+        fig.kind = "doco:Figure".into();
+        fig.figure = Some("f\"1".into());
+        let x = to_xhtml(&[said, fig]);
+        assert!(
+            x.contains("data-speaker=\"Ada &quot;Red&quot; Park\""),
+            "{x}"
+        );
+        assert!(x.contains("<figure data-figure=\"f&quot;1\">"), "{x}");
+    }
+
+    #[test]
+    fn a_still_shown_on_the_screen_says_so_in_xhtml() {
+        let mut still = para("Q3 RESULTS", vec![]);
+        still.kind = "doco:Figure".into();
+        still.figure = Some("figure-0-1".into());
+        still.time = Some(TimeSpan::new(65_000, 65_000));
+        still.on_screen = true;
+        let x = to_xhtml(&[still]);
+        assert!(
+            x.contains(
+                "<div class=\"doco-figure-text\" data-start-ms=\"65000\" \
+                 data-end-ms=\"65000\" data-on-screen=\"true\">Q3 RESULTS</div>"
+            ),
+            "{x}"
+        );
+    }
+
+    #[test]
+    fn a_description_in_the_speaker_notes_is_not_held_in_a_slide_s_figure() {
+        let mut fig = para("Sales", vec![]);
+        fig.kind = "doco:Figure".into();
+        fig.figure = Some("figure-0-1".into());
+        let noted = Element {
+            notes_for: Some(0),
+            ..Element::description("A chart.", Some("figure-0-1".into()), "vlm")
+        };
+        let x = to_xhtml(&[fig, noted]);
+        let closed = x.find("</figure>").expect("the figure closes");
+        let notes = x.find("speaker-notes").expect("the notes open");
+        assert!(closed < notes, "{x}");
+        assert!(x.find("doc-description").unwrap() > notes, "{x}");
+    }
+
+    #[test]
+    fn a_timed_paragraph_is_no_part_of_one_a_page_break_cut() {
+        // Two parts linked as a page break's would be, each in time: two
+        // stretches of a recording, never joined into one.
+        let mut a = para("The first words", vec![]);
+        a.id = "p1".into();
+        a.time = Some(TimeSpan::new(1_000, 2_000));
+        let mut b = para("and the next.", vec![]);
+        b.id = "p2".into();
+        b.page = 1;
+        b.continues = Some("p1".into());
+        b.time = Some(TimeSpan::new(3_000, 4_000));
+        let els = [a, b];
+        assert_eq!(
+            crate::doco::to_text(&els),
+            "The first words\n\nand the next.\n"
+        );
+        assert_eq!(
+            to_markdown(&els),
+            "(00:01) The first words\n\n(00:03) and the next.\n\n"
+        );
     }
 
     #[test]

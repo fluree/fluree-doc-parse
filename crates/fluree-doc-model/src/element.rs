@@ -99,9 +99,10 @@ impl Link {
 /// The one notion of time the model has. Speech carries it in its
 /// [`Turn`]; anything else a recording shows, text on the screen, a
 /// description of a shot, a still of the video, carries it as
-/// [`Element::time`]. Every writer reads either through
-/// [`Element::time_span`], so a query for what happened between minute 4
-/// and 5 finds them all by the same two numbers.
+/// [`Element::time`]. DoCO writes either, read through
+/// [`Element::time_span`], as the same `doc:startMs` and `doc:endMs`, so a
+/// query for what happened between minute 4 and 5 finds them all by the
+/// same two numbers.
 ///
 /// `start_ms == end_ms` is an instant: a frame, a caption flashed for less
 /// than the source can time. `start_ms > end_ms` is no span: a reader
@@ -1055,7 +1056,10 @@ impl Notes {
     /// routes it like a capture, and nothing tells the two apart until a
     /// reader has read it. So a writer is given the regions only when its
     /// caller asks for them (`fdoc convert --unread-regions`); otherwise
-    /// they are said on stderr alone, beside the output, not in it.
+    /// they are said on stderr alone, beside the output, not in it. A
+    /// description a caller asked for and a model's answer could not give
+    /// ([`DescriptionReading::dropped`]) is said too: the output is without
+    /// it.
     pub fn summary(&self) -> Option<String> {
         let mut said: Vec<String> = Vec::new();
         // What the output is missing: the pages nothing read, then those a
@@ -1148,7 +1152,68 @@ impl Notes {
                 at.join("; ")
             ));
         }
+        // A description a caller asked for that a model's answer could not
+        // give: the output is without it, as it is without an unread
+        // page's text, and a figure nobody described must not pass for one
+        // whose description failed. Each is named by what it was to
+        // describe, the first few, and the rest counted; every reading is in
+        // `doc:descriptionReadings`.
+        let dropped: Vec<&DescriptionReading> = self
+            .descriptions
+            .iter()
+            .filter(|r| r.dropped.is_some())
+            .collect();
+        if !dropped.is_empty() {
+            let mut why: Vec<&str> = dropped
+                .iter()
+                .filter_map(|r| r.dropped.as_deref())
+                .collect();
+            why.sort_unstable();
+            why.dedup();
+            let mut named: Vec<String> = dropped
+                .iter()
+                .take(DROPPED_NAMED)
+                .map(|r| r.subject())
+                .collect();
+            if dropped.len() > DROPPED_NAMED {
+                named.push(format!("{} more", dropped.len() - DROPPED_NAMED));
+            }
+            let one = dropped.len() == 1;
+            said.push(format!(
+                "{} description{} asked of a model {} dropped ({}), not written: {}.",
+                dropped.len(),
+                if one { "" } else { "s" },
+                if one { "was" } else { "were" },
+                why.join(", "),
+                named.join("; ")
+            ));
+        }
         (!said.is_empty()).then(|| format!("fluree-doc-parse: {}", said.join(" ")))
+    }
+}
+
+/// How many dropped descriptions [`Notes::summary`] names before it counts
+/// the rest: a line for a person, where a document of a thousand pictures
+/// whose every answer failed would otherwise make a line of a thousand.
+const DROPPED_NAMED: usize = 5;
+
+impl DescriptionReading {
+    /// What the reading was to describe, for a person: the figure, else
+    /// the picture, else the stretch of the recording, else the page.
+    fn subject(&self) -> String {
+        if let Some(f) = &self.figure {
+            return f.clone();
+        }
+        if let Some(i) = &self.image {
+            return format!("image {i}");
+        }
+        if let Some(t) = self.time {
+            return crate::emit::clock_span(t);
+        }
+        match self.page {
+            Some(p) => format!("page {}", p + 1),
+            None => "the document".to_string(),
+        }
     }
 }
 
@@ -1208,6 +1273,60 @@ mod tests {
              This output is missing it."
         );
         assert!(is_past_limit(PAST_WORK_LIMIT) && !is_past_limit("LaterPage"));
+    }
+
+    #[test]
+    fn a_description_a_model_could_not_give_is_said_and_one_taken_is_not() {
+        use super::*;
+        let reading = |figure: Option<&str>, dropped: Option<&str>| DescriptionReading {
+            figure: figure.map(Into::into),
+            image: None,
+            page: Some(2),
+            time: None,
+            model: Some("a-model".into()),
+            prompt: "describe-image-v1".into(),
+            sent: Sent {
+                mime: "image/png".into(),
+                bytes: 1,
+                width: Some(1),
+                height: Some(1),
+            },
+            dropped: dropped.map(Into::into),
+        };
+        let taken = Notes {
+            descriptions: vec![reading(Some("figure-0-1"), None)],
+            ..Default::default()
+        };
+        assert_eq!(taken.summary(), None);
+        let shot = DescriptionReading {
+            time: Some(TimeSpan::new(65_000, 72_250)),
+            page: None,
+            ..reading(None, Some("invalid"))
+        };
+        let notes = Notes {
+            descriptions: vec![
+                reading(Some("figure-0-1"), None),
+                reading(Some("figure-2-4"), Some("empty")),
+                reading(None, Some("refused")),
+                shot,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            notes.summary().unwrap(),
+            "fluree-doc-parse: 3 descriptions asked of a model were dropped \
+             (empty, invalid, refused), not written: figure-2-4; page 3; 01:05–01:12."
+        );
+        // A thousand failed, five named: a line, not a page.
+        let many = Notes {
+            descriptions: (0..1000)
+                .map(|i| reading(Some(&format!("figure-{i}")), Some("empty")))
+                .collect(),
+            ..Default::default()
+        };
+        let s = many.summary().unwrap();
+        assert!(s.ends_with("figure-3; figure-4; 995 more."), "{s}");
+        assert!(s.starts_with("fluree-doc-parse: 1000 descriptions"), "{s}");
     }
 
     #[test]

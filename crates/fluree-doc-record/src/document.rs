@@ -6,7 +6,7 @@ use crate::record::{
 };
 use crate::values::moment;
 use crate::RecordError;
-use fluree_doc_model::{DocumentInfo, Element, Turn};
+use fluree_doc_model::{DocumentInfo, Element, TimeSpan, Turn};
 use fluree_doc_transcript::{caption_turns_within, Caption};
 use std::collections::HashSet;
 use std::mem::size_of;
@@ -169,10 +169,12 @@ fn read_into(
     for part in read.parts {
         if let Some(s) = part.section {
             // Its title was spent at its block with the section, and is
-            // spent again as the element's text.
+            // spent again as the element's text. Its span is the section's
+            // `time`, not a turn: a turn is speech, and nobody says a
+            // chapter's title.
             spend(budget, &s.title, &s.at)?;
             let section = Element {
-                turn: Some(Turn::new(None, s.start_ms, s.end_ms)),
+                time: Some(TimeSpan::new(s.start_ms, s.end_ms)),
                 ..heading(s.title, section_level, &s.at, tag)
             };
             budget.push(&mut elements, section, &[])?;
@@ -1193,7 +1195,7 @@ mod tests {
     #[test]
     fn a_recording_reads_as_its_sections_and_what_was_said_in_each() {
         let c = read_document(&asset(), &asset_plan());
-        /// Kind, level, text, and the turn's start and end.
+        /// Kind, level, text, and its start and end.
         type Read<'a> = (&'a str, Option<usize>, &'a str, Option<(u64, u64)>);
         let read: Vec<Read> = c
             .elements
@@ -1203,7 +1205,7 @@ mod tests {
                     e.kind.as_str(),
                     e.level,
                     e.text.as_str(),
-                    e.turn.as_ref().map(|t| (t.span.start_ms, t.span.end_ms)),
+                    e.time_span().map(|t| (t.start_ms, t.end_ms)),
                 )
             })
             .collect();
@@ -1258,6 +1260,18 @@ mod tests {
         assert_eq!(paths[0], "Meta:MAINTITLE");
         assert_eq!(paths[1], "Stratum:SUBTITLES");
         assert_eq!(paths[2], "Stratum:CHAPTERS");
+        // A section is placed in time, and is no speech: only what was
+        // said is a turn.
+        for e in &c.elements {
+            assert_eq!(
+                e.turn.is_some(),
+                e.kind == "doco:Paragraph",
+                "{}: {:?}",
+                e.text,
+                e.turn
+            );
+        }
+        assert_eq!(c.elements[2].time, Some(TimeSpan::new(10_000, 20_000)));
     }
 
     // Grouping captions into turns holds them over again while it works,
