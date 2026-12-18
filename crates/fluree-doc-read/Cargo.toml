@@ -33,6 +33,9 @@ fluree-doc-image.workspace = true
 # The image signatures and extensions only: a PDF, an XPS document and an
 # image are told here and read through the page layout by their own crates.
 fluree-doc-pdf.workspace = true
+# Audio and video by their container: told here, read by the caller with
+# a model.
+fluree-doc-media.workspace = true
 
 [dev-dependencies]
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
