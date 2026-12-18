@@ -989,14 +989,21 @@ def media() -> list[tuple[str, bytes]]:
     """The media target's seeds: each committed recording (`fluree-doc-media`'s
     fixtures, made by ffmpeg from synthetic sources) after a 0, read as a
     recording, and model answers after an odd byte, placed."""
-    out = [(f.name, b"\0" + f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    out = [(f.name, b"\0" + f.read_bytes()) for f in media_fixtures()]
     out += [(name, bytes([pick]) + data) for name, pick, data in MEDIA_ANSWERS]
     return out
 
 
+def media_fixtures() -> list[Path]:
+    """The committed recordings: the fixtures directory's files, its README
+    and the subtitle sources and scripts under `subtitles/` left out."""
+    return [f for f in sorted(MEDIA_FIXTURES.iterdir()) if f.is_file() and f.suffix != ".md"]
+
+
 def media_split() -> list[tuple[str, bytes]]:
-    """The media_split target's seeds: each committed recording as it is."""
-    return [(f.name, f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    """The media_split target's seeds: each committed recording as it is,
+    its text tracks read as its packets are."""
+    return [(f.name, f.read_bytes()) for f in media_fixtures()]
 
 
 def main() -> None:

@@ -708,6 +708,7 @@ dependencies = [
 name = "fluree-doc-media"
 version = "1.0.0"
 dependencies = [
+ "flate2",
  "fluree-doc-model",
  "fluree-doc-transcript",
  "image",
