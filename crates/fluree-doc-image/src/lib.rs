@@ -26,6 +26,8 @@ use fluree_doc_vision::{Layout, OcrEngine, Pixels};
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageReader};
 use std::io::Cursor;
 
+pub mod describe;
+
 /// An image decoded upright.
 #[derive(Debug, Clone)]
 pub struct Decoded {
@@ -355,7 +357,12 @@ fn max_tiff_pages() -> usize {
 /// an engine misreads what it reads. Transparent pixels are laid over
 /// white, as a page draws them.
 pub fn texty(image: &Decoded) -> bool {
-    let p = &image.pixels;
+    pixels_texty(&image.pixels)
+}
+
+/// [`texty`] of pixels, however they were come by: decoded, or cut from a
+/// page's render.
+pub(crate) fn pixels_texty(p: &Pixels) -> bool {
     p.width.min(p.height) >= fluree_doc_pdf::route::MIN_TEXT_LINE_PX
         && fluree_doc_vision::texty::pixels_look_like_text(p)
 }
@@ -798,7 +805,10 @@ pub fn read_placed(
 /// which mean nothing on a page without geometry, so they are dropped. A
 /// heading read in a screenshot is a heading of the screen, not of the
 /// document: it is read as a paragraph, so the document's outline stays its
-/// own. Tables stay tables. Ids are renumbered in order, and an element's
+/// own. Tables stay tables, and a description of the image
+/// ([`describe::settle`]) stays a description, placed after the text read
+/// in it where it follows that text in the reading. Ids are renumbered in
+/// order, and an element's
 /// reference to another by id (`resumes`, `continues`) follows it: the
 /// document's to the document's elements, a reading's to that reading's
 /// own, and one a reading makes to an element it does not hold is dropped.
@@ -843,7 +853,7 @@ pub fn place_after_figures(
                 }
                 r.page = page;
                 r.bbox = None;
-                if r.kind != "doco:Table" {
+                if r.kind != "doco:Table" && !describe::is_description(&r) {
                     r.kind = "doco:Paragraph".into();
                     r.level = None;
                 }

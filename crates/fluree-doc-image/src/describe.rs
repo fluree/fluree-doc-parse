@@ -1,0 +1,810 @@
+//! Pictures described by a model, on request: which are sent, how small,
+//! with what prompt, and what of the answer is kept.
+//!
+//! The engine makes no call. It decides what a model is sent ([`prepare`],
+//! [`picture_requests`], [`image_request`]), supplies the prompt
+//! ([`prompt`]), and settles what comes back ([`settle`]): an answer kept
+//! becomes a [`DESCRIPTION`] element of the figure it describes, placed
+//! after it ([`place`]), and every answer, kept or dropped, a
+//! [`DescriptionReading`] for `Notes::descriptions`. A caller sends the
+//! requests however it reaches its model, through a [`Describer`] or on its
+//! own.
+//!
+//! Three rules choose what is sent, all of which must hold:
+//!
+//! - **Not too small**: under the floor a model is sent a document's
+//!   picture ([`fluree_doc_model::under_model_floor`]: 48 pixels on the
+//!   short side, 400 on the long one), it is an icon, a rule or a
+//!   signature's logo, and a sentence about it says nothing the document
+//!   needs.
+//! - **Not text**: a picture holding lines of text (a scan, a screenshot of
+//!   text, a photographed form), by the pixel probe's rule for them judged
+//!   at the size it would be sent at ([`prepare`]), is OCR's, or the
+//!   escalation's, and is not described. So is a PDF page that is a scan
+//!   (`fluree_doc_pdf::describe`).
+//! - **Each image once, within an allowance** ([`Allowance`]): a logo drawn
+//!   on every page is sent once, and placed after each figure that draws it;
+//!   past the images or the bytes one document sends, the rest are not sent,
+//!   and counted.
+//!
+//! And three make it cheap: the image is shrunk to [`MAX_SENT_SIDE`] on its
+//! long side, never enlarged, and sent as a JPEG or a PNG, whichever is
+//! smaller ([`encode`]); only the longest side is bounded, so the aspect
+//! ratio is kept.
+
+use crate::{decode, header, Decoded};
+use fluree_doc_model::{
+    DescriptionReading, Element, Media, Picture, PictureReader, Sent, Unread, DESCRIPTION,
+};
+use fluree_doc_vision::{Layout, Pixels};
+use image::{DynamicImage, ImageBuffer};
+use std::io::Cursor;
+
+/// The name and version of [`prompt`]'s words, recorded in each reading
+/// (`DescriptionReading::prompt`). A change to the words is a new version.
+pub const PROMPT_NAME: &str = "describe-image-v1";
+
+/// The longest side, in pixels, of an image sent to be described. 768: one
+/// tile of the provider's image tiling (Gemini 2.x bills an image whose
+/// sides both fit in 384 pixels as 258 tokens, and a larger one as 258 per
+/// 768 × 768 tile), so a picture of any shape up to 768 on its long side is
+/// one tile, where 1024 is two to four and 1536 four or more. Gemini 3
+/// bills an image at most 1,120 tokens at its default resolution whatever
+/// its size, so the cap does not raise its cost either way; it bounds the
+/// bytes sent and the time the model takes to receive them. A short
+/// paragraph of what a picture shows needs no more pixels: the labels a
+/// larger image would make legible are what the description is told not to
+/// transcribe. Measured in `docs/design/image-description.md`.
+pub const MAX_SENT_SIDE: u32 = 768;
+
+/// The JPEG quality an image is encoded at to be sent: where a photograph
+/// loses nothing a description needs, at about a tenth of its PNG's size.
+pub const JPEG_QUALITY: u8 = 85;
+
+/// The longest description kept, in characters. The prompt asks for three
+/// sentences at most, under 400 characters in English; an answer past this
+/// is a transcription or a ramble, and dropped (`invalid`) rather than cut.
+pub const MAX_DESCRIPTION_CHARS: usize = 1500;
+
+/// What the prompt asks a model to answer, alone, for an image with nothing
+/// to describe: the answer is dropped (`empty`), whatever the language.
+pub const NOTHING: &str = "NONE";
+
+/// How much one document sends to be described.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allowance {
+    /// Images sent.
+    pub images: usize,
+    /// Bytes of the images sent, as encoded ([`Image::bytes`]).
+    pub bytes: u64,
+}
+
+impl Allowance {
+    /// A document's: 64 images, and 32 MiB of them as sent. At the cap of
+    /// [`MAX_SENT_SIDE`] a JPEG photograph runs to 100 to 200 KiB, so the
+    /// bytes bound only a document of large PNG drawings. 64 images is a
+    /// long report's figures, or a deck's; at Gemini 3's 1,120 input tokens
+    /// an image, about 72,000 input tokens, and some 10,000 written.
+    pub const DOCUMENT: Allowance = Allowance {
+        images: 64,
+        bytes: 32 << 20,
+    };
+}
+
+impl Allowance {
+    /// `image`, charged to what is left: one image and its bytes. Past
+    /// either, declined, and nothing is charged; past the bytes, nothing
+    /// more is taken, since what is left could only be taken by smaller
+    /// images, each decoded and shrunk to find its size.
+    pub fn take(&mut self, image: Image) -> Result<Image, Declined> {
+        let size = image.bytes.len() as u64;
+        if self.images == 0 || self.bytes == 0 {
+            return Err(Declined::PastAllowance);
+        }
+        if size > self.bytes {
+            self.bytes = 0;
+            return Err(Declined::PastAllowance);
+        }
+        self.images -= 1;
+        self.bytes -= size;
+        Ok(image)
+    }
+
+    /// Whether anything more may be taken.
+    pub fn is_spent(&self) -> bool {
+        self.images == 0 || self.bytes == 0
+    }
+}
+
+impl Default for Allowance {
+    fn default() -> Self {
+        Allowance::DOCUMENT
+    }
+}
+
+/// How pictures are described.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The language the descriptions are written in, as a caller names it
+    /// (`fr`, `German`): the document's, where the caller knows it. `None`
+    /// asks for the language of the text the picture shows, else English.
+    pub language: Option<String>,
+    pub allowance: Allowance,
+}
+
+/// An image as it is sent to be described.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    /// `image/jpeg` or `image/png`.
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    /// Its size as sent, after any shrinking.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Image({} {}×{}, {} bytes)",
+            self.mime,
+            self.width,
+            self.height,
+            self.bytes.len()
+        )
+    }
+}
+
+impl Image {
+    /// What was sent, for the reading.
+    pub fn sent(&self) -> Sent {
+        Sent {
+            mime: self.mime.to_string(),
+            bytes: self.bytes.len() as u64,
+            width: Some(self.width),
+            height: Some(self.height),
+        }
+    }
+}
+
+/// Why a picture is not sent to be described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declined {
+    /// Under the floor a model is sent ([`fluree_doc_model::under_model_floor`]).
+    Small { width: u32, height: u32 },
+    /// The pixel probe takes it for text: OCR's, not a description's.
+    Text,
+    /// A PDF page that is a scan, or an image the size of its page: OCR's
+    /// or the escalation's.
+    Scan,
+    /// Past the document's [`Allowance`].
+    PastAllowance,
+    /// Not an image this crate decodes (a drawing kept as EMF or WMF, a
+    /// GIF, a WebP): nothing could send it.
+    Unsupported(String),
+    /// It does not decode, or decodes cut short.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Declined::Small { width, height } => write!(
+                f,
+                "{width} × {height} pixels, under the {} × {} a model is sent",
+                fluree_doc_model::MIN_SHORT_SIDE_PX,
+                fluree_doc_model::MIN_LONG_SIDE_PX
+            ),
+            Declined::Text => f.write_str("it looks like text, which OCR reads"),
+            Declined::Scan => f.write_str("a scanned page, which OCR reads"),
+            Declined::PastAllowance => {
+                f.write_str("past the images or the bytes one document sends to be described")
+            }
+            Declined::Unsupported(e) | Declined::Unreadable(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The words a model is asked to describe an image with, in `language`
+/// where one is given ([`Options::language`]). Named [`PROMPT_NAME`].
+///
+/// What it asks, and why: a paragraph a reader of the document's text
+/// would want in the image's place, so plain text and short; what kind of
+/// image it is first, as that is what a search for "the chart of …" finds;
+/// nothing the image does not show, since a guessed name becomes an entity
+/// a graph believes; for a chart, its type, what it compares and its trend,
+/// but not its labels and numbers, which OCR or the escalation transcribe
+/// and which, retyped by a model, would be a second, unchecked copy of the
+/// document's figures; and [`NOTHING`] where there is nothing to say, so an
+/// empty answer is told from a refusal in any language.
+pub fn prompt(language: Option<&str>) -> String {
+    let language = match language.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(l) => format!("Write in this language: {l}."),
+        None => "Write in the language of the text the image shows, or in English if it \
+                 shows none."
+            .to_string(),
+    };
+    format!(
+        "Describe this image, taken from a document, for a reader who cannot see it.\n\
+         \n\
+         Answer with one short paragraph of plain text, three sentences at most: no \
+         Markdown, no heading, no list.\n\
+         Start with what kind of image it is (a photograph, a chart, a diagram, a map, a \
+         logo, an illustration, a screenshot) and say what it shows.\n\
+         Be factual: describe only what can be seen. Do not guess at names, places, dates \
+         or purposes the image does not make plain.\n\
+         For a chart or a graph, say what type it is, what it compares and its overall \
+         trend or most notable difference. Do not list its labels, its values or its \
+         legend.\n\
+         Do not transcribe the text the image shows; name a title or a brand only where it \
+         says what the image is.\n\
+         {language}\n\
+         If the image shows nothing to describe (it is blank, or nothing but text), answer \
+         exactly {NOTHING}."
+    )
+}
+
+/// The size an image of `width` × `height` is sent at: shrunk to
+/// [`MAX_SENT_SIDE`] on its long side, its aspect ratio kept, no side under
+/// one pixel; as it is when it already fits. Never enlarged.
+pub fn sent_size(width: u32, height: u32) -> (u32, u32) {
+    within(width, height, MAX_SENT_SIDE)
+}
+
+/// `width` × `height` shrunk to `cap` on its long side, as [`sent_size`].
+fn within(width: u32, height: u32, cap: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if long <= cap {
+        return (width, height);
+    }
+    let scale = f64::from(cap) / f64::from(long);
+    let side = |s: u32| ((f64::from(s) * scale).round() as u32).clamp(1, cap);
+    (side(width), side(height))
+}
+
+/// What a picture is sent as, if it is sent: under the floor, or taken for
+/// text by the pixel probe, it is not ([`Declined`]); else shrunk and
+/// encoded ([`encode`]).
+pub fn prepare(pixels: Pixels) -> Result<Image, Declined> {
+    let (width, height) = (pixels.width, pixels.height);
+    if fluree_doc_model::under_model_floor(width, height) {
+        return Err(Declined::Small { width, height });
+    }
+    let img = shrunk(pixels, MAX_SENT_SIDE).map_err(Declined::Unreadable)?;
+    if looks_like_text(&img) {
+        return Err(Declined::Text);
+    }
+    encoded_image(img).map_err(Declined::Unreadable)
+}
+
+/// Whether `img`, shrunk to be sent, holds lines of text: the pixel
+/// probe's rule for them ([`fluree_doc_vision::texty::lines_of_text`]), as
+/// [`crate::texty`] applies it, alone. A scan, a screenshot of text or a
+/// photographed form holds them; a photograph, a chart or a logo does not,
+/// however much of it is dark marks on a light ground, which is the
+/// probe's other rule ([`fluree_doc_vision::texty::ink_on_paper`]). That
+/// rule is there for OCR, which costs nothing per image and is better
+/// asked of a chart than not; for a description it would turn away the
+/// charts and the pictures on a plain ground the description is for.
+///
+/// Probed as sent, not as stored: at a phone's or a camera's full
+/// resolution, fur, foliage or a lattice of girders makes rows of narrow
+/// runs on a ground that the rule takes for lines; shrunk to
+/// [`MAX_SENT_SIDE`] they blur into the texture they are, while a screen's
+/// or a scan's lines of text stay lines (a 14-pixel line of a 1,920-pixel
+/// screen comes out 5 pixels high, over the rule's least of 4). Measured in
+/// `docs/design/image-description.md`.
+fn looks_like_text(img: &DynamicImage) -> bool {
+    let (w, h) = (img.width(), img.height());
+    if w.min(h) < fluree_doc_pdf::route::MIN_TEXT_LINE_PX {
+        return false;
+    }
+    // The probe's grey: the mean of the channels, transparency laid over
+    // white, as a page draws it.
+    let luma: Vec<u8> = match img {
+        DynamicImage::ImageLuma8(b) => b.to_vec(),
+        DynamicImage::ImageRgb8(b) => b
+            .chunks_exact(3)
+            .map(|c| ((u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3) as u8)
+            .collect(),
+        other => other
+            .to_rgba8()
+            .chunks_exact(4)
+            .map(|c| {
+                let a = u32::from(c[3]);
+                let m = (u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3;
+                ((m * a + 255 * (255 - a)) / 255) as u8
+            })
+            .collect(),
+    };
+    fluree_doc_vision::texty::lines_of_text(w as usize, h as usize, &luma)
+}
+
+/// As [`prepare`], for a drawing whose text the document's own text layer
+/// already holds (a chart a PDF draws in vectors): the pixel probe would
+/// take its labels for text, and there is nothing OCR would read in it that
+/// the layer does not, so only the floor applies.
+pub fn prepare_drawing(pixels: Pixels) -> Result<Image, Declined> {
+    let (width, height) = (pixels.width, pixels.height);
+    if fluree_doc_model::under_model_floor(width, height) {
+        return Err(Declined::Small { width, height });
+    }
+    encode(pixels).map_err(Declined::Unreadable)
+}
+
+/// As [`prepare`], of an image's encoded bytes (a PNG, a JPEG, a TIFF): its
+/// header measured against the floor before anything is decoded, then
+/// decoded within [`crate::MAX_PIXELS`]. An image cut short is not sent:
+/// part of it would be blank, and a description of a blank would be the
+/// decoder's, not the image's.
+pub fn prepare_encoded(bytes: &[u8]) -> Result<Image, Declined> {
+    let h = header(bytes).map_err(Declined::Unreadable)?;
+    if fluree_doc_model::under_model_floor(h.width, h.height) {
+        return Err(Declined::Small {
+            width: h.width,
+            height: h.height,
+        });
+    }
+    prepare_decoded(decode(bytes).map_err(Declined::Unreadable)?)
+}
+
+/// As [`prepare`], of an image decoded ([`decode`]): refused cut short.
+pub fn prepare_decoded(image: Decoded) -> Result<Image, Declined> {
+    if image.truncated {
+        return Err(Declined::Unreadable(
+            "the image ends before its pixels do".into(),
+        ));
+    }
+    prepare(image.pixels)
+}
+
+/// Shrink `pixels` to [`sent_size`] and encode them as what is smaller of a
+/// JPEG at [`JPEG_QUALITY`] and a PNG: a photograph comes out a JPEG, a
+/// flat drawing or a logo of few colours often a PNG. An image with
+/// transparency is a PNG: a JPEG would lay it over a colour of its own
+/// choosing. One fully opaque is taken as colour or grey alone.
+///
+/// Shrunk by averaging the pixels each output pixel covers
+/// ([`image::imageops::thumbnail`]): one pass over the source whatever the
+/// ratio, as fast as a nearest pick and without its aliasing.
+pub fn encode(pixels: Pixels) -> Result<Image, String> {
+    encode_within(pixels, MAX_SENT_SIDE)
+}
+
+/// As [`encode`], shrunk to `cap` on the long side rather than
+/// [`MAX_SENT_SIDE`]: what the cap was measured with
+/// (`examples/describe_cost.rs`).
+pub fn encode_within(pixels: Pixels, cap: u32) -> Result<Image, String> {
+    encoded_image(shrunk(pixels, cap)?)
+}
+
+/// `pixels` as an image shrunk to `cap` on its long side ([`within`]): grey
+/// stays grey, and RGBA all opaque becomes RGB, so it may be a JPEG.
+fn shrunk(pixels: Pixels, cap: u32) -> Result<DynamicImage, String> {
+    let (w, h) = (pixels.width, pixels.height);
+    let (sw, sh) = within(w, h, cap.max(1));
+    let bad = || "the pixels do not fill the image".to_string();
+    let img = match pixels.layout {
+        Layout::Luma8 => {
+            DynamicImage::ImageLuma8(ImageBuffer::from_raw(w, h, pixels.data).ok_or_else(bad)?)
+        }
+        Layout::Rgb8 => {
+            DynamicImage::ImageRgb8(ImageBuffer::from_raw(w, h, pixels.data).ok_or_else(bad)?)
+        }
+        Layout::Rgba8 => {
+            let opaque = pixels.data.chunks_exact(4).all(|p| p[3] == u8::MAX);
+            let rgba = ImageBuffer::from_raw(w, h, pixels.data).ok_or_else(bad)?;
+            let img = DynamicImage::ImageRgba8(rgba);
+            if opaque {
+                DynamicImage::ImageRgb8(img.into_rgb8())
+            } else {
+                img
+            }
+        }
+    };
+    if (sw, sh) == (w, h) {
+        return Ok(img);
+    }
+    Ok(match img {
+        DynamicImage::ImageLuma8(b) => {
+            DynamicImage::ImageLuma8(image::imageops::thumbnail(&b, sw, sh))
+        }
+        DynamicImage::ImageRgb8(b) => {
+            DynamicImage::ImageRgb8(image::imageops::thumbnail(&b, sw, sh))
+        }
+        other => DynamicImage::ImageRgba8(image::imageops::thumbnail(&other.into_rgba8(), sw, sh)),
+    })
+}
+
+/// `img` as what is smaller of a JPEG at [`JPEG_QUALITY`] and a PNG, a PNG
+/// where it has transparency.
+fn encoded_image(img: DynamicImage) -> Result<Image, String> {
+    let png = encoded(&img, image::ImageFormat::Png)?;
+    let jpeg = if img.color().has_alpha() {
+        None
+    } else {
+        Some(encoded(&img, image::ImageFormat::Jpeg)?)
+    };
+    let (mime, bytes) = match jpeg {
+        Some(j) if j.len() < png.len() => ("image/jpeg", j),
+        _ => ("image/png", png),
+    };
+    Ok(Image {
+        mime,
+        bytes,
+        width: img.width(),
+        height: img.height(),
+    })
+}
+
+/// `img` encoded as `format`: a JPEG at [`JPEG_QUALITY`].
+fn encoded(img: &DynamicImage, format: image::ImageFormat) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    match format {
+        image::ImageFormat::Jpeg => {
+            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+            img.write_with_encoder(enc).map_err(|e| e.to_string())?;
+        }
+        _ => img
+            .write_to(&mut Cursor::new(&mut out), format)
+            .map_err(|e| e.to_string())?,
+    }
+    Ok(out)
+}
+
+/// One image to be described, and where its description goes.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// The figures that draw it, in reading order (`Element::figure`): its
+    /// description is placed after each. Empty for an image read on its
+    /// own, whose description is the whole document's.
+    pub figures: Vec<String>,
+    /// The name the image goes by: a placed picture's tag (`m1`), a PDF
+    /// crop's name (`p3_d0`), `p0_full` for an image read on its own.
+    pub image: String,
+    /// Its page, for a document with pages.
+    pub page: Option<usize>,
+    /// What is sent.
+    pub sent: Image,
+    /// What it is sent with ([`prompt`]).
+    pub prompt: String,
+}
+
+/// What a model answered for one [`Request`]: its text, `None` for no
+/// text, or why the request failed.
+pub type Answer = Result<Option<String>, String>;
+
+/// What sends an image to a model and gives back what it wrote: a caller's,
+/// since the engine makes no call. `fdoc convert --describe-images` sends
+/// through its configured provider.
+pub trait Describer: Sync {
+    /// The model, as the caller names it, for the reading
+    /// (`DescriptionReading::model`).
+    fn model(&self) -> Option<String>;
+    /// Describe `image` as `prompt` asks.
+    fn describe(&self, image: &Image, prompt: &str) -> Answer;
+}
+
+/// What came of the requests sent.
+#[derive(Debug, Clone, Default)]
+pub struct Described {
+    /// The descriptions kept, one after each figure drawing the image, in
+    /// the order of the requests: [`DESCRIPTION`] elements, `provenance`
+    /// `vlm`, each naming its figure (`Element::describes`), on its page.
+    pub elements: Vec<Element>,
+    /// A reading for each request, kept or dropped, for `Notes::descriptions`.
+    pub readings: Vec<DescriptionReading>,
+    /// Each answer dropped, by the image's name, with why: to be said on
+    /// stderr, as the output says it only in its readings.
+    pub dropped: Vec<(String, String)>,
+}
+
+/// Why an answer is not kept as a description, if it is not: `empty` for
+/// no text or [`NOTHING`], `refused` for a model declining, `invalid` for an
+/// answer longer than [`MAX_DESCRIPTION_CHARS`]. Kept, its text is one
+/// paragraph: its lines and runs of spaces as single spaces, and any
+/// character no format writes taken out.
+pub fn kept(answer: Option<&str>) -> Result<String, &'static str> {
+    let text: String = answer
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|&c| !fluree_doc_model::is_stray_control(c))
+        .collect();
+    let bare = text.trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
+    if bare.is_empty() || bare.eq_ignore_ascii_case(NOTHING) {
+        return Err("empty");
+    }
+    if refuses(&text) {
+        return Err("refused");
+    }
+    if text.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err("invalid");
+    }
+    Ok(text)
+}
+
+/// Whether `text` opens as a model declining to describe: the forms the
+/// models measured decline in, in English (asked to write in another
+/// language, a model declines in it as often as not, and the prompt's
+/// [`NOTHING`] is what catches that). A description opens with what the
+/// image is, never with "I".
+fn refuses(text: &str) -> bool {
+    const OPENINGS: [&str; 12] = [
+        "i'm sorry",
+        "i am sorry",
+        "sorry",
+        "i can't",
+        "i cannot",
+        "i can not",
+        "i'm unable",
+        "i am unable",
+        "i'm not able",
+        "i am not able",
+        "unable to",
+        "as an ai",
+    ];
+    let lower = text.trim_start().to_lowercase().replace('\u{2019}', "'");
+    OPENINGS.iter().any(|o| lower.starts_with(o))
+}
+
+/// Settle the `answers` to the `requests` sent, one for one, written by
+/// `model`: each kept becomes a description after each figure drawing its
+/// image ([`Described::elements`]), each, kept or not, a reading. A request
+/// answered with an error is a reading dropped as `failed`, as an empty or
+/// a refused one is: a description is added to a document, never in place
+/// of its own text, so a document whose descriptions failed is still the
+/// document, and says why its readings did.
+pub fn settle(requests: Vec<Request>, answers: Vec<Answer>, model: Option<String>) -> Described {
+    let mut out = Described::default();
+    for (r, answer) in requests.into_iter().zip(answers) {
+        let got = match answer {
+            Ok(text) => kept(text.as_deref()).map_err(str::to_string),
+            Err(e) => Err(format!("failed: {e}")),
+        };
+        let dropped = got.as_ref().err().map(|why| {
+            // The reading names why in a word; stderr says it whole.
+            why.split(':').next().unwrap_or(why).to_string()
+        });
+        if let Err(why) = &got {
+            out.dropped.push((r.image.clone(), why.clone()));
+        }
+        out.readings.push(DescriptionReading {
+            figure: r.figures.first().cloned(),
+            image: Some(r.image.clone()),
+            page: r.page,
+            time: None,
+            model: model.clone(),
+            prompt: PROMPT_NAME.to_string(),
+            sent: r.sent.sent(),
+            dropped,
+        });
+        let Ok(text) = got else { continue };
+        let described = |figure: Option<String>| Element {
+            page: r.page.unwrap_or(0),
+            ..Element::description(text.clone(), figure, "vlm")
+        };
+        if r.figures.is_empty() {
+            out.elements.push(described(None));
+        } else {
+            out.elements
+                .extend(r.figures.iter().map(|f| described(Some(f.clone()))));
+        }
+    }
+    out
+}
+
+/// Send each of `requests` through `describer`, one after the other, and
+/// settle the answers ([`settle`]). A caller that sends several at once
+/// sends them its own way and calls [`settle`].
+pub fn describe_with(requests: Vec<Request>, describer: &dyn Describer) -> Described {
+    let answers = requests
+        .iter()
+        .map(|r| describer.describe(&r.sent, &r.prompt))
+        .collect();
+    settle(requests, answers, describer.model())
+}
+
+/// Place `descriptions` in `elements`: each right after the last element of
+/// the figure it describes (`Element::describes`), or, where no element
+/// draws it, or it describes no figure (an image read on its own), after
+/// the last element of its page or of any page before it. Several after one
+/// figure keep their order. Each is named `desc-<n>`, in order, so the
+/// elements around them keep their ids.
+///
+/// A placed picture's description is not placed here but with the text
+/// read in it (`ImagesRead::read`, [`crate::place_after_figures`]), after
+/// that text.
+pub fn place(elements: &mut Vec<Element>, descriptions: Vec<Element>) {
+    if descriptions.is_empty() {
+        return;
+    }
+    let mut last_of: std::collections::HashMap<&str, usize> = Default::default();
+    let mut last_on: std::collections::BTreeMap<usize, usize> = Default::default();
+    for (i, e) in elements.iter().enumerate() {
+        if let Some(f) = &e.figure {
+            last_of.insert(f.as_str(), i + 1);
+        }
+        last_on.insert(e.page, i + 1);
+    }
+    // Before the first element of a later page, never inside an earlier one.
+    let mut upto = 0usize;
+    for at in last_on.values_mut() {
+        upto = upto.max(*at);
+        *at = upto;
+    }
+    let mut placed: Vec<(usize, usize, Element)> = descriptions
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut d)| {
+            d.id = format!("desc-{:05}", i + 1);
+            let at = d
+                .describes
+                .as_deref()
+                .and_then(|f| last_of.get(f).copied())
+                .unwrap_or_else(|| {
+                    last_on
+                        .range(..=d.page)
+                        .next_back()
+                        .map_or(0, |(_, at)| *at)
+                });
+            (at, i, d)
+        })
+        .collect();
+    placed.sort_by_key(|(at, i, _)| (*at, *i));
+    let mut out = Vec::with_capacity(elements.len() + placed.len());
+    let mut placed = placed.into_iter().peekable();
+    for (i, e) in std::mem::take(elements).into_iter().enumerate() {
+        while let Some((_, _, d)) = placed.next_if(|(at, ..)| *at == i) {
+            out.push(d);
+        }
+        out.push(e);
+    }
+    out.extend(placed.map(|(_, _, d)| d));
+    *elements = out;
+}
+
+/// What [`picture_requests`] gives.
+#[derive(Debug, Default)]
+pub struct PictureRequests {
+    /// The pictures to describe, in the order they are first drawn.
+    pub requests: Vec<Request>,
+    /// The pictures not sent, each by its name, with why.
+    pub declined: Vec<(String, Declined)>,
+}
+
+/// The requests to describe the pictures a document places in its flow
+/// (`media`): each image once, however many figures draw it, read one at a
+/// time by `bytes` from the part the file holds it under
+/// ([`fluree_doc_model::read_pictures`], within
+/// [`fluree_doc_model::Allowance::DOCUMENT`] of decoding), prepared
+/// ([`prepare_encoded`]) and charged to `options.allowance`. An image the
+/// file does not hold is not sent and not listed: the reading of the
+/// pictures lists it already.
+pub fn picture_requests(
+    media: Vec<Media>,
+    bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    options: &Options,
+) -> PictureRequests {
+    struct Preparer {
+        left: Allowance,
+        /// The picture being read, by tag.
+        current: String,
+        /// The pictures whose bytes are no image this crate decodes.
+        unsupported: std::collections::HashSet<String>,
+    }
+    impl PictureReader for Preparer {
+        type Reading = Result<Image, Declined>;
+        fn ready(&mut self, picture: &Picture) -> bool {
+            self.current = picture.tag();
+            !self.left.is_spent()
+        }
+        fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
+            header(image)
+                .map(|h| u64::from(h.width) * u64::from(h.height))
+                .inspect_err(|_| {
+                    if image.len() >= fluree_doc_pdf::image::Format::SNIFFED
+                        && fluree_doc_pdf::image::Format::sniff(image).is_none()
+                    {
+                        self.unsupported.insert(self.current.clone());
+                    }
+                })
+        }
+        fn read(&mut self, _: &Picture, image: &[u8]) -> Result<Self::Reading, String> {
+            Ok(prepare_encoded(image).and_then(|img| self.left.take(img)))
+        }
+    }
+    let mut preparer = Preparer {
+        left: options.allowance,
+        current: String::new(),
+        unsupported: Default::default(),
+    };
+    let reads = fluree_doc_model::read_pictures(
+        media,
+        bytes,
+        &mut preparer,
+        fluree_doc_model::Allowance::DOCUMENT,
+    );
+    let prompt = prompt(options.language.as_deref());
+    let mut out = PictureRequests::default();
+    for (picture, r) in reads.read {
+        let figures = picture.figures().into_iter().map(str::to_string).collect();
+        match r {
+            Ok(sent) => out.requests.push(Request {
+                figures,
+                image: picture.tag(),
+                page: None,
+                sent,
+                prompt: prompt.clone(),
+            }),
+            Err(why) => out.declined.push((picture.tag(), why)),
+        }
+    }
+    for (picture, why) in reads.unread {
+        let why = match why {
+            Unread::NotInPackage => continue,
+            Unread::NotAsked | Unread::PastAllowance => Declined::PastAllowance,
+            Unread::Failed(e) if preparer.unsupported.contains(&picture.tag()) => {
+                Declined::Unsupported(e)
+            }
+            Unread::Failed(e) => Declined::Unreadable(e),
+        };
+        out.declined.push((picture.tag(), why));
+    }
+    out
+}
+
+/// The request to describe an image read on its own (a PNG, a JPEG, a
+/// TIFF given as the document), named `p0_full` as its page is: declined
+/// as any picture is ([`prepare_encoded`]).
+pub fn image_request(bytes: &[u8], options: &Options) -> Result<Request, Declined> {
+    let mut left = options.allowance;
+    let sent = left.take(prepare_encoded(bytes)?)?;
+    Ok(Request {
+        figures: Vec::new(),
+        image: "p0_full".into(),
+        page: Some(0),
+        sent,
+        prompt: prompt(options.language.as_deref()),
+    })
+}
+
+/// The request to describe a crop of a page (a PDF's figure, cut from its
+/// render), named `name`, its description placed after each of `figures`:
+/// prepared as a drawing where the page's text layer holds its text
+/// (`drawing`, [`prepare_drawing`]), else as any picture ([`prepare`]), and
+/// charged to `left`, what the document has left to send.
+pub fn crop_request(
+    name: &str,
+    page: usize,
+    figures: Vec<String>,
+    pixels: Pixels,
+    drawing: bool,
+    options: &Options,
+    left: &mut Allowance,
+) -> Result<Request, Declined> {
+    let sent = if drawing {
+        prepare_drawing(pixels)
+    } else {
+        prepare(pixels)
+    }?;
+    Ok(Request {
+        figures,
+        image: name.to_string(),
+        page: Some(page),
+        sent: left.take(sent)?,
+        prompt: prompt(options.language.as_deref()),
+    })
+}
+
+/// Whether `e` is a description: kept by [`crate::place_after_figures`] as
+/// what it is, where a reading's other elements are read as paragraphs.
+pub(crate) fn is_description(e: &Element) -> bool {
+    e.kind == DESCRIPTION
+}
+
+#[cfg(test)]
+mod tests;
