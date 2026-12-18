@@ -967,6 +967,30 @@ def limit_seeds() -> list[tuple[str, bytes]]:
     return [("limit_headless", bytes([DETECT_NAMES.index("f.xml")]) + pdf)]
 
 
+MEDIA_FIXTURES = Path(__file__).resolve().parent.parent / "crates/fluree-doc-media/tests/fixtures"
+
+MEDIA_ANSWERS = [
+    ("answer_speech.json", 1, b'{"turns": [{"speaker": "Speaker 1", "start": "00:01.000", "end": "00:04.500", '
+     b'"text": "Good morning."}, {"speaker": "Speaker 2", "start": "00:04.000", "end": "00:06.000", '
+     b'"text": "Morning."}], "on_screen": []}'),
+    ("answer_video.json", 3, b'{"turns": [{"speaker": "Ada Park", "start": "0:00.5", "end": "0:02", '
+     b'"text": "Here is the plan."}], "on_screen": [{"start": "00:00.000", "end": "00:10.000", '
+     b'"text": "Q3 plan"}, {"start": "00:10.500", "end": "00:12.000", "text": "Q3 plan"}], '
+     b'"shots": [{"start": "00:00.000", "end": "01:30.000", "description": "A slide."}]}'),
+    ("answer_fenced.json", 1, b'```json\n{"turns": [{"speaker": "", "start": "1:00:00", "end": "x", '
+     b'"text": "bad"}, {"speaker": null, "start": 5, "end": 6.5, "text": "seconds"}]}\n```'),
+]
+
+
+def media() -> list[tuple[str, bytes]]:
+    """The media target's seeds: each committed recording (`fluree-doc-media`'s
+    fixtures, made by ffmpeg from synthetic sources) after a 0, read as a
+    recording, and model answers after an odd byte, placed."""
+    out = [(f.name, b"\0" + f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    out += [(name, bytes([pick]) + data) for name, pick, data in MEDIA_ANSWERS]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--extra", action="append", default=[], type=Path,
@@ -1016,6 +1040,8 @@ def main() -> None:
     seeds.setdefault("detect", []).extend(stdin_seeds())
     seeds["detect"].extend(salvaged_seeds())
     seeds["detect"].extend(limit_seeds())
+    # Committed recordings and model answers, read as they are written.
+    seeds["media"] = media()
     for extra, committed in [(e, True) for e in args.extra] + [(e, False) for e in args.local_extra]:
         for f in sorted(extra.glob("*")):
             target = TARGET_OF.get(f.suffix.lower())
