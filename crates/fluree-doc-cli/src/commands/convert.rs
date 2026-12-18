@@ -3162,6 +3162,7 @@ fn render(
                 unread_images: notes.unread_images.clone(),
                 ocr_readings: notes.ocr.clone(),
                 description_readings: notes.descriptions.clone(),
+                transcription_readings: notes.transcriptions.clone(),
                 running_text: notes.running_text.clone(),
                 info: notes.info.clone(),
                 attachments: notes.attachments.clone(),

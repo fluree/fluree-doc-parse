@@ -13,7 +13,7 @@
 
 use crate::request::Request;
 use crate::{probe::Probe, MediaError};
-use fluree_doc_model::{DescriptionReading, Element, Notes, ParseWarning, Sent, TimeSpan, Turn};
+use fluree_doc_model::{Element, Notes, ParseWarning, Sent, TimeSpan, TranscriptionReading, Turn};
 use fluree_doc_transcript::{utterance_turns, Utterance};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,7 +41,7 @@ pub const MAX_SPEAKER_CHARS: usize = 80;
 pub const END_TOLERANCE_MS: u64 = 2_000;
 
 /// What a recording read: its elements on one timeline, and what the
-/// reading came to (the reading itself, in `notes.descriptions`; what was
+/// reading came to (the reading itself, in `notes.transcriptions`; what was
 /// dropped or noted, in `notes.warnings`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -373,11 +373,8 @@ pub fn place(
                 count,
             })
             .collect(),
-        descriptions: vec![DescriptionReading {
-            figure: None,
-            image: None,
-            page: None,
-            time: Some(TimeSpan::new(0, duration)),
+        transcriptions: vec![TranscriptionReading {
+            time: TimeSpan::new(0, duration),
             model: model.map(String::from),
             prompt: request.prompt_name.into(),
             sent: Sent {
@@ -385,8 +382,8 @@ pub fn place(
                 bytes: probe.bytes,
                 width: None,
                 height: None,
+                duration_ms: Some(duration),
             },
-            dropped: None,
         }],
         ..Notes::default()
     };
@@ -514,15 +511,22 @@ mod tests {
             TimeSpan::new(5_000, 9_000)
         );
         assert_eq!(r.elements[3].id, "elem-00004");
-        let reading = &r.notes.descriptions[0];
+        let reading = &r.notes.transcriptions[0];
         assert_eq!(
             (reading.prompt.as_str(), reading.model.as_deref()),
             ("transcribe-video-shots-v1", Some("gemini-test"))
         );
         assert_eq!(
-            (reading.sent.mime.as_str(), reading.sent.bytes),
-            ("video/mp4", 1234)
+            (
+                reading.sent.mime.as_str(),
+                reading.sent.bytes,
+                reading.sent.duration_ms
+            ),
+            ("video/mp4", 1234, Some(60_000))
         );
+        assert_eq!(reading.time, TimeSpan::new(0, 60_000));
+        // A transcription is not a description reading: none is listed.
+        assert!(r.notes.descriptions.is_empty());
         assert!(r.notes.warnings.is_empty());
     }
 

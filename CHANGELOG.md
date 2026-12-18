@@ -15,7 +15,11 @@
   not hold, and puts speech (turns, by the transcript reader's
   `utterance_turns`), the text on the screen (`doc:onScreen`) and, with
   `--describe-shots`, each shot (a timed `doc:Description`) on one timeline,
-  the reading recorded in `doc:descriptionReadings`. `fdoc` sends it to the
+  the reading recorded as a `TranscriptionReading` in `Notes::transcriptions`
+  (`doc:transcriptionReadings`): a record of its own beside
+  `DescriptionReading`, as one call makes a whole recording's elements and
+  names no figure. `Sent` gains `duration_ms` (`durationMs`), what audio and
+  video are billed by. `fdoc` sends it to the
   configured Gemini model, or reads the answer from `--tier-results`
   (`<stem>_media.json`); without either, a recording is refused saying what
   to set. A `media` fuzz target reads both halves.

@@ -97,8 +97,9 @@ Then every kept entry is placed on **one timeline**, in time order:
 
 At the same instant, a shot comes before the text on the screen, and that
 before the speech. Every element is `provenance: "vlm"`. The reading is
-recorded in `doc:descriptionReadings`: the time it covers (the whole
-recording), the model, the prompt's name, and what was sent (`mime`, bytes).
+recorded in [`doc:transcriptionReadings`](../formats/doco.md#transcription-readings):
+the time it covers (the whole recording), the model, the prompt's name, and
+what was sent (`mime`, bytes, and the duration, which the provider bills by).
 
 ## Limits
 
