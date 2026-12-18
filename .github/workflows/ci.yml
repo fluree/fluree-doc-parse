@@ -7,7 +7,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with //rust-toolchain.toml, which governs the build.
+          toolchain: "1.100.1"
+          components: rustfmt
       - run: cargo fmt --check
       - run: cargo build --release --workspace
       # Each OOXML crate must build on its own, not only through a feature
@@ -19,6 +23,32 @@ jobs:
       # feature (the CLI reads pictures itself), so `parse_with_ocr` and its
       # tests build only here.
       - run: cargo test -p fluree-doc-docx -p fluree-doc-xlsx --features ocr
+  # Clippy on every crate, its tests and benches, and every feature (OCR,
+  # rendering), warnings refused, on the pinned toolchain: a new release's
+  # lints are fixed when the pin moves, not on an unrelated pull request.
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with //rust-toolchain.toml, which governs the build.
+          toolchain: "1.100.1"
+          components: clippy
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+  # The minimum supported Rust version: every crate, its tests and benches,
+  # and every feature build on the oldest compiler the workspace's
+  # `rust-version` promises. rust-toolchain.toml would win over the
+  # toolchain installed here, so the check names it with `+`.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Must match `rust-version` in //Cargo.toml ([workspace.package]).
+          toolchain: "1.97.0"
+      - run: cargo +1.97.0 check --locked --workspace --all-targets --all-features
   # The record reader's block model under musl's allocator: `peak_memory`
   # counts each block as the allocator that hands it out sizes it, and
   # `cargo test` above checks only glibc's (the musl half was checked by
@@ -27,8 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # Keep in sync with //rust-toolchain.toml, which governs the build.
+          toolchain: "1.100.1"
           targets: x86_64-unknown-linux-musl
       - run: cargo test -p fluree-doc-record --target x86_64-unknown-linux-musl --test peak_memory
   # The built-in OCR engine end to end: the tests `cargo test` skips because
@@ -40,7 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with //rust-toolchain.toml, which governs the build.
+          toolchain: "1.100.1"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fdoc-ocr-assets
@@ -69,7 +104,8 @@ jobs:
       - uses: actions/checkout@v4
       # A dated nightly, not the latest: a nightly that breaks cargo-fuzz or
       # libFuzzer would fail this job on a change that did nothing wrong.
-      # Moved forward by hand, with the date in fuzz/README.md.
+      # Moved forward by hand, with the date in fuzz/README.md and
+      # fuzz/rust-toolchain.toml, which governs the build.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-11-20

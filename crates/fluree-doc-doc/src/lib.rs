@@ -1382,7 +1382,9 @@ fn summary(b: &[u8]) -> DocumentInfo {
             0x1F => {
                 let units: Vec<u16> = b
                     .get(at + 8..at + 8 + 2 * len)?
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| u16::from_le_bytes([p[0], p[1]]))
                     .take_while(|&u| u != 0)
                     .collect();
