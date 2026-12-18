@@ -109,6 +109,22 @@ fn convert(dir: &Path, file: &str, format: &str, extra: &[&str]) -> Output {
 }
 
 #[test]
+fn a_recording_cut_short_is_read_and_said_to_be() {
+    let dir = workdir("short", &[("late", VIDEO_ANSWER)]);
+    let data = std::fs::read(fixture("late.mkv")).unwrap();
+    let file = dir.join("late.mkv");
+    let file = file.to_str().unwrap();
+    let args = ["convert", file, "-f", "text", "--tier-results", "answers"];
+    for (bytes, short) in [(data.len() * 2 / 5, true), (data.len(), false)] {
+        std::fs::write(file, &data[..bytes]).unwrap();
+        let out = fdoc(&dir, &args);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(stdout(&out).contains("Here are the bars."));
+        assert_eq!(said.contains("cut short: it states 4 s"), short, "{said}");
+    }
+}
+
+#[test]
 fn a_video_is_written_in_every_format_its_speech_and_text_shown_on_one_timeline() {
     let dir = workdir("every", &[("bars", VIDEO_ANSWER)]);
     let text = stdout(&convert(&dir, "bars.mp4", "text", &[]));

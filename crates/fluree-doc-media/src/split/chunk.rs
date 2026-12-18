@@ -344,19 +344,8 @@ fn mpeg(data: &[u8]) -> Result<Layout, String> {
     let mut units = frames(&data[..end], at, |b| {
         Mpeg::parse(b).map(|f| (f.len(), f.samples(), f.rate))
     });
-    // A Xing, Info or VBRI frame counts the whole file's frames: it is no
-    // sound, and in a part it would state the whole's length.
-    let side = match (first.version == 1, first.mono) {
-        (true, true) => 17,
-        (true, false) => 32,
-        (false, true) => 9,
-        (false, false) => 17,
-    };
-    let tagged = data
-        .get(at + 4 + side..at + 8 + side)
-        .is_some_and(|x| x == b"Xing" || x == b"Info")
-        || data.get(at + 36..at + 40) == Some(b"VBRI");
-    if tagged && !units.is_empty() {
+    // It is no sound, and in a part it would state the whole's length.
+    if counts_frames(data, at, &first) && !units.is_empty() {
         let skipped = units.remove(0);
         for u in &mut units {
             u.start_us -= skipped.dur_us.min(u.start_us);
@@ -367,6 +356,39 @@ fn mpeg(data: &[u8]) -> Result<Layout, String> {
         head: Box::new(|_: &[Unit], _, _| Vec::new()),
         ogg: None,
     })
+}
+
+/// Whether the MPEG audio frame `first`, at `at`, is a Xing, Info or VBRI
+/// one, which counts the whole file's frames.
+fn counts_frames(data: &[u8], at: usize, first: &Mpeg) -> bool {
+    let side = match (first.version == 1, first.mono) {
+        (true, true) => 17,
+        (true, false) => 32,
+        (false, true) => 9,
+        (false, false) => 17,
+    };
+    data.get(at + 4 + side..at + 8 + side)
+        .is_some_and(|x| x == b"Xing" || x == b"Info")
+        || data.get(at + 36..at + 40) == Some(b"VBRI")
+}
+
+/// How long the frames `data` holds play, for a FLAC or MPEG audio file that
+/// counts them in its head too; `None` for one timed by what it holds.
+pub(super) fn held_us(data: &[u8], container: Container) -> Option<u64> {
+    let layout = match container {
+        Container::Flac => flac(data),
+        Container::MpegAudio => {
+            let at = start(data);
+            let first = data.get(at..).and_then(Mpeg::parse)?;
+            if !counts_frames(data, at, &first) {
+                return None;
+            }
+            mpeg(data)
+        }
+        _ => return None,
+    };
+    let last = layout.ok()?.units.last().copied()?;
+    Some(last.start_us.saturating_add(last.dur_us))
 }
 
 fn wav(data: &[u8]) -> Result<Layout, String> {
@@ -797,6 +819,16 @@ mod tests {
             &Heard(vec![])
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_flac_file_cut_short_holds_the_frames_that_are_there() {
+        let whole = flac_of(0..100, 1_000, &[]);
+        let held = |data: &[u8]| held_us(data, Container::Flac).unwrap();
+        let half = held(&whole[..whole.len() / 2]);
+        assert!(half < held(&whole) * 6 / 10 && half > 0, "{half}");
+        // A file of MPEG audio that counts no frames states no length.
+        assert_eq!(held_us(&mp3(100, true), Container::MpegAudio), None);
     }
 
     fn total_us(p: &[Piece]) -> u64 {

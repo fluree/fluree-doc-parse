@@ -601,6 +601,8 @@ let reading = read(&bytes, &Options::default(), &MyModel)?;
 // reading.elements: the timeline; reading.notes: warnings, the reading
 ```
 
+`held_ms(&bytes, &info)` tells how much of a file cut short is there.
+
 `fluree_doc_media::request` and `place` are the two halves of `read`, for a
 caller that sends the request its own way. `sendable` gives the bytes to
 send (an AIFF rewrapped as WAV) and what they are.

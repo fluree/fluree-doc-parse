@@ -1220,6 +1220,17 @@ fn convert_media(
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
     }
+    if let (Some(held), Some(stated), false) = (
+        fluree_doc_media::held_ms(data, &probe),
+        probe.duration_ms,
+        quiet,
+    ) {
+        eprintln!(
+            "warning: {stem}: cut short: it states {} s and holds {}; the rest is not read",
+            stated / 1000,
+            held / 1000
+        );
+    }
     // Its speech from its subtitles where they hold it: read with no call,
     // the model asked only for a video's picture, where that is asked for.
     let sound = sound(&probe, stem, args, cfg.verbose, quiet)?;
