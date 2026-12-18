@@ -26,14 +26,8 @@ fuzz_target!(|data: &[u8]| {
     let probe = Probe {
         container: Container::Mp4,
         tracks: vec![
-            Track {
-                kind: TrackKind::Video,
-                codec: "H.264".into(),
-            },
-            Track {
-                kind: TrackKind::Audio,
-                codec: "AAC".into(),
-            },
+            Track::new(TrackKind::Video, "H.264".into()),
+            Track::new(TrackKind::Audio, "AAC".into()),
         ],
         duration_ms: Some(60_000),
         bytes: 1000,

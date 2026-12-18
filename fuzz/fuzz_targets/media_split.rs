@@ -11,7 +11,7 @@
 //! the recording.
 #![no_main]
 use fluree_doc_media::{
-    probe, probe_as, segment, sendable, split, Container, Options, SplitOptions,
+    one_sound_track, probe, probe_as, segment, sendable, split, Container, Options, SplitOptions,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -27,6 +27,7 @@ fuzz_target!(|data: &[u8]| {
     let options =
         SplitOptions::default().with_request(Options::default().with_max_duration_ms(2_000));
     segments(data);
+    one_sound(data);
     text_tracks(data);
     let Ok(s) = split(data, &options) else {
         return;
@@ -54,6 +55,18 @@ fuzz_target!(|data: &[u8]| {
     }
     assert!(s.frames.is_empty());
 });
+
+/// Each of its first sound tracks written again alone: a recording with one.
+fn one_sound(data: &[u8]) {
+    for nth in 0..2 {
+        let options = SplitOptions::default().with_audio_track(Some(nth));
+        let Ok((bytes, p)) = one_sound_track(data, &options) else {
+            continue;
+        };
+        let again = probe_as(&bytes, p.container).expect("it reads back as a recording");
+        assert!(again.audio_tracks().count() <= 1, "{again:?}");
+    }
+}
 
 /// Segments of two seconds and 64 KB at most: a small video is cut into
 /// several, and each must be written within them.
