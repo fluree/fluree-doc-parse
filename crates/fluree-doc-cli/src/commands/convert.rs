@@ -3572,22 +3572,22 @@ fn convert_xps(
     let xps = fluree_doc_xps::parse(data).map_err(|e| common::refused(&e))?;
     let mut doc = xps.doc.clone();
     let asked = |page: usize| pages.is_none_or(|keep| keep.contains(&page));
+    let image = |img: &fluree_doc_xps::PageImage| fluree_doc_xps::read_image(data, &img.part);
+    // Every page's crops, for the pictures none is cut from (below), and
+    // the crops of the pages kept, which are read.
+    let all_plans = common::xps_crop_plans(&xps, None);
+    let plans: Vec<common::XpsCropPlan<'_>> = all_plans
+        .iter()
+        .filter(|p| asked(p.page))
+        .cloned()
+        .collect();
     // The pages that are pictures nothing else on them reads: the router
     // sends them to a reader as it would a scan.
-    let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> = doc
-        .pages
+    let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> = plans
         .iter()
-        .filter(|p| asked(p.index))
-        .filter(|p| {
-            matches!(
-                fluree_doc_pdf::route::decide(p).0,
-                fluree_doc_pdf::route::Route::Vlm(_)
-            )
-        })
-        .filter_map(|p| Some((p.index, xps.page_image(p.index)?)))
+        .filter(|p| p.crop == Crop::Page)
+        .map(|p| (p.page, p.image))
         .collect();
-    let image = |img: &fluree_doc_xps::PageImage| fluree_doc_xps::read_image(data, &img.part);
-    let plans = common::xps_crop_plans(&xps, pages);
     let injected = if let Some(engine) = &cfg.ocr {
         // The picture's own pixels, whole for a page that is a picture, in
         // part under each raster region of a page of text, its words placed
@@ -3751,7 +3751,6 @@ fn convert_xps(
     // Numbered through the whole document, whatever `--pages` keeps, so a
     // figure's crop and words go by the name `render-routed` gives them;
     // only those on the pages kept are read.
-    let all_plans = common::xps_crop_plans(&xps, None);
     let placed = common::xps_figure_pictures(&xps, &all_plans);
     let mut budget = fluree_doc_model::budget::Budget::default();
     let mut media = fluree_doc_xps::place_figures(&mut a.elements, &placed, &mut budget)
