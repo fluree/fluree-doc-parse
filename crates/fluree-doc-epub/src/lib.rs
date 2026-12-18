@@ -29,7 +29,8 @@
 //!   OEB 1's form (`dc-metadata`, `dc:Title`) is read as well.
 //! * **Pictures**: an image a page draws (`<img src>`, an SVG `<image>`) is a
 //!   `doco:Figure` where the HTML reader draws it, its alternative text its
-//!   text, numbered through the book (`figure-0-<n>`), and listed as
+//!   text, numbered through the book (`figure-0-<n>`, past any id a page
+//!   names itself), and listed as
 //!   [`Media`] by the part its source names from the page's own directory
 //!   ([`fluree_doc_ooxml::href_part`]), for a caller to read as a DOCX's
 //!   pictures are read. A source naming anything outside the package (a
@@ -174,7 +175,9 @@ pub fn parse_package_within(pkg: &mut Package<'_>, budget: &mut Budget) -> Resul
     }
     let encrypted = encrypted_parts(pkg);
     let names = fluree_doc_ooxml::PartNames::new(pkg);
-    let mut media = Vec::new();
+    // The images the pages draw, by where each is among the book's
+    // elements and where its image is.
+    let mut drawn = Vec::new();
     let dir = opf_path.rsplit_once('/').map_or("", |(d, _)| d);
     let mut elements: Vec<Element> = Vec::new();
     let mut left = LeftOut::default();
@@ -210,24 +213,42 @@ pub fn parse_package_within(pkg: &mut Package<'_>, budget: &mut Budget) -> Resul
         let src = fluree_doc_html::xhtml(&src, budget)?;
         let mut read = fluree_doc_html::parse_with_images_within(&src, budget)?;
         // Each image it draws, by the part its source names from the
-        // page's directory, a figure numbered through the book.
+        // page's directory, numbered once the book is read (below).
         let page_dir = part.rsplit_once('/').map_or("", |(d, _)| d);
-        for e in &mut read {
+        for (i, e) in read.iter_mut().enumerate() {
             let Some(src) =
                 (e.figure.as_deref()).and_then(|f| f.strip_prefix(fluree_doc_html::IMAGE_SOURCE))
             else {
                 continue;
             };
             let source = names.href(page_dir, src, true, budget)?;
-            let figure = format!("figure-0-{}", media.len() + 1);
-            e.figure = Some(figure.clone());
-            media.push(Media {
-                figure,
-                source,
-                index: 0,
-            });
+            e.figure = None;
+            drawn.push((elements.len() + i, source));
         }
         append(&mut elements, &mut read);
+    }
+    // Each image drawn, a figure numbered through the book, past the ids
+    // its pages name themselves (`<figure data-figure>`, as the XHTML
+    // writer sets them): the text read in an image is placed after the
+    // figure of its id, and listed under it when nothing read it, so an id
+    // the book uses twice would put one image's text after another figure.
+    let named: HashSet<String> = (elements.iter()).filter_map(|e| e.figure.clone()).collect();
+    let mut n = 0usize;
+    let mut media = Vec::with_capacity(drawn.len());
+    for (at, source) in drawn {
+        let figure = loop {
+            n += 1;
+            let figure = format!("figure-0-{n}");
+            if !named.contains(&figure) {
+                break figure;
+            }
+        };
+        elements[at].figure = Some(figure.clone());
+        media.push(Media {
+            figure,
+            source,
+            index: 0,
+        });
     }
     left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
     left.creators_past_the_cap = book.creators_past_the_cap;

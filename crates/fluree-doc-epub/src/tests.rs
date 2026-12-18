@@ -682,3 +682,45 @@ fn a_book_of_thousands_of_images_spends_each_figure() {
         "{with} {without}"
     );
 }
+
+#[test]
+fn an_image_drawn_is_numbered_past_the_figures_a_page_names() {
+    // A page written by the XHTML writer names its drawings' figures
+    // itself: an image drawn beside one is not given its id, which would
+    // place the image's text after the drawing and list it under it.
+    let body = "<figure data-figure=\"figure-0-1\"><div class=\"doco-figure-text\">A drawing</div></figure>\
+        <p>See <img src=\"../images/a.png\" alt=\"A photo\"/></p>\
+        <figure data-figure=\"figure-0-3\"><div class=\"doco-figure-text\">Another</div></figure>\
+        <p><img src=\"../images/a.png\" alt=\"Again\"/><img src=\"../images/a.png\" alt=\"Third\"/></p>";
+    let book = book_of(body, &[("OEBPS/images/a.png", b"png")]);
+    let read = parse(&book).unwrap();
+    let figures: Vec<(&str, Option<&str>)> = read
+        .elements
+        .iter()
+        .filter(|e| e.kind == "doco:Figure")
+        .map(|e| (e.text.as_str(), e.figure.as_deref()))
+        .collect();
+    assert_eq!(
+        figures,
+        [
+            ("A drawing", Some("figure-0-1")),
+            ("A photo", Some("figure-0-2")),
+            ("Another", Some("figure-0-3")),
+            ("Again", Some("figure-0-4")),
+            ("Third", Some("figure-0-5")),
+        ]
+    );
+    let listed: Vec<(&str, String)> = read
+        .media
+        .iter()
+        .map(|m| (m.figure.as_str(), m.tag()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("figure-0-2", "m2".to_string()),
+            ("figure-0-4", "m4".to_string()),
+            ("figure-0-5", "m5".to_string()),
+        ]
+    );
+}

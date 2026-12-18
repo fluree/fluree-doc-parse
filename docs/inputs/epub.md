@@ -74,7 +74,9 @@ its `href` or `xlink:href`) is a `doco:Figure` where the HTML reader reads
 it: after the paragraph, list item or table holding it, as an e-mail's own
 images are. Before, a book's images were left out. Its text is its
 alternative text (`alt`), on one line; its id is `figure-0-<n>`, `n`
-counted through the book from 1. Its image is read by the rules a
+counted through the book from 1, past any id a page names itself (a
+`<figure data-figure>` the XHTML writer wrote), so an image's text is
+never placed after another figure. Its image is read by the rules a
 [DOCX picture](office-and-web.md#docx)'s is: OCR (mode `ocr`,
 `--ocr-words` `<stem>_m<n>.json`), a reading supplied (`--tier-results`),
 or the configured model, the text placed after the figure; `fdoc dev

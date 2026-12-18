@@ -18,7 +18,8 @@
 - **Output changes (EPUB):** an image a book's page draws (`<img src>`, an
   SVG `<image>`) is a `doco:Figure` after the paragraph, list item or table
   holding it, its text its `alt`, its id `figure-0-<n>`, `n` counted through
-  the book; its image is listed as media, by the part its source names
+  the book past any id a page names itself (`<figure data-figure>`); its
+  image is listed as media, by the part its source names
   relative to the page, and read as a DOCX picture's is (OCR,
   `--ocr-words`, `--tier-results`, a model), the text read after the figure,
   or listed in `doc:unreadImages`. A book's images were left out before. A
