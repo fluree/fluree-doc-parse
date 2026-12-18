@@ -113,21 +113,19 @@ pub fn unread_pages(
     /// the router would say.
     const NEARLY_EMPTY: usize = 40;
     let mut out = Vec::new();
+    let by_page = on_pages(elements);
     for p in &doc.pages {
+        let on_page = by_page.get(&p.index).map_or(&[][..], Vec::as_slice);
         // A running header kept once, or a note left on the page, says
         // nothing about whether the page under it was read.
-        let text: usize = elements
+        let text: usize = on_page
             .iter()
-            .filter(|e| {
-                e.page == p.index && !matches!(e.evidence, "header" | "footer" | "annotation")
-            })
+            .filter(|e| !matches!(e.evidence, "header" | "footer" | "annotation"))
             .map(|e| e.text.trim().chars().count())
             .sum();
         // A page a model's page reading read whole was read, however little
         // it held: the model is the last reader there is.
-        let page_read = elements
-            .iter()
-            .any(|e| e.page == p.index && e.evidence == "page-tier");
+        let page_read = on_page.iter().any(|e| e.evidence == "page-tier");
         if text >= NEARLY_EMPTY || page_read {
             continue;
         }
@@ -151,6 +149,22 @@ pub fn unread_pages(
     }
     out.extend(past_limit(doc));
     out
+}
+
+/// `elements` by the page each is on, in their order: what [`unread_pages`]
+/// and [`unread_regions`] look at for a page, found without a walk of every
+/// element for each page, which made a document of many pages and many
+/// elements (an XPS document's small pictures, each a figure) cost their
+/// product.
+fn on_pages(
+    elements: &[fluree_doc_model::Element],
+) -> std::collections::HashMap<usize, Vec<&fluree_doc_model::Element>> {
+    let mut by_page: std::collections::HashMap<usize, Vec<&fluree_doc_model::Element>> =
+        std::collections::HashMap::new();
+    for e in elements {
+        by_page.entry(e.page).or_default().push(e);
+    }
+    by_page
 }
 
 /// The pages after the last one read ([`Document::pages_past_limit`]),
@@ -207,6 +221,7 @@ pub fn unread_regions(
     elements: &[fluree_doc_model::Element],
 ) -> Vec<fluree_doc_model::UnreadRegion> {
     let mut out = Vec::new();
+    let by_page = on_pages(elements);
     for p in &doc.pages {
         // An OCR reading of the whole page read all of it: its glyphs can
         // turn the page Deterministic, and the image under them would then
@@ -222,7 +237,7 @@ pub fn unread_regions(
             route::Route::VlmRegions(r) => r,
             route::Route::Deterministic => &[],
         };
-        let on_page = || elements.iter().filter(|e| e.page == p.index);
+        let on_page = || by_page.get(&p.index).into_iter().flatten();
         // A model's reading of the whole page holds its regions too.
         if on_page().any(|e| e.evidence == "page-tier") {
             continue;
@@ -645,6 +660,71 @@ mod tests {
         };
         let whole = Element::new("doco:Paragraph", "the page", "vlm", "page-tier");
         assert!(unread_regions(&doc, &[whole]).is_empty());
+    }
+
+    #[test]
+    fn a_pages_elements_are_found_in_time_linear_in_the_document() {
+        // Pages of nothing, each with elements of its own (an XPS page's
+        // small pictures, each a figure): a page's are found without a walk
+        // of all of them.
+        fluree_doc_model::scaling::assert_linear(
+            "the unread pages and regions of many pages of many elements",
+            500,
+            |n| {
+                let pages = (0..n)
+                    .map(|index| Page {
+                        index,
+                        glyphs: Vec::new(),
+                        ..page(&[])
+                    })
+                    .collect();
+                let doc = Document {
+                    pages_past_limit: 0,
+                    cut_short: None,
+                    pages,
+                    title: None,
+                };
+                let elements: Vec<Element> = (0..8 * n)
+                    .map(|i| Element {
+                        page: i / 8,
+                        ..Element::new("doco:Figure", "", "rust", "layout")
+                    })
+                    .collect();
+                (doc, elements)
+            },
+            |(doc, elements)| {
+                assert!(unread_pages(doc, elements).is_empty());
+                assert!(unread_regions(doc, elements).is_empty());
+            },
+        );
+        // Each page's own: a page a model read whole is read, and the page
+        // beside it, of the same few characters, is asked about as before.
+        let mut scanned = page(&[]);
+        scanned.glyphs.clear();
+        scanned.images.push(ImagePlacement {
+            bbox: b(0.0, 0.0, 600.0, 800.0),
+            texty: Some(true),
+            ppi: None,
+            bitonal: false,
+            grid: (1000, 1000),
+            key: None,
+        });
+        let other = Page {
+            index: 1,
+            ..scanned.clone()
+        };
+        let doc = Document {
+            pages_past_limit: 0,
+            cut_short: None,
+            pages: vec![scanned, other],
+            title: None,
+        };
+        let read = Element::new("doco:Paragraph", "a few words", "vlm", "page-tier");
+        let unread: Vec<usize> = unread_pages(&doc, &[read])
+            .iter()
+            .map(|u| u.index)
+            .collect();
+        assert_eq!(unread, [1]);
     }
 
     #[test]
