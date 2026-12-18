@@ -32,13 +32,13 @@
 mod audio;
 mod avi;
 mod avi_write;
-mod bmff;
+pub(crate) mod bmff;
 mod chunk;
 pub(crate) mod decode;
 pub(crate) mod demux;
 mod flv;
 mod frames;
-mod mkv;
+pub(crate) mod mkv;
 mod mp4_write;
 mod ogg;
 mod picture;

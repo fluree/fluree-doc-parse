@@ -131,6 +131,10 @@ pub(crate) struct Stream {
     /// Its packets' times are when they are shown, not decoded (Matroska,
     /// which states no decoding time): in decoding order, not time order.
     pub(crate) presented: bool,
+    /// The most packets listed for it: [`MAX_PACKETS`], or fewer for a
+    /// track whose every packet is kept as more than its place (a text
+    /// track's cues, [`crate::subtitles`]).
+    pub(crate) max_packets: usize,
 }
 
 impl Stream {
@@ -155,6 +159,7 @@ impl Stream {
             timescale: 0,
             shift_us: 0,
             presented: false,
+            max_packets: MAX_PACKETS,
         }
     }
 
@@ -202,7 +207,7 @@ impl Stream {
         cts_us: i32,
         key: bool,
     ) -> bool {
-        if self.packets.len() >= MAX_PACKETS {
+        if self.packets.len() >= self.max_packets.min(MAX_PACKETS) {
             self.truncated = true;
             return false;
         }

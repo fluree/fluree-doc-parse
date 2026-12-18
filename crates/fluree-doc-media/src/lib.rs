@@ -39,6 +39,7 @@ mod bytes;
 mod probe;
 mod request;
 mod split;
+pub mod subtitles;
 
 pub use answer::{
     parse_time, place, Reading, CLAMPED_TO_DURATION, EMPTY_TEXT, END_BEFORE_START,
@@ -155,6 +156,9 @@ pub enum MediaError {
     Model(String),
     /// The model's answer is no reading: not JSON, or no list of turns.
     Answer(String),
+    /// The recording's subtitles, or a subtitle file, could not be read
+    /// into turns: why.
+    Subtitles(String),
 }
 
 fn megabytes(n: u64) -> String {
@@ -202,6 +206,7 @@ impl fmt::Display for MediaError {
             ),
             MediaError::Model(why) => write!(f, "the model gave no reading: {why}"),
             MediaError::Answer(why) => write!(f, "the model's answer is no reading of the recording: {why}"),
+            MediaError::Subtitles(why) => write!(f, "the subtitles are not read: {why}"),
         }
     }
 }

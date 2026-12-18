@@ -102,3 +102,59 @@ ffmpeg $V $A -ac 1 -c:v mpeg4 -q:v 31 -g 10 -c:a libmp3lame -b:a 8k -shortest se
 ffmpeg $V $A -ac 1 -c:v libx264 -preset ultrafast -crf 40 -g 10 -bf 0 -pix_fmt yuv420p \
   -c:a libmp3lame -b:a 8k -shortest seg-h264.avi
 ```
+
+`subs*` are two seconds of a test card and a tone with text subtitle
+tracks, read without decoding (`src/subtitles/`); `subtitles/` holds the
+cue files they are muxed from (`speech.srt`, its second cue two voices
+marked by dashes; `speech.vtt`, its voices tagged `<v>`; `speech.ass`, its
+speakers in the `Name` field, with style overrides and a drawing to drop).
+`subs.mp4` holds two `tx3g` tracks: English, default and titled, and
+French, flagged forced and for the hard of hearing. `subs.mkv` holds
+SubRip (English, titled, not default), ASS (`en-GB`, default, for the hard
+of hearing), WebVTT (German, forced) and SSA (French; FFmpeg writes it as
+`S_TEXT/ASS`); its WebVTT track is `D_WEBVTT/SUBTITLES`, as FFmpeg writes
+it in Matroska too. `subs.webm` holds one WebVTT track, its sound's
+language not declared. Matroska's `S_TEXT/SSA` and `S_TEXT/WEBVTT` codec
+IDs, compressed blocks and hostile tracks are built byte by byte in the
+unit tests instead.
+
+```sh
+V="-f lavfi -i testsrc=size=64x48:rate=5:duration=2"
+A="-f lavfi -i sine=frequency=440:duration=2:sample_rate=8000"
+cd subtitles
+ffmpeg $V $A -i speech.srt -i speech.vtt -map 0 -map 1 -map 2 -map 3 -ac 1 \
+  -c:v libx264 -preset ultrafast -crf 40 -c:a aac -b:a 8k -c:s mov_text \
+  -metadata:s:a:0 language=eng -metadata:s:s:0 language=eng -metadata:s:s:0 title=English \
+  -metadata:s:s:1 language=fra -disposition:s:0 default \
+  -disposition:s:1 forced+hearing_impaired -shortest ../subs.mp4
+ffmpeg $V $A -i speech.srt -i speech.ass -i speech.vtt -i speech.ass \
+  -map 0 -map 1 -map 2 -map 3 -map 4 -map 5 -ac 1 -c:v mpeg4 -q:v 31 \
+  -c:a libmp3lame -b:a 8k -c:s:0 srt -c:s:1 ass -c:s:2 webvtt -c:s:3 ssa \
+  -metadata:s:a:0 language=eng -metadata:s:s:0 language=eng -metadata:s:s:0 title=English \
+  -metadata:s:s:1 language=en-GB -metadata:s:s:2 language=deu -metadata:s:s:3 language=fre \
+  -disposition:s:0 0 -disposition:s:1 default+hearing_impaired -disposition:s:2 forced \
+  -disposition:s:3 0 -shortest ../subs.mkv
+ffmpeg $V -f lavfi -i sine=frequency=440:duration=2:sample_rate=48000 -i speech.vtt \
+  -map 0 -map 1 -map 2 -ac 1 -c:v libvpx -b:v 20k -c:a libopus -b:a 6k -c:s webvtt \
+  -metadata:s:s:0 language=eng -shortest ../subs.webm
+```
+
+`subs-wvtt.mp4` is one WebVTT track in MP4 (`wvtt`, ISO/IEC 14496-30), the
+cues of `speech.vtt` with a third voice-less one and gaps between them
+(`vtte`), and no sound or picture: FFmpeg reads `wvtt` but does not write
+it, so `subtitles/wvtt.py` writes the file box by box (`python3
+subtitles/wvtt.py subs-wvtt.mp4`); `ffprobe` reads it back as a `wvtt`
+track in English.
+
+`subs-chapters.mp4` holds chapters (`subtitles/chapters.txt`), which
+FFmpeg writes as a QuickTime `text` track that the others name in a `tref`
+`chap` box; its sample entry is renamed `tx3g`, as Apple's chapter tracks
+are, so that only the reference tells it from subtitles:
+
+```sh
+ffmpeg $V $A -i subtitles/chapters.txt -map 0 -map 1 -map_chapters 2 -ac 1 \
+  -c:v libx264 -preset ultrafast -crf 40 -c:a aac -b:a 8k \
+  -metadata:s:a:0 language=eng -shortest chapters.mp4
+python3 -c "d = bytearray(open('chapters.mp4', 'rb').read()); i = d.index(b'\0\0\0Otext'); \
+d[i + 4:i + 8] = b'tx3g'; open('subs-chapters.mp4', 'wb').write(d)"
+```

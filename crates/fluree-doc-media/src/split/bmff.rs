@@ -12,13 +12,13 @@ use crate::probe::bmff::{boxes, child, object_name, sample_name, Bx};
 use crate::probe::{TrackKind, MAX_STEPS};
 
 /// A track's sample tables, as found in its `stbl`.
-struct Tables<'a> {
-    stts: Option<&'a [u8]>,
-    ctts: Option<&'a [u8]>,
-    stss: Option<&'a [u8]>,
-    stsz: Option<&'a [u8]>,
-    stsc: Option<&'a [u8]>,
-    stco: Option<(&'a [u8], bool)>,
+pub(crate) struct Tables<'a> {
+    pub(crate) stts: Option<&'a [u8]>,
+    pub(crate) ctts: Option<&'a [u8]>,
+    pub(crate) stss: Option<&'a [u8]>,
+    pub(crate) stsz: Option<&'a [u8]>,
+    pub(crate) stsc: Option<&'a [u8]>,
+    pub(crate) stco: Option<(&'a [u8], bool)>,
 }
 
 pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
@@ -73,17 +73,7 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
             .map(|e| boxes(e.body, &mut steps))
             .and_then(|e| child(&e, b"elst").and_then(|l| media_time(l.body)))
             .map_or(0, |t| us(t, scale));
-        let tables = Tables {
-            stts: child(&stbl, b"stts").map(|b| b.body),
-            ctts: child(&stbl, b"ctts").map(|b| b.body),
-            stss: child(&stbl, b"stss").map(|b| b.body),
-            stsz: child(&stbl, b"stsz").map(|b| b.body),
-            stsc: child(&stbl, b"stsc").map(|b| b.body),
-            stco: child(&stbl, b"stco")
-                .map(|b| (b.body, false))
-                .or_else(|| child(&stbl, b"co64").map(|b| (b.body, true))),
-        };
-        samples(data, &tables, scale, &mut stream);
+        samples(data, &tables(&stbl), scale, &mut stream);
         if let Some(id) = id {
             ids.push((id, kind, scale));
         }
@@ -98,9 +88,31 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
     let fragmented = top.iter().any(|b| &b.kind == b"moof");
     if fragmented {
         let mvex = child(&movie, b"mvex").map(|b| boxes(b.body, &mut steps));
-        fragments(data, &top, &ids, mvex.as_deref(), &mut out, &mut steps);
+        let Demuxed { audio, video } = &mut out;
+        let mut tracks: Vec<(u32, u64, &mut Stream)> = Vec::new();
+        for (slot, kind) in [(audio, TrackKind::Audio), (video, TrackKind::Video)] {
+            let id = ids.iter().find(|t| t.1 == kind);
+            if let (Some(s), Some(&(id, _, scale))) = (slot.as_mut(), id) {
+                tracks.push((id, scale, s));
+            }
+        }
+        fragments(data, &top, &mut tracks, mvex.as_deref(), &mut steps);
     }
     Ok(out)
+}
+
+/// The sample tables of a track's `stbl`, its children as listed.
+pub(crate) fn tables<'a>(stbl: &[Bx<'a>]) -> Tables<'a> {
+    Tables {
+        stts: child(stbl, b"stts").map(|b| b.body),
+        ctts: child(stbl, b"ctts").map(|b| b.body),
+        stss: child(stbl, b"stss").map(|b| b.body),
+        stsz: child(stbl, b"stsz").map(|b| b.body),
+        stsc: child(stbl, b"stsc").map(|b| b.body),
+        stco: child(stbl, b"stco")
+            .map(|b| (b.body, false))
+            .or_else(|| child(stbl, b"co64").map(|b| (b.body, true))),
+    }
 }
 
 /// A box of `kind` holding `body`, as written in a file.
@@ -115,7 +127,7 @@ pub(crate) fn sample_entry(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
 /// The media time an edit list starts its presentation at: its first edit
 /// that is not empty (an empty one, media time -1, delays the track, which
 /// is not read here). `None` where it states none.
-fn media_time(elst: &[u8]) -> Option<u64> {
+pub(crate) fn media_time(elst: &[u8]) -> Option<u64> {
     let mut c = Cursor::new(elst);
     let version = c.u8()?;
     c.skip(3)?;
@@ -137,7 +149,7 @@ fn media_time(elst: &[u8]) -> Option<u64> {
 }
 
 /// A full box's (timescale, duration), as `mdhd` lays them out.
-fn timed(body: &[u8]) -> Option<(u64, u64)> {
+pub(crate) fn timed(body: &[u8]) -> Option<(u64, u64)> {
     let mut c = Cursor::new(body);
     let version = c.u8()?;
     c.skip(3)?;
@@ -375,7 +387,7 @@ fn run(c: &mut Cursor<'_>, left: &mut u32) -> Option<(u32, u32)> {
 }
 
 /// List the samples the tables describe into `s`.
-fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
+pub(crate) fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
     let (Some(stsz), Some(stsc), Some((stco, wide))) = (t.stsz, t.stsc, t.stco) else {
         return;
     };
@@ -482,12 +494,11 @@ fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
 /// List the samples of the movie fragments: each track fragment's runs, at
 /// the data offset they state from the fragment's start (or from where
 /// the run before ended), timed from its base decode time.
-fn fragments(
+pub(crate) fn fragments(
     data: &[u8],
     top: &[Bx<'_>],
-    ids: &[(u32, TrackKind, u64)],
+    tracks: &mut [(u32, u64, &mut Stream)],
     mvex: Option<&[Bx<'_>]>,
-    out: &mut Demuxed,
     steps: &mut usize,
 ) {
     // A track's defaults (duration, size, flags) from its `trex`.
@@ -524,14 +535,10 @@ fn fragments(
             let mut c = Cursor::new(tfhd.body);
             let flags = c.u32_be().unwrap_or(0) & 0x00FF_FFFF;
             let id = c.u32_be().unwrap_or(0);
-            let Some(&(_, kind, scale)) = ids.iter().find(|t| t.0 == id) else {
+            let Some((_, scale, stream)) = tracks.iter_mut().find(|t| t.0 == id) else {
                 continue;
             };
-            let stream = match kind {
-                TrackKind::Audio => out.audio.as_mut(),
-                TrackKind::Video => out.video.as_mut(),
-            };
-            let Some(stream) = stream else { continue };
+            let scale = *scale;
             let (mut dur, mut size, mut sflags) = trex(id);
             let mut base = moof_at as u64;
             if flags & 0x01 != 0 {
@@ -626,14 +633,8 @@ fn fragments(
         }
     }
     for (id, end) in ends {
-        if let Some(&(_, kind, scale)) = ids.iter().find(|t| t.0 == id) {
-            let s = match kind {
-                TrackKind::Audio => out.audio.as_mut(),
-                TrackKind::Video => out.video.as_mut(),
-            };
-            if let Some(s) = s {
-                s.duration_us = Some(s.duration_us.unwrap_or(0).max(us(end, scale)));
-            }
+        if let Some((_, scale, s)) = tracks.iter_mut().find(|t| t.0 == id) {
+            s.duration_us = Some(s.duration_us.unwrap_or(0).max(us(end, *scale)));
         }
     }
 }
