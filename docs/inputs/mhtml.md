@@ -10,9 +10,10 @@ Web Page". It is written as an e-mail is (RFC 2557): header fields, then a
 `multipart/related` body whose root part is the page's HTML and whose other
 parts are the images, style sheets and frames it names. The page is read by
 the [HTML reader](office-and-web.md#html) as any saved page is: headings,
-lists, tables and links come out as they do from its `.html`, there is no
-geometry and nothing to escalate. Provenance is `mhtml`, the evidence the
-HTML reader's.
+lists, tables and links come out as they do from its `.html`, and there is
+no geometry. The [pictures](#pictures) it draws, which the archive holds
+where a saved `.html` leaves them beside it, are read too. Provenance is
+`mhtml`, the evidence the HTML reader's.
 
 - **The page** is the part the body's `start` names (by its `Content-ID`,
   with its angle brackets or without) where that part is HTML, else the
@@ -46,8 +47,7 @@ HTML reader's.
 - **Other HTML parts**, which no frame names, are not read and not said:
   Word saves a document's page header and footer so (`header.htm`), drawn in
   through the page's style sheet.
-- **Images** are not read, by OCR or otherwise, nor listed: an `<img>` leaves
-  nothing in the output, as on a web page. The message's own header (who saved the page, when, from which
+- **The message's own header** (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
   a web page is. `x-user-defined`, which Internet Explorer writes of a page
@@ -56,6 +56,54 @@ HTML reader's.
 - **Metadata**: the page's `<title>` and `<meta name="author">`. Where it has
   no title, the archive's `Subject` is, as browsers repeat the title there.
   The archive's date is when the page was saved, and is left out.
+
+## Pictures
+
+**Output change:** an image a page read draws (`<img src>`, an SVG `<image>`
+by its `href` or `xlink:href`) is a `doco:Figure` where the HTML reader reads
+it: after the paragraph, list item or table holding it, as an
+[EPUB's](epub.md#pictures) images are. Before, an archive's images were left
+out. Its text is its alternative text (`alt`), on one line; its id is
+`figure-0-<n>`, `n` counted through the archive from 1, past any id a page
+names itself. Its image is read by the rules a
+[DOCX picture](office-and-web.md#docx)'s is: OCR (mode `ocr`, `--ocr-words`
+`<stem>_m<n>.json`), a reading supplied (`--tier-results`), or the configured
+model, the text placed after the figure; `fdoc dev render-routed` writes
+`<stem>_m<n>.png`; one nothing read is listed in
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read), and counted in
+the note on stderr. An archive with images does not convert as it did, in
+mode `deterministic` either: each is a figure in every format, the elements
+after it numbered one further.
+
+- **A source names a part of the archive**, as a frame's does:
+  - by its `Content-Location`: the source made absolute from the page's
+    `<base href>` (itself taken from where the page was saved, if relative),
+    else from the page's own `Content-Location`, else as it is written, for
+    an archive whose parts have relative addresses. The query counts, a
+    fragment does not;
+  - by `cid:` and its `Content-ID`, as it is written or with its `%XX`
+    decoded.
+
+  Of two parts that say the same, the first is meant. An address is compared
+  as it is written, a relative one once its `.` and `..` are resolved.
+- **Nothing outside the archive is read.** A source that names no part of it
+  (a URL it does not hold, `file:`, a file beside the archive) is a figure
+  whose image is not in the file (`Missing`), never fetched or opened.
+- An image whose source holds its bytes (`data:`), one with no source, and
+  one the page hides (`hidden`, `display:none`, in a `<nav>`, …) are no
+  figure. So are those of a page that is not read: one set in an
+  `<iframe>`, a frameset's navigation.
+- A page read from a frame draws its own images, each found from that page's
+  address: two sheets that each draw `image001.png` draw two images.
+- What an image is, is told from its bytes, not from the `Content-Type` its
+  part declares.
+- A part drawn several times, by its address or its `Content-ID`, is read
+  once, its text after each figure that draws it. `part` is its
+  `Content-Location`, or its `cid:` URL where it has none, or where that is
+  an earlier part's. Each figure, its listing and its source are spent from
+  the archive's budget as its other elements are, and the size of each part
+  drawn once; at most 256 pictures are read
+  ([limits](../reference/limits.md)).
 
 ## Detection
 
