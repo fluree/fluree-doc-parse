@@ -47,7 +47,13 @@ pub(crate) fn describe(
     }
     let opened = super::open_reader(config);
     let described = match opened {
-        Ok(reader) => send(requests, &reader, config.escalation.concurrency),
+        Ok(reader) => {
+            let described = send(requests, &reader, config.escalation.concurrency);
+            if verbose {
+                eprintln!("{stem}: descriptions: {}", reader.usage());
+            }
+            described
+        }
         Err(e) => {
             // Said once, not once for each picture: nothing was sent.
             if !quiet {
