@@ -254,6 +254,52 @@ pub fn caption_turns_within(
     turns(pieces, meter)
 }
 
+/// A stretch of speech whose speaker is already known, or known to be
+/// unknown: a model's transcription of a recording, which names a voice
+/// per stretch rather than marking where one changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Utterance {
+    /// As the source names them; `None` where it names no one.
+    pub speaker: Option<String>,
+    /// Milliseconds from the start of the recording.
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// The words, plain text: no markup is read in them, and no label or
+    /// dash in them is taken for a speaker.
+    pub text: String,
+}
+
+/// Group utterances into speaker turns as a caption file's cues are
+/// ([`caption_turns`]): `(turn, text)` in the order given, text
+/// `"<speaker>: <words>"`, an utterance continuing the turn before it when
+/// the same speaker goes on within [`PAUSE_MS`], a turn ending at a
+/// sentence past [`LONG_TURN_MS`] and at any utterance past
+/// [`MAX_TURN_MS`]. The speaker is the utterance's, never read from its
+/// words, and an utterance without one is nobody's, not whoever spoke
+/// before. Utterances are taken in the order given: a caller sorts them by
+/// start first.
+pub fn utterance_turns(utterances: &[Utterance]) -> Vec<(Turn, String)> {
+    unbounded(|meter| {
+        let mut pieces = Vec::with_capacity(utterances.len());
+        for u in utterances {
+            let words = collapse(&u.text, meter)?;
+            meter.allocate(size_of::<String>())?;
+            pieces.push(Piece {
+                start: u.start_ms,
+                end: u.end_ms.max(u.start_ms),
+                speaker: u.speaker.clone(),
+                // Named or not, the speaker is stated: no label in the
+                // words stands for it, and nobody's speech is not the last
+                // speaker's.
+                voiced: true,
+                opens: false,
+                lines: vec![words],
+            });
+        }
+        turns(pieces, meter)
+    })
+}
+
 /// What a caller lets [`caption_turns_within`] hold: asked before each block
 /// of memory it allocates, and told of each it frees.
 ///
@@ -1837,5 +1883,35 @@ mod tests {
         // cues keep their text: what a dash means there is the file's.
         let out = parse_srt("1\n00:00:01,000 --> 00:00:02,000\n- Yes.\n").unwrap();
         assert_eq!(out[0].text, "- Yes.");
+    }
+
+    #[test]
+    fn utterances_become_turns_their_speaker_taken_as_stated() {
+        let u = |speaker: Option<&str>, start_ms, end_ms, text: &str| Utterance {
+            speaker: speaker.map(String::from),
+            start_ms,
+            end_ms,
+            text: text.into(),
+        };
+        let turns = utterance_turns(&[
+            u(Some("Speaker 1"), 0, 1_000, "Hello  there."),
+            // The same voice within the pause: the same turn.
+            u(Some("Speaker 1"), 1_500, 2_000, "How are you?"),
+            // Words that look like a label are words.
+            u(Some("Speaker 2"), 2_000, 3_000, "Note: fine."),
+            // Nobody's, not Speaker 2's.
+            u(None, 3_100, 4_000, "- applause"),
+        ]);
+        let texts: Vec<&str> = turns.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Speaker 1: Hello there. How are you?",
+                "Speaker 2: Note: fine.",
+                "- applause"
+            ]
+        );
+        assert_eq!(turns[0].0, Turn::new(Some("Speaker 1".into()), 0, 2_000));
+        assert_eq!(turns[2].0.speaker, None);
     }
 }
