@@ -37,6 +37,8 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--describe-images` | describe the pictures that hold no text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. See [Describing pictures](#describing-pictures) |
+| `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, that of the text a picture shows, or English |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
 | `--reading-plan <FILE>` | read XML and JSON records, and media assets, by this [reading plan](../inputs/records.md#the-reading-plan): which fields are text, in which order, and what the tracks are. An `.xml` or `.json` input is read only with one. See [Records](../inputs/records.md) |
@@ -87,6 +89,30 @@ again would be surprising.
 
 `--pages` narrows what is *read*, not only what is printed, so inspecting one
 page of a long document costs one crop rather than all of them.
+
+## Describing pictures
+
+`--describe-images` sends each picture that holds no text to the model
+reader configured for `vlm` ([`fdoc config gemini`](config.md)), whatever
+`--mode` is, and places its answer, a short paragraph, after the picture's
+figure. A bare image, the pictures a DOCX, an XLSX, a `.ppt` deck or an
+e-mail places, and the figures and images of a PDF page are described; a
+scanned page, a picture under 48 × 400 pixels or one holding lines of text
+is not (OCR reads those), and a picture drawn several times is sent once.
+One document sends at most 64 pictures, each shrunk to 768 pixels on its
+long side and sent as a JPEG or a PNG, whichever is smaller.
+
+```bash
+fdoc convert report.docx -f doco --describe-images
+fdoc convert brochure.pdf --describe-images --describe-language French
+```
+
+stderr says how many pictures are sent, and warns for each answer dropped
+(empty, a refusal, too long, a failed call); `-v` also names those left out
+and why. Each reading, taken or dropped, is in
+[`doc:descriptionReadings`](../formats/doco.md#description-readings). See
+[Describing pictures](../design/image-description.md) for the rules and
+their measurements.
 
 ## OCR
 

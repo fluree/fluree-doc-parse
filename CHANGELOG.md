@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Pictures are described on request: `fdoc convert --describe-images`
+  (`--describe-language`) sends each picture that holds no text to the
+  configured model reader and places its answer, a short paragraph, after
+  its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
+  for each answer taken or dropped. A bare image, the pictures a DOCX, an
+  XLSX, a `.ppt` deck or an e-mail places, and a PDF's figures and images,
+  cut from the page's render, are described; a scanned page, a picture under
+  the floor a model is sent (48 × 400 pixels) or one holding lines of text is
+  not, and a picture drawn several times is sent once. One document sends at
+  most 64 pictures and 32 MiB, each shrunk to 768 pixels on its long side and
+  sent as a JPEG or a PNG, whichever is smaller; the prompt is
+  `describe-image-v1`. Without a reader configured the flag is an error that
+  says so. The library makes no call: `fluree_doc_image::describe` plans the
+  requests (`picture_requests`, `image_request`, `crop_request`), supplies
+  the prompt and settles the answers (`settle`, `place`), through a
+  `Describer` a caller implements; `fluree_doc_pdf::describe::plan` picks a
+  PDF's figures, and `Analysis::figures` lists them. `ImagesRead` carries the
+  readings (`descriptions`). See `docs/design/image-description.md`.
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`

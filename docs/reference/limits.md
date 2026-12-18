@@ -841,6 +841,16 @@ drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
 Measured: [How the limits were sized](../design/limits.md#renders).
 
+## Pictures described
+
+With `--describe-images` (`fluree_doc_image::describe::Allowance::DOCUMENT`),
+one document sends at most **64 pictures** and **32 MiB** of them, as
+encoded; past either, the rest are not sent, and counted in one note. A PDF's
+figures past the 64 are not cut from a render. Each picture is shrunk to
+**768 pixels** on its long side, and a description longer than **1,500
+characters** is dropped. Measured: [Describing
+pictures](../design/image-description.md#the-cap-measured).
+
 ## Time
 
 There is no deadline on a document, nor a time limit among the

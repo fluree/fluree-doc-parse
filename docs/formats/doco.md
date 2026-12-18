@@ -434,7 +434,7 @@ model as the caller that sent the request reports it (the library sends
 nothing itself); `prompt` the name and version of the prompt the library
 supplied; `sent` what it was sent, its media type, its bytes and, for a
 picture, its pixels after any downscaling. `dropped` says why an answer made
-no description (`empty`, `refused`, `invalid`): a figure nobody described and
+no description (`empty`, `refused`, `invalid`, or `failed`: the call failed, or the reader could not be opened): a figure nobody described and
 one whose description failed are told apart here.
 
 ## OCR readings

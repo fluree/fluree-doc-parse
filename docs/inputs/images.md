@@ -104,6 +104,14 @@ body — are read by these same rules, each as a one-page image named
 [Office files](office-and-web.md#docx) and
 [E-mail](email.md#images-in-the-body).
 
+## Described by a model
+
+With `fdoc convert --describe-images`, an image that holds no text (a
+photograph, a chart, a diagram) is sent to the configured model reader,
+shrunk to 768 pixels on its long side, and its description follows it, as
+a `doc:Description` element. An image of text is OCR's and is not
+described. See [Describing pictures](../design/image-description.md).
+
 ## Size and coordinates
 
 **Pixels are treated as PDF units at 1:1.** A bare image declares no physical
