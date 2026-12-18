@@ -652,7 +652,10 @@ empty kept as silence so that times stay the recording's. Of several sound
 tracks [the one chosen](#several-sound-tracks) is heard.
 
 Errors ffmpeg reports while decoding are counted (`SoundDamaged`); a file
-cut short is heard to where it ends (`CutShort`); stretches Whisper itself
+cut short is heard to where it ends (`CutShort`), and where nothing but the
+duration it states tells so, as of an MP3, that is said
+(`SoundShorterThanStated`: a video whose sound ends two seconds or more before
+its picture says it too); stretches Whisper itself
 marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
 are dropped and counted (`NonSpeech`). With no ffmpeg installed, the
 conversion fails and says how to install it.

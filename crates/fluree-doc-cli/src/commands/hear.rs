@@ -187,7 +187,10 @@ fn warning(kind: &str, count: usize) -> Option<String> {
         h::PICTURE_NOT_READ => "its picture was not read: Whisper hears the sound only".to_string(),
         h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
         h::SOUND_DAMAGED => format!("{count} errors decoding its sound, read past"),
-        h::CUT_SHORT => "its sound ends in an error: heard to there".to_string(),
+        h::CUT_SHORT => "the file ends before its sound does: heard to there".to_string(),
+        h::SOUND_SHORTER => "its sound ends before the duration it states: the file may be cut \
+                             short, and is heard to there"
+            .to_string(),
         _ => return None,
     };
     Some(format!("{kind}: {what}"))

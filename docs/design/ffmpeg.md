@@ -167,7 +167,11 @@ time heard is the recording's.
 
 ffmpeg reports damage and reads on. `fdoc` counts what it reports, hears what
 was decoded, and says of a recording that decodes to two seconds less than it
-states, with errors, that it was cut short. One stopped by its time or memory
+states, with errors, that it was cut short. Of an MP3, a WAV or an AVI cut
+short ffmpeg reports nothing: the size a WAV or an AVI states tells, and else a
+recording that decodes to less than it states is said to
+(`SoundShorterThanStated`). One timed here by its own packets, an FLV or an Ogg,
+states nothing more than it holds, and gives no sign. One stopped by its time or memory
 limit is an error, not a shorter reading.
 
 Each container and codec is tested against a tone whose frequency and length

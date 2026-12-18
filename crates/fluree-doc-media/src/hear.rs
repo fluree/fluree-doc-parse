@@ -36,9 +36,13 @@ pub const NON_SPEECH: &str = "NonSpeech";
 /// Errors decoding the sound: what would not decode is left out, or heard
 /// as it came.
 pub const SOUND_DAMAGED: &str = "SoundDamaged";
-/// The sound ended in an error before the file's end: a file cut short,
-/// heard to there.
+/// The sound ended in an error before the file's end, or the file before the
+/// size it states: a file cut short, heard to there.
 pub const CUT_SHORT: &str = "CutShort";
+/// The sound ended, with no error, well before the duration the recording
+/// states: a file cut short where its container does not show it (an MP3), or
+/// one whose sound ends before its picture.
+pub const SOUND_SHORTER: &str = "SoundShorterThanStated";
 
 /// The media type recorded for what a local engine is given: the sound
 /// decoded, 16 kHz mono 32-bit float.
@@ -51,8 +55,10 @@ pub struct Decoding {
     pub decoder: Option<String>,
     /// Errors decoding it.
     pub errors: u64,
-    /// The sound ended in an error: the file was heard to there.
+    /// The file ends before its sound does: it was heard to there.
     pub cut_short: bool,
+    /// The sound ends before the recording is stated to, and nothing says why.
+    pub shorter: bool,
 }
 
 /// A recording's sound as ffmpeg decodes it, a window at a time: what an
@@ -180,6 +186,7 @@ pub fn place_heard(
     };
     warn(CUT_SHORT, usize::from(decoding.cut_short));
     warn(NON_SPEECH, transcript.non_speech);
+    warn(SOUND_SHORTER, usize::from(decoding.shorter));
     warn(PICTURE_NOT_READ, usize::from(probe.has_video()));
     warn(
         SOUND_DAMAGED,
@@ -235,14 +242,17 @@ pub fn hear(
     let (transcript, decoding) = decode(data, &probe, hearing, max_ms, |sound, ffmpeg| {
         let transcript = fluree_doc_speech::transcribe(sound, engine, options)?;
         let (errors, _) = sound.pcm.errors();
-        // ffmpeg reads a file cut short to where it ends, says so, and does
-        // not fail: what it gave then ends well before what is stated.
+        // ffmpeg reads a file cut short to where it ends and does not fail:
+        // what it gave then ends well before what is stated. It says so of
+        // some containers, and of others (MP3, WAV, AVI) says nothing.
         let stated = probe.duration_ms.unwrap_or(0);
         let short = transcript.duration_ms.saturating_add(SHORT_MS) < stated;
+        let cut_short = sound.failed || (errors > 0 && short) || riff_cut_short(data);
         let decoding = Decoding {
             decoder: Some(ffmpeg.label()),
             errors,
-            cut_short: sound.failed || (errors > 0 && short),
+            cut_short,
+            shorter: short && !cut_short,
         };
         Ok((transcript, decoding))
     })?;
@@ -259,6 +269,21 @@ pub fn hear(
 /// before it is taken as cut short: a track may end a little before the
 /// others.
 const SHORT_MS: u64 = 2_000;
+
+/// Whether `data` is a RIFF file (WAV, AVI) that states it is longer than it
+/// is, whose probe times what it holds. A writer that never came back to state
+/// its size leaves it at nought or near its maximum, which says nothing.
+fn riff_cut_short(data: &[u8]) -> bool {
+    const UNFINISHED: u64 = 0x7FFF_0000;
+    /// Writers are off by a header or a pad byte.
+    const SLACK: u64 = 4096;
+    let Some((b"RIFF", rest)) = data.split_first_chunk::<4>() else {
+        return false;
+    };
+    let size = rest.first_chunk().map_or(0, |s| u32::from_le_bytes(*s));
+    let size = u64::from(size);
+    size < UNFINISHED && size > data.len() as u64 + SLACK
+}
 
 /// The language spoken in the recording `data`, told by `engine` from its
 /// first thirty seconds of speech ([`fluree_doc_speech::detect_language`]),
@@ -375,6 +400,7 @@ mod tests {
             decoder: Some("ffmpeg 8.0.1".into()),
             errors: 3,
             cut_short: true,
+            shorter: true,
         };
         let r = place_heard(&probe(Container::Mp4, true, 20_000), &t, "whisper", None, d);
         let kinds: Vec<(&str, usize)> = r
@@ -389,7 +415,8 @@ mod tests {
                 (CUT_SHORT, 1),
                 (NON_SPEECH, 2),
                 (PICTURE_NOT_READ, 1),
-                (SOUND_DAMAGED, 3)
+                (SOUND_DAMAGED, 3),
+                (SOUND_SHORTER, 1)
             ]
         );
         assert!(r
@@ -619,6 +646,76 @@ mod tests {
         let kinds: Vec<_> = r.notes.warnings.iter().map(|w| w.kind.as_str()).collect();
         assert!(kinds.contains(&CUT_SHORT), "{kinds:?}");
         assert!(kinds.contains(&SOUND_DAMAGED), "{kinds:?}");
+    }
+
+    /// An ffmpeg that ends in an error: after some sound, what it gave is
+    /// heard and said to be cut short; after none, the recording is refused.
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_fails_midway_gives_no_whole_transcript() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fdoc-hear-fails-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |sound: &str| {
+            let path = dir.join(format!("ffmpeg-{}", sound.len()));
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = -version ] && echo 'ffmpeg version 8.0.1' && exit 0\n\
+                 {sound}\necho 'it broke' >&2\nexit 1\n"
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let ffmpeg = Ffmpeg::find(Some(&path), Default::default()).unwrap();
+            let o = Default::default();
+            hear(
+                &fixture("tone.mp3"),
+                &by(&ffmpeg, None),
+                &o,
+                &Echo::default(),
+            )
+        };
+        // A second of samples, and a byte of the next.
+        let r = run("head -c 64001 /dev/zero").unwrap();
+        assert_eq!(r.notes.transcriptions[0].time.end_ms, 1_000);
+        assert!(r.notes.warnings.iter().any(|w| w.kind == CUT_SHORT));
+        let e = run("").unwrap_err().to_string();
+        assert!(e.contains("it broke"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_recording_cut_short_where_ffmpeg_says_nothing_is_not_taken_for_whole() {
+        let Some(ffmpeg) = ffmpeg() else {
+            return;
+        };
+        let noted = |data: &[u8]| -> Vec<String> {
+            let o = Default::default();
+            let r = hear(data, &by(&ffmpeg, None), &o, &Echo::default()).unwrap();
+            let kinds = r.notes.warnings.into_iter().map(|w| w.kind);
+            kinds.filter(|k| k != PICTURE_NOT_READ).collect()
+        };
+        // An MP3 that states 1,000 frames, 26 seconds, and holds two.
+        let mut mp3 = fixture("tone.mp3");
+        let at = mp3
+            .windows(4)
+            .position(|w| w == b"Info" || w == b"Xing")
+            .unwrap();
+        mp3[at + 8..at + 12].copy_from_slice(&1_000u32.to_be_bytes());
+        assert_eq!(noted(&mp3), [SOUND_SHORTER]);
+        // A third of a WAV; an AVI that states more than it holds.
+        let (wav, mut avi) = (fixture("tone.wav"), fixture("pcm.avi"));
+        assert_eq!(noted(&wav), [""; 0]);
+        assert_eq!(noted(&avi), [""; 0]);
+        let third = noted(&wav[..wav.len() / 3]);
+        assert!(third.iter().any(|k| k == CUT_SHORT), "{third:?}");
+        avi[4..8].copy_from_slice(&1_000_000u32.to_le_bytes());
+        let short = noted(&avi);
+        assert!(short.iter().any(|k| k == CUT_SHORT), "{short:?}");
+        // One whose writer never stated its size says nothing of it.
+        for size in [0u32, 0x7FFF_FFFF, u32::MAX] {
+            let mut wav = fixture("tone.wav");
+            wav[4..8].copy_from_slice(&size.to_le_bytes());
+            assert_eq!(noted(&wav), [""; 0], "{size:#x}");
+        }
     }
 
     #[test]
