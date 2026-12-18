@@ -29,8 +29,11 @@ inserted in reading order on its page, if its description is kept. A
 reading dropped for such an image names the image (`image p0_d0`) and its
 page, not the figure it would have had.
 
-Three readers do not yet list their pictures, so theirs are not described:
+Four readers do not yet list their pictures, so theirs are not described:
 
+- **PPTX**: its slide parser makes no figure of a picture (`p:pic`), so a
+  deck's pictures are neither read nor listed; a PowerPoint 97-2003
+  deck's are.
 - **OpenDocument**: its reader walks the content tree with no picture in
   it; a frame's `draw:image` needs a figure and a media list threaded
   through the recursive flow of text, slides and sheets (a sheet anchors
@@ -255,8 +258,11 @@ What sets the thresholds:
   0.474 of it.
 - **Words, 10.** A floor for a sign or a logo's one word set large; every
   picture of text above has 38 or more.
-- **The lowest confidence** is not weighed: one line of the typed letter is
-  read at 0.838, under the layer diagram's worst (0.737) by little.
+- **The lowest confidence** is not weighed: it does not part pages from
+  charts. One line of the typed letter is read at 0.838, where the worst
+  words of the generated bar and line charts and of the flowchart are
+  read at 0.948 to 1.000, so a floor on it would turn the letter away
+  before those charts.
 - **The probe is still heard.** A memo of six lines is 7 words over 0.027
   of its page to OCR, as a line chart is 21 words over 0.023; a form and a
   mail client's screen cover 0.082 and 0.162, as the layer diagram covers

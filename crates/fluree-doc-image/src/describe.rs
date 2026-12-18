@@ -22,14 +22,15 @@
 //!   escalation, and is not described. Where OCR read the picture, that is
 //!   decided after it, by its reading ([`ocr_verdict`]: enough words, sure
 //!   enough, over enough of it); where none did, by the lines the probe
-//!   measures at the size it would be sent at ([`probe_verdict`]). A chart,
-//!   a diagram or a photograph with some text in it is described, and its
-//!   text read by OCR as before where an engine is configured. A PDF page
-//!   that is a scan is not described either (`fluree_doc_pdf::describe`).
-//!
-//! The decision is the description's alone. It reclassifies nothing: what
-//! OCR reads, and whether its probe takes a picture for text, are as they
-//! are without `--describe-images`, and without it no output changes.
+//!   measures at the size it would be sent at ([`probe_verdict`]), which
+//!   is still heard where the reading does not show the picture to be text
+//!   ([`Prepared::verdict`]). A chart, a diagram or a photograph with some
+//!   text in it is described, and its text read by OCR as before where an
+//!   engine is configured. A PDF page that is a scan is not described
+//!   either (`fluree_doc_pdf::describe`). The decision is the
+//!   description's alone. It reclassifies nothing: what OCR reads, and
+//!   whether its probe takes a picture for text, are as they are without
+//!   `--describe-images`, and without it no output changes.
 //! - **Each image once, within an allowance** ([`Allowance`]): a logo drawn
 //!   on every page is sent once, and placed after each figure that draws it;
 //!   past the images or the bytes one document sends, the rest are not sent,
@@ -497,8 +498,10 @@ pub const MIN_OCR_TEXT_CONFIDENCE: f64 = 0.95;
 /// as the page of text it is. A chart's labels give OCR a few short words over a small
 /// part of it; a manuscript's lines are read, but not surely, and it is
 /// described as what it is. A reading set aside as noise took no word.
-/// The lowest confidence is not weighed: one line of a typed letter read
-/// at 0.84 is lower than a diagram's worst (0.74). Measured in
+/// The lowest confidence is not weighed: one line of a typed letter is
+/// read at 0.84, where the worst words of the generated bar and line
+/// charts and of the flowchart are read at 0.95 or more, so a floor on it
+/// would turn the letter away before those charts. Measured in
 /// `docs/design/image-description.md` (`examples/describe_probe.rs`).
 pub fn ocr_verdict(read: &OcrEvidence) -> DescribeVerdict {
     let sure = read

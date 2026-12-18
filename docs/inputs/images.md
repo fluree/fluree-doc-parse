@@ -113,7 +113,8 @@ and its description follows it, after any text OCR read in it, as a
 `doc:Description` element. An image that is text (a page, a screenshot of a
 page, a form) is OCR's and is not described: where OCR read it, that is
 decided after OCR, by how many words it read, how surely and over how much
-of the image; else by the lines of text the pixel probe measures. The
+of the image, then, where that does not show it to be text, by the lines of
+text the pixel probe measures; where no OCR read it, by the probe alone. The
 decision changes nothing of what OCR reads, and is not made without
 `--describe-images`. See [Describing pictures](../design/image-description.md).
 
