@@ -14,6 +14,7 @@ surface](../getting-started/rust-library.md#what-is-a-compatibility-surface).
 - [The router](router.md) — what earns escalation
 - [How the limits were sized](limits.md) — what each bound on a document was measured against
 - [Projection conformance](conformance.md) — every format's writer held to the element model
+- [Speech engines](speech-engines.md) — a recording heard by a multimodal model or by Whisper on the machine, and what each costs
 
 ## A note on how these decisions were made
 

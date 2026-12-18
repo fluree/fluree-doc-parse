@@ -66,7 +66,8 @@ PDF layout.
 | `fluree-doc-rtf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo), RtfError>`: paragraphs, headings by outline level or style, lists, tables, notes, comments, header and footer; `is_rtf` |
 | `fluree-doc-csv` | `parse(&[u8]) -> Result<Vec<Element>, CsvError>`: one table under its header row, the delimiter sniffed; `parse_with` names it; `decode`, `sniff` |
 | `fluree-doc-transcript` | `parse(&[u8]) -> Result<Vec<Element>, TranscriptError>`, WebVTT or SubRip; `Format::sniff`; `caption_turns(&[Caption]) -> Vec<(Turn, String)>`, for captions handed over by a container, and `caption_turns_within(&[Caption], &mut dyn Meter) -> Result<_, Refused>`, the same asking a caller's `Meter` before every block it allocates; `utterance_turns(&[Utterance])`, turns from speech already split and timed (a model's transcript), each speaker taken as stated |
-| `fluree-doc-media` | audio and video: `sniff` and `probe` (container, tracks, codecs, duration, read without decoding, every length checked), `request` (the media type, prompt and JSON schema for a multimodal model, and whether it fits one inline request), `place` (the model's answer checked and placed on one timeline: turns, text on the screen, shots as descriptions), `read`, both through a caller's `Model`; it makes no network call |
+| `fluree-doc-media` | audio and video: `sniff` and `probe` (container, tracks, codecs, duration, read without decoding, every length checked), `request` (the media type, prompt and JSON schema for a multimodal model, and whether it fits one inline request), `place` (the model's answer checked and placed on one timeline: turns, text on the screen, shots as descriptions), `read`, both through a caller's `Model`; `hear::place_heard`, a local speech engine's transcript placed as turns that name nobody, and with feature `decode`, `hear::hear`; it makes no network call |
+| `fluree-doc-speech` | hearing speech on the machine: `SpeechEngine` (one stretch of 16 kHz mono samples heard into timed segments), `transcribe` (a recording of any length fed to an engine in windows, within a duration limit), `Options`; feature `decode`: `decode::open`, a recording's sound decoded and resampled to those samples, a window at a time (symphonia, rubato); feature `whisper`: `whisper::WhisperEngine`, whisper.cpp through whisper-rs, its pinned ggml model loaded at run time. No feature is on by default |
 | `fluree-doc-email` | `parse(&[u8]) -> Result<Email, EmailError>`, `.eml` or `.msg`: elements, document info, attachments, `media` (the images its body shows, drawn as figures), `media_bytes` and `media_attachment`, `left_out` (what an Outlook message holds that does not read); `Format::sniff`; `parse_attachments`, the attachments down through attached messages, within `AttachmentLimits`, read by a reader the caller supplies; `parse_attachments_of`, the same from a message's bytes, its body not made into elements, with what it left out |
 | `fluree-doc-xps` | `parse(&[u8]) -> Result<Xps, XpsError>`: the pages as the PDF engine's `Document` (glyphs, image placements), the pictures each places (`page_image`, `read_image`), core properties; `reading_on_page`, an engine's words on the page; `is_xps` |
 | `fluree-doc-record` | `sniff(&[u8]) -> Option<Sniffed>` (a record's `Syntax`, or a document `Vocabulary`), read up to the root; `root_name(&[u8]) -> Option<String>`, an XML file's root as written, read alike; `read_within(&[u8], &mut Budget) -> Result<Record, RecordError>`, spending the document's budget block by block, and `read(&[u8])` (within `Budget::default()`), XML, JSON or AXF (`xml`, `json`, `axf` modules); `groups`, `tables` and `root_table`: the record as a root table, a table per repeating group, a table per track, each uniquely named; `read_document(&Record, &ReadingPlan) -> Converted`: elements, title and dates, warnings; `read_document_within`, `groups_within` and `tables_within`, the same on the budget the record was read with; `record_footprint` and `groups_footprint`, what a record and a set of groups stay spent at; `default_plan` (AXF); `Match`, a kind of record; `is_null`, what a plan reads as absent; `decode_strict`, a file's text in its encoding; `values::{moment, typed}`, export dates and XSD literals |
@@ -183,10 +184,20 @@ library](../getting-started/rust-library.md#what-is-a-compatibility-surface).
 | clap | CLI | MIT OR Apache-2.0 |
 | serde, serde_json | serialization; reading JSON records and reading plans | MIT OR Apache-2.0 |
 | unicode-normalization | NFC, reading PDF presentation forms | MIT OR Apache-2.0 |
+| symphonia 0.6 (`decode`, `whisper` features only) | a recording's sound decoded: its containers and codecs, used unmodified | **MPL-2.0** |
+| rubato, realfft, rustfft, audioadapter (`decode`) | resampling to 16 kHz | MIT OR Apache-2.0 (windowfunctions: MIT) |
+| whisper-rs, whisper-rs-sys (`whisper`) | whisper.cpp 1.8.3, vendored and built from source (cmake, a C++ compiler) | Unlicense; whisper.cpp and ggml MIT |
 
-No copyleft anywhere in the tree — run `cargo tree` to verify. This is a
-release constraint rather than a preference: the engine is meant to be
-embedded in customer environments. The per-user config directory is resolved
+No copyleft anywhere in the default tree — run `cargo tree` to verify. This
+is a release constraint rather than a preference: the engine is meant to be
+embedded in customer environments. The one exception is behind features off
+by default: `decode` and `whisper` (`fluree-doc-speech`, `fluree-doc-media`,
+`fdoc`) bring in symphonia, under MPL-2.0, a file-level copyleft. It is used
+as published, unmodified, so the obligation is to say so and to point at its
+source (<https://github.com/pdeljanov/Symphonia>, version 0.6.1) in what
+ships a build with either feature; a change to one of its files would have
+to be published under MPL-2.0. Nothing else in the tree is affected: MPL-2.0
+does not reach the code that links it. The per-user config directory is resolved
 directly rather than through the usual crate, whose transitive `option-ext` is
 MPL-2.0 and would otherwise be the only exception.
 

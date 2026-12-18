@@ -77,6 +77,7 @@
   - [The router](design/router.md)
   - [How the limits were sized](design/limits.md)
   - [Projection conformance](design/conformance.md)
+  - [Speech engines: a model or Whisper](design/speech-engines.md)
 
 - [Reference](reference/README.md)
   - [Vocabulary](reference/vocabulary.md)
