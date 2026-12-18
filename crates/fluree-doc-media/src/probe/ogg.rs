@@ -2,6 +2,12 @@
 //! logical streams. A stream's first page (its "beginning of stream" page)
 //! holds the packet that names its codec; the granule position of its last
 //! page counts its samples.
+//!
+//! Streams are multiplexed (their first pages together at the head, a
+//! video's picture and sound) or chained (one recording after another, each
+//! opening with its own first pages once the one before has ended): a
+//! chained file lasts as long as its links together, each as long as its
+//! longest stream.
 
 use super::{Container, Probe, Track, TrackKind, Unreadable};
 use crate::bytes::{ms, Cursor};
@@ -20,6 +26,8 @@ const MAX_STREAMS: usize = 64;
 
 struct Stream {
     serial: u32,
+    /// The link of a chained file it belongs to, from 0.
+    link: usize,
     track: Option<Track>,
     /// Samples a second, by which its granule positions count.
     rate: u64,
@@ -61,6 +69,9 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
     let mut streams: Vec<Stream> = Vec::new();
     let mut at = 0usize;
     let mut pages = 0usize;
+    // The link the pages are in, and whether a page that opens no stream
+    // has been read in it: a first page after one opens the next link.
+    let (mut link, mut past_head) = (0usize, false);
     while pages < MAX_PAGES {
         let Some(head) = data.get(at..at.saturating_add(27)) else {
             break;
@@ -79,9 +90,15 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
         let body_len: usize = lacing.iter().map(|&l| usize::from(l)).sum();
         let body_at = at + 27 + n;
         let body = &data[body_at.min(data.len())..(body_at + body_len).min(data.len())];
+        if flags & 2 == 0 {
+            past_head = true;
+        } else if past_head {
+            link += 1;
+            past_head = false;
+        }
         if flags & 2 != 0
             && streams.len() < MAX_STREAMS
-            && !streams.iter().any(|s| s.serial == serial)
+            && !streams.iter().any(|s| s.serial == serial && s.link == link)
         {
             // The first packet: the segments up to the first shorter than 255.
             let first: usize = lacing
@@ -101,6 +118,7 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
             };
             streams.push(Stream {
                 serial,
+                link,
                 track,
                 rate,
                 skip,
@@ -109,7 +127,7 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
         }
         // A granule of all ones: no packet ends on this page.
         if granule != u64::MAX {
-            if let Some(s) = streams.iter_mut().find(|s| s.serial == serial) {
+            if let Some(s) = streams.iter_mut().rev().find(|s| s.serial == serial) {
                 s.last = Some(granule);
             }
         }
@@ -118,11 +136,22 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
     if pages == 0 {
         return Err(Unreadable::new("its first page is cut short"));
     }
-    let duration_ms = streams
-        .iter()
-        .filter(|s| s.rate > 0)
-        .filter_map(|s| ms(s.last?.saturating_sub(s.skip), s.rate))
-        .max();
+    // Each link as long as its longest stream, the links one after another.
+    let mut links: Vec<Option<u64>> = Vec::new();
+    for s in streams.iter().filter(|s| s.rate > 0) {
+        if links.len() <= s.link {
+            links.resize(s.link + 1, None);
+        }
+        let d = s.last.and_then(|l| ms(l.saturating_sub(s.skip), s.rate));
+        links[s.link] = links[s.link].max(d);
+    }
+    let duration_ms = links
+        .into_iter()
+        .flatten()
+        .try_fold(None::<u64>, |sum, d| {
+            Some(Some(sum.unwrap_or(0).checked_add(d)?))
+        })
+        .flatten();
     let tracks: Vec<Track> = streams.into_iter().filter_map(|s| s.track).collect();
     if tracks.is_empty() {
         return Err(Unreadable::new(
@@ -170,6 +199,37 @@ mod tests {
         let p = probe(&f).unwrap();
         assert_eq!(p.tracks[0].codec, "Opus");
         assert_eq!(p.duration_ms, Some(1000));
+    }
+
+    fn opus_head() -> Vec<u8> {
+        let mut head = b"OpusHead\x01\x01".to_vec();
+        head.extend(0u16.to_le_bytes());
+        head.extend([0; 7]);
+        head
+    }
+
+    #[test]
+    fn a_chained_file_lasts_as_long_as_its_links_together() {
+        // Two recordings one after the other, the second reusing the
+        // first's serial number, as a stream cut and joined does.
+        let f = [
+            page(2, 0, 7, &opus_head()),
+            page(4, 48_000, 7, b"x"),
+            page(2, 0, 7, &opus_head()),
+            page(4, 96_000, 7, b"y"),
+        ]
+        .concat();
+        let p = probe(&f).unwrap();
+        assert_eq!(p.duration_ms, Some(3000));
+        // Multiplexed streams, their first pages together: the longest.
+        let f = [
+            page(2, 0, 7, &opus_head()),
+            page(2, 0, 8, &opus_head()),
+            page(0, 48_000, 7, b"x"),
+            page(4, 96_000, 8, b"y"),
+        ]
+        .concat();
+        assert_eq!(probe(&f).unwrap().duration_ms, Some(2000));
     }
 
     #[test]

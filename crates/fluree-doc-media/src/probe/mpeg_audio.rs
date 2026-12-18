@@ -2,9 +2,11 @@
 //! frames, each opening with a sync word. An ID3v2 tag may come first.
 //!
 //! A sync word is eleven or twelve set bits, which other data holds by
-//! chance, so a file is taken for frames only when the frame its first
-//! header announces is followed by another of the same stream, or ends the
-//! file; a file tagged ID3 vouches for itself.
+//! chance (a UTF-16 text opens `FF FE`, an MPEG-1 Layer I header for most
+//! letters after it), so a file is taken for frames only when the frame its
+//! first header announces is followed by another of the same stream; a
+//! file tagged ID3 vouches for itself. A file of one frame alone is a few
+//! milliseconds of sound, and not taken.
 
 use super::{Container, Probe, Track, TrackKind, Unreadable};
 use crate::bytes::ms;
@@ -173,10 +175,9 @@ impl Adts {
 }
 
 /// Whether the frame at `at` of `len` bytes is followed by another the
-/// `same` test accepts, or ends `data`.
+/// `same` test accepts.
 fn confirmed(data: &[u8], at: usize, len: usize, same: impl Fn(&[u8]) -> bool) -> bool {
-    let next = at.saturating_add(len);
-    next == data.len() || data.get(next..).is_some_and(&same)
+    data.get(at.saturating_add(len)..).is_some_and(&same)
 }
 
 /// The container frames at `at` are: MPEG audio, ADTS, or (past a tag) FLAC.
@@ -349,6 +350,22 @@ mod tests {
         assert_eq!(sniff(&f), Some(Container::Adts));
         let p = adts(&f).unwrap();
         assert_eq!(p.duration_ms, ms(3 * 1024, 44_100));
+    }
+
+    #[test]
+    fn a_utf16_text_as_long_as_the_frame_its_mark_reads_as_is_no_audio() {
+        // `FF FE`, then `T`: an MPEG-1 Layer I header at 160 kbps, 48 kHz,
+        // announcing a frame of 160 bytes, which the text is.
+        let mut text = vec![0xFF, 0xFE];
+        for c in "To whom it may concern, ".encode_utf16().cycle().take(79) {
+            text.extend(c.to_le_bytes());
+        }
+        assert_eq!(text.len(), 160);
+        assert!(Mpeg::parse(&text).is_some_and(|f| f.len() == 160));
+        assert_eq!(sniff(&text), None);
+        // One frame alone, untagged, is not taken either.
+        assert_eq!(sniff(&mp3_frame()), None);
+        assert_eq!(sniff(&adts_frame(100)), None);
     }
 
     #[test]

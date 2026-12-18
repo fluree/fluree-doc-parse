@@ -17,6 +17,7 @@ fuzz_target!(|data: &[u8]| {
         if let Some(c) = sniff(rest) {
             if let Ok(p) = probe_as(rest, c) {
                 assert_eq!(p.bytes, rest.len() as u64);
+                assert_ne!(p.duration_ms, Some(0), "a duration of zero is none");
                 let _ = request(&p, &Options::default().with_describe_shots(true));
             }
         }

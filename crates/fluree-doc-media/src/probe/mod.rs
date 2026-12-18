@@ -122,13 +122,12 @@ impl Track {
 
 /// What a recording's container says of it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Probe {
     pub container: Container,
     pub tracks: Vec<Track>,
     /// As the container states it, or as its frames, pages or clocks time
-    /// it where it states none; `None` where neither tells. A file cut
-    /// short may state more than it holds.
+    /// it where it states none; `None` where neither tells, and where what
+    /// it states is zero. A file cut short may state more than it holds.
     pub duration_ms: Option<u64>,
     /// The file's size.
     pub bytes: u64,
@@ -208,5 +207,12 @@ pub fn probe_as(data: &[u8], container: Container) -> Result<Probe, Unreadable> 
     if p.tracks.is_empty() {
         return Err(Unreadable::new("it names no audio or video track"));
     }
-    Ok(p)
+    // A duration of zero is none stated: an ASF broadcast, a Matroska file
+    // written before its end, an AIFF header with no frames counted. Taken
+    // as a length, it would have every time the model gives dropped as past
+    // the end.
+    Ok(Probe {
+        duration_ms: p.duration_ms.filter(|&d| d > 0),
+        ..p
+    })
 }

@@ -915,6 +915,19 @@ mod tests {
         // A `.ts` file is TypeScript as often as a transport stream: told
         // by its content only.
         assert_eq!(Kind::by_name(Path::new("app.ts")), None);
+        // Text that opens as frames or packets would: a UTF-16 text one
+        // MPEG frame long, a TypeScript file of a few hundred bytes with a
+        // `G` where a second packet would open.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for c in "To whom it may concern, ".encode_utf16().cycle().take(79) {
+            utf16.extend(c.to_le_bytes());
+        }
+        let mut ts = b"Grid = 4;\n".to_vec();
+        ts.resize(188, b' ');
+        ts.extend(b"Gap = 2;\n");
+        for (name, data) in [("notes.txt", utf16), ("app.ts", ts)] {
+            assert_ne!(input_kind(Path::new(name), &data), Kind::Media, "{name}");
+        }
         assert_eq!(Kind::by_media_type("video/mp4"), Some(Kind::Media));
     }
 
