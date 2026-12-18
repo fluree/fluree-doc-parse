@@ -44,7 +44,8 @@
 - A recording's sound is cut into parts to its end in files where it was
   not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
   AAC file holding a tag with its cover art between two pieces joined, or
-  changing rate (the rest was left out, unsaid). A sound in a file that is
+  changing rate (the rest was left out, unsaid). So is one that opens in
+  the middle of a frame, as the recording of a broadcast does (refused). A sound in a file that is
   not cut as it is (FLAC or Speex in Ogg, MP3 in WAV) is decoded by ffmpeg
   where there is one. An AVI file whose `AVIX` part states a length under
   four bytes no longer panics.

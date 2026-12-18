@@ -300,8 +300,27 @@ fn frames(
     out
 }
 
+/// Where the first frame of `data` is, `parse` giving a frame's length: what
+/// stands there, or, in a sound cut from a longer one in the middle of a
+/// frame, as a broadcast's recording is, the first that another follows.
+fn first_frame(data: &[u8], parse: impl Fn(&[u8]) -> Option<usize>) -> Option<usize> {
+    let at = start(data);
+    let frame = |at: usize| data.get(at..).and_then(&parse).filter(|&len| len > 0);
+    let within = at..data.len().min(at.saturating_add(LONGEST_FRAME));
+    frame(at).map(|_| at).or_else(|| {
+        within
+            .into_iter()
+            .find(|&k| frame(k).is_some_and(|len| frame(k + len).is_some()))
+    })
+}
+
+/// The longest frame of MPEG audio or ADTS: the 13 bits ADTS states one in.
+const LONGEST_FRAME: usize = 1 << 13;
+
 fn adts(data: &[u8]) -> Result<Layout, String> {
-    let units = frames(data, start(data), |b| {
+    let at = first_frame(data, |b| Adts::parse(b).map(|f| f.len))
+        .ok_or("no ADTS frame where its frames should start")?;
+    let units = frames(data, at, |b| {
         Adts::parse(b).map(|f| (f.len, f.blocks * 1024, f.rate))
     });
     Ok(Layout {
@@ -312,10 +331,9 @@ fn adts(data: &[u8]) -> Result<Layout, String> {
 }
 
 fn mpeg(data: &[u8]) -> Result<Layout, String> {
-    let at = start(data);
-    let first = data
-        .get(at..)
-        .and_then(Mpeg::parse)
+    let at = first_frame(data, |b| Mpeg::parse(b).map(|f| f.len()));
+    let (at, first) = at
+        .and_then(|at| Some((at, Mpeg::parse(data.get(at..)?)?)))
         .ok_or("no MPEG audio frame where its frames should start")?;
     // A trailing ID3v1 tag is no frame.
     let end = if data.len() >= 128 && &data[data.len() - 128..data.len() - 125] == b"TAG" {
@@ -752,6 +770,33 @@ mod tests {
         let (from, to) = holes.span(hole + 1, hole + 5);
         assert_eq!(to - from, 4);
         assert!(from.abs_diff(hole + 20_001) <= 2, "{from}");
+    }
+
+    /// A sound cut in the middle of a frame opens with what is left of it.
+    #[test]
+    fn a_sound_that_opens_in_the_middle_of_a_frame_is_cut_from_the_next() {
+        let whole = mp3(100, true);
+        let len = Mpeg::parse(&whole).unwrap().len();
+        let f = &whole[len / 2..];
+        // Its one packet is timed by the first frame that opens in it.
+        let heard = Heard(vec![(0, 2_000_000)]);
+        let p = cut(f, Container::MpegAudio, 1 << 20, 60_000_000, 64, &heard).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            (p[0].offset_us, &p[0].bytes[..]),
+            (2_000_000, &whole[len..])
+        );
+        // Nothing follows what looks like a frame: it holds none.
+        let one = [&[0u8; 10][..], &whole[..len]].concat();
+        assert!(cut(
+            &one,
+            Container::MpegAudio,
+            1 << 20,
+            60_000_000,
+            64,
+            &Heard(vec![])
+        )
+        .is_err());
     }
 
     fn total_us(p: &[Piece]) -> u64 {
