@@ -42,7 +42,9 @@
   element, timed from the first frame that shows it to the last, a channel's
   logo included; unsure readings and one- or two-letter ones are dropped
   (`fluree_doc_media::merge_screen_text`, `legible`). The frames
-  `--split=frames` keeps for a model's reading are read by the same rules.
+  `--split=frames` keeps for a model's reading are read by the same rules, and
+  one OCR finds no word in is not sent to the model, whatever its pixels look
+  like.
 - A recording's flag that can do nothing says so: `--split` and
   `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
   `--describe-shots` with `--split=frames`. `--split=frames` asks for the

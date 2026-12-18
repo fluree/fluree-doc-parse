@@ -192,12 +192,68 @@ channel's logo) and some ten misread: words set in a circle on a mission
 patch (`HURMLAEGYNUS`), or caught in a transition (`Hatocone`). A card of
 eight lines is up to eight elements here, and one from the model.
 
-Reading the documentary's 450 frames took 44 s, decoding included, and 153 s of
-CPU (load 6, four images at once). With the speech heard by Whisper small-q8_0
-too, 90 s and 495 s of CPU: the picture takes about as long as the hearing, a
-third of its CPU, and doubles the wait. The news took 12 s in all. The process
-peaked at 1.5 GiB with both, 1.2 GiB with the picture alone. On a machine under
-a load of 15, the same run took 234 s: Whisper's threads suffer most.
+Reading the documentary's 450 frames took 40 s, decoding included, and 141 s of
+CPU (load 5, four images at once). With the speech heard by Whisper small-q8_0
+too, 81 s and 453 s of CPU, against 41 s and 309 s for the hearing alone: the
+picture takes about as long as the hearing, a third of the CPU, and doubles the
+wait. The news took 6 s for its picture, 5 s for its speech, 12 s for both. The
+process peaked at 1.5 GiB with both, 1.1 GiB with the picture alone. On a
+machine under a load of 15, an earlier run of both on the documentary took
+234 s: Whisper's threads suffer most.
+
+### Frames with no text
+
+Can a frame that shows no text be told before OCR, and skipped? The engine
+does part of it already: its detector looks for boxes of text, and its
+recogniser reads those boxes alone. A frame with no box costs its detection,
+and that is most of what any frame costs.
+
+Measured on the same two films (640 × 360, enlarged to 736 on the short side
+for the detector), one frame at a time, one thread a model; frames are decoded
+by ffmpeg together:
+
+| | news, 35 frames | documentary, 450 frames |
+| --- | ---: | ---: |
+| decoded by ffmpeg, as JPEG | 0.2 s | 1.8 s |
+| decoded from JPEG | 0.02 s | 0.3 s |
+| the pixel test (`looks_like_text`) | 0.01 s | 0.1 s |
+| detected | 6.5 s | 76 s |
+| recognised | 1.0 s | 10 s |
+| frames with no box | 1 | 174 |
+| frames with a line of three letters or more read at 0.9 | 29 | 106 |
+
+What would skip some of it, each tried on both films, the elements made by the
+same rules from what is left:
+
+| | news | documentary | text lost |
+| --- | ---: | ---: | --- |
+| every frame read, as it is | 7.5 s | 85 s | |
+| skipped where the pixel test finds no text | 1.1 s | 34 s | 10 of 12 elements of the news, 26 of 101 of the documentary |
+| skipped where a first detection at 480 finds no box | 9.9 s | 71 s | a `000` of the documentary |
+| the same at 368 | 8.9 s | 54 s | `Canada`, twice, and the `000` |
+| detected at 600 and not 736 | 4.3 s, for 6.5 s at 736 | 70 s, for 84 s at 736 | `NASA`, the `000`, a word misread |
+| detected at 480 | 2.9 s | 44 s | eight words or more, a name caption's among them |
+| skipped where no block of 16 pixels changed by 12 levels in 255 since the frame before | none skipped | 4 frames skipped | not read again to see |
+
+The first four rows of times are sums of what each frame took; the two smaller
+detectors were run over all the frames, the news at a load of 3, the
+documentary while other programs ran (load 3 rising to 10), so its two times
+are rough and probably too long. The first table was taken at a load of 3 to 9.
+
+**Nothing is added.** The pixel test is made for documents, ink on paper, and
+takes a caption laid over a film for a photograph. A first, smaller detection
+pays only in a film with many empty frames, makes one with text in each of them
+slower, and loses text. A smaller detector saves on both, and loses words that
+are there. Frames are looked at where the picture changes, so in a film hardly
+two are alike; a recorded slide show, where they are, was not measured.
+
+Whether a frame goes to a **model** is another matter: a call is billed. With
+`--split=frames` and a model, one goes where OCR kept no text, and the pixel
+test finds some. Of the documentary's 116 frames kept for that, 25 went; in 14
+of them OCR had found no word, sure or not. Looked at one by one, eleven show
+nothing to read (faces, a launch pad, an orbit), two a name painted on a hull,
+in part, and one screens too small to read. So a frame OCR finds no word in is
+not sent, and 11 go. What that leaves out is what those two show.
 
 ## Keeping times near the frames
 

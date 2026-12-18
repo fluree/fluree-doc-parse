@@ -348,10 +348,17 @@ frames were kept by, are recorded in
 Each frame kept is a `doco:Figure` (`figure-0-<n>`) with `doc:startMs` and
 `doc:endMs` (until the next frame kept, or the video's end), placed on the
 timeline with the text on the screen. It is read as a document's placed
-pictures are: OCR, or the model under the rules of [images](images.md);
-what it shows follows its figure, marked `doc:onScreen`, each text
-[once, for the time it is seen](#what-is-taken-for-text-shown). A frame's
-description is not asked for on this path: `--describe-shots` says so.
+pictures are, by OCR. With a model configured, one is sent to it only where all
+of this holds: OCR kept no text of it but found some, read too unsurely; its
+pixels [look like text](images.md); and it is within `escalation.max_crops`.
+One OCR finds no word in is not sent, whatever its pixels look like: of the 116
+frames kept of a 12-minute film, 11 are sent, and 25 were by the pixels alone
+([what that leaves out](../design/ffmpeg.md#frames-with-no-text)). `-v` says
+why each other is not. Words given with `--ocr-words` are judged alike, and a
+frame they hold no file for by its pixels. What it shows follows its figure,
+marked `doc:onScreen`, each text [once, for the time it is
+seen](#what-is-taken-for-text-shown). A frame's description is not asked for on
+this path: `--describe-shots` says so.
 
 ### ffmpeg
 
@@ -749,7 +756,7 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | --- | --- | --- | --- |
 | the model | none, `--on-screen`, `--split` | the model | `--on-screen` adds nothing: it is always asked |
 | | `--describe-shots` | the model | and its shots |
-| | `--split=frames` | OCR, or the model for a frame OCR reads nothing in | `--describe-shots`: a note, no shot is described |
+| | `--split=frames` | OCR, or the model for [a frame OCR sees text in and cannot read](#frames) | `--describe-shots`: a note, no shot is described |
 | Whisper | none | not read | a note that `--on-screen` reads it, and `PictureNotRead` |
 | | `--on-screen` | OCR | without OCR or ffmpeg: an error, before anything is heard |
 | | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note |
@@ -757,7 +764,7 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | subtitles | none | not read | `-v` says so |
 | | `--on-screen`, a model | the model | with `--describe-shots`, its shots |
 | | `--on-screen`, no model | OCR | without OCR: an error |
-| | `--split=frames`, a model | OCR, or the model for a frame OCR reads nothing in, the frames as figures | `--describe-shots`: a note |
+| | `--split=frames`, a model | OCR, or the model for [a frame OCR sees text in and cannot read](#frames), the frames as figures | `--describe-shots`: a note |
 | | `--split=frames`, no model | OCR, the frames as figures | without OCR: the figures alone, and a note; `--describe-shots`: a note |
 | | `--describe-shots`, a model | the model | and its shots |
 | | `--describe-shots`, no model | | an error: only a model describes shots; where Whisper is [chosen](#choosing-it), a note |

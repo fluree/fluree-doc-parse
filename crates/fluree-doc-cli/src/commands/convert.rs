@@ -3092,6 +3092,8 @@ fn splice_image_reading(
 /// its header read, over a floor of pixels, taken for text by the pixel
 /// probe), within the document's `escalation.max_crops`: the images it
 /// reads are sent together, through one reader, as a document's crops are.
+/// A video's frame ([`TierConfig::frames`]) OCR found no word at all in is
+/// not sent either, whatever the probe makes of it.
 /// The probe gates the model's call alone, as it is billed and sends the
 /// image off the machine: what OCR reads and a reading supplied are taken
 /// whatever it makes of the image. What was read is placed after each
@@ -3416,6 +3418,9 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         let mut read: Option<Vec<Element>> = None;
         // The OCR reading behind `read`, for `doc:ocrReadings`.
         let mut ocr_read: Vec<fluree_doc_model::OcrReading> = Vec::new();
+        // A video's frame OCR found no word in, not one read unsurely either:
+        // it shows no text, and the pixel probe takes many such for text.
+        let mut blank = false;
         // Its words' scores outside 0-1, of how many, where a sidecar gave them.
         let mut scores: Option<(usize, usize)> = None;
         // The budget before OCR's reading is spent from it, should a reading
@@ -3440,6 +3445,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 (Some(Some(text)), _) => Some(
                     fluree_doc_vision::WordReading::from_json(text).and_then(|reading| {
                         scores = Some((reading.scores_out_of_range(), reading.words_with_text()));
+                        blank = cfg.frames && reading.words_with_text() == 0;
                         let reading = match cfg.frames {
                             true => super::screen::legible_words(reading),
                             false => reading,
@@ -3456,12 +3462,14 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                         .take()
                         .expect("decoded for the engine")
                         .and_then(|image| {
-                            let legible = super::screen::Legible(engine.0.as_ref());
+                            let legible = super::screen::Legible::new(engine.0.as_ref());
                             let engine: &dyn fluree_doc_vision::OcrEngine = match cfg.frames {
                                 true => &legible,
                                 false => engine.0.as_ref(),
                             };
-                            fluree_doc_image::read_texty(image, engine, budget)
+                            let read = fluree_doc_image::read_texty(image, engine, budget);
+                            blank = legible.blank();
+                            read
                         }),
                 ),
                 _ => unreachable!("words or an engine"),
@@ -3547,7 +3555,10 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         // image OCR read no text in.
         let ocr_read_text = read.as_ref().is_some_and(|r| !r.is_empty());
         let past = (failure.as_ref()).is_some_and(|(why, _)| fluree_doc_model::is_past_limit(why));
-        let live = model && !ocr_read_text && !past;
+        let live = model && !ocr_read_text && !past && !blank;
+        if model && blank && cfg.verbose {
+            eprintln!("model: {name}: not sent (OCR finds no text in it)");
+        }
         let mut p = Placed {
             read,
             failure,
@@ -6328,6 +6339,83 @@ mod tests {
         assert!(p.read.as_ref().is_some_and(Vec::is_empty));
         assert!(p.send.is_none());
         assert_eq!(p.failure.map(|f| f.0), Some("NotTexty"));
+    }
+
+    #[test]
+    fn a_frame_is_sent_to_the_model_only_where_ocr_saw_text_it_could_not_read() {
+        use fluree_doc_model::PictureReader;
+        /// An engine that reads one word, so surely; or none.
+        struct One(Option<f64>);
+        impl fluree_doc_vision::OcrEngine for One {
+            fn name(&self) -> &str {
+                "one"
+            }
+            fn read(
+                &self,
+                image: &fluree_doc_vision::Pixels,
+            ) -> Result<fluree_doc_vision::WordReading, String> {
+                let words: Vec<_> = (self.0.iter())
+                    .map(
+                        |c| serde_json::json!({"text": "Agenda", "box": [9, 9, 99, 29], "conf": c}),
+                    )
+                    .collect();
+                let (w, h) = (image.width, image.height);
+                let json = serde_json::json!({"width": w, "height": h, "words": words});
+                fluree_doc_vision::WordReading::from_json(&json.to_string())
+            }
+        }
+        // Lines of marks: text, to the probe.
+        let png = {
+            let img = image::RgbImage::from_fn(600, 400, |x, y| {
+                let ink = y % 24 < 12 && x % 8 < 4;
+                image::Rgb([if ink { 0 } else { 255 }; 3])
+            });
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        assert_eq!(fluree_doc_image::looks_like_text(&png), Some(true));
+        let sent = |conf: Option<f64>, frames: bool| {
+            let cfg = TierConfig {
+                escalate: true,
+                frames,
+                ocr: Some(common::OcrHandle(std::sync::Arc::new(One(conf)))),
+                ..Default::default()
+            };
+            let mut head = |_: &str| Ok(Vec::new());
+            let mut budget = fluree_doc_model::budget::Budget::default();
+            let mut reader = MediaReader {
+                stem: "talk",
+                cfg: &cfg,
+                head: &mut head,
+                given: None,
+                asked: 0,
+                over_budget: 0,
+                sent_bytes: 0,
+                over_bytes: 0,
+                verdicts: HashMap::new(),
+                budget: &mut budget,
+                quiet: true,
+            };
+            let source = fluree_doc_model::MediaSource::Part("frame-1.jpg".into());
+            let picture = fluree_doc_model::Picture {
+                source: source.clone(),
+                uses: vec![fluree_doc_model::Media {
+                    figure: "figure-0-1".into(),
+                    source,
+                    index: 0,
+                }],
+            };
+            reader.read(&picture, &png).unwrap().send.is_some()
+        };
+        // Read; seen, and read too unsurely to keep; nothing there.
+        assert!(!sent(Some(0.97), true));
+        assert!(sent(Some(0.5), true));
+        assert!(!sent(None, true));
+        // A document's picture is sent by the probe alone.
+        assert!(sent(None, false));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use fluree_doc_media::{
 use fluree_doc_model::{budget, Element, Notes, OcrReading, ParseWarning};
 use fluree_doc_read::ImagesRead;
 use fluree_doc_vision::{OcrEngine, OcrWord, Pixels, WordReading};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// What reads the text a video shows, where nothing in the run does.
@@ -72,20 +73,41 @@ fn lines(words: &[OcrWord]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// An OCR engine as it reads a video's frames ([`legible_words`]).
-pub(super) struct Legible<'a>(pub &'a dyn OcrEngine);
+/// An OCR engine as it reads a video's frame ([`legible_words`]).
+pub(super) struct Legible<'a> {
+    engine: &'a dyn OcrEngine,
+    blank: AtomicBool,
+}
+
+impl<'a> Legible<'a> {
+    pub fn new(engine: &'a dyn OcrEngine) -> Self {
+        Legible {
+            engine,
+            blank: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the engine read the frame and found no word in it, sure or
+    /// not.
+    pub fn blank(&self) -> bool {
+        self.blank.load(Ordering::Relaxed)
+    }
+}
 
 impl OcrEngine for Legible<'_> {
     fn name(&self) -> &str {
-        self.0.name()
+        self.engine.name()
     }
 
     fn read(&self, image: &Pixels) -> Result<WordReading, String> {
-        self.0.read(image).map(legible_words)
+        let reading = self.engine.read(image)?;
+        let blank = reading.words_with_text() == 0;
+        self.blank.store(blank, Ordering::Relaxed);
+        Ok(legible_words(reading))
     }
 
     fn most_memory(&self) -> u64 {
-        self.0.most_memory()
+        self.engine.most_memory()
     }
 }
 
