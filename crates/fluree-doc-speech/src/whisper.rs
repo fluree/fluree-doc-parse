@@ -137,12 +137,17 @@ pub struct WhisperOptions {
     /// Silero VAD file ([`VAD_MODELS`]). None: the whole sound is heard.
     pub vad: Option<PathBuf>,
     /// The beams searched for each stretch's words: 1 is greedy decoding,
-    /// whisper.cpp's command line uses 5. Default [`DEFAULT_BEAM_SIZE`].
+    /// whisper.cpp's command line uses 5. Default [`DEFAULT_BEAM_SIZE`], at
+    /// most [`MAX_BEAM_SIZE`].
     pub beam_size: usize,
 }
 
 /// The beams searched by default.
 pub const DEFAULT_BEAM_SIZE: usize = 5;
+
+/// The most beams whisper.cpp searches (its `WHISPER_MAX_DECODERS`): asked
+/// for more, it hears nothing and fails.
+pub const MAX_BEAM_SIZE: usize = 8;
 
 impl Default for WhisperOptions {
     fn default() -> Self {
@@ -398,7 +403,7 @@ impl SpeechEngine for WhisperEngine {
             FullParams::new(SamplingStrategy::Greedy { best_of: 5 })
         } else {
             FullParams::new(SamplingStrategy::BeamSearch {
-                beam_size: self.beam_size.min(16) as i32,
+                beam_size: self.beam_size.min(MAX_BEAM_SIZE) as i32,
                 patience: -1.0,
             })
         };

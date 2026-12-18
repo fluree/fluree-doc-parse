@@ -137,8 +137,9 @@ fn settings(
     if w.threads == Some(0) {
         return Err("whisper.threads: 0 threads hear nothing".into());
     }
-    if matches!(w.beam_size, Some(0) | Some(17..)) {
-        return Err("whisper.beam_size: from 1 (greedy) to 16".into());
+    // whisper.cpp fails with more (`fluree_doc_speech::whisper::MAX_BEAM_SIZE`).
+    if matches!(w.beam_size, Some(0) | Some(9..)) {
+        return Err("whisper.beam_size: from 1 (greedy) to 8".into());
     }
     let max_minutes = w.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES);
     if max_minutes == 0 {
@@ -387,5 +388,12 @@ mod tests {
         assert!(chosen_with(&c, &args(&[]), none)
             .unwrap_err()
             .contains("max_minutes"));
+        let beams = |n: usize| {
+            let toml = format!("[whisper]\nmodel = \"/m/a.bin\"\nbeam_size = {n}\n");
+            chosen_with(&cfg(&toml), &args(&[]), none)
+        };
+        let most = fluree_doc_speech::whisper::MAX_BEAM_SIZE;
+        assert!(beams(most).is_ok());
+        assert!(beams(most + 1).unwrap_err().contains("beam_size"));
     }
 }

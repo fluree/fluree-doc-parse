@@ -198,7 +198,7 @@ max_minutes = 240
 | `vad` | the Silero voice activity detector (`fetch.py --vad`): only what holds speech is heard. `FDOC_WHISPER_VAD` overrides it |
 | `language` | an ISO 639-1 code, or `auto` (the default). `--audio-language` and `--whisper-language` override it |
 | `threads` | whisper.cpp's threads (default the cores, at most 8); fewer on a machine shared with other work |
-| `beam_size` | beams searched, 1 (greedy) to 16 (default 5) |
+| `beam_size` | beams searched, 1 (greedy) to 8 (default 5) |
 | `max_minutes` | the longest recording heard (default 240) |
 
 Whisper runs on the machine and calls nothing outside it, like OCR. Its
