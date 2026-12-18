@@ -730,6 +730,17 @@ pub fn parse_slide_with_charts(
     )
 }
 
+/// An `mc:AlternateContent` a slide is read inside: the figures the slide
+/// had made when it opened, how many of its fallbacks are open (a fallback
+/// may hold another, which is within the first), and whether they repeat
+/// a picture one of its choices placed.
+#[derive(Default)]
+struct Alternatives {
+    before: usize,
+    fallbacks: usize,
+    repeating: bool,
+}
+
 /// [`parse_slide_with_charts`], what the slide makes spent from the deck's
 /// `budget` as it is made.
 ///
@@ -772,15 +783,14 @@ fn parse_slide<'c>(
     // The picture being read: its alternative text and title, and its
     // image's relationship id once its blip is read.
     let mut pic: Option<SlidePic> = None;
-    // The `mc:AlternateContent`s the slide is inside, innermost last: for
-    // each, the pictures placed before it opened, and whether its fallback
-    // is being read after a choice that placed a picture. A picture a
-    // fallback repeats for readers that cannot show the choice (a 3D
-    // model's, an ink drawing's still) is the same picture, and is not
-    // listed twice, however deep the alternatives nest. `repeats` counts
-    // the fallbacks open that repeat a choice's picture, so a picture is
-    // told in one step whatever the depth.
-    let mut alternatives: Vec<(usize, bool)> = Vec::new();
+    // The `mc:AlternateContent`s the slide is inside, innermost last
+    // ([`Alternatives`]). A picture a fallback repeats for readers that
+    // cannot show the choice (a 3D model's, an ink drawing's still) is the
+    // same picture, and is not listed twice, however deep the alternatives
+    // nest. `repeats` counts the alternatives whose fallback, repeating a
+    // choice's picture, is open, so a picture is told in one step whatever
+    // the depth.
+    let mut alternatives: Vec<Alternatives> = Vec::new();
     let mut repeats = 0usize;
 
     loop {
@@ -811,13 +821,21 @@ fn parse_slide<'c>(
                 "pPr" => {
                     para_level = attr(&e, "lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
                 }
-                "AlternateContent" => alternatives.push((pictures.count, false)),
+                "AlternateContent" => alternatives.push(Alternatives {
+                    before: pictures.count,
+                    ..Alternatives::default()
+                }),
                 // Its choices come before it: one placed a picture where
-                // figures were made since the alternatives opened.
+                // figures were made since the alternatives opened. A
+                // fallback inside the fallback is within it, and decides
+                // nothing again.
                 "Fallback" => {
-                    if let Some((before, repeating)) = alternatives.last_mut() {
-                        *repeating = pictures.count > *before;
-                        repeats += usize::from(*repeating);
+                    if let Some(a) = alternatives.last_mut() {
+                        if a.fallbacks == 0 {
+                            a.repeating = pictures.count > a.before;
+                            repeats += usize::from(a.repeating);
+                        }
+                        a.fallbacks += 1;
                     }
                 }
                 "pic" if repeats == 0 => pic = Some(SlidePic::default()),
@@ -874,13 +892,16 @@ fn parse_slide<'c>(
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 "t" => in_text = false,
                 "Fallback" => {
-                    if let Some((_, repeating)) = alternatives.last_mut() {
-                        repeats -= usize::from(std::mem::take(repeating));
+                    if let Some(a) = alternatives.last_mut() {
+                        a.fallbacks = a.fallbacks.saturating_sub(1);
+                        if a.fallbacks == 0 {
+                            repeats -= usize::from(std::mem::take(&mut a.repeating));
+                        }
                     }
                 }
                 "AlternateContent" => {
-                    if let Some((_, repeating)) = alternatives.pop() {
-                        repeats -= usize::from(repeating);
+                    if let Some(a) = alternatives.pop() {
+                        repeats -= usize::from(a.repeating);
                     }
                 }
                 "pic" => {
@@ -2198,5 +2219,27 @@ mod tests {
                 assert!(!pictures.placed.is_empty());
             },
         );
+    }
+
+    #[test]
+    fn a_fallback_inside_a_fallback_leaves_the_pictures_after_them_listed() {
+        let pic = |rid: &str| {
+            format!("<p:pic><p:blipFill><a:blip r:embed=\"{rid}\"/></p:blipFill></p:pic>")
+        };
+        // A fallback that holds a fallback of its own, with no alternatives
+        // between them: the pictures in either repeat the choice's, and
+        // the slide's pictures after them are its own.
+        let xml = slide(&format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"x\">{}</mc:Choice>\
+             <mc:Fallback><mc:Fallback>{}</mc:Fallback>{}</mc:Fallback></mc:AlternateContent>{}",
+            pic("rId1"),
+            pic("rId2"),
+            pic("rId3"),
+            pic("rId4"),
+        ));
+        let mut pictures = Pictures::default();
+        parse_slide(&xml, 0, &|_| None, &mut pictures, &mut Budget::default()).unwrap();
+        let rids: Vec<&str> = pictures.placed.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rids, ["rId1", "rId4"]);
     }
 }
