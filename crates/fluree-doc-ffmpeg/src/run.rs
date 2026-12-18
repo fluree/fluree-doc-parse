@@ -256,14 +256,17 @@ impl Running {
             loop {
                 {
                     let mut s = r.watched.state();
-                    // Waited for with the state held: the watch does not kill
-                    // a number that is no longer its own.
-                    match r.child.try_wait() {
-                        Ok(None) => {}
+                    // Ended, and not waited for yet: its number, and its
+                    // group's, are still its own, and what it started and
+                    // left running is killed by them. The state is held: the
+                    // watch does not kill a number that is another's.
+                    match r.watched.guard.ended(&mut r.child) {
+                        Ok(false) => {}
                         ended => {
+                            r.watched.guard.kill();
                             s.over = true;
                             r.watched.changed.notify_all();
-                            return ended;
+                            return ended.and_then(|_| r.child.wait());
                         }
                     }
                 }
@@ -271,21 +274,27 @@ impl Running {
                 pause = (pause * 2).min(Duration::from_millis(20));
             }
         });
-        // What it said last is on its way; a process that outlives it and
-        // holds its standard error is not waited for.
-        while self.times.recv_timeout(Duration::from_secs(1)).is_ok() {}
+        // What it said last is on its way; a process that left its group,
+        // outlives it and holds its standard error is not waited for,
+        // whatever it goes on saying.
+        let by = Instant::now() + Duration::from_secs(1);
+        while self
+            .times
+            .recv_timeout(by.saturating_duration_since(Instant::now()))
+            .is_ok()
+        {}
         if let Some(why) = self.killed() {
             return Err(why);
         }
         match status {
-            Ok(Some(s)) if s.success() => Ok(()),
+            Ok(s) if s.success() => Ok(()),
             Ok(s) => {
                 let said = locked(&self.errors).last.join("; ");
                 if said.contains("Cannot allocate memory") {
                     return Err(Error::Memory(self.memory));
                 }
                 Err(Error::Failed(if said.is_empty() {
-                    s.map_or_else(String::new, |s| s.to_string())
+                    s.to_string()
                 } else {
                     said
                 }))

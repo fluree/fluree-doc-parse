@@ -114,6 +114,61 @@ fn a_file_is_read_as_the_container_named_and_names_no_other() {
     let mut out = Vec::new();
     assert!(pcm.read(&mut out).is_err());
     assert!(out.is_empty());
+    // Nor a playlist, whatever container it is said to be.
+    std::fs::write(
+        &list,
+        format!(
+            "#EXTM3U\n#EXTINF:1,\nfile:{}\n#EXT-X-ENDLIST\n",
+            tone.display()
+        ),
+    )
+    .unwrap();
+    for demuxer in [
+        Demuxer::Mp3,
+        Demuxer::Mov,
+        Demuxer::MpegTs,
+        Demuxer::Matroska,
+    ] {
+        let mut pcm = ffmpeg
+            .pcm(&Input::file(&list, demuxer), Track::Nth(0), 1000)
+            .unwrap();
+        let _ = pcm.read(&mut out);
+        assert!(out.is_empty(), "{demuxer:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_s_name_is_never_an_option_a_protocol_or_a_pattern() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tone = made(&ffmpeg, "plain.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("names");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names: [&[u8]; 7] = [
+        b"-y",
+        b"concat:a|b.wav",
+        b"http:x.wav",
+        b"pipe:0",
+        b"two\nlines.wav",
+        b"%03d.wav",
+        b"not utf-8 \xff\xfe.wav",
+    ];
+    for name in names {
+        let path = dir.join(std::ffi::OsStr::from_bytes(name));
+        // A file system that takes no such name (APFS, not UTF-8).
+        if std::fs::copy(&tone, &path).is_err() {
+            continue;
+        }
+        let got = samples(
+            &ffmpeg,
+            &Input::file(&path, Demuxer::Wav),
+            Track::Nth(0),
+            5000,
+        );
+        assert_eq!(got.len(), 16_000, "{}", path.display());
+    }
 }
 
 fn frames(ffmpeg: &Ffmpeg, path: &Path, options: &FrameOptions) -> (Vec<Picture>, Option<u64>) {
