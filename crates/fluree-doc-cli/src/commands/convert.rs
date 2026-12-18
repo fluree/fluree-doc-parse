@@ -1685,8 +1685,13 @@ fn convert_image(
     drop(data);
     match request {
         Some(Ok(request)) => {
-            let described =
-                crate::escalate::describe::describe(src.stem, vec![request], &cfg.config, quiet);
+            let described = crate::escalate::describe::describe(
+                src.stem,
+                vec![request],
+                &cfg.config,
+                cfg.verbose,
+                quiet,
+            );
             fluree_doc_image::describe::place(&mut out.elements, described.elements);
             out.notes.descriptions = described.readings;
         }
@@ -2153,7 +2158,7 @@ fn describe_pictures(
 ) -> fluree_doc_image::describe::Described {
     let asked = fluree_doc_image::describe::picture_requests(media, bytes, options);
     report_declined(stem, &asked.declined, cfg.verbose, quiet);
-    crate::escalate::describe::describe(stem, asked.requests, &cfg.config, quiet)
+    crate::escalate::describe::describe(stem, asked.requests, &cfg.config, cfg.verbose, quiet)
 }
 
 /// Say on stderr what was not sent to be described: each picture that
@@ -3750,7 +3755,8 @@ fn describe_pdf(
         }
     });
     report_declined(stem, &declined, cfg.verbose, quiet);
-    let described = crate::escalate::describe::describe(stem, requests, &cfg.config, quiet);
+    let described =
+        crate::escalate::describe::describe(stem, requests, &cfg.config, cfg.verbose, quiet);
     let figures: Vec<&str> = (described.elements.iter())
         .filter_map(|e| e.describes.as_deref())
         .collect();

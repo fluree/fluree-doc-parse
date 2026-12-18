@@ -107,9 +107,11 @@ fdoc convert report.docx -f doco --describe-images
 fdoc convert brochure.pdf --describe-images --describe-language French
 ```
 
-stderr says how many pictures are sent, and warns for each answer dropped
-(empty, a refusal, too long, a failed call); `-v` also names those left out
-and why. Each reading, taken or dropped, is in
+stderr says how many pictures are sent; the summary of what the output is
+missing counts the answers dropped (empty, a refusal, too long, a failed
+call) and names their figures, and a warning gives why a call failed, each
+reason once. `-v` names every answer dropped, and every picture left out and
+why. Each reading, taken or dropped, is in
 [`doc:descriptionReadings`](../formats/doco.md#description-readings). See
 [Describing pictures](../design/image-description.md) for the rules and
 their measurements.

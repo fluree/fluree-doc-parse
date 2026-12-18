@@ -24,14 +24,15 @@ pub(crate) fn check(config: &Config) -> Option<String> {
 
 /// Describe the `requests` of the document `stem` with the configured
 /// reader, up to `escalation.concurrency` at once, and settle the answers.
-/// Says on stderr, unless `quiet`, how many are about to be sent, and each
-/// answer dropped with why. A reader that cannot be opened (a key file
+/// Says on stderr, unless `quiet`, how many are about to be sent, and why
+/// answers were dropped ([`dropped_lines`]). A reader that cannot be opened (a key file
 /// that does not parse) drops them all, each `failed` with why, and is said
 /// once: the document is read all the same, as without descriptions.
 pub(crate) fn describe(
     stem: &str,
     requests: Vec<Request>,
     config: &Config,
+    verbose: bool,
     quiet: bool,
 ) -> Described {
     if requests.is_empty() {
@@ -64,11 +65,47 @@ pub(crate) fn describe(
         }
     };
     if !quiet {
-        for (image, why) in &described.dropped {
-            eprintln!("warning: {stem}_{image}: no description: {why}");
+        for line in dropped_lines(stem, &described.dropped, verbose) {
+            eprintln!("{line}");
         }
     }
     described
+}
+
+/// How many distinct reasons a call failed are said, without `-v`.
+const FAILURES_SAID: usize = 3;
+
+/// What is said of the answers `dropped` (`(image, why)`): the summary of
+/// the output already counts them and names what each was to describe, so
+/// this adds why a call failed, each reason once and at most
+/// [`FAILURES_SAID`] of them, and with `verbose` every answer dropped.
+fn dropped_lines(stem: &str, dropped: &[(String, String)], verbose: bool) -> Vec<String> {
+    if verbose {
+        return dropped
+            .iter()
+            .map(|(image, why)| format!("warning: {stem}_{image}: no description: {why}"))
+            .collect();
+    }
+    let mut failures: Vec<&str> = Vec::new();
+    for (_, why) in dropped {
+        if let Some(f) = why.strip_prefix("failed: ") {
+            if !failures.contains(&f) {
+                failures.push(f);
+            }
+        }
+    }
+    let more = failures.len().saturating_sub(FAILURES_SAID);
+    let mut out: Vec<String> = failures
+        .iter()
+        .take(FAILURES_SAID)
+        .map(|f| format!("warning: {stem}: a description failed: {f}"))
+        .collect();
+    if more > 0 {
+        out.push(format!(
+            "warning: {stem}: and {more} other reason(s), with -v"
+        ));
+    }
+    out
 }
 
 /// Send each of `requests` through `describer`, up to `workers` at once
@@ -158,5 +195,33 @@ mod tests {
         assert!(why.contains("--describe-images"), "{why}");
         assert!(why.contains("no provider is set"), "{why}");
         assert!(why.contains("fdoc config gemini"), "{why}");
+    }
+
+    #[test]
+    fn a_failure_is_said_once_and_every_answer_dropped_only_with_verbose() {
+        let dropped: Vec<(String, String)> = [
+            ("m1", "failed: HTTP 429"),
+            ("m2", "failed: HTTP 429"),
+            ("m3", "empty"),
+            ("m4", "failed: timed out"),
+            ("m5", "failed: a"),
+            ("m6", "failed: b"),
+        ]
+        .iter()
+        .map(|(i, w)| (i.to_string(), w.to_string()))
+        .collect();
+        assert_eq!(
+            dropped_lines("doc", &dropped, false),
+            [
+                "warning: doc: a description failed: HTTP 429",
+                "warning: doc: a description failed: timed out",
+                "warning: doc: a description failed: a",
+                "warning: doc: and 1 other reason(s), with -v",
+            ]
+        );
+        let all = dropped_lines("doc", &dropped, true);
+        assert_eq!(all.len(), 6);
+        assert_eq!(all[2], "warning: doc_m3: no description: empty");
+        assert!(dropped_lines("doc", &dropped[2..3], false).is_empty());
     }
 }
