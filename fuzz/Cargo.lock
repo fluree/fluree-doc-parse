@@ -593,6 +593,7 @@ dependencies = [
  "fluree-doc-doc",
  "fluree-doc-docx",
  "fluree-doc-email",
+ "fluree-doc-epub",
  "fluree-doc-html",
  "fluree-doc-image",
  "fluree-doc-markdown",

@@ -70,6 +70,13 @@ fn a_media_asset_reads_as_its_title_and_its_captions_with_no_plan() {
         .find(|n| n["doc:startMs"] == 3120)
         .expect("the caption's turn");
     assert_eq!(said["doc:sourcePath"], "Stratum:SUBTITLES");
+    // The track's first segment, and its first turn.
+    assert_eq!(said["doc:firstSegment"], 1);
+    assert_eq!(said["doc:lastSegment"], 1);
+    assert_eq!(said["doc:trackOrdinal"], 1);
+    // The document node states the record's notation and its class.
+    assert_eq!(graph[0]["doc:recordSyntax"], "axf");
+    assert_eq!(graph[0]["doc:recordRoot"], "PROGRAM");
     let _ = std::fs::remove_dir_all(dir);
 }
 

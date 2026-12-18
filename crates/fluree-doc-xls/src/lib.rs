@@ -35,6 +35,7 @@ mod xlsb;
 
 pub use xlsb::{is_xlsb, parse_xlsb};
 
+use calamine::Reader;
 use fluree_doc_model::budget::TooLarge;
 use fluree_doc_model::{DocumentInfo, Element};
 use fluree_doc_xlsx::{GridCell, GridSheet};
@@ -119,23 +120,33 @@ pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), Xls
     let (scanned, summary) = scan::scan(bytes)?;
     let book = scan::compound(&scanned.stream, summary.as_deref())?;
     drop(summary);
-    read(&book, scanned.sheets)
+    let names = open(&scan::compound(&scanned.names, None)?)?.sheet_names();
+    read(&book, names, scanned.sheets)
 }
 
-fn read(book: &[u8], scanned: Vec<scan::Sheet>) -> Result<(Vec<Element>, DocumentInfo), XlsError> {
-    use calamine::{Reader, Xls};
+fn open(book: &[u8]) -> Result<calamine::Xls<std::io::Cursor<&[u8]>>, XlsError> {
+    calamine::open_workbook_from_rs(std::io::Cursor::new(book))
+        .map_err(|e: calamine::XlsError| XlsError::Biff(e.to_string()))
+}
+
+/// The elements of `book`, whose sheets calamine knows by their places and
+/// the file by `names`.
+fn read(
+    book: &[u8],
+    names: Vec<String>,
+    scanned: Vec<scan::Sheet>,
+) -> Result<(Vec<Element>, DocumentInfo), XlsError> {
     let too_large = |e: TooLarge| XlsError::TooLarge(e);
     // What the workbook makes once calamine has read it: each cell, its
     // text, and what the layout makes of them.
     let mut budget = fluree_doc_model::budget::Budget::default();
-    let mut wb: Xls<_> = calamine::open_workbook_from_rs(std::io::Cursor::new(book))
-        .map_err(|e: calamine::XlsError| XlsError::Biff(e.to_string()))?;
+    let mut wb = open(book)?;
     let date1904 = wb.has_1904_epoch();
-    let names = wb.sheet_names();
+    let places = wb.sheet_names();
     let mut sheets = Vec::with_capacity(names.len());
-    for (i, name) in names.iter().enumerate() {
+    for (i, (name, place)) in names.into_iter().zip(&places).enumerate() {
         let range = wb
-            .worksheet_range(name)
+            .worksheet_range(place)
             .map_err(|e| XlsError::Biff(e.to_string()))?;
         let found = scanned.get(i);
         let mut cells = Vec::new();
@@ -157,16 +168,17 @@ fn read(book: &[u8], scanned: Vec<scan::Sheet>) -> Result<(Vec<Element>, Documen
             });
         }
         let merges = wb
-            .merge_cells_by_sheet_name(name)
+            .merge_cells_by_sheet_name(place)
             .unwrap_or_default()
             .into_iter()
             .map(|d| (d.start.0, d.start.1, d.end.0, d.end.1))
             .collect();
         sheets.push(GridSheet {
-            name: name.clone(),
+            name,
             cells,
             merges,
             frozen_rows: found.map_or(0, |s| s.frozen_rows),
+            ..GridSheet::default()
         });
     }
     let info = wb
@@ -186,6 +198,7 @@ fn read(book: &[u8], scanned: Vec<scan::Sheet>) -> Result<(Vec<Element>, Documen
                 .modified
                 .as_deref()
                 .and_then(fluree_doc_model::xsd_date_time),
+            ..Default::default()
         })
         .unwrap_or_default();
     let elements = fluree_doc_xlsx::grid_elements(sheets, "xls", &mut budget).map_err(too_large)?;

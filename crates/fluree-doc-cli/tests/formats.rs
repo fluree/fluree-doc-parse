@@ -498,6 +498,54 @@ fn an_emails_attachments_are_converted_on_request_once_each() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn what_an_outlook_message_leaves_out_is_counted_once() {
+    // A `winmail.dat` of 30 files it names and does not hold: the first 20
+    // are said, and the other 10 counted, by the reader alone.
+    let attribute = |level: u8, id: u16, value: &[u8]| {
+        let mut v = vec![level];
+        v.extend(id.to_le_bytes());
+        v.extend([0, 0]);
+        v.extend((value.len() as u32).to_le_bytes());
+        v.extend(value);
+        let sum = value.iter().fold(0u16, |s, &b| s.wrapping_add(b.into()));
+        v.extend(sum.to_le_bytes());
+        v
+    };
+    let message = |name: &dyn Fn(usize) -> String| {
+        let mut v = vec![0x78, 0x9F, 0x3E, 0x22, 1, 0];
+        v.extend(attribute(1, 0x800C, b"See the plans."));
+        for i in 0..30 {
+            v.extend(attribute(2, 0x9002, &[0; 14]));
+            v.extend(attribute(2, 0x8010, name(i).as_bytes()));
+        }
+        v
+    };
+    let dir = scratch("left-out");
+    let input = dir.join("winmail.dat");
+    let said = |bytes: Vec<u8>| {
+        std::fs::write(&input, bytes).unwrap();
+        let out = convert(&dir, &input, "text", &[]);
+        assert!(out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = said(message(&|i| format!("plan{i}.docx")));
+    assert!(
+        err.contains("attachment plan19.docx (the message does not hold it), and 10 more"),
+        "{err}"
+    );
+    assert!(!err.contains("plan20.docx"), "{err}");
+    // Alike, they are said once.
+    let err = said(message(&|_| "plan.docx".into()));
+    assert!(
+        err.contains(
+            "not read: attachment plan.docx (the message does not hold it) (20 times), and 10 more"
+        ),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A two-page XPS document: a page of text, then a page that is only a
 /// picture, as a screen printed to XPS is.
 fn xps() -> Vec<u8> {

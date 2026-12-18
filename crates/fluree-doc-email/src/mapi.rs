@@ -97,6 +97,14 @@ pub trait Properties: Sized {
         None
     }
 
+    /// Whether a value the container holds did not read since this was last
+    /// asked, of this object or of any other in the same container: asked
+    /// once an object's values are read, for what was lost to be said as
+    /// its own, in [`Msg::left_out`].
+    fn take_damaged(&self) -> bool {
+        false
+    }
+
     /// The properties its container holds and that were passed over, each
     /// list from one whose value nothing says the length of, said in
     /// [`Msg::left_out`]: of a file as of it, prefixed with the file's name.
@@ -236,8 +244,15 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
             own.from = vec![Mailbox { name, address }];
         }
     }
+    // Said after what the message itself lost, its body above all, which
+    // many recipients would otherwise put past the bound.
+    let mut of_recipients = LeftOut::default();
+    let mut damaged = false;
     if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
-        recipients(props, &mut own);
+        // What the message's own values lost is told apart from a
+        // recipient's.
+        damaged = props.take_damaged();
+        recipients(props, &mut own, &mut of_recipients);
     }
     if own.date.is_none() {
         own.date = [CLIENT_SUBMIT_TIME, DELIVERY_TIME, CREATION_TIME]
@@ -289,6 +304,13 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
             None => Body::None,
         },
     };
+    if props.take_damaged() || damaged {
+        left_out.push_with(|| {
+            let of = noted(own.subject.as_deref().unwrap_or("with no subject"));
+            format!("part of message {of}")
+        });
+    }
+    left_out.lift(&of_recipients, str::to_string);
     if let Some(dropped) = props.dropped() {
         left_out.lift(dropped, str::to_string);
     }
@@ -324,7 +346,7 @@ fn sender_address(props: &impl Properties) -> Option<String> {
         })
 }
 
-fn recipients(props: &impl Properties, own: &mut Message) {
+fn recipients(props: &impl Properties, own: &mut Message, left_out: &mut LeftOut) {
     for r in props.recipients() {
         let name = r.string(DISPLAY_NAME);
         let address = r.string(SMTP_ADDRESS).or_else(|| {
@@ -333,7 +355,14 @@ fn recipients(props: &impl Properties, own: &mut Message) {
                 .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
             smtp.then(|| r.string(EMAIL_ADDRESS)).flatten()
         });
-        if name.is_none() && address.is_none() {
+        let none = name.is_none() && address.is_none();
+        if r.take_damaged() || none {
+            left_out.push_with(|| match &name {
+                Some(n) => format!("part of recipient {}", noted(n)),
+                None => "a recipient with no name or SMTP address that reads".into(),
+            });
+        }
+        if none {
             continue;
         }
         let mailbox = Mailbox { name, address };
@@ -388,7 +417,16 @@ fn attachments(
         if let Some(dropped) = a.dropped() {
             left_out.lift(dropped, of);
         }
-        if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
+        // Whether its name did not read, told apart from its data.
+        let name_damaged = a.take_damaged();
+        let part = || format!("part of attachment {name}");
+        // Opened once: what it reads is counted.
+        let embedded = a.embedded();
+        let attached_whole = embedded.is_some();
+        if let Some(embedded) = embedded.filter(|_| depth < MAX_DEPTH) {
+            if name_damaged {
+                left_out.push_with(part);
+            }
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
             let mut inner = message(&embedded, depth + 1, budget);
@@ -433,14 +471,18 @@ fn attachments(
             ));
             continue;
         }
-        let Some(bytes) = a.binary(ATTACH_DATA) else {
+        let data = a.binary(ATTACH_DATA);
+        let data_damaged = a.take_damaged();
+        let Some(bytes) = data else {
             // A file kept elsewhere, by its path or its address, is named
             // and no more.
-            let why = match a.embedded() {
-                Some(_) => format!("messages attached more than {MAX_DEPTH} deep"),
-                None => "the message does not hold it".into(),
-            };
-            left_out.push(format!("attachment {name} ({why})"));
+            left_out.push_with(|| match (attached_whole, data_damaged) {
+                (true, _) => {
+                    format!("attachment {name} (messages attached more than {MAX_DEPTH} deep)")
+                }
+                (_, true) => format!("attachment {name} (it does not read)"),
+                _ => format!("attachment {name} (the message does not hold it)"),
+            });
             continue;
         };
         let content_type = a
@@ -449,6 +491,9 @@ fn attachments(
             .unwrap_or_else(|| guess_type(filename.as_deref()).to_string());
         let hidden = a.fixed(ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
         let content_id = a.string(ATTACH_CONTENT_ID);
+        if a.take_damaged() || name_damaged {
+            left_out.push_with(part);
+        }
         let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
         out.push(
             AttachedFile::new(filename, content_type, inline, bytes.into_owned())

@@ -356,6 +356,26 @@ point with no value, and a gap stays a blank cell rather than moving the
 values after it onto earlier categories. Of a multi-level category axis, the
 level next to the plot is read.
 
+**Pictures are figures.** A picture on a slide (`p:pic`) is a `doco:Figure`
+where the slide lists it, its text the alternative text it is given (`descr`,
+else its `title`, as a DOCX picture's), and its image is read by the rules a
+[DOCX picture](#docx) is read by: OCR (mode `ocr`, `--ocr-words`
+`<stem>_m<n>.json`), a reading supplied (`--tier-results`), or the configured
+model, the text placed after the figure; `render-routed` writes
+`<stem>_m<n>.png`; one nothing read is listed in
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read). A picture's
+figure is `figure-<slide>-<n>`, counted through the deck from 1. A picture
+an `mc:Fallback` repeats for the choice it stands in for (a 3D model's or an
+ink drawing's still) is the same picture, and is listed once; one linked to
+a file outside the package (`r:link`) is a figure whose image is not in the
+file (`Missing`). A picture filling a shape or a slide's background is
+decoration, and not listed, nor are the pictures of the masters and layouts.
+A deck with pictures does not convert as it did before they were read, in
+mode `deterministic` either: each picture is a figure in every format, the
+elements after it numbered one further. In a library,
+`fluree_doc_pptx::parse_package_within` lists them, and `read_media` reads
+one's bytes from the opened package.
+
 **Speaker notes are read.** What the presenter says over a slide is the
 slide's notes page, a part of its own beside the slide. Each slide's notes are
 read as paragraphs and list items carrying `notes_for`, the slide's index.
@@ -510,12 +530,23 @@ flattened out of it. So this reader measures after all, but only shape.
 - **A cell's text is what Excel shows.** A number is rendered through its
   format: fixed decimals (`14.50`), grouping (`1,234.50`), a currency sign
   or code beside it, negatives in parentheses, thousands scaled out,
-  percentages as percentages. The built-in currency formats show grouping
-  and decimals but no sign, because which sign is the reader's locale and
-  not the file's. Dates and times are ISO where the cell's format says the
-  number is one. A format this does not read — conditions, exponents,
-  fractions — falls back to the shortest decimal that reads back to the
-  value. Colours are not rendered.
+  percentages as percentages with the same literals, sections and grouping,
+  each rounded half away from zero from the fifteen significant digits Excel
+  keeps (`2.675` under `0.00` is `2.68`, where the binary double would round
+  down). The built-in currency formats show grouping and decimals but no
+  sign, because which sign is the reader's locale and not the file's. Dates
+  and times are ISO where the cell's format says the number is one. A format
+  this does not read — conditions, exponents, fractions — falls back to the
+  shortest decimal that reads back to the value, unless its first section
+  has a `%`: that one is still a percentage, at the decimals it always
+  shows, but without its literals, other sections or grouping
+  (`[>0]#,##0.0%` shows 12.345 as 1234.5%). A `%` in a later section only
+  does not make one: `[=0]?;0%` falls back. A format shows at most 30
+  decimals, the most Excel's Format Cells dialog offers, and at most 255
+  integer zeros and 255 characters of text on either side of its digits, the
+  length of Excel's longest format code: one that asks for more is read at
+  that bound. Whether Excel shows more decimals under a custom code than its
+  dialog offers has not been checked. Colours are not rendered.
 - **What the cell stores comes with it, typed.** A table's `datums`, and
   `doc:cellDatum` in [DoCO](../formats/doco.md#table-cells-are-nodes), hold
   each number at full precision whatever its format rounds away (`0.12345`

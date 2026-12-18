@@ -72,7 +72,7 @@ pub use fluree_doc_ooxml::{read_media, read_media_head, read_pictures, MAX_MEDIA
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Debug)]
 pub enum XlsxError {
@@ -243,6 +243,11 @@ pub fn parse_package_within(
     // any name, its part, its drawing and their relationships would be
     // read and laid out again for each.
     let mut read = HashSet::new();
+    // The pictures of each drawing, by its part's name, read once however
+    // many sheets name it: 100 sheets of one drawing of a million
+    // relationships, a 150 KB file, took 27 s. What is kept is spent as it
+    // is read, and each sheet's copy of it as it is made.
+    let mut drawings: HashMap<String, Vec<Drawn>> = HashMap::new();
 
     let mut out = Vec::new();
     let mut media = Vec::new();
@@ -273,26 +278,25 @@ pub fn parse_package_within(
                 .into_iter()
                 .find(|r| r.id == *rid && !r.external)
                 .map(|r| r.target);
-            let xml = match &drawing {
-                Some(d) => pkg.read_within(d, budget)?,
-                None => None,
-            };
-            if let Some((xml, part)) = xml.zip(drawing) {
-                let drawing_rels = pkg.relationships(&part).map_err(XlsxError::Zip)?;
-                let drawing_rels = Relations::new(&drawing_rels);
-                for pic in pictures(&xml, budget)? {
+            if let Some(part) = &drawing {
+                if !drawings.contains_key(part) {
+                    let drawn = read_drawing(pkg, part, &names, budget)?;
+                    drawings.insert(part.clone(), drawn);
+                }
+                for pic in &drawings[part] {
                     budget.spend_elements(1)?;
                     budget.spend_text(&pic.alt)?;
                     figure_count += 1;
                     let id = format!("figure-{page}-{figure_count}");
-                    for (index, rid) in pic.rids.iter().enumerate() {
+                    for (index, source) in pic.images.iter().enumerate() {
+                        budget.spend_text(source.name())?;
                         media.push(Media {
                             figure: id.clone(),
-                            source: names.resolve(&drawing_rels, rid),
+                            source: source.clone(),
                             index,
                         });
                     }
-                    let mut f = element("doco:Figure", pic.alt, None, page);
+                    let mut f = element("doco:Figure", pic.alt.clone(), None, page);
                     f.figure = Some(id);
                     figures.push((pic.at, f));
                 }
@@ -338,13 +342,32 @@ pub struct GridSheet {
     pub merges: Vec<(u32, u32, u32, u32)>,
     /// Rows frozen at the top, which name the columns.
     pub frozen_rows: u32,
+    /// The pictures anchored to its cells, each a figure placed among the
+    /// sheet's elements as an XLSX sheet's picture is.
+    pub figures: Vec<GridFigure>,
+}
+
+/// A picture another workbook format's reader found anchored to a sheet's
+/// cells, for [`grid_elements`] to place as a `doco:Figure`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GridFigure {
+    /// The cell its top-left corner is anchored to (row, column), 0-based;
+    /// `(u32::MAX, u32::MAX)` for one anchored to no cell, placed after
+    /// everything on its sheet.
+    pub at: (u32, u32),
+    /// Its figure's id (`figure-<sheet>-<n>`), which its image is listed
+    /// under (`fluree_doc_model::Media::figure`).
+    pub figure: String,
+    /// Its alternative text.
+    pub text: String,
 }
 
 /// Sheets read by another workbook format's reader, laid out exactly as an
 /// XLSX workbook's are: each a page opened by its name, its islands of
 /// cells tables with their titles and notes peeled off, merges as
-/// continuations. Every element's provenance and evidence is `source`
-/// (`xls`, `xlsb`). A cell set larger than the rest is not known here, so
+/// continuations, and a picture anchored to a cell a figure placed by it
+/// ([`GridSheet::figures`]). Every element's provenance and evidence is
+/// `source` (`xls`, `xlsb`, `odf`). A cell set larger than the rest is not known here, so
 /// only weight (`bold`) sets a title apart. A cell past Excel's grid
 /// ([`MAX_ROWS`], [`MAX_COLUMNS`]) is no cell, as in an XLSX sheet, and a
 /// merge is cut at the grid's edge.
@@ -394,7 +417,16 @@ pub fn grid_elements(
             })
             .filter(|m| m.r0 < MAX_ROWS && m.c0 < MAX_COLUMNS)
             .collect();
-        out.extend(sheet_elements(&g.name, &sheet, page, Vec::new(), budget)?);
+        // Its figures, each and its text spent before it is made.
+        let mut figures = Vec::with_capacity(g.figures.len());
+        for f in g.figures {
+            budget.spend_elements(1)?;
+            budget.spend_text(&f.text)?;
+            let mut e = element("doco:Figure", f.text, None, page);
+            e.figure = Some(f.figure);
+            figures.push((f.at, e));
+        }
+        out.extend(sheet_elements(&g.name, &sheet, page, figures, budget)?);
     }
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
@@ -417,6 +449,41 @@ struct Picture {
     /// for one linked to a file outside the package), in order: one for a
     /// picture, several for a group of them.
     rids: Vec<String>,
+}
+
+/// A [`Picture`], its images found in the package.
+struct Drawn {
+    at: (u32, u32),
+    alt: String,
+    images: Vec<MediaSource>,
+}
+
+/// The pictures of the drawing `part`, none where the package has no such
+/// part.
+fn read_drawing(
+    pkg: &mut Package<'_>,
+    part: &str,
+    names: &PartNames,
+    budget: &mut Budget,
+) -> Result<Vec<Drawn>, XlsxError> {
+    let Some(xml) = pkg.read_within(part, budget)? else {
+        return Ok(Vec::new());
+    };
+    let rels = pkg.relationships(part).map_err(XlsxError::Zip)?;
+    let rels = Relations::new(&rels);
+    let drawn = pictures(&xml, budget)?.into_iter().map(|pic| {
+        let images = pic
+            .rids
+            .iter()
+            .map(|rid| names.resolve(&rels, rid, budget))
+            .collect::<Result<_, TooLarge>>()?;
+        Ok(Drawn {
+            at: pic.at,
+            alt: pic.alt,
+            images,
+        })
+    });
+    drawn.collect()
 }
 
 /// An anchor of a drawing, as it is read.
@@ -704,14 +771,19 @@ impl Styles {
 /// `1,234.50` grouped, `$` or `EUR` beside it. A cell is read for the text
 /// Excel shows, and an amount in an invoice is shown as one. What this
 /// does not read (conditions, scientific notation, fractions) falls back
-/// to the shortest decimal.
+/// to the shortest decimal, unless its first section has a `%`: that one
+/// is a [`NumFmt::Percent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NumFmt {
     General,
     Date,
     Time,
     DateTime,
-    /// Decimal places shown.
+    /// A percentage at this many decimal places, with no literal text,
+    /// other section or grouping: built-in formats 9 and 10, and a code
+    /// whose first section has a `%` but which the number format does not
+    /// read (one with a condition, an exponent or a fraction). Any other
+    /// percent code is a [`NumFmt::Number`].
     Percent(usize),
     /// Digits, grouping and the literal text around them.
     Number(NumberFormat),
@@ -746,6 +818,23 @@ fn builtin_fmt(id: u32) -> NumFmt {
     }
 }
 
+/// The most decimal places a number format shows: thirty, the most Excel's
+/// Format Cells dialog offers (whether Excel shows more under a custom code
+/// is not checked). ECMA-376 sets no limit on a format code, so a hostile
+/// file can ask for a million; it is read as asking for thirty, rather than
+/// spelling a megabyte of zeros into every cell it styles.
+const MAX_FORMAT_DECIMALS: usize = 30;
+
+/// The most integer digits a number format pads with zeros: Excel takes a
+/// format code of at most 255 characters, so no code it writes asks for
+/// more.
+const MAX_FORMAT_INT_ZEROS: usize = 255;
+
+/// The most characters of literal text a format section shows on either
+/// side of its digits, for the same 255-character bound: a format quoting a
+/// megabyte of text would otherwise write it into every cell it styles.
+const MAX_FORMAT_LITERAL: usize = 255;
+
 /// The last id [`builtin_fmt`] knows: every id past it is General.
 const LAST_BUILTIN_FMT: u32 = 58;
 
@@ -772,11 +861,24 @@ pub fn custom_fmt(code: &str) -> NumFmt {
         }
     }
     if bare.contains('%') {
-        let decimals = bare
+        // A percentage is a number format in which each `%` multiplies by
+        // a hundred: read as one, it keeps its literals (`0.00 %`),
+        // sections (`0.00%;(0.00%)`) and grouping, and reads `0.##%`
+        // placeholder by placeholder. One the number format does not
+        // read, with a condition say, shows the decimals it always shows.
+        if let Some(format) = NumberFormat::parse(code) {
+            return NumFmt::Number(format);
+        }
+        let places: String = bare
             .split_once('.')
-            .map(|(_, tail)| tail.chars().take_while(|c| *c == '0').count())
-            .unwrap_or(0);
-        return NumFmt::Percent(decimals);
+            .map(|(_, tail)| {
+                tail.chars()
+                    .take_while(|c| matches!(c, '0' | '#' | '?'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let always = places.rfind('0').map_or(0, |i| i + 1);
+        return NumFmt::Percent(always);
     }
     let date = bare.contains('y') || bare.contains('d');
     let time = bare.contains('h') || bare.contains('s');
@@ -798,8 +900,9 @@ pub fn custom_fmt(code: &str) -> NumFmt {
 /// `#,##0.00 [$EUR]`), accounting padding (`_(` and `* ` take space and
 /// show nothing), parenthesised negatives, and scaling by trailing commas.
 /// A format outside that — a condition, an exponent, a fraction, digits on
-/// both sides of a literal, text placeholders — is not read at all, and
-/// the cell shows its General form.
+/// both sides of a literal, text placeholders — is not read at all: the
+/// cell shows its General form or, where the first section has a `%`, a
+/// bare [`NumFmt::Percent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberFormat {
     sections: Vec<NumSection>,
@@ -850,7 +953,11 @@ impl NumberFormat {
             (false, true) if s.len() >= 3 => (&s[2], false),
             _ => (&s[0], false),
         };
-        let shown = section.render(v.abs());
+        // A value its section scales past the largest double has no digits
+        // to show: the cell shows its value, rather than a wrong one.
+        let Some(shown) = section.render(v.abs()) else {
+            return format_general(v);
+        };
         // One section serves negatives with a minus in front of everything,
         // unless the value rounds away to nothing.
         if signed && shown.chars().any(|c| c.is_ascii_digit() && c != '0') {
@@ -983,22 +1090,37 @@ impl NumSection {
                 c => literal(&mut s, &mut phase, &c.to_string()),
             }
         }
+        // Each placeholder and literal is read as written; what a cell
+        // shows is bounded by what an Excel format code can ask for.
+        // `dec_min` can stay above the bound: no more than `dec_max`
+        // decimals are rendered, so each one shows.
+        s.dec_max = s.dec_max.min(MAX_FORMAT_DECIMALS);
+        s.int_zeros = s.int_zeros.min(MAX_FORMAT_INT_ZEROS);
+        truncate_chars(&mut s.prefix, MAX_FORMAT_LITERAL);
+        truncate_chars(&mut s.suffix, MAX_FORMAT_LITERAL);
         Some(s)
     }
 
-    fn render(&self, v: f64) -> String {
+    fn render(&self, v: f64) -> Option<String> {
         if !self.digits {
-            return format!("{}{}", self.prefix, self.suffix);
+            return Some(format!("{}{}", self.prefix, self.suffix));
         }
-        let v = v * 100f64.powi(self.percent as i32) / 1000f64.powi(self.scale as i32);
+        // Each `%` multiplies by a hundred and each scaling comma divides
+        // by a thousand: the two net out to one power of ten, so a value
+        // whose result is a double reaches it however many there are. One
+        // past the largest double has no digits to show.
+        let exp = 2 * self.percent as i64 - 3 * self.scale as i64;
+        let v = times_ten_to(v, exp);
+        if !v.is_finite() {
+            return None;
+        }
         let (int, mut frac) = round_decimal(v, self.dec_max);
         while frac.len() > self.dec_min && frac.ends_with('0') {
             frac.pop();
         }
-        let mut int = int.trim_start_matches('0').to_string();
-        while int.len() < self.int_zeros {
-            int.insert(0, '0');
-        }
+        let int = int.trim_start_matches('0');
+        let pad = self.int_zeros.saturating_sub(int.len());
+        let mut int = format!("{}{int}", "0".repeat(pad));
         if self.grouping {
             let digits: Vec<char> = int.chars().collect();
             int = digits
@@ -1011,7 +1133,40 @@ impl NumSection {
                 .collect();
         }
         let point = if self.point { "." } else { "" };
-        format!("{}{int}{point}{frac}{}", self.prefix, self.suffix)
+        Some(format!("{}{int}{point}{frac}{}", self.prefix, self.suffix))
+    }
+}
+
+/// `v` times ten to the `exp`, multiplied or divided at most 1e300 at a
+/// time, a power a double holds. Each step moves `v` toward the result, so
+/// no step leaves the doubles when the result is one; the steps stop once
+/// `v` is zero or past the largest double, which no further step changes.
+fn times_ten_to(mut v: f64, mut exp: i64) -> f64 {
+    const STEP: i64 = 300;
+    // Each power read as a literal is the double nearest it; `powi`
+    // multiplies its way there and drifts past 1e22, the last power of ten
+    // a double holds exactly. They are read once, not once a cell.
+    static POWERS: LazyLock<Vec<f64>> = LazyLock::new(|| {
+        (0..=STEP)
+            .map(|k| format!("1e{k}").parse().unwrap_or(f64::INFINITY))
+            .collect()
+    });
+    while exp != 0 && v != 0.0 && v.is_finite() {
+        let k = exp.clamp(-STEP, STEP);
+        let power = POWERS[k.unsigned_abs() as usize];
+        v = if k > 0 { v * power } else { v / power };
+        exp -= k;
+    }
+    v
+}
+
+/// `text` cut to its first `max` characters, never inside one. A character
+/// here is a code point, not a grapheme cluster: a cut can part a letter
+/// from its combining accent or split an emoji sequence, which only a
+/// literal past 255 code points, written by no Excel, can meet.
+fn truncate_chars(text: &mut String, max: usize) {
+    if let Some((end, _)) = text.char_indices().nth(max) {
+        text.truncate(end);
     }
 }
 
@@ -1352,10 +1507,28 @@ pub fn format_number(raw: &str, style: &CellStyle, date1904: bool) -> String {
     };
     match &*style.format {
         NumFmt::General => format_general(v),
-        NumFmt::Percent(decimals) => format!("{:.*}%", decimals, v * 100.0),
+        NumFmt::Percent(decimals) => format_percent(v, (*decimals).min(MAX_FORMAT_DECIMALS)),
         NumFmt::Number(f) => f.format(v),
         fmt => format_serial(v, fmt.clone(), date1904),
     }
+}
+
+/// `v` as a percentage at `decimals` places, rounded as a number format
+/// rounds ([`round_decimal`]): 0.02675 at two places is 2.68%, where the
+/// binary double, 2.67499…%, would show 2.67%. A value past the largest
+/// double once multiplied shows as General.
+fn format_percent(v: f64, decimals: usize) -> String {
+    let p = v * 100.0;
+    if !p.is_finite() {
+        return format_general(v);
+    }
+    let (int, frac) = round_decimal(p.abs(), decimals);
+    // A minus, as a number format writes it, only in front of a digit that
+    // is not zero: -0 and -0.001 under `0%` are 0%, not -0%.
+    let shown = int.bytes().chain(frac.bytes()).any(|b| b != b'0');
+    let sign = if p < 0.0 && shown { "-" } else { "" };
+    let point = if decimals > 0 { "." } else { "" };
+    format!("{sign}{int}{point}{frac}%")
 }
 
 /// What a cell stores, typed, where its type is not text: a number at full
@@ -1511,8 +1684,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                         {
                             let st = ctx.styles.get(style);
                             // A shared string before it is copied; any other
-                            // text, at most a format's few literals over the
-                            // value, once made.
+                            // text once made, whole, before its white space is
+                            // collapsed: a number through its format is at most
+                            // a few hundred digits between at most 255 literal
+                            // characters on either side.
                             if let Some(s) = (kind == "s")
                                 .then(|| value.trim().parse::<usize>().ok())
                                 .flatten()
@@ -1524,6 +1699,12 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
                             if kind != "s" {
                                 budget.spend_text(&text)?;
                             }
+                            // A cell's hard line breaks become spaces, as a
+                            // Word cell's do: the text projection joins a
+                            // row's cells with tabs and its rows with
+                            // newlines, and a newline inside a cell would
+                            // break that row.
+                            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             if !text.is_empty() {
                                 budget.spend_cells(1)?;
                                 sheet.cells.insert(
@@ -1603,9 +1784,10 @@ fn read_sheet(xml: &str, ctx: &Context<'_>, budget: &mut Budget) -> Result<Sheet
     Ok(sheet)
 }
 
-/// A cell's display text from its type, cached value and style.
+/// A cell's display text from its type, cached value and style, its white
+/// space as it is written.
 fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> String {
-    let text = match kind {
+    match kind {
         "s" => value
             .trim()
             .parse::<usize>()
@@ -1620,11 +1802,7 @@ fn cell_text(kind: &str, value: &str, st: &CellStyle, ctx: &Context<'_>) -> Stri
         },
         "e" => value.trim().to_string(),
         _ => format_number(value, st, ctx.date1904),
-    };
-    // A cell's hard line breaks become spaces, as a Word cell's do: the
-    // text projection joins a row's cells with tabs and its rows with
-    // newlines, and a newline inside a cell would break that row.
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Lay a sheet's cells out as elements: islands of touching cells, each a
@@ -2388,6 +2566,7 @@ mod tests {
             ],
             merges: vec![(0, 0, 1, u32::MAX), (MAX_ROWS, 0, MAX_ROWS, 1)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xlsb");
         let all: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
@@ -2426,6 +2605,7 @@ mod tests {
             // `Region West` spans the table: a band inside it.
             merges: vec![(4, 0, 4, 1)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xls");
         let kinds: Vec<(&str, &str)> = els
@@ -2509,6 +2689,7 @@ mod tests {
             cells: vec![text_cell(0, 0, "Total"), text_cell(1, 0, "7")],
             merges: vec![(0, 0, u32::MAX, u32::MAX), (5, 5, 9, 9)],
             frozen_rows: 0,
+            ..GridSheet::default()
         }];
         let els = grid(sheets, "xls");
         assert!(els.iter().any(|e| e.text == "Total"), "{els:#?}");
@@ -2970,8 +3151,8 @@ mod tests {
         assert_eq!(custom_fmt("h:mm"), NumFmt::Time);
         assert_eq!(custom_fmt("d-mmm-yy h:mm"), NumFmt::DateTime);
         assert_eq!(custom_fmt("[$-409]mmm-yy;@"), NumFmt::Date);
-        assert_eq!(custom_fmt("0.0%"), NumFmt::Percent(1));
-        assert_eq!(custom_fmt("0%"), NumFmt::Percent(0));
+        assert!(matches!(custom_fmt("0.0%"), NumFmt::Number(_)));
+        assert_eq!(custom_fmt("[<1]0.0%"), NumFmt::Percent(1));
         assert!(matches!(custom_fmt("#,##0.00"), NumFmt::Number(_)));
         assert!(matches!(custom_fmt("\"Days:\" 0"), NumFmt::Number(_)));
         assert_eq!(custom_fmt("0.00E+00"), NumFmt::General);
@@ -3037,6 +3218,199 @@ mod tests {
         assert_eq!(b(44, -3.0), "(3.00)");
         assert_eq!(builtin_fmt(0), NumFmt::General);
         assert_eq!(builtin_fmt(11), NumFmt::General);
+    }
+
+    /// The text of cell A1, alone on a sheet, holding `v` in the custom
+    /// format `code`.
+    fn formatted(code: &str, v: &str) -> String {
+        let code = code
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
+        let styles = format!(
+            "<styleSheet {NS}><numFmts count=\"1\"><numFmt numFmtId=\"200\" formatCode=\"{code}\"/></numFmts>\
+             <cellXfs count=\"1\"><xf numFmtId=\"200\"/></cellXfs></styleSheet>"
+        );
+        let bytes = workbook(
+            &[("Sheet", sheet(&[num("A1", 0, v)], ""), None)],
+            &[("xl/styles.xml", styles.into_bytes())],
+        );
+        let els = parse(&bytes).unwrap();
+        assert_eq!(
+            els.len(),
+            2,
+            "{:?}",
+            els.iter().map(|e| &e.text).collect::<Vec<_>>()
+        );
+        els[1].text.clone()
+    }
+
+    #[test]
+    fn a_percent_format_shows_at_most_thirty_decimals() {
+        // Seventy thousand decimals: past the 65,535 places `format!`
+        // takes, which panicked the reader.
+        let code = format!("0.{}%", "0".repeat(70_000));
+        assert_eq!(
+            formatted(&code, "0.125"),
+            format!("12.5{}%", "0".repeat(29))
+        );
+        // A condition keeps it out of the number format: it is shown as a
+        // count of decimals, bounded on its own path.
+        assert_eq!(
+            formatted(&format!("[>0]{code}"), "0.125"),
+            format!("12.5{}%", "0".repeat(29))
+        );
+    }
+
+    #[test]
+    fn a_number_format_shows_at_most_thirty_decimals() {
+        // A million decimals spelled into every cell the format styles.
+        let code = format!("0.{}", "0".repeat(1 << 20));
+        assert_eq!(formatted(&code, "1.5"), format!("1.5{}", "0".repeat(29)));
+        // Optional decimals past the bound drop their zeros as ever.
+        let code = format!("0.0{}", "#".repeat(1 << 20));
+        assert_eq!(formatted(&code, "1.25"), "1.25");
+    }
+
+    #[test]
+    fn a_number_format_pads_at_most_255_integer_zeros() {
+        // A million integer zeros, each once inserted at the front of the
+        // digits: quadratic, and a megabyte into every cell.
+        let code = "0".repeat(1 << 20);
+        assert_eq!(formatted(&code, "7"), format!("{}7", "0".repeat(254)));
+    }
+
+    #[test]
+    fn a_number_format_shows_at_most_255_literal_characters_a_side() {
+        // A megabyte of literal text, quoted, escaped, as a currency
+        // symbol or bare, written into every cell the format styles.
+        let m = 1 << 20;
+        let quoted = format!("\"{}\"0", "x".repeat(m));
+        assert_eq!(formatted(&quoted, "7"), format!("{}7", "x".repeat(255)));
+        let escaped = format!("0{}", "\\y".repeat(m));
+        assert_eq!(formatted(&escaped, "7"), format!("7{}", "y".repeat(255)));
+        let currency = format!("[${}-407]0", "€".repeat(m));
+        assert_eq!(formatted(&currency, "7"), format!("{}7", "€".repeat(255)));
+        let bare = format!("{}0", "-".repeat(m));
+        assert_eq!(formatted(&bare, "7"), format!("{}7", "-".repeat(255)));
+    }
+
+    #[test]
+    fn a_percentage_rounds_as_a_number_format_does() {
+        // Rounded from the binary double, 0.02675 at two places showed as
+        // 2.67%, and 0.1234 at thirty as 12.339999999999999857891452847980%.
+        assert_eq!(formatted("0.00%", "0.02675"), "2.68%");
+        assert_eq!(formatted("0.00%", "-0.02675"), "-2.68%");
+        assert_eq!(formatted("0.000%", "0.012345"), "1.235%");
+        let thirty = format!("0.{}%", "0".repeat(30));
+        assert_eq!(
+            formatted(&thirty, "0.1234"),
+            format!("12.34{}%", "0".repeat(28))
+        );
+        // Past its fifteenth digit a double's integer part is noise.
+        assert_eq!(
+            formatted("0.0%", "1e306"),
+            format!("1{}.0%", "0".repeat(308))
+        );
+    }
+
+    #[test]
+    fn a_percent_format_reads_every_decimal_placeholder() {
+        // Only the zeros after the point were counted, so `0.##%` showed
+        // 0.125 as 13%.
+        assert_eq!(formatted("0.##%", "0.125"), "12.5%");
+        assert_eq!(formatted("0.?000%", "0.125"), "12.5000%");
+        // Each `%` multiplies by a hundred.
+        assert_eq!(formatted("0%%", "0.5"), "5000%%");
+        // One this does not read keeps the decimals it always shows.
+        assert_eq!(custom_fmt("[>0]0.?00%"), NumFmt::Percent(3));
+        assert_eq!(custom_fmt("[>0]0.0#%"), NumFmt::Percent(1));
+    }
+
+    #[test]
+    fn a_value_scaled_past_the_largest_double_shows_as_general() {
+        // Two hundred `%` multiply any value past the largest double; the
+        // multiplier alone did, and the cell showed a 0 under all its signs.
+        let many = "%".repeat(200);
+        assert_eq!(formatted(&format!("0{many}"), "1"), "1");
+        assert_eq!(formatted(&format!("0;0{many}"), "-1"), "-1");
+        assert_eq!(formatted(&format!("0{many}"), "0"), format!("0{many}"));
+        // A value small enough to stay a double is multiplied out.
+        let some = "%".repeat(160);
+        assert_eq!(
+            formatted(&format!("0{some}"), "1e-300"),
+            format!("1{}{some}", "0".repeat(20))
+        );
+        // And divided out, past the 1e308 a thousand to the 103rd would be.
+        let code = format!("0.{}{}", "0".repeat(30), ",".repeat(103));
+        assert_eq!(
+            formatted(&code, "1e300"),
+            format!("0.000000001{}", "0".repeat(21))
+        );
+        // As does a plain percentage of a value a hundred times too large.
+        assert_eq!(formatted("0%", "1e307"), format_general(1e307));
+    }
+
+    #[test]
+    fn percents_and_scaling_commas_net_out_before_they_scale() {
+        // A hundred and fifty `%` multiplied 1e10 past the largest double
+        // before fifty commas could divide it back: the cell showed its
+        // General form, where the format asks for 1e160.
+        let code = format!("0{}{}", ",".repeat(50), "%".repeat(150));
+        assert_eq!(
+            formatted(&code, "1e10"),
+            format!("1{}{}", "0".repeat(160), "%".repeat(150))
+        );
+        let code = format!("0{}{}", ",".repeat(100), "%".repeat(200));
+        assert_eq!(
+            formatted(&code, "7"),
+            format!("7{}{}", "0".repeat(100), "%".repeat(200))
+        );
+    }
+
+    #[test]
+    fn a_percent_format_keeps_its_literals_sections_and_grouping() {
+        // Read as a bare count of decimals, a percent format dropped all
+        // but its digits and one `%`.
+        assert_eq!(formatted("#,##0.00%", "12.345"), "1,234.50%");
+        assert_eq!(formatted("0.00%;(0.00%)", "-0.0268"), "(2.68%)");
+        assert_eq!(formatted("0.00 %", "0.25"), "25.00 %");
+        assert_eq!(formatted("0%\\%", "0.5"), "50%%");
+        let accounting = "_-* #,##0%_-;\\-* #,##0%_-;_-* \"-\"_-;_-@_-";
+        assert_eq!(formatted(accounting, "0"), "-");
+        assert_eq!(formatted(accounting, "-12.5"), "-1,250%");
+        // One the number format does not read is a bare percentage, and a
+        // `%` only after the first section does not make one.
+        assert_eq!(formatted("[>0]#,##0.0%", "12.345"), "1234.5%");
+        assert_eq!(custom_fmt("[=0]?;0%"), NumFmt::General);
+    }
+
+    #[test]
+    fn a_custom_percentage_shows_what_a_built_in_one_does() {
+        // `0%` and `0.00%` are read as number formats; built-in ids 9 and
+        // 10 spell the same codes and are shown by `format_percent`.
+        let values = [
+            "0.02675", "-0.02675", "-0", "-0.001", "-0.004", "-1e-7", "0.5", "123.456", "1e306",
+            "1e307", "1e-300",
+        ];
+        for (code, decimals) in [("0%", 0), ("0.00%", 2)] {
+            for v in values {
+                let built_in = format_percent(v.parse().unwrap(), decimals);
+                assert_eq!(formatted(code, v), built_in, "{code} on {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_percentage_is_negative_only_where_a_digit_shows() {
+        // Its sign was the double's, so -0 and any negative that rounds
+        // away showed as -0%, where a number format, and Excel, shows 0%.
+        assert_eq!(format_percent(-0.0, 0), "0%");
+        assert_eq!(format_percent(-0.001, 0), "0%");
+        assert_eq!(format_percent(-0.004, 0), "0%");
+        assert_eq!(format_percent(-1e-7, 1), "0.0%");
+        assert_eq!(format_percent(-0.005, 0), "-1%");
+        assert_eq!(format_percent(-1e-5, 3), "-0.001%");
     }
 
     #[test]
@@ -4076,6 +4450,129 @@ mod tests {
             .collect();
         let full: Vec<String> = els.iter().map(|e| format!("{e:?}")).collect();
         assert_eq!(plain, full);
+    }
+
+    /// A workbook of `sheets` sheets, all drawing one drawing of `rels`
+    /// relationships to images and one picture.
+    fn one_drawing(sheets: usize, rels: usize) -> Vec<u8> {
+        one_drawing_of(sheets, rels, "i1.png")
+    }
+
+    /// [`one_drawing`], its first image of this name.
+    fn one_drawing_of(sheets: usize, rels: usize, first: &str) -> Vec<u8> {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let names: Vec<String> = (1..=sheets).map(|i| format!("S{i}")).collect();
+        let body = drawn(&[num("A1", 0, "1")]);
+        let listed: Vec<(&str, String, Option<String>)> = names
+            .iter()
+            .map(|n| (n.as_str(), body.clone(), None))
+            .collect();
+        let to_drawing = format!(
+            "<Relationships><Relationship Id=\"rIdD\" Type=\"{rel}/drawing\" \
+             Target=\"../drawings/d.xml\"/></Relationships>"
+        );
+        let images: String = (1..=rels)
+            .map(|k| {
+                let name = if k == 1 {
+                    first.into()
+                } else {
+                    format!("i{k}.png")
+                };
+                format!(
+                    "<Relationship Id=\"rId{k}\" Type=\"{rel}/image\" Target=\"../media/{name}\"/>"
+                )
+            })
+            .collect();
+        let image = format!("xl/media/{first}");
+        let sheet_rels: Vec<String> = (1..=sheets)
+            .map(|i| format!("xl/worksheets/_rels/sheet{i}.xml.rels"))
+            .collect();
+        let mut extra: Vec<(&str, Vec<u8>)> = sheet_rels
+            .iter()
+            .map(|p| (p.as_str(), to_drawing.clone().into_bytes()))
+            .collect();
+        extra.extend([
+            (
+                "xl/drawings/d.xml",
+                format!(
+                    "<xdr:wsDr {XDR}>{}</xdr:wsDr>",
+                    anchored(5, 0, "Plan", "rId1")
+                )
+                .into_bytes(),
+            ),
+            (
+                "xl/drawings/_rels/d.xml.rels",
+                format!("<Relationships>{images}</Relationships>").into_bytes(),
+            ),
+            (image.as_str(), b"1".to_vec()),
+        ]);
+        workbook(&listed, &extra)
+    }
+
+    #[test]
+    fn a_drawing_is_read_once_for_all_the_sheets_that_name_it() {
+        // Its relationships were read again for each sheet: 100 sheets of
+        // one of a million, a 150 KB file, took 27 s.
+        let make = |n: usize| one_drawing(n, 20 * n);
+        fluree_doc_model::scaling::assert_linear("sheets of one drawing", 100, make, |x| {
+            parse(x).unwrap();
+        });
+        // Each sheet has its figure all the same.
+        let (_, _, media) = parse_with_media(&one_drawing(3, 2)).unwrap();
+        let listed: Vec<(&str, Option<&str>)> = media
+            .iter()
+            .map(|m| (m.figure.as_str(), m.source.part()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("figure-0-1", Some("xl/media/i1.png")),
+                ("figure-1-2", Some("xl/media/i1.png")),
+                ("figure-2-3", Some("xl/media/i1.png")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_numbers_text_is_spent_as_made_whatever_the_cell_keeps_of_it() {
+        // A format that puts 100,000 spaces before each number, read as
+        // the 255 a format's literal is cut to, of which the cell keeps
+        // none: each number is spent as made, all 256 characters of it.
+        let styles = Styles {
+            xfs: vec![CellStyle {
+                format: Arc::new(custom_fmt(&format!("\"{}\"0", " ".repeat(100_000)))),
+                bold: false,
+                size: 11.0,
+            }],
+        };
+        let ctx = Context {
+            shared: &[],
+            styles: &styles,
+            date1904: false,
+        };
+        let spent = |cells: usize| {
+            let cells: Vec<String> = (1..=cells).map(|i| num(&format!("A{i}"), 0, "7")).collect();
+            let mut budget = Budget::new(64 << 20, 0);
+            let all = budget.memory_left();
+            read_sheet(&sheet(&cells, ""), &ctx, &mut budget).unwrap();
+            all - budget.memory_left()
+        };
+        let made = format!("{}7", " ".repeat(MAX_FORMAT_LITERAL));
+        assert!(spent(101) - spent(1) >= 100 * text_cost(&made) * TEXT_BYTES);
+    }
+
+    #[test]
+    fn an_images_name_is_spent_for_each_sheet_that_shows_it() {
+        // Each sheet's figure holds a copy of it.
+        let spent = |sheets: usize| {
+            let bytes = one_drawing_of(sheets, 1, &"i".repeat(50_000));
+            let mut pkg = Package::open(&bytes).unwrap();
+            let mut budget = Budget::default();
+            let all = budget.memory_left();
+            parse_package_within(&mut pkg, &mut budget).unwrap();
+            all - budget.memory_left()
+        };
+        assert!(spent(5) - spent(1) >= 4 * 50_000 * TEXT_BYTES);
     }
 
     #[test]

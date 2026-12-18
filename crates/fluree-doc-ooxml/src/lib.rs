@@ -80,13 +80,31 @@ pub fn read_pictures<R: PictureReader>(
 /// its format by (`fluree_doc_pdf::image::Format::sniff`); only they are
 /// decompressed.
 pub fn read_media_head(pkg: &mut Package<'_>, part: &str) -> Result<Vec<u8>, String> {
-    let entry = pkg.zip.by_name(part).map_err(|e| format!("{part}: {e}"))?;
+    let entry = pkg
+        .zip
+        .by_name(part)
+        .map_err(|e| format!("{}: {e}", short_name(part)))?;
     let mut v = Vec::new();
     entry
         .take(MEDIA_HEAD_BYTES)
         .read_to_end(&mut v)
-        .map_err(|e| format!("{part}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", short_name(part)))?;
     Ok(v)
+}
+
+/// A part's name as a message gives it: whole up to 120 characters, its
+/// first and last 60 past them. An archive's names may be 64 KB each, and a
+/// refusal that gave one whole was a line of that length.
+pub fn short_name(part: &str) -> std::borrow::Cow<'_, str> {
+    const KEPT: usize = 60;
+    let cut = part.char_indices().nth(KEPT).map(|(at, _)| at);
+    let end = part.char_indices().nth_back(KEPT - 1).map(|(at, _)| at);
+    match (cut, end) {
+        (Some(cut), Some(end)) if cut < end => {
+            format!("{}\u{2026}{}", &part[..cut], &part[end..]).into()
+        }
+        _ => part.into(),
+    }
 }
 
 /// How many bytes [`read_media_head`] reads.
@@ -172,19 +190,119 @@ impl PartNames {
     /// no relationship has, is still named, by what it was given, for a
     /// reader to say which image it could not read; a part that is not
     /// there is named as given, and fails to read.
-    pub fn resolve(&self, rels: &Relations<'_>, rid: &str) -> MediaSource {
-        match rels.get(rid) {
-            Some(r) if !r.external => MediaSource::Part(if self.exact.contains(&r.target) {
-                r.target.clone()
-            } else {
-                self.folded
-                    .get(&r.target.to_lowercase())
-                    .map_or_else(|| r.target.clone(), Clone::clone)
-            }),
+    ///
+    /// The name is a copy, for each figure that draws the image, of one the
+    /// package writes once: it is spent from `budget`.
+    pub fn resolve(
+        &self,
+        rels: &Relations<'_>,
+        rid: &str,
+        budget: &mut Budget,
+    ) -> Result<MediaSource, TooLarge> {
+        let source = match rels.get(rid) {
+            Some(r) if !r.external => MediaSource::Part(
+                self.find(&r.target)
+                    .map_or_else(|| r.target.clone(), str::to_string),
+            ),
             Some(r) => MediaSource::External(r.target.clone()),
             None => MediaSource::Missing(rid.to_string()),
+        };
+        let (MediaSource::Part(name) | MediaSource::External(name) | MediaSource::Missing(name)) =
+            &source;
+        budget.spend_text(name)?;
+        Ok(source)
+    }
+
+    /// The part the package holds under `name`: exactly that one, or else
+    /// one whose name differs only in case. `None` where it holds neither.
+    pub fn find(&self, name: &str) -> Option<&str> {
+        match self.exact.get(name) {
+            Some(n) => Some(n),
+            None => self.folded.get(&name.to_lowercase()).map(String::as_str),
         }
     }
+
+    /// Where the image a URI reference names is, written by a part in the
+    /// directory `dir`, as an OpenDocument frame (`xlink:href`) or an EPUB
+    /// page (`<img src>`) names one ([`href_part`]): a part of the package,
+    /// found as [`PartNames::find`] finds it, or named as resolved where it
+    /// holds none, to fail to read; or a file outside it, named as written.
+    /// `rooted` says what a path from the root (`/images/a.png`) is: the
+    /// package's root, or one outside it.
+    ///
+    /// Each name is a copy, for each figure that draws the image: it is
+    /// spent from `budget` as an image a figure names
+    /// ([`Budget::spend_media`]).
+    pub fn href(
+        &self,
+        dir: &str,
+        href: &str,
+        rooted: bool,
+        budget: &mut Budget,
+    ) -> Result<MediaSource, TooLarge> {
+        let source = match href_part(dir, href, rooted) {
+            Some(part) => MediaSource::Part(self.find(&part).map_or(part, str::to_string)),
+            None => MediaSource::External(href.trim().to_string()),
+        };
+        budget.spend_media(source.name())?;
+        Ok(source)
+    }
+}
+
+/// The longest URI reference [`href_part`] resolves: a longer one names no
+/// part, as a part name is not that long.
+pub const MAX_HREF_BYTES: usize = 4 << 10;
+
+/// The archive path a relative URI reference (`href`) names from the
+/// directory `dir` of the part writing it, as an OpenDocument frame or an
+/// EPUB page names a picture: its `%XX` escapes decoded (an escape that is
+/// not UTF-8 kept as written), a fragment or a query dropped, `.` and `..`
+/// segments followed. `None` where it names nothing inside the package: a
+/// URL with a scheme (`https:`, `file:`, `data:`), a network path
+/// (`//host/a.png`), a path climbing above the package's root
+/// (`../../etc/passwd`), an empty one (`#top` names the page itself), one
+/// longer than [`MAX_HREF_BYTES`], and a path from the root (`/a.png`)
+/// unless `rooted` says such a path is from the package's root. What it
+/// names is only ever looked for among the archive's entries: nothing
+/// outside the package is read.
+pub fn href_part(dir: &str, href: &str, rooted: bool) -> Option<String> {
+    let href = href.trim();
+    if href.len() > MAX_HREF_BYTES || has_scheme(href) || href.starts_with("//") {
+        return None;
+    }
+    let path = href.split(['#', '?']).next().unwrap_or("");
+    if path.is_empty() {
+        return None;
+    }
+    let decoded = fluree_doc_model::percent_decode(path.as_bytes());
+    let path = String::from_utf8(decoded).unwrap_or_else(|_| path.to_string());
+    let (mut parts, rest): (Vec<&str>, &str) = match path.strip_prefix('/') {
+        Some(rest) if rooted => (Vec::new(), rest),
+        Some(_) => return None,
+        None => (dir.split('/').filter(|s| !s.is_empty()).collect(), &path),
+    };
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Whether a URI reference starts with a scheme (RFC 3986: a letter, then
+/// letters, digits, `+`, `-` or `.`, then `:`), as a URL does and a path
+/// does not; a drive letter (`C:`) is one, and names no part either.
+fn has_scheme(href: &str) -> bool {
+    let Some((scheme, _)) = href.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 impl<'a> Package<'a> {
@@ -227,7 +345,7 @@ impl<'a> Package<'a> {
         let Ok(entry) = self.zip.by_name(part) else {
             return Ok(None);
         };
-        let too_large = || format!("{part}: more than the {max} bytes read");
+        let too_large = || format!("{}: more than the {max} bytes read", short_name(part));
         if entry.size() > max {
             return Err(too_large());
         }
@@ -244,10 +362,14 @@ impl<'a> Package<'a> {
     /// it holds more: a few kilobytes of archive can inflate to gigabytes, and
     /// the size an archive declares is checked as it is read, not believed.
     pub fn read_bytes(&mut self, part: &str, max: u64) -> Result<Vec<u8>, String> {
-        let entry = self.zip.by_name(part).map_err(|e| format!("{part}: {e}"))?;
+        let entry = self
+            .zip
+            .by_name(part)
+            .map_err(|e| format!("{}: {e}", short_name(part)))?;
         if entry.size() > max {
             return Err(format!(
-                "{part}: {} bytes uncompressed, more than the {max} read",
+                "{}: {} bytes uncompressed, more than the {max} read",
+                short_name(part),
                 entry.size()
             ));
         }
@@ -255,9 +377,12 @@ impl<'a> Package<'a> {
         entry
             .take(max + 1)
             .read_to_end(&mut v)
-            .map_err(|e| format!("{part}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", short_name(part)))?;
         if v.len() as u64 > max {
-            return Err(format!("{part}: more than the {max} bytes read"));
+            return Err(format!(
+                "{}: more than the {max} bytes read",
+                short_name(part)
+            ));
         }
         Ok(v)
     }
@@ -305,14 +430,18 @@ impl<'a> Package<'a> {
 
     /// A part's relationships, each internal target resolved to a part name.
     /// Empty where the part has none; refused, naming its relationships
-    /// part, where that holds more than [`MAX_XML_BYTES`]. Read as none, a
+    /// part, where that holds more than [`MAX_XML_BYTES`], or its targets
+    /// come to more ([`relationships`]). Read as none, a
     /// document past it lost its headers, notes and pictures without a
     /// word.
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>, String> {
-        Ok(self
-            .read_capped(&rels_part(part), MAX_XML_BYTES)?
-            .map(|xml| relationships(&xml, part))
-            .unwrap_or_default())
+        let name = rels_part(part);
+        match self.read_capped(&name, MAX_XML_BYTES)? {
+            Some(xml) => {
+                relationships(&xml, part).map_err(|e| format!("{}: {e}", short_name(&name)))
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The package's own relationship of type `name` (`officeDocument`,
@@ -322,7 +451,7 @@ impl<'a> Package<'a> {
         self.read_capped("_rels/.rels", MAX_XML_BYTES)
             .ok()
             .flatten()
-            .map(|xml| relationships(&xml, ""))
+            .and_then(|xml| relationships(&xml, "").ok())
             .unwrap_or_default()
             .into_iter()
             .find(|r| r.is(name) && !r.external)
@@ -415,8 +544,13 @@ pub fn rels_part(part: &str) -> String {
 
 /// A relationships part read, each internal target resolved against the
 /// directory of `source`, the part they belong to.
-pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
+///
+/// Each resolved target carries that directory, up to 64 KB of it, which a
+/// relationship of 35 bytes does not write: the targets are refused once
+/// they come to more than [`MAX_XML_BYTES`], as the part itself is.
+pub fn relationships(rels_xml: &str, source: &str) -> Result<Vec<Relationship>, String> {
     let mut out = Vec::new();
+    let mut resolved = 0u64;
     let mut r = Reader::from_str(rels_xml);
     let mut buf = Vec::new();
     let dir = source.rsplit_once('/').map_or("", |(d, _)| d);
@@ -429,15 +563,20 @@ pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
                     continue;
                 };
                 let external = attr(&e, "TargetMode").as_deref() == Some("External");
+                let target = if external {
+                    target
+                } else {
+                    // Some writers separate segments with backslashes.
+                    resolve_part(dir, &target.replace('\\', "/"))
+                };
+                resolved += target.len() as u64;
+                if resolved > MAX_XML_BYTES {
+                    return Err(format!("targets of more than {MAX_XML_BYTES} bytes"));
+                }
                 out.push(Relationship {
                     id,
                     kind: attr(&e, "Type").unwrap_or_default(),
-                    target: if external {
-                        target
-                    } else {
-                        // Some writers separate segments with backslashes.
-                        resolve_part(dir, &target.replace('\\', "/"))
-                    },
+                    target,
                     external,
                 });
             }
@@ -445,7 +584,7 @@ pub fn relationships(rels_xml: &str, source: &str) -> Vec<Relationship> {
         }
         buf.clear();
     }
-    out
+    Ok(out)
 }
 
 /// A relationship target as an archive path: absolute from the package
@@ -566,6 +705,7 @@ pub fn attr(e: &BytesStart<'_>, want: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluree_doc_model::budget::TEXT_BYTES;
     use std::io::Write;
 
     fn package(parts: &[(&str, &str)]) -> Vec<u8> {
@@ -658,7 +798,7 @@ mod tests {
             <Relationship Id="b" Target="..\word\media\image2.png"/>
             <Relationship Id="c" Target="\word\media\image3.png"/>
         </Relationships>"#;
-        let r = relationships(rels, "word/document.xml");
+        let r = relationships(rels, "word/document.xml").unwrap();
         let t: Vec<&str> = r.iter().map(|r| r.target.as_str()).collect();
         assert_eq!(
             t,
@@ -678,7 +818,7 @@ mod tests {
              <Relationship Id=\"a\" Type=\"{REL}/image\" Target=\"media/two.png\"/>\
              <Relationship Id=\"b\" Type=\"{REL}/image\" Target=\"media/Three.png\"/></Relationships>"
         );
-        let rels = relationships(&rels, "word/document.xml");
+        let rels = relationships(&rels, "word/document.xml").unwrap();
         let by_id = Relations::new(&rels);
         // The first of an id, whichever it is; its first within the package.
         assert!(by_id.get("a").unwrap().external);
@@ -686,18 +826,68 @@ mod tests {
         assert_eq!(by_id.part("c"), None);
         let bytes = package(&[("word/media/three.png", "")]);
         let names = PartNames::new(&Package::open(&bytes).unwrap());
+        let resolve = |rid: &str, budget: &mut Budget| names.resolve(&by_id, rid, budget);
+        let mut b = Budget::default();
         assert_eq!(
-            names.resolve(&by_id, "a"),
+            resolve("a", &mut b).unwrap(),
             MediaSource::External("https://example.org/".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "b"),
+            resolve("b", &mut b).unwrap(),
             MediaSource::Part("word/media/three.png".to_string())
         );
         assert_eq!(
-            names.resolve(&by_id, "c"),
+            resolve("c", &mut b).unwrap(),
             MediaSource::Missing("c".to_string())
         );
+        // Each name is spent each time: one of 1 MB that 20,000 pictures
+        // drew, a 6.6 KB .docx, aborted the process at 8 GB.
+        for (rid, name) in [("a", "https://example.org/"), ("b", "word/media/Three.png")] {
+            let one = fluree_doc_model::budget::text_cost(name) * TEXT_BYTES;
+            let mut b = Budget::new(2 * one, 0);
+            assert!(resolve(rid, &mut b).is_ok() && resolve(rid, &mut b).is_ok());
+            assert!(resolve(rid, &mut b).is_err());
+        }
+    }
+
+    #[test]
+    fn a_directory_copied_into_every_target_is_bounded() {
+        // 200,000 relationships of a part 60,000 characters deep, a 260 KB
+        // .docx, aborted the process at 8 GB.
+        let dir = "d".repeat(60_000);
+        let most = MAX_XML_BYTES as usize / (dir.len() + 2);
+        let read = |n: usize, target: &str| {
+            let one = format!("<Relationship Id=\"a\" Target=\"{target}\"/>");
+            relationships(&one.repeat(n), &format!("{dir}/document.xml"))
+        };
+        assert_eq!(read(most, "b").unwrap().len(), most);
+        assert!(read(most + 1, "b").is_err());
+        // What an external target holds counts with the others.
+        let link = "h".repeat(MAX_XML_BYTES as usize / 2);
+        let link = format!("<Relationship Id=\"a\" Target=\"{link}\" TargetMode=\"External\"/>");
+        let with_link = |n: usize| {
+            let rels = link.clone() + &"<Relationship Id=\"a\" Target=\"b\"/>".repeat(n);
+            relationships(&rels, &format!("{dir}/document.xml"))
+        };
+        assert!(with_link(most / 4).is_ok());
+        assert!(with_link(most / 2 + 2).is_err());
+        // One written from the package's root copies nothing.
+        assert_eq!(read(most + 1, "/b").unwrap()[0].target, "b");
+    }
+
+    #[test]
+    fn a_refusal_gives_a_long_part_name_by_its_ends() {
+        assert_eq!(short_name("word/document.xml"), "word/document.xml");
+        let whole = "\u{e9}".repeat(120);
+        assert_eq!(short_name(&whole), whole);
+        let long = format!("word/{}/document.xml", "\u{e9}".repeat(60_000));
+        let short = short_name(&long);
+        assert_eq!(short.chars().count(), 121);
+        assert!(short.starts_with("word/\u{e9}") && short.ends_with("\u{e9}/document.xml"));
+        let docx = package(&[("a.xml", "<a/>")]);
+        let mut pkg = Package::open(&docx).unwrap();
+        let err = pkg.read_bytes(&long, 10).unwrap_err();
+        assert!(err.len() < 400, "{} bytes", err.len());
     }
 
     #[test]
@@ -706,7 +896,7 @@ mod tests {
             "<Relationships><Relationship Id=\"rId1\" Type=\"{REL}/chart\" Target=\"../charts/chart1.xml\"/>\
              <Relationship Id=\"rId2\" Type=\"{REL}/hyperlink\" Target=\"https://example.org/?a=1&amp;b=2\" TargetMode=\"External\"/></Relationships>"
         );
-        let r = relationships(&rels, "ppt/slides/slide1.xml");
+        let r = relationships(&rels, "ppt/slides/slide1.xml").unwrap();
         assert_eq!(r[0].target, "ppt/charts/chart1.xml");
         assert!(r[0].is("chart") && !r[0].external);
         assert_eq!(r[1].target, "https://example.org/?a=1&b=2");
@@ -907,5 +1097,63 @@ mod tests {
             panic!()
         };
         assert_eq!(attr(&e, "name").as_deref(), Some("R&D"));
+    }
+
+    #[test]
+    fn an_href_names_a_part_only_inside_the_package() {
+        let at = |href: &str| href_part("OEBPS/text", href, true);
+        assert_eq!(at("../images/a.png").as_deref(), Some("OEBPS/images/a.png"));
+        assert_eq!(at("./b%20c.png#x?y").as_deref(), Some("OEBPS/text/b c.png"));
+        assert_eq!(at("/OEBPS/a.png").as_deref(), Some("OEBPS/a.png"));
+        // Nothing above the root, nothing with a scheme, no network path,
+        // whether spelled out or escaped.
+        for outside in [
+            "../../../etc/passwd",
+            "..%2F..%2F..%2Fetc%2Fpasswd",
+            "https://example.org/a.png",
+            "file:///etc/passwd",
+            "data:image/png;base64,AAAA",
+            "C:\\photo.png",
+            "//host/a.png",
+            "",
+            " ",
+            "#top",
+            "../../..",
+        ] {
+            assert_eq!(at(outside), None, "{outside}");
+        }
+        assert_eq!(at(&"a/".repeat(MAX_HREF_BYTES)), None);
+        // A path from the root is the package's only where it says so.
+        assert_eq!(href_part("", "/Pictures/a.png", false), None);
+        assert_eq!(
+            href_part("", "./Pictures/a.png", false).as_deref(),
+            Some("Pictures/a.png")
+        );
+    }
+
+    #[test]
+    fn an_href_is_found_as_a_relationship_target_is_and_spent() {
+        let bytes = package(&[("Pictures/Photo.PNG", "x")]);
+        let pkg = Package::open(&bytes).unwrap();
+        let names = PartNames::new(&pkg);
+        let mut budget = Budget::default();
+        let left = budget.memory_left();
+        let found = names
+            .href("", "Pictures/photo.png", false, &mut budget)
+            .unwrap();
+        assert_eq!(found, MediaSource::Part("Pictures/Photo.PNG".into()));
+        assert!(budget.memory_left() < left);
+        assert_eq!(
+            names
+                .href("", "Pictures/gone.png", false, &mut budget)
+                .unwrap(),
+            MediaSource::Part("Pictures/gone.png".into())
+        );
+        assert_eq!(
+            names
+                .href("", " ../photo.png ", false, &mut budget)
+                .unwrap(),
+            MediaSource::External("../photo.png".into())
+        );
     }
 }
