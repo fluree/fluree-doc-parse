@@ -349,7 +349,12 @@ impl fluree_doc_read::ImagesReader for Describing {
         _: &mut fluree_doc_model::budget::Budget,
     ) -> fluree_doc_read::ImagesRead {
         use fluree_doc_image::describe;
-        let asked = describe::picture_requests(media, bytes, &describe::Options::default());
+        let asked = describe::picture_requests(
+            media,
+            bytes,
+            &Default::default(),
+            &describe::Options::default(),
+        );
         assert!(asked.declined.is_empty(), "{:?}", asked.declined);
         let described = describe::describe_with(asked.requests, &Describes);
         let mut out = fluree_doc_read::ImagesRead::default();

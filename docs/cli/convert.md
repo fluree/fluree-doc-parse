@@ -103,7 +103,13 @@ figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint 97-2003
 deck (`.ppt`) or an e-mail places, and the figures and images of a PDF
 page are described; a scanned page, a picture under 48 × 400 pixels or one
 that is text (a page, a screen, a form) is not (OCR reads those), and a
-picture drawn several times is sent once. A chart or a photograph with some
+picture drawn several times is sent once. Where OCR reads a picture
+(`--mode ocr`, `--ocr-words`), whether it is text is decided after OCR, by
+its reading: at least 10 words, read at a mean confidence of 0.95 or more,
+over a quarter of the picture or more; else, or with no OCR, by the lines
+of text the pixel probe measures in it. `-v` says why each picture was not
+sent. The decision is the description's: what OCR reads is the same with
+or without `--describe-images`. A chart or a photograph with some
 text in it is described, and OCR, where it is asked for, reads its text as
 before. One document sends at most 64 pictures, each shrunk to 768 pixels on
 its long side, sent as a JPEG or a PNG, whichever is smaller, at Gemini 3's

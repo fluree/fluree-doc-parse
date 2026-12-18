@@ -182,14 +182,17 @@ const MIN_ONE_LINE_SHARE: f64 = 0.08;
 /// for text where [`ink_on_paper`] takes 79, the photographs it takes the
 /// same.
 pub fn lines_of_text(w: usize, h: usize, luma: &[u8]) -> bool {
-    text_lines(w, h, luma).is_some_and(|l| l.hold_text())
+    measure_lines(w, h, luma).is_some_and(|l| l.hold_text())
 }
 
-/// What [`lines_of_text`] found in an image: how many lines, and how much
-/// of the image they take up. `None` for an image with no ground of one
-/// colour, or too small to hold a line.
+/// What the lines probe measured in an image: how many lines
+/// [`lines_of_text`] finds, and how much of the image and of its ink they
+/// take up. A measurement, not a verdict: [`lines_of_text`] judges it by
+/// [`LineMeasure::hold_text`] alone, as it always has, and a caller that
+/// weighs the shares for a decision of its own (whether a picture is worth
+/// describing, `fluree_doc_image::describe`) changes nothing of that rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextLines {
+pub struct LineMeasure {
     /// Lines found, counted down the image: lines side by side in several
     /// bands, at the same height, count once.
     pub lines: usize,
@@ -207,9 +210,9 @@ pub struct TextLines {
     pub ink_share: f64,
 }
 
-impl TextLines {
-    /// Whether these lines make the image one that holds text, as
-    /// [`lines_of_text`] rules: [`MIN_LINES`] lines, or one covering
+impl LineMeasure {
+    /// Whether these lines make the image one that holds text: the rule of
+    /// [`lines_of_text`], OCR's, [`MIN_LINES`] lines, or one covering
     /// [`MIN_ONE_LINE_SHARE`] of the height.
     pub fn hold_text(&self) -> bool {
         self.lines >= MIN_LINES || (self.lines >= 1 && self.row_share >= MIN_ONE_LINE_SHARE)
@@ -217,8 +220,9 @@ impl TextLines {
 }
 
 /// The lines of text [`lines_of_text`] finds in `luma`, and how much of the
-/// image they cover ([`TextLines`]).
-pub fn text_lines(w: usize, h: usize, luma: &[u8]) -> Option<TextLines> {
+/// image and of its ink they cover ([`LineMeasure`]). `None` for an image
+/// with no ground of one colour, or too small to hold a line.
+pub fn measure_lines(w: usize, h: usize, luma: &[u8]) -> Option<LineMeasure> {
     if w < 8 || h < 8 || luma.len() < w * h {
         return None;
     }
@@ -294,7 +298,7 @@ pub fn text_lines(w: usize, h: usize, luma: &[u8]) -> Option<TextLines> {
         .zip(std::iter::once(&false).chain(&line_rows))
         .filter(|&(&r, &above)| r && !above)
         .count();
-    Some(TextLines {
+    Some(LineMeasure {
         lines,
         row_share: line_rows.iter().filter(|&&r| r).count() as f64 / h as f64,
         cover: covered as f64 / (w * h) as f64,
@@ -629,7 +633,7 @@ mod tests {
         let mut c = Canvas::new(640, 400, 255);
         c.text(20, 40, 12, 6, 6, 0);
         c.text(20, 80, 12, 6, 6, 0);
-        let l = text_lines(c.w, c.h, &c.px).unwrap();
+        let l = measure_lines(c.w, c.h, &c.px).unwrap();
         assert_eq!(l.lines, 2);
         assert!(l.hold_text());
         assert!(l.ink_share > 0.99, "{l:?}");
@@ -638,12 +642,12 @@ mod tests {
         // The same lines over a block of colour holding most of the ink: a
         // chart's title and labels over its bars.
         c.rect(20, 150, 600, 200, 60);
-        let l = text_lines(c.w, c.h, &c.px).unwrap();
+        let l = measure_lines(c.w, c.h, &c.px).unwrap();
         assert_eq!(l.lines, 2);
         assert!(l.ink_share < 0.1, "{l:?}");
         // No ground of one colour: no lines to find.
         assert_eq!(
-            text_lines(8, 8, &(0..64).map(|i| (i * 4) as u8).collect::<Vec<_>>()),
+            measure_lines(8, 8, &(0..64).map(|i| (i * 4) as u8).collect::<Vec<_>>()),
             None
         );
     }

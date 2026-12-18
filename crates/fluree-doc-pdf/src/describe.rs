@@ -12,13 +12,16 @@
 //!   way ([`PAGE_SIZED`]), a scan bound into a born-digital document or a
 //!   page's background.
 //! - **A picture that is text is not described**, but that is judged on
-//!   its crop, by the rule every described picture is held to
-//!   (`fluree_doc_image::describe::is_text`): the router's probe
+//!   its crop, by the decision every described picture is held to
+//!   (`fluree_doc_image::describe::DescribeVerdict`): by OCR's reading of
+//!   it where OCR read its region ([`OcrEvidence::of_region`]), else by the
+//!   lines probe at the size sent. The router's probe
 //!   ([`crate::ImagePlacement::texty`]) takes a chart with legible labels
 //!   for text as readily as a capture of a page, and its OCR reading and a
 //!   description can stand side by side. Such a picture, and a figure
-//!   drawn over one, is cut and probed ([`Candidate::drawing`] false)
-//!   rather than sent as a drawing.
+//!   drawn over one, is cut and judged ([`Candidate::drawing`] false)
+//!   rather than sent as a drawing. The router's routing, and what OCR
+//!   reads, are as they are without a description.
 //! - **A picture under the floor a model is sent is not described**, by its
 //!   own pixels ([`crate::ImagePlacement::grid`]): a logo or an icon drawn
 //!   large holds no more than its pixels show.
@@ -288,6 +291,115 @@ pub fn forget_unplaced_figures(readings: &mut [fluree_doc_model::DescriptionRead
     for r in readings.iter_mut().filter(|r| r.dropped.is_some()) {
         if r.figure.as_deref().is_some_and(|f| new.contains(f)) {
             r.figure = None;
+        }
+    }
+}
+
+/// What an OCR reading found in a picture, as the description decision
+/// weighs it (`fluree_doc_image::describe::ocr_verdict`): how many words it
+/// took, how sure the engine was of them, and how much of the picture they
+/// cover. Information about the reading, not a verdict on it: the reading,
+/// its words and its place in the output are OCR's, and stay as they are
+/// whatever a description makes of this.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OcrEvidence {
+    /// Words taken (lines, for an engine that boxes lines, as the built-in
+    /// one does). A reading set aside as noise, or refused, took none.
+    pub words: usize,
+    /// Mean and lowest confidence (0-1) of the words taken, where the
+    /// engine gave one.
+    pub mean_confidence: Option<f64>,
+    pub min_confidence: Option<f64>,
+    /// Share of the picture's area under the characters taken: each
+    /// character's box, as [`crate::ocr::Injected::chars`] gives it, whose
+    /// centre lies in the picture, summed and held to 1. A page of text is
+    /// covered far more than a chart whose labels OCR read.
+    pub cover: f64,
+}
+
+impl OcrEvidence {
+    /// Of a picture read on its own (an image given as the document, a
+    /// picture a document places): every reading of `injected`, each of
+    /// the one page `width` × `height` the picture is, in the display
+    /// frame. A reading refused (its words could not be placed) took none.
+    pub fn of_picture(injected: &[crate::ocr::Injected], width: f64, height: f64) -> OcrEvidence {
+        let area = BBox {
+            x0: 0.0,
+            y0: 0.0,
+            x1: width,
+            y1: height,
+        };
+        let taken: Vec<(&crate::ocr::Injected, usize)> = injected
+            .iter()
+            .map(|r| (r, if r.refused.is_some() { 0 } else { r.taken }))
+            .collect();
+        Self::gathered(&taken, &area)
+    }
+
+    /// Of a picture of a PDF page, cut at `bbox` (display frame) on `page`:
+    /// the readings of the regions OCR read that lie mostly in it, or that
+    /// it lies mostly in ([`INSIDE_FIGURE`]), each region's words counted.
+    /// `None` where OCR read no such region: the picture was not read (no
+    /// engine, no words written for it, or a picture the router sends no
+    /// reader), and the description is decided without OCR.
+    pub fn of_region(
+        injected: &[crate::ocr::Injected],
+        page: usize,
+        bbox: &BBox,
+    ) -> Option<OcrEvidence> {
+        let mut taken: Vec<(&crate::ocr::Injected, usize)> = Vec::new();
+        for r in injected.iter().filter(|r| r.page == page) {
+            let read: Vec<usize> = (r.regions.iter().enumerate())
+                .filter(|(_, region)| {
+                    crate::figure::share_inside(region, bbox) >= INSIDE_FIGURE
+                        || crate::figure::share_inside(bbox, region) >= INSIDE_FIGURE
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if read.is_empty() {
+                continue;
+            }
+            let words = if r.refused.is_some() {
+                0
+            } else {
+                (r.regions_taken.iter())
+                    .filter(|(i, _)| read.contains(i))
+                    .map(|(_, n)| n)
+                    .sum()
+            };
+            taken.push((r, words));
+        }
+        (!taken.is_empty()).then(|| Self::gathered(&taken, bbox))
+    }
+
+    /// `taken`, each reading with the words of it counted, over `area`: the
+    /// confidence of the readings that took a word, the mean weighted by
+    /// their words.
+    fn gathered(taken: &[(&crate::ocr::Injected, usize)], area: &BBox) -> OcrEvidence {
+        let words: usize = taken.iter().map(|(_, n)| n).sum();
+        let (mut sum, mut weight, mut min) = (0.0, 0usize, None::<f64>);
+        for (r, n) in taken.iter().filter(|(_, n)| *n > 0) {
+            if let Some(m) = r.mean_conf {
+                sum += m * *n as f64;
+                weight += n;
+            }
+            if let Some(m) = r.min_conf {
+                min = Some(min.map_or(m, |v| v.min(m)));
+            }
+        }
+        let size = (area.width() * area.height()).max(1e-9);
+        // Folded from 0: a float sum of nothing is -0.
+        let under = taken
+            .iter()
+            .filter(|(r, n)| *n > 0 && r.refused.is_none())
+            .flat_map(|(r, _)| r.chars.iter())
+            .filter(|c| area.contains((c.x0 + c.x1) * 0.5, (c.y0 + c.y1) * 0.5))
+            .fold(0.0, |sum, c| sum + c.width() * c.height());
+        OcrEvidence {
+            words,
+            mean_confidence: (weight > 0).then(|| sum / weight as f64),
+            min_confidence: min,
+            cover: (under / size).min(1.0),
         }
     }
 }
@@ -580,6 +692,84 @@ mod tests {
         assert_eq!(few.candidates[1].name, "p0_d1");
         let none = super::plan(&d, &[], &figures, Some(&[2]), 10);
         assert!(none.candidates.is_empty());
+    }
+
+    /// An OCR reading of `page`, `regions` read with the words taken in
+    /// each, its characters boxed at `chars`.
+    fn injected(
+        page: usize,
+        regions: Vec<BBox>,
+        taken: Vec<(usize, usize)>,
+        chars: Vec<BBox>,
+        mean: f64,
+    ) -> crate::ocr::Injected {
+        crate::ocr::Injected {
+            page,
+            crop: crate::ocr::Crop::Region(0),
+            refused: None,
+            taken: taken.iter().map(|(_, n)| n).sum(),
+            dropped: 0,
+            mean_conf: Some(mean),
+            min_conf: Some(mean - 0.1),
+            engine: None,
+            noise: None,
+            skew_deg: 0.0,
+            chars,
+            regions_taken: taken,
+            regions,
+        }
+    }
+
+    #[test]
+    fn what_ocr_read_in_a_picture_is_its_words_their_confidence_and_their_cover() {
+        // Two regions on page 1: a capture under the candidate, and a
+        // table elsewhere; ten characters of 10 × 10 in the capture.
+        let capture = bbox(100.0, 100.0, 300.0, 200.0);
+        let chars: Vec<BBox> = (0..10)
+            .map(|i| {
+                let x = 110.0 + 15.0 * f64::from(i);
+                bbox(x, 120.0, x + 10.0, 130.0)
+            })
+            .collect();
+        let far = bbox(400.0, 500.0, 410.0, 510.0);
+        let read = vec![injected(
+            1,
+            vec![capture, bbox(50.0, 400.0, 500.0, 700.0)],
+            vec![(0, 3), (1, 40)],
+            chars.iter().copied().chain([far]).collect(),
+            0.97,
+        )];
+        let got = OcrEvidence::of_region(&read, 1, &bbox(95.0, 95.0, 305.0, 205.0)).unwrap();
+        // The capture's region's words alone, and its characters' boxes
+        // over the candidate's area (210 × 110).
+        assert_eq!(got.words, 3);
+        assert!(
+            (got.mean_confidence.unwrap() - 0.97).abs() < 1e-9,
+            "{got:?}"
+        );
+        assert!(
+            (got.cover - 1000.0 / (210.0 * 110.0)).abs() < 1e-9,
+            "{got:?}"
+        );
+        // No region read under a picture of another page, or elsewhere on
+        // this one: OCR did not read it.
+        assert_eq!(OcrEvidence::of_region(&read, 0, &capture), None);
+        assert_eq!(
+            OcrEvidence::of_region(&read, 1, &bbox(0.0, 0.0, 50.0, 50.0)),
+            None
+        );
+        // A region read whose words were all set aside as noise: read, and
+        // nothing taken.
+        let noise = vec![injected(1, vec![capture], Vec::new(), Vec::new(), 0.4)];
+        let got = OcrEvidence::of_region(&noise, 1, &capture).unwrap();
+        assert_eq!((got.words, got.mean_confidence, got.cover), (0, None, 0.0));
+        // A picture read on its own: every reading's words, over all of it.
+        let whole = OcrEvidence::of_picture(&read, 600.0, 800.0);
+        assert_eq!(whole.words, 43);
+        assert!((whole.cover - 1100.0 / 480_000.0).abs() < 1e-9, "{whole:?}");
+        let mut refused = read;
+        refused[0].refused = Some("words off the picture");
+        assert_eq!(OcrEvidence::of_picture(&refused, 600.0, 800.0).words, 0);
     }
 
     #[test]

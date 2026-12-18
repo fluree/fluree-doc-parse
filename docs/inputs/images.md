@@ -111,7 +111,11 @@ photograph, a chart, a diagram, even with labels or a caption in it) is
 sent to the configured model reader, shrunk to 768 pixels on its long side,
 and its description follows it, after any text OCR read in it, as a
 `doc:Description` element. An image that is text (a page, a screenshot of a
-page, a form) is OCR's and is not described. See [Describing pictures](../design/image-description.md).
+page, a form) is OCR's and is not described: where OCR read it, that is
+decided after OCR, by how many words it read, how surely and over how much
+of the image; else by the lines of text the pixel probe measures. The
+decision changes nothing of what OCR reads, and is not made without
+`--describe-images`. See [Describing pictures](../design/image-description.md).
 
 ## Size and coordinates
 

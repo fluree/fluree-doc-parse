@@ -428,6 +428,12 @@ pub struct ImageElements {
     /// ([`fluree_doc_model::past_limit_reason`]), as a PDF's page past its
     /// budget is, rather than the document refused.
     pub past_budget: Option<TooLarge>,
+    /// What OCR's reading holds, for the description decision
+    /// ([`describe::ocr_verdict`]): its words, their confidence, the share
+    /// of the image they cover. `None` where nothing read the image
+    /// ([`ImageElements::not_texty`]). Read by nothing else: OCR's reading
+    /// and the elements it makes are the same with or without it.
+    pub ocr_evidence: Option<describe::OcrEvidence>,
 }
 
 /// Decode an image, read it and analyse it: an image the pixel probe does
@@ -483,6 +489,7 @@ fn not_texty(image: &Decoded) -> ImageElements {
         more_pages: image.more_pages,
         ocr: Vec::new(),
         past_budget: None,
+        ocr_evidence: None,
     }
 }
 
@@ -552,6 +559,7 @@ fn analysed(
     }
     // A page OCR turned a quarter to read is still the image as shown.
     let (width, height) = doc.pages[0].display_size();
+    let ocr_evidence = Some(describe::OcrEvidence::of_picture(&injected, width, height));
     let size = fluree_doc_model::PageSize {
         index: 0,
         width,
@@ -577,6 +585,7 @@ fn analysed(
         more_pages,
         ocr,
         past_budget,
+        ocr_evidence,
     })
 }
 
@@ -1063,6 +1072,7 @@ mod tests {
             more_pages,
             ocr,
             past_budget,
+            ocr_evidence,
         } = elements(&png(600, 400), &TwoLines).unwrap();
         assert_eq!((size.width, size.height), (600.0, 400.0));
         assert!(past_budget.is_none());
@@ -1075,6 +1085,12 @@ mod tests {
         assert_eq!(ocr[0].engine.as_deref(), Some("two-lines"));
         assert_eq!(ocr[0].words, 2);
         assert_eq!(ocr[0].mean_confidence, Some(0.95));
+        // What the description decision weighs of it: the two lines, as
+        // sure, over their share of the picture (two boxes 480 × 24 of
+        // 600 × 400, less the gaps between their characters' boxes).
+        let read = ocr_evidence.unwrap();
+        assert_eq!((read.words, read.mean_confidence), (2, Some(0.95)));
+        assert!(read.cover > 0.05 && read.cover <= 0.096, "{read:?}");
         let text: String = elements
             .iter()
             .map(|e| e.text.as_str())

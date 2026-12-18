@@ -17,13 +17,19 @@
 //!   short side, 400 on the long one), it is an icon, a rule or a
 //!   signature's logo, and a sentence about it says nothing the document
 //!   needs.
-//! - **Not text**: a picture that *is* text (a page, a letter, a screenshot
-//!   of a page, a form), its lines holding most of its ink or covering much
-//!   of it, judged at the size it would be sent at ([`is_text`]), is OCR's,
-//!   or the escalation's, and is not described. A chart, a diagram or a
-//!   photograph with some text in it is described, and its text read by
-//!   OCR as before where an engine is configured. A PDF page that is a scan
-//!   is not described either (`fluree_doc_pdf::describe`).
+//! - **Not text** ([`DescribeVerdict`]): a picture that *is* text (a page,
+//!   a letter, a screenshot of a page, a form) is left to OCR, or the
+//!   escalation, and is not described. Where OCR read the picture, that is
+//!   decided after it, by its reading ([`ocr_verdict`]: enough words, sure
+//!   enough, over enough of it); where none did, by the lines the probe
+//!   measures at the size it would be sent at ([`probe_verdict`]). A chart,
+//!   a diagram or a photograph with some text in it is described, and its
+//!   text read by OCR as before where an engine is configured. A PDF page
+//!   that is a scan is not described either (`fluree_doc_pdf::describe`).
+//!
+//! The decision is the description's alone. It reclassifies nothing: what
+//! OCR reads, and whether its probe takes a picture for text, are as they
+//! are without `--describe-images`, and without it no output changes.
 //! - **Each image once, within an allowance** ([`Allowance`]): a logo drawn
 //!   on every page is sent once, and placed after each figure that draws it;
 //!   past the images or the bytes one document sends, the rest are not sent,
@@ -38,7 +44,7 @@ use crate::{decode, header, Decoded};
 use fluree_doc_model::{
     DescriptionReading, Element, Media, Picture, PictureReader, Sent, Unread, DESCRIPTION,
 };
-use fluree_doc_vision::texty::TextLines;
+use fluree_doc_vision::texty::LineMeasure;
 use fluree_doc_vision::{Layout, Pixels};
 use image::{DynamicImage, ImageBuffer};
 use std::io::Cursor;
@@ -173,8 +179,40 @@ impl Image {
     }
 }
 
+/// Whether a picture is described: the decision `--describe-images` makes
+/// of a picture big enough to send, apart from anything OCR decides.
+///
+/// It reclassifies nothing. Whether OCR reads a picture, what it reads and
+/// where its words go are OCR's, and its pixel probe
+/// ([`fluree_doc_vision::texty::lines_of_text`]) keeps its own rule and its
+/// meaning; this only says whether a model is also asked to describe the
+/// picture. Without `--describe-images` it is never made, and nothing in any
+/// output depends on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DescribeVerdict {
+    /// Described: a photograph, a chart, a diagram, a map, a page OCR found
+    /// no reliable text in.
+    Describe,
+    /// Not described, left to OCR: the picture is text (a page, a letter, a
+    /// form, a screen), which a description would only transcribe worse.
+    TextForOcr(TextEvidence),
+}
+
+/// What showed a picture to be text, for [`DescribeVerdict::TextForOcr`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextEvidence {
+    /// OCR read it, and its reading holds enough reliable text
+    /// ([`ocr_verdict`]): so many words, so sure, over so much of it.
+    OcrReading { words: usize, cover: f64 },
+    /// No OCR read it, and the lines the probe measures at the size it is
+    /// sent hold its ink ([`probe_verdict`]).
+    LineProbe { ink_share: f64, cover: f64 },
+}
+
+pub use fluree_doc_pdf::describe::OcrEvidence;
+
 /// Why a picture is not sent to be described.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Declined {
     /// Under the floor a model is sent ([`fluree_doc_model::under_model_floor`]).
     Small { width: u32, height: u32 },
@@ -182,8 +220,8 @@ pub enum Declined {
     /// side would be under the floor's ([`fluree_doc_model::MIN_SHORT_SIDE_PX`]):
     /// a rule, a strip or a ribbon, which a model would be sent a line of.
     Thin { width: u32, height: u32 },
-    /// The pixel probe takes it for text: OCR's, not a description's.
-    Text,
+    /// The description decision leaves it to OCR ([`DescribeVerdict`]).
+    TextForOcr(TextEvidence),
     /// A PDF page that is a scan, or an image the size of its page: OCR's
     /// or the escalation's.
     Scan,
@@ -214,7 +252,15 @@ impl std::fmt::Display for Declined {
                     fluree_doc_model::MIN_SHORT_SIDE_PX
                 )
             }
-            Declined::Text => f.write_str("it looks like text, which OCR reads"),
+            Declined::TextForOcr(TextEvidence::OcrReading { words, cover }) => write!(
+                f,
+                "its OCR reading holds {words} words over {cover:.2} of it: text, left to OCR"
+            ),
+            Declined::TextForOcr(TextEvidence::LineProbe { ink_share, cover }) => write!(
+                f,
+                "its lines of text hold {ink_share:.2} of its ink and cover {cover:.2} of it: \
+                 text, left to OCR"
+            ),
             Declined::Scan => f.write_str("a scanned page, which OCR reads"),
             Declined::PastAllowance => {
                 f.write_str("past the images or the bytes one document sends to be described")
@@ -280,17 +326,69 @@ fn within(width: u32, height: u32, cap: u32) -> (u32, u32) {
     (side(width), side(height))
 }
 
-/// What a picture is sent as, if it is sent: under the floor, or taken for
-/// text by the pixel probe, it is not ([`Declined`]); else shrunk and
-/// encoded ([`encode`]).
-pub fn prepare(pixels: Pixels) -> Result<Image, Declined> {
-    let (width, height) = (pixels.width, pixels.height);
-    floor(width, height)?;
-    let img = shrunk(pixels, MAX_SENT_SIDE).map_err(Declined::Unreadable)?;
-    if looks_like_text(&img) {
-        return Err(Declined::Text);
+/// A picture shrunk and encoded to be sent, with what the lines probe
+/// measured in it at that size, before the description decision
+/// ([`Prepared::verdict`], [`Prepared::decide`]): the decision may wait for
+/// OCR, which reads the picture after it is prepared, and the pixels need
+/// not be held until then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub image: Image,
+    /// The lines of text the probe measures in the picture as sent, `None`
+    /// where none can be (no ground of one colour, too small to hold a
+    /// line), or where nothing is to be probed ([`prepare_drawing`]).
+    pub lines: Option<LineMeasure>,
+}
+
+impl Prepared {
+    /// Whether this picture is described. Where OCR read it (`ocr`), its
+    /// reading is weighed first ([`ocr_verdict`]), then the lines the probe
+    /// measures in it ([`probe_verdict`]); where none did, the lines alone.
+    /// A drawing whose text the document's own text layer holds, which is
+    /// not probed and which OCR does not read, is described.
+    ///
+    /// The probe is still heard after OCR because three of the eight
+    /// pictures of text measured are text to it and not to their reading:
+    /// a memo of six lines (7 words over 0.027 of it, as a line chart's 21
+    /// words over 0.023), a form and a mail client's screen (0.082 and
+    /// 0.162, as a diagram's 0.175), where the probe sees the share of
+    /// their ink in lines (0.89, 0.31, 0.41) that no chart measured has.
+    /// The reading adds what the probe misses: a page laid out in coloured
+    /// panels, a letter photographed askew. See
+    /// `docs/design/image-description.md`.
+    pub fn verdict(&self, ocr: Option<&OcrEvidence>) -> DescribeVerdict {
+        let read = ocr.map_or(DescribeVerdict::Describe, ocr_verdict);
+        match (read, &self.lines) {
+            (DescribeVerdict::Describe, Some(lines)) => probe_verdict(lines),
+            (verdict, _) => verdict,
+        }
     }
-    encoded_image(img).map_err(Declined::Unreadable)
+
+    /// What is sent, if this picture is described ([`Prepared::verdict`]).
+    pub fn decide(self, ocr: Option<&OcrEvidence>) -> Result<Image, Declined> {
+        match self.verdict(ocr) {
+            DescribeVerdict::Describe => Ok(self.image),
+            DescribeVerdict::TextForOcr(why) => Err(Declined::TextForOcr(why)),
+        }
+    }
+}
+
+/// What a picture is sent as, if it is sent, where no OCR read it: under
+/// the floor it is not ([`Declined`]), nor where the lines probe shows it to
+/// be text ([`probe_verdict`]); else shrunk and encoded ([`encode`]).
+pub fn prepare(pixels: Pixels) -> Result<Image, Declined> {
+    sendable(pixels)?.decide(None)
+}
+
+/// A picture shrunk and encoded to be sent, and measured by the lines probe
+/// at that size ([`Prepared`]): under the floor, not ([`Declined::Small`],
+/// [`Declined::Thin`]). Whether it is described is decided apart.
+pub fn sendable(pixels: Pixels) -> Result<Prepared, Declined> {
+    floor(pixels.width, pixels.height)?;
+    let img = shrunk(pixels, MAX_SENT_SIDE).map_err(Declined::Unreadable)?;
+    let lines = lines_in(&img);
+    let image = encoded_image(img).map_err(Declined::Unreadable)?;
+    Ok(Prepared { image, lines })
 }
 
 /// Whether an image of `width` × `height` is above the floor a model is
@@ -306,11 +404,6 @@ fn floor(width: u32, height: u32) -> Result<(), Declined> {
         return Err(Declined::Thin { width, height });
     }
     Ok(())
-}
-
-/// Whether `img`, shrunk to be sent, is text ([`is_text`]).
-fn looks_like_text(img: &DynamicImage) -> bool {
-    lines_in(img).is_some_and(|l| is_text(&l))
 }
 
 /// Least share of an image's ink inside lines of text for the image to be
@@ -333,10 +426,11 @@ pub const MIN_SCREEN_COVER: f64 = 0.15;
 /// with labels has under 0.2.
 pub const MIN_SCREEN_INK_SHARE: f64 = 0.25;
 
-/// Whether an image whose lines of text are `lines`, probed at the size it
-/// is sent, *is* text (a page, a letter, a screenshot of a page, a form),
-/// which OCR reads and a description would only transcribe worse; a chart,
-/// a diagram or a photograph with some text in it is not, and is described.
+/// Whether a picture no OCR read is described, by the lines of text the
+/// probe measures in it at the size it is sent (`lines`): left to OCR where
+/// it *is* text (a page, a letter, a screenshot of a page, a form), which a
+/// description would only transcribe worse; described where it is a chart,
+/// a diagram or a photograph, even with some text in it.
 ///
 /// Holding lines of text is not enough: a chart's title, its axis labels
 /// and its legend are lines, and a description is for the chart. So the
@@ -345,20 +439,85 @@ pub const MIN_SCREEN_INK_SHARE: f64 = 0.25;
 /// [`MIN_SCREEN_INK_SHARE`]). The rule leans to describing: a picture of
 /// text it misses (a scan of handwriting, whose lines the probe does not
 /// find, or a page photographed askew) costs a call and is described as
-/// what it is, and OCR reads it all the same where an engine is
-/// configured; a chart it took for text would lose its only reading.
+/// what it is; a chart it took for text would lose its only reading.
 /// Measured in `docs/design/image-description.md`
 /// (`examples/describe_probe.rs`).
-pub fn is_text(lines: &TextLines) -> bool {
-    lines.hold_text()
+///
+/// This is the description's own use of the measure, and changes nothing
+/// of OCR's: whether the probe takes a picture for text to be read
+/// ([`fluree_doc_vision::texty::lines_of_text`]) is ruled by
+/// [`LineMeasure::hold_text`] alone.
+pub fn probe_verdict(lines: &LineMeasure) -> DescribeVerdict {
+    let text = lines.hold_text()
         && (lines.ink_share >= MIN_TEXT_INK_SHARE
-            || (lines.cover >= MIN_SCREEN_COVER && lines.ink_share >= MIN_SCREEN_INK_SHARE))
+            || (lines.cover >= MIN_SCREEN_COVER && lines.ink_share >= MIN_SCREEN_INK_SHARE));
+    if text {
+        DescribeVerdict::TextForOcr(TextEvidence::LineProbe {
+            ink_share: lines.ink_share,
+            cover: lines.cover,
+        })
+    } else {
+        DescribeVerdict::Describe
+    }
 }
 
-/// The lines of text the probe finds in `img` ([`TextLines`]), its grey
+/// Least words (lines, for the built-in engine, which boxes lines) an OCR
+/// reading must take for its picture to be text ([`ocr_verdict`]): a sign
+/// or a logo's one word set large covers much of a photograph. The pages,
+/// letters and screens measured have 38 lines or more.
+pub const MIN_OCR_TEXT_WORDS: usize = 10;
+
+/// Least share of the picture its OCR reading's characters must cover for
+/// it to be text ([`ocr_verdict`]). Measured with the built-in engine, the
+/// pages and letters OCR reads well cover 0.29 to 0.36 of their picture;
+/// the charts and diagrams it reads well, 0.175 at most (a layer diagram
+/// whose every box is labelled), 0.134 for a line chart with a title, a
+/// legend and both axes labelled.
+pub const MIN_OCR_TEXT_COVER: f64 = 0.25;
+
+/// Least mean confidence of an OCR reading's words for its picture to be
+/// text, where the engine gives one ([`ocr_verdict`]): words read surely.
+/// Measured with the built-in engine, a page, a letter, a screen or a form
+/// is read at 0.985 or more; a manuscript or an engraving at 0.56 to 0.91,
+/// half its words misread, and a photograph's grain or a pie's legend
+/// read for text at 0.52 to 0.75.
+pub const MIN_OCR_TEXT_CONFIDENCE: f64 = 0.95;
+
+/// Whether a picture OCR read is described, by what its reading holds
+/// (`read`): left to OCR where the reading holds enough reliable text, at
+/// least [`MIN_OCR_TEXT_WORDS`] words over at least [`MIN_OCR_TEXT_COVER`]
+/// of the picture, at a mean confidence of at least
+/// [`MIN_OCR_TEXT_CONFIDENCE`] where the engine gives one; described
+/// otherwise, unless the lines probe shows it to be text
+/// ([`Prepared::verdict`]).
+///
+/// Decided after OCR, where OCR runs, because the reading sees what the
+/// probe cannot: a page laid out in coloured panels, or a letter
+/// photographed askew, in which the probe finds no lines, is read by OCR
+/// as the page of text it is. A chart's labels give OCR a few short words over a small
+/// part of it; a manuscript's lines are read, but not surely, and it is
+/// described as what it is. A reading set aside as noise took no word.
+/// The lowest confidence is not weighed: one line of a typed letter read
+/// at 0.84 is lower than a diagram's worst (0.74). Measured in
+/// `docs/design/image-description.md` (`examples/describe_probe.rs`).
+pub fn ocr_verdict(read: &OcrEvidence) -> DescribeVerdict {
+    let sure = read
+        .mean_confidence
+        .is_none_or(|c| c >= MIN_OCR_TEXT_CONFIDENCE);
+    if read.words >= MIN_OCR_TEXT_WORDS && read.cover >= MIN_OCR_TEXT_COVER && sure {
+        DescribeVerdict::TextForOcr(TextEvidence::OcrReading {
+            words: read.words,
+            cover: read.cover,
+        })
+    } else {
+        DescribeVerdict::Describe
+    }
+}
+
+/// The lines of text the probe finds in `img` ([`LineMeasure`]), its grey
 /// taken as the probe takes it: the mean of the channels, transparency laid
 /// over white, as a page draws it.
-fn lines_in(img: &DynamicImage) -> Option<TextLines> {
+fn lines_in(img: &DynamicImage) -> Option<LineMeasure> {
     let (w, h) = (img.width(), img.height());
     if w.min(h) < fluree_doc_pdf::route::MIN_TEXT_LINE_PX {
         return None;
@@ -379,28 +538,34 @@ fn lines_in(img: &DynamicImage) -> Option<TextLines> {
             })
             .collect(),
     };
-    fluree_doc_vision::texty::text_lines(w as usize, h as usize, &luma)
+    fluree_doc_vision::texty::measure_lines(w as usize, h as usize, &luma)
 }
 
 /// The lines of text in `pixels` as they would be sent, shrunk to
-/// [`MAX_SENT_SIDE`]: what [`prepare`] judges them by, for a caller that
+/// [`MAX_SENT_SIDE`]: what [`probe_verdict`] judges, for a caller that
 /// measures the rule (`examples/describe_probe.rs`).
-pub fn text_lines_as_sent(pixels: Pixels) -> Result<Option<TextLines>, String> {
-    text_lines_within(pixels, MAX_SENT_SIDE)
+pub fn lines_as_sent(pixels: Pixels) -> Result<Option<LineMeasure>, String> {
+    lines_within(pixels, MAX_SENT_SIDE)
 }
 
-/// As [`text_lines_as_sent`], shrunk to `cap` on the long side.
-pub fn text_lines_within(pixels: Pixels, cap: u32) -> Result<Option<TextLines>, String> {
+/// As [`lines_as_sent`], shrunk to `cap` on the long side.
+pub fn lines_within(pixels: Pixels, cap: u32) -> Result<Option<LineMeasure>, String> {
     Ok(lines_in(&shrunk(pixels, cap)?))
 }
 
 /// As [`prepare`], for a drawing whose text the document's own text layer
 /// already holds (a chart a PDF draws in vectors): the pixel probe would
 /// take its labels for text, and there is nothing OCR would read in it that
-/// the layer does not, so only the floor applies.
+/// the layer does not, so only the floor applies, and it is described.
 pub fn prepare_drawing(pixels: Pixels) -> Result<Image, Declined> {
+    sendable_drawing(pixels).map(|p| p.image)
+}
+
+/// As [`sendable`], for a drawing ([`prepare_drawing`]): not probed.
+pub fn sendable_drawing(pixels: Pixels) -> Result<Prepared, Declined> {
     floor(pixels.width, pixels.height)?;
-    encode(pixels).map_err(Declined::Unreadable)
+    let image = encode(pixels).map_err(Declined::Unreadable)?;
+    Ok(Prepared { image, lines: None })
 }
 
 /// As [`prepare`], of an image's encoded bytes (a PNG, a JPEG, a TIFF): its
@@ -409,19 +574,29 @@ pub fn prepare_drawing(pixels: Pixels) -> Result<Image, Declined> {
 /// part of it would be blank, and a description of a blank would be the
 /// decoder's, not the image's.
 pub fn prepare_encoded(bytes: &[u8]) -> Result<Image, Declined> {
+    sendable_encoded(bytes)?.decide(None)
+}
+
+/// As [`sendable`], of an image's encoded bytes ([`prepare_encoded`]).
+pub fn sendable_encoded(bytes: &[u8]) -> Result<Prepared, Declined> {
     let h = header(bytes).map_err(Declined::Unreadable)?;
     floor(h.width, h.height)?;
-    prepare_decoded(decode(bytes).map_err(Declined::Unreadable)?)
+    sendable_decoded(decode(bytes).map_err(Declined::Unreadable)?)
 }
 
 /// As [`prepare`], of an image decoded ([`decode`]): refused cut short.
 pub fn prepare_decoded(image: Decoded) -> Result<Image, Declined> {
+    sendable_decoded(image)?.decide(None)
+}
+
+/// As [`sendable`], of an image decoded ([`prepare_decoded`]).
+pub fn sendable_decoded(image: Decoded) -> Result<Prepared, Declined> {
     if image.truncated {
         return Err(Declined::Unreadable(
             "the image ends before its pixels do".into(),
         ));
     }
-    prepare(image.pixels)
+    sendable(image.pixels)
 }
 
 /// Shrink `pixels` to [`sent_size`] and encode them as what is smaller of a
@@ -754,22 +929,27 @@ pub struct PictureRequests {
 /// time by `bytes` from the part the file holds it under
 /// ([`fluree_doc_model::read_pictures`], within
 /// [`fluree_doc_model::Allowance::DOCUMENT`] of decoding), prepared
-/// ([`prepare_encoded`]) and charged to `options.allowance`. An image the
+/// ([`sendable_encoded`]), decided by its OCR reading where `ocr` holds
+/// one under the picture's name (`m1`), else by the lines probe
+/// ([`Prepared::decide`]), and charged to `options.allowance`. An image the
 /// file does not hold is not sent and not listed: the reading of the
 /// pictures lists it already.
 pub fn picture_requests(
     media: Vec<Media>,
     bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    ocr: &std::collections::HashMap<String, OcrEvidence>,
     options: &Options,
 ) -> PictureRequests {
-    struct Preparer {
+    struct Preparer<'a> {
         left: Allowance,
         /// The picture being read, by tag.
         current: String,
         /// The pictures whose bytes are no image this crate decodes.
         unsupported: std::collections::HashSet<String>,
+        /// What OCR read in each picture, by its name.
+        ocr: &'a std::collections::HashMap<String, OcrEvidence>,
     }
-    impl PictureReader for Preparer {
+    impl PictureReader for Preparer<'_> {
         type Reading = Result<Image, Declined>;
         fn ready(&mut self, picture: &Picture) -> bool {
             self.current = picture.tag();
@@ -787,13 +967,17 @@ pub fn picture_requests(
                 })
         }
         fn read(&mut self, _: &Picture, image: &[u8]) -> Result<Self::Reading, String> {
-            Ok(prepare_encoded(image).and_then(|img| self.left.take(img)))
+            let read = self.ocr.get(&self.current);
+            Ok(sendable_encoded(image)
+                .and_then(|p| p.decide(read))
+                .and_then(|img| self.left.take(img)))
         }
     }
     let mut preparer = Preparer {
         left: options.allowance,
         current: String::new(),
         unsupported: Default::default(),
+        ocr,
     };
     let reads = fluree_doc_model::read_pictures(
         media,
@@ -831,11 +1015,17 @@ pub fn picture_requests(
 }
 
 /// The request to describe an image read on its own (a PNG, a JPEG, a
-/// TIFF given as the document), named `p0_full` as its page is: declined
-/// as any picture is ([`prepare_encoded`]).
-pub fn image_request(bytes: &[u8], options: &Options) -> Result<Request, Declined> {
+/// TIFF given as the document), named `p0_full` as its page is, from the
+/// image as prepared before it was read ([`sendable_encoded`]): decided by
+/// its OCR reading where OCR read it (`ocr`), else by the lines probe
+/// ([`Prepared::decide`]).
+pub fn image_request(
+    prepared: Prepared,
+    ocr: Option<&OcrEvidence>,
+    options: &Options,
+) -> Result<Request, Declined> {
     let mut left = options.allowance;
-    let sent = left.take(prepare_encoded(bytes)?)?;
+    let sent = left.take(prepared.decide(ocr)?)?;
     Ok(Request {
         figures: Vec::new(),
         image: "p0_full".into(),
@@ -848,21 +1038,26 @@ pub fn image_request(bytes: &[u8], options: &Options) -> Result<Request, Decline
 /// The request to describe a crop of a page (a PDF's figure, cut from its
 /// render), named `name`, its description placed after each of `figures`:
 /// prepared as a drawing where the page's text layer holds its text
-/// (`drawing`, [`prepare_drawing`]), else as any picture ([`prepare`]), and
-/// charged to `left`, what the document has left to send.
+/// (`drawing`, [`prepare_drawing`]), else as any picture, decided by OCR's
+/// reading of it where OCR read it (`ocr`,
+/// [`OcrEvidence::of_region`]), else by the lines probe
+/// ([`Prepared::decide`]); and charged to `left`, what the document has
+/// left to send.
+#[allow(clippy::too_many_arguments)]
 pub fn crop_request(
     name: &str,
     page: usize,
     figures: Vec<String>,
     pixels: Pixels,
     drawing: bool,
+    ocr: Option<&OcrEvidence>,
     options: &Options,
     left: &mut Allowance,
 ) -> Result<Request, Declined> {
     let sent = if drawing {
         prepare_drawing(pixels)
     } else {
-        prepare(pixels)
+        sendable(pixels)?.decide(ocr)
     }?;
     Ok(Request {
         figures,

@@ -154,7 +154,68 @@ fn a_photograph_read_on_its_own_is_sent_shrunk_and_one_of_text_is_not() {
     let (code, out, err) = run(&scan, &home, &["-f", "doco", "--describe-images", "-v"]);
     assert_eq!(code, 0, "{err}");
     assert!(readings_of(&out).0.is_empty(), "{out}");
-    assert!(err.contains("not described: it looks like text"), "{err}");
+    // No OCR read it: its lines of text, as the probe measures them, say so.
+    assert!(
+        err.contains("not described: its lines of text hold"),
+        "{err}"
+    );
+    assert!(err.contains("text, left to OCR"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The words an engine read in a picture of `w` × `h` pixels, as `fdoc
+/// ocr` writes them: `lines` lines of 40 characters, each 40 pixels high,
+/// down its left side, all read at `conf`.
+fn words(w: u32, h: u32, lines: usize, conf: f64) -> String {
+    let words: Vec<String> = (0..lines)
+        .map(|i| {
+            let y = 40 + 45 * i;
+            format!(
+                "{{\"text\":\"the quarterly report of the board {i:>6}\",\"box\":[40,{y},{},{}],\"conf\":{conf}}}",
+                w * 9 / 10,
+                y + 40
+            )
+        })
+        .collect();
+    format!(
+        "{{\"coords\":\"px\",\"width\":{w},\"height\":{h},\"words\":[{}]}}",
+        words.join(",")
+    )
+}
+
+#[test]
+fn where_ocr_read_a_picture_its_reading_decides_what_is_text() {
+    let dir = scratch("after-ocr");
+    let home = model_home(&dir);
+    let words_dir = dir.join("words");
+    std::fs::create_dir_all(&words_dir).unwrap();
+    // A picture the probe finds no lines in, which OCR read as a page of
+    // text: twenty lines over most of it, read surely. Not described.
+    let page = dir.join("page.png");
+    std::fs::write(&page, image(1200, 1000, false, image::ImageFormat::Png)).unwrap();
+    std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.99)).unwrap();
+    let ocr = ["--ocr-words", words_dir.to_str().unwrap()];
+    let args = [&["-f", "doco", "--describe-images", "-v"][..], &ocr[..]].concat();
+    let (code, out, err) = run(&page, &home, &args);
+    assert_eq!(code, 0, "{err}");
+    assert!(readings_of(&out).0.is_empty(), "{out}");
+    assert!(
+        err.contains("not described: its OCR reading holds 20 words over"),
+        "{err}"
+    );
+    // The same picture, its words read unsurely (a manuscript, a
+    // photograph's grain): described, as it was without OCR.
+    std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.7)).unwrap();
+    let (code, out, err) = run(&page, &home, &args);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(readings_of(&out).0.len(), 1, "{err}");
+    // Without --describe-images, OCR's output is the same whatever the
+    // decision would be.
+    std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.99)).unwrap();
+    let plain = [&["-f", "doco"][..], &ocr[..]].concat();
+    let (_, sure, _) = run(&page, &home, &plain);
+    assert!(readings_of(&sure).0.is_empty());
+    assert!(sure.contains("the quarterly report of the board"), "{sure}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

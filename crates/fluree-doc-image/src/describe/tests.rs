@@ -123,7 +123,10 @@ fn an_image_under_the_floor_or_taken_for_text_is_not_sent() {
             height: 40
         })
     );
-    assert_eq!(prepare(page_of_text(1200, 1600)), Err(Declined::Text));
+    assert!(matches!(
+        prepare(page_of_text(1200, 1600)),
+        Err(Declined::TextForOcr(TextEvidence::LineProbe { .. }))
+    ));
     // A drawing whose text the layer holds is not probed.
     assert!(prepare_drawing(page_of_text(1200, 1600)).is_ok());
     assert!(matches!(
@@ -436,6 +439,7 @@ fn each_picture_is_sent_once_and_those_past_the_allowance_are_not() {
             "other.jpg",
         ]),
         &mut bytes,
+        &Default::default(),
         &options,
     );
     assert_eq!(got.requests.len(), 1);
@@ -446,7 +450,10 @@ fn each_picture_is_sent_once_and_those_past_the_allowance_are_not() {
     let declined: Vec<(&str, &Declined)> =
         got.declined.iter().map(|(n, d)| (n.as_str(), d)).collect();
     assert!(matches!(declined[0], ("m1", Declined::Small { .. })));
-    assert_eq!(declined[1], ("m2", &Declined::Text));
+    assert!(matches!(
+        declined[1],
+        ("m2", Declined::TextForOcr(TextEvidence::LineProbe { .. }))
+    ));
     assert!(matches!(declined[2], ("m3", Declined::Unsupported(_))));
     // Past the one image the document may send, the last is not read.
     assert_eq!(declined[3], ("m6", &Declined::PastAllowance));
@@ -456,14 +463,14 @@ fn each_picture_is_sent_once_and_those_past_the_allowance_are_not() {
 #[test]
 fn an_image_read_on_its_own_is_one_request_for_the_whole_document() {
     let png = file(photo(900, 900), image::ImageFormat::Png);
-    let r = image_request(&png, &Options::default()).unwrap();
+    let r = image_request(sendable_encoded(&png).unwrap(), None, &Options::default()).unwrap();
     assert!(r.figures.is_empty());
     assert_eq!((r.image.as_str(), r.page), ("p0_full", Some(0)));
     let text = file(page_of_text(1000, 800), image::ImageFormat::Png);
-    assert_eq!(
-        image_request(&text, &Options::default()).unwrap_err(),
-        Declined::Text
-    );
+    assert!(matches!(
+        image_request(sendable_encoded(&text).unwrap(), None, &Options::default()),
+        Err(Declined::TextForOcr(TextEvidence::LineProbe { .. }))
+    ));
 }
 
 #[test]
@@ -485,7 +492,7 @@ fn a_sparse_screen_of_text_is_declined_and_a_chart_without_lines_of_text_is_sent
         })
         .collect();
     let screen = Pixels::new(w, h, Layout::Luma8, data).unwrap();
-    assert_eq!(prepare(screen), Err(Declined::Text));
+    assert!(matches!(prepare(screen), Err(Declined::TextForOcr(_))));
     // Six bars on white over an axis: dark marks on a light ground, which
     // OCR's rule takes for text and a description is for.
     let (w, h) = (2400u32, 1600u32);
@@ -545,20 +552,18 @@ fn a_chart_whose_labels_are_legible_lines_is_described_and_a_page_is_not() {
     let chart = labelled_chart(1536, 1024);
     // Its title and labels are lines of text at the size sent, which the
     // probe's rule alone took for text: most of its ink is its bars.
-    let lines = text_lines_as_sent(chart.clone()).unwrap().unwrap();
+    let lines = lines_as_sent(chart.clone()).unwrap().unwrap();
     assert!(lines.hold_text(), "{lines:?}");
     assert!(lines.ink_share < MIN_TEXT_INK_SHARE, "{lines:?}");
-    assert!(!is_text(&lines));
+    assert_eq!(probe_verdict(&lines), DescribeVerdict::Describe);
     assert!(prepare(chart).is_ok());
-    let page = text_lines_as_sent(page_of_text(1600, 1200))
-        .unwrap()
-        .unwrap();
-    assert!(is_text(&page), "{page:?}");
+    let page = lines_as_sent(page_of_text(1600, 1200)).unwrap().unwrap();
+    assert!(left_to_ocr(&page), "{page:?}");
 }
 
 #[test]
 fn an_image_is_text_by_the_ink_its_lines_hold_or_the_area_they_cover() {
-    let lines = |lines: usize, cover: f64, ink_share: f64| TextLines {
+    let lines = |lines: usize, cover: f64, ink_share: f64| LineMeasure {
         lines,
         row_share: cover,
         cover,
@@ -569,13 +574,126 @@ fn an_image_is_text_by_the_ink_its_lines_hold_or_the_area_they_cover() {
     let memo = lines(6, 0.07, 0.89);
     let screen = lines(20, 0.289, 0.41);
     let form = lines(15, 0.168, 0.31);
-    assert!([page, memo, screen, form].iter().all(is_text));
+    assert!([page, memo, screen, form].iter().all(left_to_ocr));
     let slanted_labels = lines(3, 0.107, 0.05);
     let flowchart = lines(5, 0.05, 0.24);
     let curves = lines(3, 0.106, 0.18);
-    assert!(![slanted_labels, flowchart, curves].iter().any(is_text));
+    assert!(![slanted_labels, flowchart, curves].iter().any(left_to_ocr));
     // No lines, whatever their shares: not text.
-    assert!(!is_text(&lines(0, 0.0, 0.0)));
+    assert!(!left_to_ocr(&lines(0, 0.0, 0.0)));
+}
+
+/// Whether the probe's measure leaves a picture to OCR.
+fn left_to_ocr(lines: &LineMeasure) -> bool {
+    matches!(probe_verdict(lines), DescribeVerdict::TextForOcr(_))
+}
+
+/// What an OCR reading holds, as [`OcrEvidence`] says it.
+fn read(words: usize, mean: Option<f64>, cover: f64) -> OcrEvidence {
+    OcrEvidence {
+        words,
+        mean_confidence: mean,
+        min_confidence: mean,
+        cover,
+    }
+}
+
+#[test]
+fn a_picture_ocr_read_is_text_by_the_words_their_confidence_and_their_cover() {
+    let text = |r: &OcrEvidence| matches!(ocr_verdict(r), DescribeVerdict::TextForOcr(_));
+    // A page of text, a page in coloured panels, a memo.
+    assert!(text(&read(38, Some(0.99), 0.30)));
+    assert!(text(&read(78, Some(0.997), 0.25)));
+    assert!(text(&read(MIN_OCR_TEXT_WORDS, None, MIN_OCR_TEXT_COVER)));
+    // A chart's labels: few words over little of it.
+    assert!(!text(&read(4, Some(1.0), 0.01)));
+    // Many words over little of it: a map's names, a diagram's labels.
+    assert!(!text(&read(40, Some(0.95), MIN_OCR_TEXT_COVER / 2.0)));
+    // Words over much of it the engine is unsure of: a photograph's grain,
+    // handwriting it misreads.
+    assert!(!text(&read(30, Some(MIN_OCR_TEXT_CONFIDENCE - 0.01), 0.3)));
+    // Nothing read, or a reading set aside as noise.
+    assert!(!text(&OcrEvidence::default()));
+}
+
+#[test]
+fn where_ocr_read_a_picture_its_reading_is_weighed_then_the_probe() {
+    // A page of text the probe frames as lines, which OCR read nothing in
+    // (a reading set aside, a script its models do not read): the probe
+    // still shows it to be text.
+    let page = sendable(page_of_text(1200, 1600)).unwrap();
+    assert!(matches!(
+        page.verdict(None),
+        DescribeVerdict::TextForOcr(TextEvidence::LineProbe { .. })
+    ));
+    assert!(matches!(
+        page.verdict(Some(&OcrEvidence::default())),
+        DescribeVerdict::TextForOcr(TextEvidence::LineProbe { .. })
+    ));
+    // Read as text by OCR too, it is said so by its reading.
+    assert!(matches!(
+        page.verdict(Some(&read(40, Some(0.99), 0.3))),
+        DescribeVerdict::TextForOcr(TextEvidence::OcrReading { words: 40, .. })
+    ));
+    // A picture the probe finds no lines in, which OCR read as a page of
+    // text: left to OCR, the reading saying so.
+    let panels = sendable(photo(1200, 900)).unwrap();
+    assert_eq!(panels.clone().verdict(None), DescribeVerdict::Describe);
+    let ocr = read(60, Some(0.99), 0.3);
+    assert_eq!(
+        panels.decide(Some(&ocr)),
+        Err(Declined::TextForOcr(TextEvidence::OcrReading {
+            words: 60,
+            cover: 0.3
+        }))
+    );
+    // A drawing is described whatever OCR made of it: its text is the
+    // layer's, and nothing of the probe is there to weigh.
+    let drawing = sendable_drawing(page_of_text(1200, 1600)).unwrap();
+    assert_eq!(drawing.verdict(None), DescribeVerdict::Describe);
+}
+
+#[test]
+fn a_placed_picture_ocr_read_as_text_is_not_described_and_one_it_read_nothing_in_is() {
+    let photo = file(photo(1600, 1200), image::ImageFormat::Jpeg);
+    let text = file(page_of_text(1000, 800), image::ImageFormat::Png);
+    let mut bytes = |part: &str| -> Result<Vec<u8>, String> {
+        match part {
+            "photo.jpg" | "other.jpg" => Ok(photo.clone()),
+            "scan.png" => Ok(text.clone()),
+            _ => Err("no such part".into()),
+        }
+    };
+    // The same photograph twice over, by two parts: one OCR read as a page
+    // of text (a page in coloured panels, as the probe sees it), one OCR
+    // read nothing in; and a page of text OCR read nothing in.
+    let ocr: std::collections::HashMap<String, OcrEvidence> = [
+        ("m1".to_string(), read(50, Some(0.98), 0.4)),
+        ("m2".to_string(), OcrEvidence::default()),
+        ("m3".to_string(), OcrEvidence::default()),
+    ]
+    .into_iter()
+    .collect();
+    let got = picture_requests(
+        media(&["photo.jpg", "other.jpg", "scan.png"]),
+        &mut bytes,
+        &ocr,
+        &Options::default(),
+    );
+    let sent: Vec<&str> = got.requests.iter().map(|r| r.image.as_str()).collect();
+    assert_eq!(sent, ["m2"]);
+    let declined: Vec<(&str, &Declined)> =
+        got.declined.iter().map(|(n, d)| (n.as_str(), d)).collect();
+    assert!(matches!(
+        declined.as_slice(),
+        [
+            (
+                "m1",
+                Declined::TextForOcr(TextEvidence::OcrReading { words: 50, .. })
+            ),
+            ("m3", Declined::TextForOcr(TextEvidence::LineProbe { .. })),
+        ]
+    ));
 }
 
 #[test]

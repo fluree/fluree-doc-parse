@@ -61,15 +61,50 @@ All three must hold:
   with some text in it (a title, axis labels, a legend, a sign) is
   described, and where OCR is asked for it reads that text as before: the
   OCR reading and the description stand side by side, the description after
-  it. A PDF page the router takes for a scan is not described at all, nor a
-  page-sized image.
+  it. Where OCR reads the picture this is decided after OCR, by its reading;
+  where none does, by the lines the pixel probe measures
+  ([The description decision](#the-description-decision)). A PDF page the
+  router takes for a scan is not described at all, nor a page-sized image.
 - **Each image once, within an allowance.** A picture drawn several times
   (a logo on every page, the same part placed twice) is sent once, and its
   description placed after each figure that draws it. One document sends at
   most **64 images** and **32 MiB** of them; past either, the rest are not
   sent, and counted in one note.
 
-### The text rule, measured
+### The description decision
+
+Whether a picture is described is a decision of its own,
+`fluree_doc_image::describe::DescribeVerdict`: `Describe`, or `TextForOcr`
+with what showed it to be text (`TextEvidence::OcrReading`, the words OCR
+read and the share of the picture they cover; `TextEvidence::LineProbe`,
+the shares the probe measured). It is made only under `--describe-images`
+and it reclassifies nothing: whether OCR reads a picture, what it reads,
+where its words go, and the pixel probe's own rule
+(`fluree_doc_vision::texty::lines_of_text`) are as they are without it. A
+picture is prepared to be sent first (`describe::sendable`, the floor, the
+shrinking, the lines probe at the size sent, the encoding), and decided
+once what OCR read is known (`Prepared::decide`):
+
+- **Where OCR read it** (`--mode ocr`, `--ocr-words`), its reading is
+  weighed first (`describe::ocr_verdict`, on `describe::OcrEvidence`: the
+  words taken, their mean and lowest confidence, and the share of the
+  picture under the boxes of the characters taken). It is text when the
+  reading holds at least **10 words** at a mean confidence of at least
+  **0.95** over at least **0.25** of the picture. If not, the lines probe
+  is heard (below): three of the eight pictures of text measured are text
+  to it and not to their reading.
+- **Where no OCR read it** (no engine, a mode without OCR, a PDF picture
+  the router sends no reader), the lines probe alone decides
+  (`describe::probe_verdict`).
+- A PDF drawing whose text the layer holds is neither probed nor weighed,
+  and is described.
+
+For a PDF's picture, the reading weighed is that of the routed regions
+lying mostly in the crop, or holding it (`OcrEvidence::of_region`); for a
+bare image or a placed picture, the reading of the whole picture
+(`OcrEvidence::of_picture`).
+
+### The lines probe, measured
 
 The pixel probe OCR uses takes a picture for text by either of two rules,
 *ink on paper* (two tones, many transitions along the rows) and *lines of
@@ -77,7 +112,7 @@ text* (framed lines of narrow runs). Neither tells a picture of text from a
 picture with text in it: ink on paper is true of anything on a flat ground,
 a planet on black or a chart on white, and a chart's title and axis labels
 are lines of text. So a description asks what share of the picture its
-lines of text make (`fluree_doc_vision::texty::text_lines`), measured on the
+lines of text make (`fluree_doc_vision::texty::measure_lines`), measured on the
 picture as it is sent, shrunk to 768 pixels (at full size, the texture of
 fur or ironwork reads as lines):
 
@@ -87,7 +122,7 @@ fur or ironwork reads as lines):
   ink outside any line.
 - **cover**: the share of the picture's area inside a line.
 
-A picture is text (`fluree_doc_image::describe::is_text`) when it holds
+To the probe, a picture is text (`fluree_doc_image::describe::probe_verdict`) when it holds
 lines of text and they hold at least **half its ink**, or cover at least
 **0.15** of it with at least **a quarter** of its ink (a screen or a form,
 whose rules, boxes and bars hold the rest). Measured with
@@ -147,6 +182,84 @@ lose its only reading. A PDF's image the router's probe took for text is no
 longer left out on that probe: it is cut from the render and judged by
 this rule, so a raster chart in a PDF is described too. At most 64 such
 images are cut beyond the 64 sent, as many of them are text.
+
+### After OCR, measured
+
+The same 35 images, read by the built-in engine (`fdoc ocr`, PP-OCRv6
+small, which boxes lines: its *words* are lines), the reading laid on each
+as `fdoc convert` lays it and weighed as above
+(`cargo run -p fluree-doc-image --example describe_probe -- --words=DIR`).
+*Cover* is the share of the picture under the boxes of the characters OCR
+took; *without OCR* is the probe's decision, the only one before;
+*after OCR* is the decision where OCR runs:
+
+| Image | Words | Mean conf. | Lowest | Cover | Without OCR | After OCR |
+|-------|------:|-----------:|-------:|------:|:-----------:|:---------:|
+| Photograph: a cat | 0 | – | – | 0 | described | described |
+| Photograph: the Earth | 0 | – | – | 0 | described | described |
+| Photograph: the Eiffel tower | 22 | 0.520 | 0.199 | 0.003 | described | described |
+| Photograph: a street of shop signs | 36 | 0.746 | 0.122 | 0.031 | described | described |
+| Photograph: an open printed book | 56 | 0.630 | 0.261 | 0.071 | described | described |
+| Pie chart, labels around it | 4 | 1.000 | 0.999 | 0.019 | described | described |
+| Pie chart, title and legend | 3 | 0.998 | 0.994 | 0.058 | described | described |
+| Line chart, title, legend, grid | 17 | 0.950 | 0.702 | 0.134 | described | described |
+| Bar chart, 1851–2020 on black | 3 | 0.998 | 0.994 | 0.027 | described | described |
+| Bar chart, axis titles, slanted year labels | 36 | 0.991 | 0.668 | 0.068 | described | described |
+| Flowchart, labels in its boxes | 12 | 0.998 | 0.984 | 0.088 | described | described |
+| Layer diagram, labels in its boxes | 30 | 0.983 | 0.737 | 0.175 | described | described |
+| Map, blank | 3 | 0.566 | 0.292 | 0.001 | described | described |
+| Generated bar charts, 4 of them | 12–31 | 0.994–0.998 | 0.948–0.987 | 0.015–0.047 | described | described |
+| Generated line chart, 4 series | 21 | 1.000 | 0.999 | 0.023 | described | described |
+| Generated pie, legend | 11 | 0.670 | 0.144 | 0.474 | described | described |
+| Generated flowchart | 6 | 1.000 | 1.000 | 0.014 | described | described |
+| Generated slide, photographed | 19 | 0.994 | 0.966 | 0.036 | described | described |
+| Manuscript: a bill of rights | 30 | 0.560 | 0.127 | 0.325 | described | described |
+| Manuscript: a constitution | 60 | 0.828 | 0.336 | 0.647 | described | described |
+| Engraving: a declaration, signed | 230 | 0.907 | 0.404 | 0.465 | described | described |
+| Manuscript: a charter, faded | 0 | – | – | 0 | described | described |
+| Typed letter, two pages | 59 | 0.985 | 0.838 | 0.321 | text | text |
+| Generated page, 11 pt at 150 dpi | 38 | 0.993 | 0.985 | 0.327 | text | text |
+| Generated page, two columns at 300 dpi | 82 | 0.994 | 0.978 | 0.344 | text | text |
+| Generated memo, six lines | 7 | 0.995 | 0.987 | 0.027 | text | text, by the probe |
+| Generated form | 45 | 0.998 | 0.978 | 0.082 | text | text, by the probe |
+| Generated mail client's screen | 65 | 0.994 | 0.946 | 0.162 | text | text, by the probe |
+| **A page laid out in coloured panels** | 78 | 0.997 | 0.979 | 0.363 | described | **text** |
+| **Generated letter, photographed askew** | 38 | 0.992 | 0.979 | 0.294 | described | **text** |
+
+Two pictures change, both pictures of text the probe finds no lines in: a
+web page of text in coloured panels and a letter photographed askew on a
+desk. Each was sent to
+be described and described as a page of text; OCR reads them at 0.99 or
+more over about a third of the picture, and they are now left to it.
+Nothing else changes; the two pictures under the floor are not sent either
+way.
+
+What sets the thresholds:
+
+- **Cover, 0.25.** The pages and letters OCR reads well cover 0.29 to 0.36
+  of their picture; the charts and diagrams it reads well cover 0.175 at
+  most (a layer diagram labelled in every box), 0.134 for a line chart
+  labelled on every side. 0.25 lies between, nearer the pages, as a chart
+  taken for text loses its only reading.
+- **Mean confidence, 0.95.** Pages, letters, forms and screens are read at
+  0.985 or more. A manuscript or an engraving is read at 0.56 to 0.91, half
+  its words misread (`We lhe Jeople of Hhe United lates`), and the probe's
+  rule on it stands: it is described as what it is, and OCR's reading,
+  such as it is, stays in the output beside it. A photograph's grain, a
+  map's names, a pie's legend are read at 0.52 to 0.75; the pie's covers
+  0.474 of it.
+- **Words, 10.** A floor for a sign or a logo's one word set large; every
+  picture of text above has 38 or more.
+- **The lowest confidence** is not weighed: one line of the typed letter is
+  read at 0.838, under the layer diagram's worst (0.737) by little.
+- **The probe is still heard.** A memo of six lines is 7 words over 0.027
+  of its page to OCR, as a line chart is 21 words over 0.023; a form and a
+  mail client's screen cover 0.082 and 0.162, as the layer diagram covers
+  0.175. No rule on the reading's words, confidence and cover tells them
+  apart, and the probe does: their lines hold 0.89, 0.31 and 0.41 of their
+  ink, where no chart's hold more than 0.24. So where the reading does not
+  show a picture to be text, the probe's rule is applied as without OCR,
+  and the decision after OCR leaves to OCR everything the probe did.
 
 ## How it is sent
 

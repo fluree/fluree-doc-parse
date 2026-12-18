@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Whether `--describe-images` describes a picture or leaves it to OCR as
+  text is a decision of its own, `fluree_doc_image::describe::DescribeVerdict`
+  (`Describe`, `TextForOcr`), apart from OCR's: `texty::lines_of_text`
+  keeps its rule and its meaning, and without the flag no output changes.
+  Where OCR reads the picture it is decided after OCR, by the reading
+  (`ocr_verdict` on `OcrEvidence`: at least 10 words, a mean confidence of
+  0.95 or more, a quarter of the picture covered), then by the lines probe
+  (`probe_verdict`); with no OCR, by the probe alone. A page laid out in
+  coloured panels and a letter photographed askew, which the probe finds
+  no lines in, are no longer described; a manuscript OCR reads unsurely
+  still is. `describe::sendable` prepares a picture before the decision
+  (`Prepared::decide`); `picture_requests`, `image_request` and
+  `crop_request` take what OCR read; `Declined::Text` is
+  `Declined::TextForOcr`, which says what showed it to be text. Measured
+  in `docs/design/image-description.md`.
 - A PDF's picture that has no figure of its own, and whose description is
   dropped, is named by its image in the summary and its reading
   (`image p0_d0`, no `figure`), not by a figure that was never put in
@@ -26,9 +41,9 @@
   turned it away (nine of sixteen charts and diagrams measured), and OCR
   still reads its text. A PDF's image the router's probe takes for text is
   cut from its page and judged by the same rule, at most 64 beyond the 64
-  sent. `fluree_doc_vision::texty::text_lines` says how many lines an image
-  holds and the share of its area and of its ink inside them;
-  `fluree_doc_image::describe::is_text` is the rule, measured with
+  sent. `fluree_doc_vision::texty::measure_lines` says how many lines an
+  image holds and the share of its area and of its ink inside them;
+  `fluree_doc_image::describe::probe_verdict` is the rule, measured with
   `examples/describe_probe.rs` on public and generated images in
   `docs/design/image-description.md`.
 - Pictures are described on request: `fdoc convert --describe-images`
