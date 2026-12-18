@@ -24,7 +24,7 @@ use crate::probe::ebml::{
     CLUSTER, CODEC_ID, FLAG_DEFAULT, INFO, NAME, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE,
     TOP_LEVEL, TRACKS, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE,
 };
-use crate::probe::MAX_STEPS;
+use crate::probe::{MAX_STEPS, MAX_TRACKS};
 use std::io::Read;
 
 const FLAG_FORCED: u32 = 0x55AA;
@@ -117,6 +117,8 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
                 for t in children(data, e.start, e.end, &mut steps)
                     .into_iter()
                     .filter(|c| c.id == TRACK_ENTRY)
+                    // Each block is matched with the tracks: so many at most.
+                    .take(MAX_TRACKS)
                 {
                     entry(data, &t, &mut steps, &mut open, &mut found);
                 }

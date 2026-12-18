@@ -634,6 +634,7 @@ fn turn_elements(turns: Vec<(Turn, String)>, provenance: &'static str) -> Vec<El
 /// `talk.forced.srt`. The parts between the recording's stem and the
 /// extension are each a language, `forced`, or `sdh`, `cc` or `hi` (for
 /// the hard of hearing); a file with any other part is not named for it.
+/// `hi` is Hindi where no other part is a language: `talk.hi.srt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarName {
     pub language: Option<String>,
@@ -665,15 +666,22 @@ pub fn sidecar_name(stem: &str, file: &str) -> Option<SidecarName> {
         forced: false,
         hearing_impaired: false,
     };
+    let mut hi = None;
     for part in rest.split('.').filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
             "forced" => name.forced = true,
-            "sdh" | "cc" | "hi" => name.hearing_impaired = true,
+            "hi" => hi = Some(part),
+            "sdh" | "cc" => name.hearing_impaired = true,
             p if name.language.is_none() && lang::key(p).is_some() => {
                 name.language = Some(part.to_string())
             }
             _ => return None,
         }
+    }
+    match hi {
+        Some(hi) if name.language.is_none() => name.language = Some(hi.to_string()),
+        Some(_) => name.hearing_impaired = true,
+        None => {}
     }
     Some(name)
 }
