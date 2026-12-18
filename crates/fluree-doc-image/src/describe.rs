@@ -183,6 +183,7 @@ impl Image {
             bytes: self.bytes.len() as u64,
             width: Some(self.width),
             height: Some(self.height),
+            duration_ms: None,
         }
     }
 }

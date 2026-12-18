@@ -439,6 +439,43 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
     v
 }
 
+/// Whether every file `inputs` name, each given or in a directory given,
+/// is an audio or video recording, told as `convert` tells it, by its name
+/// and the first [`SNIFFED`] bytes; `false` for stdin, read only later,
+/// for a directory holding records, and for nothing at all.
+///
+/// A recording is read by a model and by nothing under it: a run of
+/// recordings alone needs no OCR assets for the mode a model's readings
+/// raise it to.
+pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
+    use std::io::Read;
+    /// Enough of a file for every container `fluree-doc-media` tells by its
+    /// head, five transport packets and a file-type box included.
+    const SNIFFED: u64 = 64 << 10;
+    let recording = |p: &Path| {
+        let mut head = Vec::new();
+        std::fs::File::open(p)
+            .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
+            .is_ok()
+            && input_kind(p, &head) == fluree_doc_read::Kind::Media
+    };
+    let mut files = Vec::new();
+    for input in inputs {
+        if input == Path::new("-") {
+            return false;
+        }
+        if input.is_dir() {
+            if !records_in(input, true).is_empty() {
+                return false;
+            }
+            files.extend(sources_in(input));
+        } else {
+            files.push(input.clone());
+        }
+    }
+    !files.is_empty() && files.iter().all(|f| recording(f))
+}
+
 pub(crate) fn stem_of(pdf: &Path) -> &str {
     pdf.file_stem().and_then(|x| x.to_str()).unwrap_or("doc")
 }
@@ -587,6 +624,7 @@ impl TierConfig {
             // From the config itself, not `provider` above: a command that
             // only plans stands that in, and has no reader to have lost.
             legacy_vlm: self.config.escalation.enabled && self.config.reader_is_configured(),
+            recordings_only: flags.recordings_only,
         };
         let r = crate::mode::resolve(&inputs)?;
         // Readings from files a variable named, under a flag's lower mode,
@@ -659,6 +697,8 @@ pub(crate) struct ModeFlags<'a> {
     pub tier_results: bool,
     /// `--emit-anchors` was given.
     pub emit_anchors: bool,
+    /// Every input is an audio or video recording ([`recordings_only`]).
+    pub recordings_only: bool,
     /// The command plans or renders crops for a reader, reading none itself
     /// (`triage`, `dev render-routed`): the mode is decided as `convert`
     /// decides it, but what reading needs is not asked of it.

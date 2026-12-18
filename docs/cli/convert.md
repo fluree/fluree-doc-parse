@@ -40,6 +40,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. See [Describing pictures](#describing-pictures) |
 | `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, the document's, guessed from its text, else that of the text a picture shows, or English |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--describe-shots` | also ask the model for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
 | `--reading-plan <FILE>` | read XML and JSON records, and media assets, by this [reading plan](../inputs/records.md#the-reading-plan): which fields are text, in which order, and what the tracks are. An `.xml` or `.json` input is read only with one. See [Records](../inputs/records.md) |
 | `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
@@ -52,7 +53,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--probe-images` | decode the images to tell those holding text from pictures, without reading them: a region is then `Region`, `Small` or `NotTexty` where a plain run counts it `Unprobed`. Escalation, OCR and the anchors probe already |
 | `--unread-regions` | write the raster regions no reader transcribed into the output: [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) in DoCO, every region with its reason, and a comment in Markdown and XHTML for the `Region` ones. Without it, a `Region` is said on stderr only: it may hold content or be a photograph the probe took for text |
 | `--escalate` | superseded by `--mode vlm`, which it asks for |
-| `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`. Contradicts `--mode vlm` |
+| `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`, and a recording, which only a model reads, is refused. Contradicts `--mode vlm` |
 | `--strict` | fail a PDF that yields nothing: no text, and no page or region reported unread. A document read short of a limit is not one: its pages read are output. See [Exit codes](#exit-codes) |
 | `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
 | `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
@@ -81,6 +82,9 @@ fdoc convert scan.pdf --mode ocr --models ~/assets/ocr
 fdoc convert scan.pdf --mode vlm                       # with the config set up
 fdoc convert scan.pdf --no-escalate                    # never a model call
 ```
+
+A recording is read with the configured model whatever the mode, as it has
+no other reading; see [Audio and video](../inputs/audio-video.md#without-a-model).
 
 A mode whose needs are not met stops the run and says what to set; `-v`
 prints the mode and where it came from. `--tier-results` takes precedence over
@@ -301,7 +305,7 @@ Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
 transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
 97-2003 file, an Excel binary workbook, an OpenDocument file, an EPUB book, RTF, a DOCX,
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
-TSV) or a media asset**, which are told apart by their content. A file
+TSV), an audio or video recording or a media asset**, which are told apart by their content. A file
 whose signature names its format (a PDF, a DOCX, …) is read as that
 format whatever its name, with a plan or not.
 

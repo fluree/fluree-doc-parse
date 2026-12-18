@@ -40,6 +40,7 @@ fluree-doc-vision.workspace = true
 fluree-doc-image.workspace = true
 fluree-doc-conform.workspace = true
 fluree-doc-read.workspace = true
+fluree-doc-media.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true

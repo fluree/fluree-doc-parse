@@ -43,6 +43,10 @@ pub enum Kind {
     Email,
     /// A PNG, JPEG or TIFF image.
     Image,
+    /// An audio or video recording (`fluree-doc-media`): read by a
+    /// multimodal model the caller calls, with the request that crate makes
+    /// for it.
+    Media,
     /// A format recognised, by its extension or its content, that no reader
     /// reads yet ([`refusal`]): refused by name rather than handed to the
     /// PDF reader, whose `parse: Invalid` would read as a corrupt PDF.
@@ -79,11 +83,12 @@ impl Kind {
     /// are laid out as pages by `fluree-doc-pdf` (`fluree-doc-xps`,
     /// `fluree-doc-image`), with their geometry, OCR and model escalation;
     /// an e-mail carries attachments, each a document of its own
-    /// (`fluree-doc-email`); a format no reader reads is refused.
+    /// (`fluree-doc-email`); a recording is heard by a model
+    /// (`fluree-doc-media`); a format no reader reads is refused.
     pub fn is_read_here(self) -> bool {
         !matches!(
             self,
-            Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email | Kind::Unsupported
+            Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email | Kind::Media | Kind::Unsupported
         )
     }
 }
@@ -194,6 +199,7 @@ pub const EXTENSIONS: &[(Kind, &[&str])] = &[
     (Kind::Transcript, &["vtt", "srt"]),
     (Kind::Email, &["eml", "msg"]),
     (Kind::Image, fluree_doc_pdf::image::EXTENSIONS),
+    (Kind::Media, fluree_doc_media::EXTENSIONS),
 ];
 
 /// The media types each reader's formats are registered or commonly sent
@@ -265,6 +271,7 @@ const MEDIA_TYPES: &[(Kind, &[&str])] = &[
         &["message/rfc822", "application/vnd.ms-outlook"],
     ),
     (Kind::Image, &["image/png", "image/jpeg", "image/tiff"]),
+    (Kind::Media, fluree_doc_media::MEDIA_TYPES),
 ];
 
 /// Document formats with no reader yet, by extension, with what each is.
@@ -350,7 +357,7 @@ fn is_pdf(data: &[u8], table: bool) -> bool {
 
 /// The reader a file's signature names: the bytes it opens with, which no
 /// file of another format shares, so they win over any name. A PDF; an
-/// image; an OLE compound file by the stream that makes it an Outlook
+/// image; an audio or video recording; an OLE compound file by the stream that makes it an Outlook
 /// message, an Excel, Word or PowerPoint 97-2003 file; a zip by the part
 /// that makes it an XPS document, an OpenDocument file, an Excel binary
 /// workbook, an EPUB book or an Office package; RTF by `{\rtf`. `None` for anything
@@ -361,6 +368,12 @@ pub(crate) fn by_signature(data: &[u8]) -> Option<Kind> {
     }
     if fluree_doc_pdf::image::Format::sniff(data).is_some() {
         return Some(Kind::Image);
+    }
+    // Audio and video by their container, which only they share: RIFF of
+    // a WAVE or an AVI form, not a WebP image's; an ISO base media file of
+    // an audio or video brand, not a HEIF, AVIF or camera raw image's.
+    if fluree_doc_media::sniff(data).is_some() {
+        return Some(Kind::Media);
     }
     if data.starts_with(&COMPOUND_MAGIC) {
         return if fluree_doc_email::Format::sniff(data).is_some() {
@@ -865,6 +878,57 @@ mod tests {
         assert!(typed("text/tab-separated-values").tab_separated());
         assert!(Hint::named("export.TSV").tab_separated());
         assert!(!Hint::named("export.csv").tab_separated());
+    }
+
+    #[test]
+    fn a_recording_is_told_by_its_container_and_takes_no_image() {
+        let riff = |form: &[u8]| [&b"RIFF\x24\0\0\0"[..], form, b"fmt \x10\0\0\0"].concat();
+        let ftyp = |major: &[u8], compat: &[u8]| {
+            let body = [major, b"\0\0\0\0", compat].concat();
+            [&((body.len() + 8) as u32).to_be_bytes()[..], b"ftyp", &body].concat()
+        };
+        for (name, data, kind) in [
+            ("talk.bin", riff(b"WAVE"), Kind::Media),
+            ("clip.doc", riff(b"AVI "), Kind::Media),
+            ("demo.csv", ftyp(b"isom", b"isomavc1"), Kind::Media),
+            ("-", ftyp(b"M4A ", b"M4A isom"), Kind::Media),
+            ("note.txt", b"OggS\0\x02".to_vec(), Kind::Media),
+            ("x", b"fLaC\0\0\0\x22".to_vec(), Kind::Media),
+        ] {
+            assert_eq!(input_kind(Path::new(name), &data), kind, "{name}");
+        }
+        // A WebP image is RIFF and a HEIF or AVIF image an ISO base media
+        // file: neither is a recording, whatever its name.
+        for (name, data) in [
+            ("photo.webp", riff(b"WEBP")),
+            ("photo.mp4", riff(b"WEBP")),
+            ("photo.heic", ftyp(b"heic", b"mif1heic")),
+            ("photo.avif", ftyp(b"avif", b"avifmif1miafiso8")),
+        ] {
+            assert_ne!(by_signature(&data), Some(Kind::Media), "{name}");
+        }
+        // Named as a recording and holding none: the media reader says so.
+        assert_eq!(
+            input_kind(Path::new("talk.mp3"), b"just words"),
+            Kind::Media
+        );
+        // A `.ts` file is TypeScript as often as a transport stream: told
+        // by its content only.
+        assert_eq!(Kind::by_name(Path::new("app.ts")), None);
+        // Text that opens as frames or packets would: a UTF-16 text one
+        // MPEG frame long, a TypeScript file of a few hundred bytes with a
+        // `G` where a second packet would open.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for c in "To whom it may concern, ".encode_utf16().cycle().take(79) {
+            utf16.extend(c.to_le_bytes());
+        }
+        let mut ts = b"Grid = 4;\n".to_vec();
+        ts.resize(188, b' ');
+        ts.extend(b"Gap = 2;\n");
+        for (name, data) in [("notes.txt", utf16), ("app.ts", ts)] {
+            assert_ne!(input_kind(Path::new(name), &data), Kind::Media, "{name}");
+        }
+        assert_eq!(Kind::by_media_type("video/mp4"), Some(Kind::Media));
     }
 
     #[test]

@@ -45,12 +45,7 @@ pub(crate) fn describe(
             config.model()
         );
     }
-    let gemini = &config.escalation.gemini;
-    let opened = gemini
-        .credentials
-        .as_deref()
-        .ok_or_else(|| "no credentials are set for gemini".to_string())
-        .and_then(|c| super::gemini::Reader::open(c, gemini.project.as_deref(), config.model()));
+    let opened = super::open_reader(config);
     let described = match opened {
         Ok(reader) => send(requests, &reader, config.escalation.concurrency),
         Err(e) => {

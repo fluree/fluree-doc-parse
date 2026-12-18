@@ -210,8 +210,8 @@ fn too_large(what: &'static str) -> impl FnOnce(TooLarge) -> ReadError {
 }
 
 /// Read `data` where it is of a format [`read`] reads, told by [`detect`]
-/// from the bytes and `hint`; a PDF, an XPS document, an image or an e-mail
-/// is handed back as [`ReadError::OwnReader`], not read.
+/// from the bytes and `hint`; a PDF, an XPS document, an image, an e-mail
+/// or a recording is handed back as [`ReadError::OwnReader`], not read.
 ///
 /// `data` goes with it: a caller that expects one of those keeps the bytes,
 /// or calls [`detect`] itself. A format no reader reads is
@@ -228,7 +228,8 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
 /// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB
 /// and transcripts. Their elements carry no geometry. A PDF, an XPS
-/// document, an image and an e-mail are [`ReadError::OwnReader`]; a format
+/// document, an image, an e-mail and a recording (`fluree-doc-media`, read
+/// with a model) are [`ReadError::OwnReader`]; a format
 /// no reader reads is [`ReadError::Unsupported`], with [`refusal`]'s reason.
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
@@ -352,7 +353,7 @@ pub fn read_with(
             let (elements, info) = fluree_doc_xls::parse_with_info(&data).map_err(reader)?;
             reading(elements, declared(info))
         }
-        Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email => {
+        Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email | Kind::Media => {
             return Err(ReadError::OwnReader(kind))
         }
     };

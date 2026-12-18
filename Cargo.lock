@@ -1006,6 +1006,7 @@ dependencies = [
  "fluree-doc-html",
  "fluree-doc-image",
  "fluree-doc-markdown",
+ "fluree-doc-media",
  "fluree-doc-model",
  "fluree-doc-odf",
  "fluree-doc-ooxml",
@@ -1130,6 +1131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluree-doc-media"
+version = "1.0.0"
+dependencies = [
+ "fluree-doc-model",
+ "fluree-doc-transcript",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fluree-doc-model"
 version = "1.0.0"
 dependencies = [
@@ -1213,6 +1224,7 @@ dependencies = [
  "fluree-doc-html",
  "fluree-doc-image",
  "fluree-doc-markdown",
+ "fluree-doc-media",
  "fluree-doc-model",
  "fluree-doc-odf",
  "fluree-doc-ooxml",

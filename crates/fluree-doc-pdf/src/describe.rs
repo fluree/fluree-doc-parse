@@ -596,6 +596,7 @@ mod tests {
                 bytes: 1,
                 width: None,
                 height: None,
+                duration_ms: None,
             },
             dropped: dropped.map(str::to_string),
         };
