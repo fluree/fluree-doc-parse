@@ -113,8 +113,9 @@ or without `--describe-images`. A chart or a photograph with some
 text in it is described, and OCR, where it is asked for, reads its text as
 before. One document sends at most 64 pictures, each shrunk to 768 pixels on
 its long side, sent as a JPEG or a PNG, whichever is smaller, at Gemini 3's
-lowest media resolution (at most 280 tokens an image) and, on Gemini 3
-Flash, its lowest thinking level (`MINIMAL`). The descriptions are
+lowest media resolution (at most 280 tokens an image) and, on the Gemini
+3 models that take it (3 Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash), its
+lowest thinking level (`MINIMAL`). The descriptions are
 written in English unless `--describe-language` names another language:
 nothing guesses a document's language, so a caller that knows it (a
 pipeline that keeps it with the document) passes it.

@@ -543,11 +543,29 @@ fn takes_media_resolution(model: &str) -> bool {
 /// transcription keeps `LOW`.
 pub const DESCRIBE_THINKING_LEVEL: &str = "MINIMAL";
 
-/// Whether `model` takes the `MINIMAL` thinking level: Gemini 3 Flash does;
-/// Gemini 3 Pro takes `LOW` and `HIGH` only (the provider's thinking page,
-/// Dec 2026), and is sent `LOW`.
+/// The Gemini 3 models the provider lists as taking the `MINIMAL` thinking
+/// level, by the start of their id (its thinking page, Dec 2026): Gemini 3
+/// Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash. Not every Flash does
+/// (`gemini-3.8-flash` takes `LOW` at least), nor any Pro (3 Pro takes
+/// `LOW` and `HIGH`, 3.1 Pro `LOW` to `HIGH`).
+const MINIMAL_THINKING_MODELS: [&str; 4] = [
+    "gemini-3-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+];
+
+/// Whether `model` takes the `MINIMAL` thinking level
+/// ([`MINIMAL_THINKING_MODELS`]). A model not listed, a Pro, a later
+/// Flash, one released since, is sent `LOW`, which every Gemini 3 model
+/// that reads text takes: it thinks more than it need, but it is not
+/// refused a level it does not have.
 fn takes_minimal_thinking(model: &str) -> bool {
-    model.starts_with("gemini-3") && model.contains("flash")
+    MINIMAL_THINKING_MODELS.iter().any(|m| {
+        model
+            .strip_prefix(m)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 /// A description is asked of the model as a transcription is, the same
@@ -950,6 +968,27 @@ mod tests {
             config(describe("gemini-3-pro-preview"))["thinkingConfig"]["thinkingLevel"],
             "LOW"
         );
+        // Only the models listed as taking MINIMAL are sent it: a Flash
+        // that does not take it, a Pro, a model this build does not know,
+        // are sent LOW.
+        let level = |model| config(describe(model))["thinkingConfig"]["thinkingLevel"].clone();
+        for model in [
+            "gemini-3-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite-preview",
+            "gemini-3.6-flash",
+        ] {
+            assert_eq!(level(model), "MINIMAL", "{model}");
+        }
+        for model in [
+            "gemini-3.8-flash",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-image",
+            "gemini-3.65-flash",
+            "gemini-3.9-flash-lite",
+        ] {
+            assert_eq!(level(model), "LOW", "{model}");
+        }
         assert_eq!(
             config(describe("gemini-2.5-flash"))["thinkingConfig"]["thinkingBudget"],
             0

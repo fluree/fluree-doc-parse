@@ -333,9 +333,14 @@ why the smaller of the two is sent.
 Gemini 3 thinks before it answers, and bills its thinking as output. At
 `thinkingLevel` `LOW`, a transcription's, a description thought several
 times what it wrote; so a description asks for `MINIMAL`, which the
-provider calls near-off, where the model takes it (Gemini 3 Flash; Gemini
-3 Pro takes `LOW` at least, and is sent it; Gemini 2.x is sent a thinking
-budget of none, as before). Measured on Gemini 3 Flash
+provider calls near-off, where the model takes it: the models its
+thinking page lists with `minimal` (Dec 2026), Gemini 3 Flash, 3.1 and 3.5
+Flash-Lite and 3.6 Flash, matched by the start of their id. Any other
+Gemini 3 model is sent `LOW`, which each that reads text takes: a Pro
+(3 Pro takes `LOW` and `HIGH`, 3.1 Pro `LOW` to `HIGH`), a Flash that
+does not take `minimal` (3.8 Flash), a model released since. Matching on
+"flash" in the id would send `MINIMAL` to 3.8 Flash. Gemini 2.x is sent a
+thinking budget of none, as before. Measured on Gemini 3 Flash
 (`gemini-3-flash-preview`, the Gemini API, `--verbose`'s
 `usageMetadata`, Dec 2026) on ten images, `fdoc convert --mode ocr
 --describe-images`: two (a page of text, a page in coloured panels) were

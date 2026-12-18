@@ -22,8 +22,10 @@
   (`image p0_d0`, no `figure`), not by a figure that was never put in
   the output (`fluree_doc_pdf::describe::forget_unplaced_figures`).
 - `fdoc convert --describe-images` asks Gemini 3 Flash to think at its
-  lowest level (`thinkingConfig.thinkingLevel` `MINIMAL`; Gemini 3 Pro,
-  which does not take it, `LOW`): at `LOW` a description thought 400 to
+  lowest level (`thinkingConfig.thinkingLevel` `MINIMAL`), as do the
+  other models the provider lists as taking it (3.1 and 3.5 Flash-Lite,
+  3.6 Flash); any other Gemini 3 model, a Pro or 3.8 Flash, which do not
+  take it, is sent `LOW`. At `LOW` a description thought 400 to
   1,150 tokens for an answer of 60 to 90, 80 to 90 % of its cost; at
   `MINIMAL` it thinks none, and eight pictures measured were described as
   well for about a fifth of the cost. A transcription keeps `LOW`.
