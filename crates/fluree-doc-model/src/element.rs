@@ -829,6 +829,8 @@ pub struct Sent {
 /// answer was dropped (empty, a refusal, malformed) made no element and is
 /// listed here with [`dropped`](DescriptionReading::dropped), so a caller
 /// can tell a figure nobody described from one whose description failed.
+/// A recording's one reading, its speech and text on the screen with its
+/// shots, is one too, its time the whole recording.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DescriptionReading {
