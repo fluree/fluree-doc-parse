@@ -162,7 +162,8 @@ clears the entry, an empty one too, except an OCR reading set aside
 | `doc:describes` | `doc:Description` | every node of the figure it describes, each read before it, as `{"@id": …}` references |
 | `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
 | `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?, duration_ms?}, dropped?}]` — the [model readings asked for a description](../formats/doco.md#description-readings), taken or dropped |
-| `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, model?, prompt, sent: {mime, bytes, duration_ms}}]` — the [model reading of a recording](../formats/doco.md#transcription-readings): its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1` |
+| `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, model?, prompt, sent: {mime, bytes, duration_ms}, decoder?}]` — the [model reading of a recording](../formats/doco.md#transcription-readings): its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1` |
+| `doc:frameReadings` | `foaf:Document` | JSON literal: `[{time, decoder, threshold, min_gap_ms, max_gap_ms, frames}]` — [how a video's frames were chosen](../formats/doco.md#frame-readings), and what decoded them |
 | `doc:subtitleReadings` | `foaf:Document` | JSON literal: `[{time, format, track?, file?, language?, name?, cues?, default?, forced?, hearingImpaired?}]` — the [subtitles a recording's speech was read from](../formats/doco.md#subtitle-readings), with no model |
 
 **Structure**

@@ -462,7 +462,24 @@ it names no figure and is never dropped (an answer that is no reading fails
 the conversion; the entries it drops are counted in `doc:parseWarnings`).
 `time` is the stretch sent, the whole recording; `prompt` says what was asked
 (`transcribe-audio-v1`, `transcribe-video-v1`, `transcribe-video-shots-v1`);
-`sent` its media type, bytes and duration, which a provider bills by.
+`sent` its media type, bytes and duration, which a provider bills by;
+`decoder`, where the sound sent was decoded first, the program that did
+(`ffmpeg 8.0.1`).
+
+## Frame readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:frameReadings": { "@type": "@json",
+                         "@value": [
+    { "time": { "start_ms": 0, "end_ms": 99900 }, "decoder": "ffmpeg 8.0.1",
+      "threshold": 0.02, "min_gap_ms": 5000, "max_gap_ms": 60000, "frames": 6 } ] } }
+```
+
+Present for a video whose [frames](../inputs/audio-video.md#frames) were
+read: `time` the stretch looked at, `decoder` the ffmpeg that decoded it,
+the scene score a frame is kept at and the shortest and longest time between
+two, and how many were kept. Another version of ffmpeg may keep others.
 
 ## Subtitle readings
 

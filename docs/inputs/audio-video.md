@@ -9,13 +9,15 @@ fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames
 fdoc convert film.mkv -f md                     # its English subtitle track: no model call
 fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
 fdoc convert demo.mp4 --on-screen               # speech from subtitles, the screen's text from the model
+fdoc convert dubbed.mkv --audio-language fr     # its French sound track, and its French subtitles
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
 speech and sees its pictures, or, past what one call takes inline,
 [uploaded or in parts](#past-one-request). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
-call and decodes no sample. `fdoc` sends the request to the configured
+call. What has to be decoded (a video's frames, a sound no model takes) is
+decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
 gemini`](../cli/config.md)), in any mode: there is no other reading of a
 recording to fall back on. Both services are sent the same request, and the
@@ -31,11 +33,11 @@ image, a WAV named `notes.txt` is a recording.
 | container | extensions | codecs named | declared to the model as |
 | --- | --- | --- | --- |
 | WAV, RF64, BW64 | `.wav` `.wave` | PCM, IEEE float, A-law, µ-law, ADPCM, MP3 and others by format tag, extensible | `audio/wav` |
-| AIFF, AIFF-C | `.aif` `.aiff` `.aifc` | PCM, by compression code | `audio/wav`: Vertex AI lists no AIFF type, so uncompressed PCM (`NONE`, `twos`, `sowt`, `raw `, `in24`, `in32`, `fl32`, `fl64`) is rewrapped as WAV without decoding (big-endian samples byte-swapped); an AIFF-C of a real codec (µ-law, IMA ADPCM…) is refused, saying which |
+| AIFF, AIFF-C | `.aif` `.aiff` `.aifc` | PCM, by compression code | `audio/wav`: Vertex AI lists no AIFF type, so uncompressed PCM (`NONE`, `twos`, `sowt`, `raw `, `in24`, `in32`, `fl32`, `fl64`) is rewrapped as WAV without decoding (big-endian samples byte-swapped); an AIFF-C of a real codec (µ-law, IMA ADPCM…) is [decoded](#read-in-parts) |
 | MPEG audio | `.mp3` `.mp2` | MP3, MP2, MP1 | `audio/mp3`, `audio/mpeg` |
 | ADTS | `.aac` | AAC | `audio/x-aac` |
 | FLAC | `.flac` | FLAC | `audio/flac` |
-| Ogg | `.ogg` `.oga` `.opus` `.ogv` | Opus, Vorbis, FLAC, Speex; Theora, VP8 | `audio/ogg` (Ogg video is refused: the provider takes none) |
+| Ogg | `.ogg` `.oga` `.opus` `.ogv` | Opus, Vorbis, FLAC, Speex; Theora, VP8 | `audio/ogg` (the provider takes no Ogg video: its sound is [decoded](#read-in-parts), its frames read apart) |
 | ISO base media (MP4, M4A, QuickTime, 3GP) | `.mp4` `.m4a` `.m4b` `.m4v` `.mov` `.qt` `.3gp` `.3g2` | H.264, H.265, AV1, VP9, MPEG-4, ProRes…; AAC, ALAC, Opus, MP3, AC-3… (encrypted tracks by their original format) | `video/mp4`, `audio/m4a`, `video/quicktime`, `video/3gpp` |
 | Matroska, WebM | `.mkv` `.mka` `.webm` `.weba` | by `CodecID` | `video/webm`, `audio/webm` |
 | AVI | `.avi` | by FourCC and format tag | `video/avi` |
@@ -171,7 +173,7 @@ on its own, the first of these ways that applies:
 2. **In segments** (`fluree_doc_media::segment`), a video: cut [at its
    keyframes](#segments) into videos of its own, each read whole.
 3. **In parts** (`fluree_doc_media::split`): its [sound](#read-in-parts)
-   cut into parts, and its [frames](#frames) where the build decodes them.
+   cut into parts, and its [frames](#frames), decoded by ffmpeg.
 
 A video that cannot be cut into segments (below) is said why on stderr and
 read the next way. `--split` asks for segments even of a recording that
@@ -239,17 +241,19 @@ keyframe every 5 s or so), read by `gemini-3-flash-preview`:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | uploaded, one call | 1 | 66,440 | 14,059 | 85 s | 95 % | within 1 s | 52, of which 8 name captions said again where none was shown |
 | 6 segments of about 2 minutes | 6 | 68,342 | 21,731 | 99 s | 97 % | within 1 s | 48, every name caption checked shown |
-| `--split=frames` (H.264 build) | 1 sound + 9 frames | 31,322 | 6,350 | 36 s | 95 % | up to 104 s early | 48, from OCR and the model on 46 frames |
+| `--split=frames`, its sound in one part | 1 sound + 9 frames | 31,322 | 6,350 | 36 s | 95 % | up to 104 s early | 48, from OCR and the model on 46 frames |
+| `--split=frames`, as it is now: parts of a minute, 116 frames | 13 sound + 19 frames | 48,528 | 14,288, and 7,108 of thinking | 122 s | 97 % | within 1.3 s | 141, from OCR and the model |
 
 Speakers in the segments were named from the captions shown with them;
 uploaded whole, the same people were nine unnamed speakers. The sound read
-whole as 12 minutes timed its turns ever earlier toward the end, which
-reading it in shorter parts (`--max-part-seconds`) bounds.
+whole as 12 minutes timed its turns ever earlier toward the end: the model's
+own times drift on a long sound, so a video's sound read apart from its
+frames is cut into parts of a minute ([measured](../design/ffmpeg.md#keeping-times-near-the-frames)).
 
 ### Read in parts
 
 A recording's sound is cut into parts by `fluree_doc_media::split`, with no
-network call and **no decoding of the sound**:
+network call, and **not decoded** where its codec is one a model takes:
 
 | codec of the sound | separated as | how |
 | --- | --- | --- |
@@ -259,13 +263,17 @@ network call and **no decoding of the sound**:
 | Vorbis | Ogg | the track's three headers, granules from the packets' times |
 | FLAC | FLAC | `fLaC`, the track's metadata blocks, the frames |
 | PCM (WAV, AVI, MOV, AIFF; big- or little-endian, 8 to 32 bits, float) | WAV (`audio/wav`) | a RIFF header, big-endian samples byte-swapped, signed 8-bit made unsigned |
-| AC-3, E-AC-3, DTS, WMA, ALAC, AMR… | not separated | no provider takes them, and making them a format one takes means decoding them, which this crate does not do; the reading says so |
+| AC-3, E-AC-3, DTS, WMA, ALAC, AMR… and any sound whose packets are not read here (ASF) | FLAC, 16 kHz mono | decoded by [ffmpeg](#ffmpeg): no provider takes them. Without it the sound is not read, and the reading says so |
 
 A file of sound alone (WAV, MP3, ADTS, FLAC, Ogg) is cut as it is. The sound
 is cut **at frame or page boundaries** (an MP3 or ADTS frame, a FLAC frame
 found by its header's checksum, a tenth of a second of WAV, an Ogg page
 that opens a packet) into parts each under the request limit, its base64,
-prompt and schema counted, and under the longest recording sent whole. Each
+prompt and schema counted, and under the longest recording sent whole. A video's sound, read beside its
+frames, is cut into even parts of about **a minute**, so that the times a
+model gives stay near the frames they go with; a recording of sound alone
+keeps long parts, its unnamed speakers being numbered afresh in each
+(`--max-part-seconds 60` asks for short ones). Each
 part is a file of its own, read back with this crate's own probe; it carries
 its **offset** in the whole. A FLAC part states its own sample count; an
 Opus part after the first plays from its first sample (pre-skip 0).
@@ -290,40 +298,24 @@ part, each call said on stderr before it is made.
 
 ### Frames
 
-A video's frames are chosen among its **keyframes**, which its container
-lists without anything being decoded: MP4's sync samples (`stss`, and the
-flags of its fragments), Matroska's keyframe flag (a `SimpleBlock`'s, or a
-`BlockGroup` with no reference), AVI's `idx1` flags (or the frame's own
-header with no index), FLV's frame type. Encoders place a keyframe at each
-cut they detect and at a fixed interval, so the keyframes are where shots
-change, and a few more. Each candidate is decoded alone, shrunk at once to
-**768 pixels** on its long side, and compared with the last frame kept by
-the mean difference of their colours over a 32 × 18 grid:
+A video's frames are decoded by [ffmpeg](#ffmpeg), of any codec and
+container it reads, each shrunk to **768 pixels** on its long side, and one is
+kept where the picture **changes**:
 
-- kept at a **distance of 0.20 or more** (a new shot). Measured on generated
-  clips of four shots (`tests/fixtures/cuts*`), in VP8, AV1 and H.264: cuts
-  0.38 to 0.53, keyframes within a shot 0.00 to 0.15;
-- **at most one every 5 s**: a candidate sooner after the last kept is not
-  decoded;
-- **at least one every 60 s**: with no new shot for a minute, the last
-  candidate before the minute is kept; where keyframes are further apart
-  than a minute, the frame at the minute is decoded from the keyframe
-  before it, up to 3,600 frames on, with a decoder that reads frames
-  between keyframes (AV1, H.264); with VP8's, which reads keyframes alone,
-  the gap stays and is said;
-- **120 frames** at most, **20,000 decoded** at most, and **40 billion
-  pixels decoded** at most (20,000 frames of 1080p: a file listing an 8K
-  keyframe many times costs no more than a long ordinary video): past any,
-  the rest of the video is not looked at, and stderr says from when.
+- where ffmpeg's scene score, each picture against the one before, passes
+  **0.02**, low enough for a slide whose text is replaced on the same ground
+  ([how it was measured](../design/ffmpeg.md#choosing-frames));
+- **at most one every 5 s**: a change sooner after the last kept is kept at
+  the end of the 5 s, as it then shows;
+- **at least one every 60 s**: a picture that does not change, or changes by
+  a line, is seen again each minute;
+- **120 frames** at most: past it the rest of the video is not looked at,
+  and stderr says from when.
 
-One decoded frame is held at a time, and the one candidate waiting for the
-minute; each frame kept is encoded as a JPEG at once. A frame header stating
-more than 36 million pixels is not decoded.
-
-What a measure of this kind does not see is a still picture changing in
-part: a slide whose text is replaced on the same ground measures 0.01, as
-much as an encoder's noise, and is caught by the minute's floor, not as a
-cut.
+One frame is held at a time, encoded as a JPEG at once. A picture of more
+than 36 million pixels is not decoded. Which ffmpeg decoded, and the rule the
+frames were kept by, are recorded in
+[`doc:frameReadings`](../formats/doco.md#frame-readings).
 
 Each frame kept is a `doco:Figure` (`figure-0-<n>`) with `doc:startMs` and
 `doc:endMs` (until the next frame kept, or the video's end), placed on the
@@ -332,25 +324,60 @@ pictures are: OCR, or the model under the rules of [images](images.md);
 what it shows follows its figure, at its time, marked `doc:onScreen`. A
 frame's description is not asked for on this path yet.
 
-| video codec | frames | Cargo feature | decoder, licence |
-| --- | --- | --- | --- |
-| VP8 | keyframes | `vp8`, on by default | `image-webp`'s, pure Rust, MIT or Apache-2.0 |
-| AV1 | keyframes and frames between | `av1`, off | `rav1d`, pure Rust built without its assembly, BSD-2-Clause; called through its C interface, the `unsafe` in one module |
-| H.264 | keyframes and frames between | `h264`, **off** | OpenH264 compiled from source by the `openh264` crate, BSD-2-Clause code: see below |
-| VP9, HEVC, MPEG-2, MPEG-4 Part 2, H.263, WMV, ProRes… | none | — | no decoder of them in pure Rust under a permissive licence; the sound is still separated, and the reading says why there are no frames |
+### ffmpeg
 
-Frames are read from MP4, MOV, 3GP, Matroska, WebM, AVI and FLV, whose
-keyframes are indexed or flagged; not from MPEG transport or program
-streams, whose pictures are not listed here (their sound is).
+Frames, and a sound no model takes, are decoded by an
+[ffmpeg](https://ffmpeg.org) **you install**. It is not part of this
+project: no release holds it and nothing downloads it.
 
-**H.264 and patents.** H.264 is covered by patents licensed through a pool
-(Via LA), with royalties past 100,000 units a year. Cisco pays them for its
-own OpenH264 binary only, downloaded from Cisco onto an end user's device:
-not for a build from source, which is what the `openh264` crate makes by
-default, and not for use on a server. So `h264` is off, and **a product that
-enables it takes on H.264's patent licensing itself**. Without it an H.264
-video's sound is still separated and read in parts, and a video that fits
-one request is still sent whole, the provider decoding it.
+```bash
+apt install ffmpeg        # Debian, Ubuntu
+brew install ffmpeg       # macOS
+winget install ffmpeg     # Windows
+fdoc config show          # which one is found, and its version
+```
+
+Version 5.1 (2022) or later, found at `FDOC_FFMPEG`, else `media.ffmpeg` in
+the [config](../cli/config.md#recordings), else on `PATH`. The licences and
+patents of its codecs are between you and where it came from. It runs as a
+program of its own, with a time limit, a memory cap and no shell, and reads
+one file; it is not a sandbox. [Decoding recordings](../design/ffmpeg.md) says
+why it is so, and what each system enforces.
+
+Without one, everything that decodes nothing still works: recordings sent
+whole, uploaded or in segments, the sound of common codecs cut into parts,
+and subtitles. What could not be read is said with how to install it.
+
+## Several sound tracks
+
+A dubbed film, or one with a commentary, holds several sound tracks, and
+**one is read**:
+
+1. the one `--audio-track N` names, counted from 1;
+2. else the one declared in `--audio-language LANG`, the default one first. A
+   recording that declares others and not this one is refused, its tracks
+   listed;
+3. else the one its container marks as the **default** (Matroska
+   `FlagDefault`, an MP4 track enabled), else the first.
+
+`fdoc` says which on stderr, and `-v` lists them all:
+
+```text
+film: its sound tracks: 1 (AAC, eng), 2 (AAC, fra, "Doublage", default)
+```
+
+The others go **to no model**. Segments and parts hold the one read alone,
+and a recording that would go whole goes as a copy with that track alone, its
+packets not decoded (a transport stream's program map is rewritten without
+the others). One that cannot be copied so, a program stream or ASF, is read
+[in parts](#read-in-parts).
+
+The track's language is the speech's, and picks the
+[subtitles](#subtitles). `--audio-language` states it where the container is
+wrong or silent: with one track, or with `--audio-track`, that track is read
+whatever it declares. Languages are read from MP4, QuickTime, Matroska, WebM
+and transport streams (the ISO 639 descriptor); AVI, FLV, ASF and program
+streams declare none.
 
 ## Subtitles
 
@@ -398,10 +425,13 @@ is **in the language of the speech** and is **not partial**:
 
 - *Language*: the track's (Matroska `LanguageBCP47`, else `Language`,
   `eng` where absent as the format says; MP4 `elng`, else `mdhd`) and the
-  first sound track's are compared by their primary subtag, ISO 639-1 and
-  639-2 B/T alike (`en-GB` is `eng`, `fre` is `fra`); `und`, `mul`, `zxx`
-  and `mis` are not declared. Where either is not declared, only the
-  **default** track is taken.
+  speech's are compared by their primary subtag, ISO 639-1 and 639-2 B/T
+  alike (`en-GB` is `eng`, `fre` is `fra`); `und`, `mul`, `zxx` and `mis`
+  are not declared. The speech's is what `--audio-language` says, else what
+  the [sound track read](#several-sound-tracks) declares. Where either is
+  not declared, only the **default** track is taken; where the speech's is
+  not, that track may be a translation, which stderr and
+  `doc:parseWarnings` say (`SpeechLanguageUnknown`).
 - *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
   `urn:mpeg:dash:role:2011` `forced-subtitle` (as FFmpeg writes a forced
   disposition), a `tx3g` all-samples-forced flag, a `forc` track reference
@@ -489,7 +519,7 @@ speech is asked, each segment asked for its picture alone: a segment is the
 video's packets copied, so its sound goes with it, but no turn is taken
 from the answer. Read in parts (`--split=frames`), its sound is not cut or
 sent and no model is called: its frames are read by OCR alone. Where none
-of its frames can be decoded (a codec this build does not decode), the
+of its frames can be decoded (no ffmpeg is installed), the
 subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
@@ -563,14 +593,23 @@ send (an AIFF rewrapped as WAV) and what they are.
 In parts:
 
 ```rust,ignore
-use fluree_doc_media::{read_split, split, SplitOptions};
+use fluree_doc_media::{read_split, Decoder, SplitOptions};
 
-let (reading, cut) = read_split(&bytes, &SplitOptions::default(), &MyModel)?;
+let ffmpeg = fluree_doc_ffmpeg::Ffmpeg::find(None, Default::default());
+let decoder = Decoder { ffmpeg: ffmpeg.as_ref(), path: Some("talk.mp4".as_ref()) };
+let (reading, cut) = read_split(&bytes, &SplitOptions::default(), &decoder, &MyModel)?;
 // cut.parts: the sound's parts, each with offset_ms; cut.frames: the JPEGs
 // kept, each at time_ms. cut.media() names them as placed pictures, and
 // cut.frame_bytes(part) gives one's bytes, to read as a document's pictures;
 // time_frame_readings then puts what was read at each frame's time.
 ```
+
+The `Decoder` is the ffmpeg to run, or why there is none, and the
+recording's path if it has one; with none, the frames and a sound no model
+takes are left out, with why. `split_with` cuts without asking a model, and
+`split` without decoding anything. `SplitOptions::with_audio_track` chooses the sound track
+(`Probe::audio_track`, `Probe::audio_in`), and `one_sound_track` writes a
+recording again with it alone.
 
 [g-audio]: https://ai.google.dev/gemini-api/docs/audio
 [g-video]: https://ai.google.dev/gemini-api/docs/video-understanding
