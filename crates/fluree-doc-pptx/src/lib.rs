@@ -772,11 +772,16 @@ fn parse_slide<'c>(
     // The picture being read: its alternative text and title, and its
     // image's relationship id once its blip is read.
     let mut pic: Option<SlidePic> = None;
-    // Inside an `mc:AlternateContent`: whether in its fallback, and whether
-    // its choice placed a picture. A picture a fallback repeats for readers
-    // that cannot show the choice (a 3D model's, an ink drawing's still) is
-    // the same picture, and is not listed twice.
-    let (mut in_fallback, mut choice_pic) = (false, false);
+    // The `mc:AlternateContent`s the slide is inside, innermost last: for
+    // each, the pictures placed before it opened, and whether its fallback
+    // is being read after a choice that placed a picture. A picture a
+    // fallback repeats for readers that cannot show the choice (a 3D
+    // model's, an ink drawing's still) is the same picture, and is not
+    // listed twice, however deep the alternatives nest. `repeats` counts
+    // the fallbacks open that repeat a choice's picture, so a picture is
+    // told in one step whatever the depth.
+    let mut alternatives: Vec<(usize, bool)> = Vec::new();
+    let mut repeats = 0usize;
 
     loop {
         match r.read_event_into(&mut buf) {
@@ -784,7 +789,11 @@ fn parse_slide<'c>(
             Ok(Event::Eof) => break,
             // A picture that holds nothing names no image, and has no end
             // to close it by.
-            Ok(Event::Empty(e)) if local(e.name().as_ref()) == "pic" => {}
+            Ok(Event::Empty(e))
+                if matches!(
+                    local(e.name().as_ref()),
+                    "pic" | "AlternateContent" | "Fallback"
+                ) => {}
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
                 "t" => in_text = true,
                 "br" => push(&mut text, &mut cell, in_cell, " "),
@@ -802,9 +811,16 @@ fn parse_slide<'c>(
                 "pPr" => {
                     para_level = attr(&e, "lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
                 }
-                "AlternateContent" => choice_pic = false,
-                "Fallback" => in_fallback = true,
-                "pic" if !(in_fallback && choice_pic) => pic = Some(SlidePic::default()),
+                "AlternateContent" => alternatives.push((pictures.count, false)),
+                // Its choices come before it: one placed a picture where
+                // figures were made since the alternatives opened.
+                "Fallback" => {
+                    if let Some((before, repeating)) = alternatives.last_mut() {
+                        *repeating = pictures.count > *before;
+                        repeats += usize::from(*repeating);
+                    }
+                }
+                "pic" if repeats == 0 => pic = Some(SlidePic::default()),
                 "cNvPr" => {
                     if let Some(p) = pic.as_mut() {
                         p.descr = attr(&e, "descr").unwrap_or_default();
@@ -857,7 +873,16 @@ fn parse_slide<'c>(
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 "t" => in_text = false,
-                "Fallback" => in_fallback = false,
+                "Fallback" => {
+                    if let Some((_, repeating)) = alternatives.last_mut() {
+                        repeats -= usize::from(std::mem::take(repeating));
+                    }
+                }
+                "AlternateContent" => {
+                    if let Some((_, repeating)) = alternatives.pop() {
+                        repeats -= usize::from(repeating);
+                    }
+                }
                 "pic" => {
                     if let Some(SlidePic {
                         descr,
@@ -865,7 +890,6 @@ fn parse_slide<'c>(
                         rid: Some(rid),
                     }) = pic.take()
                     {
-                        choice_pic |= !in_fallback;
                         let alt = fluree_doc_ooxml::alt_text(&descr, &title);
                         pictures.count += 1;
                         let id = format!("figure-{page}-{}", pictures.count);
@@ -2119,5 +2143,60 @@ mod tests {
         assert_eq!(els.len(), 2);
         let rids: Vec<&str> = pictures.placed.iter().map(|(_, r)| r.as_str()).collect();
         assert_eq!(rids, ["rId1", "rId3"]);
+    }
+
+    #[test]
+    fn a_picture_a_fallback_repeats_is_listed_once_however_deep_the_alternatives_nest() {
+        let pic = |rid: &str| {
+            format!("<p:pic><p:blipFill><a:blip r:embed=\"{rid}\"/></p:blipFill></p:pic>")
+        };
+        let alternate = |choice: &str, fallback: &str| {
+            format!(
+                "<mc:AlternateContent><mc:Choice Requires=\"x\">{choice}</mc:Choice>\
+                 <mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+            )
+        };
+        let xml = slide(
+            &[
+                // Alternatives inside a fallback: past them, the fallback
+                // still repeats its choice's picture.
+                alternate(
+                    &pic("rId1"),
+                    &format!("{}{}", alternate("<p:sp/>", "<p:sp/>"), pic("rId2")),
+                ),
+                // A choice's picture inside alternatives of its own: the outer
+                // fallback repeats it, the inner one too.
+                alternate(&alternate(&pic("rId3"), &pic("rId4")), &pic("rId5")),
+                // A choice of no picture: its fallback's alternatives are read
+                // as alternatives, their own fallback a repeat.
+                alternate("<p:sp/>", &alternate(&pic("rId6"), &pic("rId7"))),
+                // An empty alternative opens nothing.
+                "<mc:AlternateContent/><mc:Fallback/>".to_string(),
+                pic("rId8"),
+            ]
+            .concat(),
+        );
+        let mut pictures = Pictures::default();
+        parse_slide(&xml, 0, &|_| None, &mut pictures, &mut Budget::default()).unwrap();
+        let rids: Vec<&str> = pictures.placed.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rids, ["rId1", "rId3", "rId6", "rId8"]);
+        // Thousands of alternatives deep, each picture told in one step.
+        fluree_doc_model::scaling::assert_linear(
+            "pictures inside deep alternatives",
+            2_000,
+            |n| {
+                slide(&format!(
+                    "{}{}{}",
+                    "<mc:AlternateContent><mc:Choice Requires=\"x\">".repeat(n),
+                    pic("rId1").repeat(n),
+                    "</mc:Choice></mc:AlternateContent>".repeat(n)
+                ))
+            },
+            |xml| {
+                let mut pictures = Pictures::default();
+                parse_slide(xml, 0, &|_| None, &mut pictures, &mut Budget::default()).unwrap();
+                assert!(!pictures.placed.is_empty());
+            },
+        );
     }
 }
