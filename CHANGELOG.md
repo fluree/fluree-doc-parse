@@ -6,7 +6,7 @@
   state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
   included; one left there is said on stderr in each case, an upload whose
   answer was lost among them. The key goes with the file to Google's
-  addresses alone.
+  addresses alone, and follows no redirect.
 
 - `Speaker 1` at the end of one part and `Speaker 1` at the start of the next
   are one turn only where speech runs through the cut: each part numbers the

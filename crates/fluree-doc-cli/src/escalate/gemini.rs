@@ -92,6 +92,18 @@ impl ApiKey {
     }
 }
 
+/// What makes the requests, each of at most `secs`. A redirect is not
+/// followed: the API key's header would go along to wherever it leads, and
+/// nothing asked here answers with one. It is a failure, as any status that
+/// is no success.
+fn agent(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(secs)))
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
 /// Which service a reader calls, and with what it signs in.
 enum Service {
     /// Vertex AI, with a service account's key traded for access tokens.
@@ -186,10 +198,7 @@ impl Reader {
         Ok(Reader {
             service,
             model: model.to_string(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
-                .build()
-                .into(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: FILES_HOST.into(),
             wait: std::thread::sleep,
             usage: std::sync::Mutex::new(Usage::default()),
@@ -710,10 +719,7 @@ fn delete_held() {
         Err(e) => std::mem::take(&mut *e.into_inner()),
     };
     for h in held {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(LAST_DELETE_SECS)))
-            .build()
-            .into();
+        let agent = self::agent(LAST_DELETE_SECS);
         if delete_file(&agent, &h.url, &h.key).is_err() {
             eprintln!(
                 "warning: interrupted: the file uploaded could not be deleted; the provider \
@@ -1032,11 +1038,17 @@ mod tests {
                 let (method, path) = (words.next().unwrap(), words.next().unwrap());
                 let (status, body) = answer(method, path);
                 let _ = tell.send(format!("{method} {path}"));
+                // A redirect's body is where it leads.
+                let (to, body) = match status {
+                    300..400 => (body.as_str(), ""),
+                    _ => ("", body.as_str()),
+                };
                 // Status 0: the connection is dropped with no answer.
                 if status > 0 {
                     let _ = write!(
                         c.get_mut(),
                         "HTTP/1.1 {status} X\r\nx-goog-upload-url: {here}/send\r\n\
+                         location: {to}\r\n\
                          connection: close\r\ncontent-length: {}\r\n\r\n{body}",
                         body.len()
                     );
@@ -1050,7 +1062,7 @@ mod tests {
         Reader {
             service: Service::Api(ApiKey("secret-key".into())),
             model: "m".into(),
-            agent: ureq::Agent::new_with_defaults(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: host.into(),
             wait: |_| {},
             usage: Default::default(),
@@ -1163,6 +1175,21 @@ mod tests {
     }
 
     #[test]
+    fn the_key_follows_no_redirect() {
+        let (elsewhere, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let (host, _) = files_api(move |_, _| (307, format!("{elsewhere}/x")));
+        let reader = reader_of(&host);
+        let uploaded = Uploaded {
+            name: "files/a".into(),
+            uri: String::new(),
+        };
+        assert!(reader.upload(b"x", "video/mp4", "d").0.is_err());
+        assert!(reader.state(&uploaded).is_err());
+        assert!(reader.delete(&uploaded).is_err());
+        assert_eq!(asked.try_iter().count(), 0);
+    }
+
+    #[test]
     fn a_recording_is_sent_inline_with_its_schema_as_structured_output() {
         let schema = serde_json::json!({ "type": "OBJECT", "properties": {} });
         let ask = Ask {
@@ -1240,7 +1267,7 @@ mod tests {
         let reader = Reader {
             service: api,
             model: "m".into(),
-            agent: ureq::Agent::new_with_defaults(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: FILES_HOST.into(),
             wait: std::thread::sleep,
             usage: Default::default(),
