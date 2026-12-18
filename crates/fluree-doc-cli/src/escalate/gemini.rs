@@ -153,7 +153,9 @@ impl Reader {
         self.read_typed(png, "image/png", prompt)
     }
 
-    /// Read one image of a stated media type.
+    /// Send one image of a stated media type with a prompt, and give back
+    /// what the model wrote: a transcription asked for by escalation, a
+    /// description asked for by `--describe-images` ([`Describer`]).
     ///
     /// Separate from [`Reader::read`] because a source image is passed through
     /// as it arrived: re-encoding a JPEG to PNG to fit one code path would
@@ -218,6 +220,24 @@ impl Reader {
             return Err(format!("reading stopped early: {reason}"));
         }
         Ok(text_of(&v))
+    }
+}
+
+/// A description is asked of the model as a transcription is, the same
+/// request with the engine's prompt
+/// ([`fluree_doc_image::describe::prompt`]): at temperature 0, so the same
+/// pixels are described alike in every run.
+impl fluree_doc_image::describe::Describer for Reader {
+    fn model(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
+    fn describe(
+        &self,
+        image: &fluree_doc_image::describe::Image,
+        prompt: &str,
+    ) -> fluree_doc_image::describe::Answer {
+        self.read_typed(&image.bytes, image.mime, prompt)
     }
 }
 

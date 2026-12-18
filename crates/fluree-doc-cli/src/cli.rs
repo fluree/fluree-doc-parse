@@ -388,6 +388,27 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub comments: bool,
 
+    /// Ask the configured model reader (`fdoc config gemini`) for a short
+    /// description of each picture: an image given on its own, the pictures
+    /// a DOCX, an XLSX, a PowerPoint 97-2003 deck or an e-mail places, a
+    /// PDF's figures and photographs
+    ///
+    /// Each written as a `doc:Description` after the figure it describes,
+    /// in every format, and recorded in `doc:descriptionReadings`. Not sent:
+    /// pictures under 48 × 400 pixels, those holding lines of text (OCR's),
+    /// a PDF's scanned pages. Each image once, shrunk to 768 pixels on its
+    /// long side, at most 64 a document. Works in any mode, and is an error
+    /// without a configured reader. Off by default: a description is a
+    /// model's sentence, not the document's.
+    #[arg(long)]
+    pub describe_images: bool,
+
+    /// The language descriptions are written in, as the model is told it
+    /// (`fr`, `German`); default: the language of the text the picture
+    /// shows, else English
+    #[arg(long, value_name = "LANGUAGE", requires = "describe_images")]
+    pub describe_language: Option<String>,
+
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own
     ///

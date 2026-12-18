@@ -1,0 +1,292 @@
+//! `fdoc convert --describe-images`: which pictures are sent to be
+//! described, read on their own, placed in a DOCX, drawn in a PDF. No model
+//! is called: the one configured has a key it cannot use, so each picture
+//! sent comes back dropped (`failed`), and the readings say what was sent.
+
+mod common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn scratch(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fdoc-describe-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A configuration home with a model reader configured whose key it cannot
+/// use, so nothing leaves the machine.
+fn model_home(dir: &Path) -> PathBuf {
+    let home = dir.join("model-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let key = home.join("key.json");
+    std::fs::write(&key, "{}").unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "mode = \"deterministic\"\n[escalation]\nprovider = \"gemini\"\n\
+             [escalation.gemini]\ncredentials = {:?}\n",
+            key.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    home
+}
+
+/// `fdoc convert <input> <args>` with the configuration in `home`: the exit
+/// code, stdout and stderr.
+fn run(input: &Path, home: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
+        .arg("convert")
+        .arg(input)
+        .args(args)
+        .env("FDOC_HOME", home)
+        .env_remove("FDOC_MODE")
+        .env_remove("FDOC_OCR_WORDS")
+        .env_remove("FDOC_TIER_RESULTS")
+        .env_remove("FDOC_OCR_MODELS")
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The `doc:descriptionReadings` of a DoCO graph, and its descriptions.
+fn readings_of(doco: &str) -> (Vec<serde_json::Value>, usize) {
+    let v: serde_json::Value = serde_json::from_str(doco).unwrap();
+    let graph = v["@graph"].as_array().unwrap();
+    let doc = graph
+        .iter()
+        .find(|n| n["@type"] == "foaf:Document")
+        .unwrap();
+    let readings = doc["doc:descriptionReadings"]["@value"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let descriptions = graph
+        .iter()
+        .filter(|n| n["@type"] == "doc:Description")
+        .count();
+    (readings, descriptions)
+}
+
+/// An image of `w` × `h` pixels, encoded as `format`: a photograph's
+/// gradients under noise, or, `text`, lines of dark marks on white.
+fn image(w: u32, h: u32, text: bool, format: image::ImageFormat) -> Vec<u8> {
+    let mut seed = 0x2545_f491_u32;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let n = (seed % 48) as u8;
+        if text {
+            let ink = (12..24).contains(&(y % 40)) && x % 10 < 6 && x < w * 3 / 4;
+            image::Rgb(if ink { [30, 30, 30] } else { [245, 245, 245] })
+        } else {
+            image::Rgb([
+                (x * 200 / w) as u8 + n,
+                (y * 200 / h) as u8 + n,
+                ((x + y) * 200 / (w + h)) as u8 + n,
+            ])
+        }
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), format)
+        .unwrap();
+    out
+}
+
+#[test]
+fn describing_with_no_reader_configured_is_an_error_that_says_so() {
+    let dir = scratch("none");
+    let input = dir.join("photo.png");
+    std::fs::write(&input, image(800, 600, false, image::ImageFormat::Png)).unwrap();
+    let home = dir.join("empty-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (code, out, err) = run(&input, &home, &["--describe-images"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("--describe-images"), "{err}");
+    assert!(err.contains("no provider is set"), "{err}");
+    assert!(err.contains("fdoc config gemini"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_photograph_read_on_its_own_is_sent_shrunk_and_one_of_text_is_not() {
+    let dir = scratch("bare");
+    let home = model_home(&dir);
+    let photo = dir.join("photo.png");
+    std::fs::write(&photo, image(2000, 1500, false, image::ImageFormat::Png)).unwrap();
+    let (code, out, err) = run(&photo, &home, &["-f", "doco", "--describe-images"]);
+    assert_eq!(code, 0, "{err}");
+    let (readings, descriptions) = readings_of(&out);
+    assert_eq!(readings.len(), 1, "{out}");
+    let r = &readings[0];
+    assert_eq!(r["image"], "p0_full");
+    assert_eq!(r["prompt"], "describe-image-v1");
+    assert_eq!(r["dropped"], "failed");
+    assert_eq!(r["sent"]["mime"], "image/jpeg");
+    assert_eq!(
+        (r["sent"]["width"].as_u64(), r["sent"]["height"].as_u64()),
+        (Some(768), Some(576))
+    );
+    // The reader could not be opened: no description, said once on stderr.
+    assert_eq!(descriptions, 0);
+    assert!(err.contains("1 picture(s) to describe"), "{err}");
+    assert!(
+        err.contains("warning: photo: no picture described: "),
+        "{err}"
+    );
+    assert!(!err.contains("photo_p0_full: no description"), "{err}");
+    // Without the flag, no reading is asked for.
+    let (_, out, _) = run(&photo, &home, &["-f", "doco"]);
+    assert!(readings_of(&out).0.is_empty());
+    // A page of text is OCR's.
+    let scan = dir.join("scan.png");
+    std::fs::write(&scan, image(1700, 2200, true, image::ImageFormat::Png)).unwrap();
+    let (code, out, err) = run(&scan, &home, &["-f", "doco", "--describe-images", "-v"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(readings_of(&out).0.is_empty(), "{out}");
+    assert!(err.contains("not described: it looks like text"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A DOCX of a paragraph and, after it, a picture of each part of `parts`
+/// (`(name, bytes)`), drawn in that order, the first part drawn twice.
+fn docx(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let picture = |i: usize| {
+        format!(
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"{i}\" name=\"Picture {i}\"/><a:graphic><a:graphicData>\
+             <pic:pic><pic:blipFill><a:blip r:embed=\"rId{i}\"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>\
+             </wp:inline></w:drawing></w:r></w:p>"
+        )
+    };
+    let mut drawn: Vec<usize> = (1..=parts.len()).collect();
+    drawn.push(1);
+    let body = format!(
+        "<w:document xmlns:w=\"w\" xmlns:a=\"a\" xmlns:r=\"r\" xmlns:wp=\"wp\" xmlns:pic=\"pic\"><w:body>\
+         <w:p><w:r><w:t>See the pictures.</w:t></w:r></w:p>{}</w:body></w:document>",
+        drawn.into_iter().map(picture).collect::<String>()
+    );
+    let rels: String = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            format!(
+                "<Relationship Id=\"rId{}\" Type=\"{rel}/image\" Target=\"media/{name}\"/>",
+                i + 1
+            )
+        })
+        .collect();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut buf);
+    let opts = zip::write::SimpleFileOptions::default();
+    z.start_file("word/document.xml", opts).unwrap();
+    z.write_all(body.as_bytes()).unwrap();
+    z.start_file("word/_rels/document.xml.rels", opts).unwrap();
+    z.write_all(format!("<Relationships>{rels}</Relationships>").as_bytes())
+        .unwrap();
+    for (name, bytes) in parts {
+        z.start_file(format!("word/media/{name}"), opts).unwrap();
+        z.write_all(bytes).unwrap();
+    }
+    z.finish().unwrap();
+    buf.into_inner()
+}
+
+#[test]
+fn a_documents_pictures_are_sent_once_each_and_its_icons_and_screens_are_not() {
+    let dir = scratch("docx");
+    let home = model_home(&dir);
+    let input = dir.join("report.docx");
+    std::fs::write(
+        &input,
+        docx(&[
+            (
+                "photo.jpg",
+                image(1200, 900, false, image::ImageFormat::Jpeg),
+            ),
+            ("icon.png", image(64, 64, false, image::ImageFormat::Png)),
+            (
+                "screen.png",
+                image(1000, 800, true, image::ImageFormat::Png),
+            ),
+            (
+                "drawing.emf",
+                b"\x01\x00\x00\x00 an EMF header, not decoded".to_vec(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images"]);
+    assert_eq!(code, 0, "{err}");
+    let (readings, descriptions) = readings_of(&out);
+    // The photograph alone, once, though it is drawn twice.
+    assert_eq!(readings.len(), 1, "{out}");
+    assert_eq!(readings[0]["image"], "m1");
+    assert_eq!(readings[0]["figure"], "figure-0-1");
+    assert_eq!(readings[0]["sent"]["width"], 768);
+    assert_eq!(descriptions, 0);
+    // Left out by choice, and quietly: no warning for the icon, the screen
+    // or the drawing.
+    assert!(!err.contains("not described"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pdfs_photograph_is_cut_from_its_page_and_sent() {
+    let dir = scratch("pdf");
+    let home = model_home(&dir);
+    // A page of a line of text and a photograph 400 × 300 points, drawn
+    // from 800 × 600 pixels.
+    let (w, h) = (800u32, 600u32);
+    let rgb = image::load_from_memory(&image(w, h, false, image::ImageFormat::Png))
+        .unwrap()
+        .to_rgb8()
+        .into_raw();
+    let content = "BT /F1 12 Tf 72 740 Td (Annual report of the harbour authority) Tj ET\n\
+                   q 400 0 0 300 72 380 cm /Im0 Do Q";
+    let pdf = common::pdf(
+        &[(612.0, 792.0)],
+        content,
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        &[(
+            "Im0".into(),
+            format!(
+                "/Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {}",
+                rgb.len()
+            ),
+            rgb,
+        )],
+    );
+    let input = dir.join("report.pdf");
+    std::fs::write(&input, pdf).unwrap();
+    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images"]);
+    assert_eq!(code, 0, "{err}");
+    let (readings, _) = readings_of(&out);
+    assert_eq!(readings.len(), 1, "{out}\n{err}");
+    let r = &readings[0];
+    assert_eq!(r["image"], "p0_d0");
+    assert_eq!(r["pageIndex"], 0);
+    assert_eq!(r["figure"], "figure-0-image0");
+    // Cut at twice its size in points, with the crop's margin, then shrunk.
+    assert_eq!(r["sent"]["width"], 768);
+    // Its description dropped, the page gains no figure for it.
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let figures = v["@graph"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["@type"] == "doco:Figure")
+        .count();
+    assert_eq!(figures, 0, "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}

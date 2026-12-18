@@ -111,6 +111,8 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         no_escalate: false,
         strict: false,
         comments: false,
+        describe_images: false,
+        describe_language: None,
         attachments: None,
         parse_attachments: false,
         reading_plan: None,

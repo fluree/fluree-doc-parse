@@ -140,6 +140,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         }
     };
     cfg.verbose = verbose;
+    // Descriptions asked for and nobody to ask them of: refused, not passed
+    // over, or a run would look described and hold none.
+    if args.describe_images {
+        if let Some(why) = crate::escalate::describe::check(&cfg.config) {
+            eprintln!("error: {why}");
+            return 2;
+        }
+        cfg.describe = Some(fluree_doc_image::describe::Options {
+            language: args.describe_language.clone(),
+            ..Default::default()
+        });
+    }
     // A flag beats the environment: an engine asked for on the command line
     // (`--ocr`, or `--mode ocr` or `vlm` with `--models`) reads the pixels,
     // whatever `FDOC_OCR_WORDS` holds (`--ocr` with `--ocr-words` is refused
@@ -1273,10 +1285,16 @@ fn convert_email(
     // converted with the message; any other file is a document of its own,
     // and this output does not hold it. So is an image read with no text in
     // it: the body holds nothing of it.
+    // A description is a model's sentence about the image, not its
+    // content: an image only described is not converted with the message.
+    let read_into_body =
+        |els: &[Element]| els.iter().any(|e| e.kind != fluree_doc_model::DESCRIPTION);
     let read: std::collections::HashSet<usize> = email
         .media
         .iter()
-        .filter(|m| (media.read.iter()).any(|(figure, els)| *figure == m.figure && !els.is_empty()))
+        .filter(|m| {
+            (media.read.iter()).any(|(figure, els)| *figure == m.figure && read_into_body(els))
+        })
         .filter_map(|m| email.media_attachment(m.source.part()?))
         .collect();
     let files: Vec<(&fluree_doc_model::Attachment, &[u8])> = email
@@ -1292,6 +1310,7 @@ fn convert_email(
     let notes = fluree_doc_model::Notes {
         unread_images: media.unread,
         ocr: media.ocr,
+        descriptions: media.descriptions,
         ..email.notes()
     };
     let mut elements = email.elements;
@@ -1646,6 +1665,9 @@ fn names_a_conversion(name: &str) -> bool {
 /// has none, so with no reader configured the honest output is nothing — and
 /// saying so matters more here than anywhere else, because an empty document
 /// is otherwise indistinguishable from a blank image.
+///
+/// With `--describe-images`, a picture that holds no lines of text (a
+/// photograph, a chart) is also described, after whatever was read in it.
 fn convert_image(
     data: Vec<u8>,
     src: &Source,
@@ -1653,11 +1675,49 @@ fn convert_image(
     args: &ConvertArgs,
     quiet: bool,
 ) -> Result<Rendered, String> {
+    // Prepared before it is read, so the image is decoded for it and
+    // dropped before OCR decodes it again: one decoded copy at a time.
+    let request = cfg
+        .describe
+        .as_ref()
+        .map(|o| fluree_doc_image::describe::image_request(&data, o));
+    let mut out = read_image(&data, src, cfg, args, quiet)?;
+    drop(data);
+    match request {
+        Some(Ok(request)) => {
+            let described =
+                crate::escalate::describe::describe(src.stem, vec![request], &cfg.config, quiet);
+            fluree_doc_image::describe::place(&mut out.elements, described.elements);
+            out.notes.descriptions = described.readings;
+        }
+        Some(Err(why)) => report_declined(src.stem, &[("p0_full".into(), why)], cfg.verbose, quiet),
+        None => {}
+    }
+    Ok(render(out.elements, src, args, out.sizes, &out.notes))
+}
+
+/// What reading a bare image made, to be rendered once it is described.
+struct ImageOut {
+    elements: Vec<Element>,
+    sizes: Vec<fluree_doc_model::PageSize>,
+    notes: fluree_doc_model::Notes,
+}
+
+/// A bare image read: by OCR, from words written for it, by a model's
+/// reading someone already has or the configured model, as a scanned PDF
+/// page is; its warnings said.
+fn read_image(
+    data: &[u8],
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    quiet: bool,
+) -> Result<ImageOut, String> {
     let stem = src.stem;
-    let format = fluree_doc_pdf::image::Format::sniff(&data).ok_or("not a recognised image")?;
+    let format = fluree_doc_pdf::image::Format::sniff(data).ok_or("not a recognised image")?;
     // Upright: a phone photo's page is the size the reader sees it at, as
     // OCR's is. Only the header is read.
-    let header = fluree_doc_image::header(&data).ok();
+    let header = fluree_doc_image::header(data).ok();
     let pages = header.map_or(1, |h| h.pages);
     if pages > 1 && !quiet {
         eprintln!("warning: {stem}: only the first of its {pages} pages is read");
@@ -1668,12 +1728,12 @@ fn convert_image(
     // and its reading, empty, listed should the model read nothing either.
     let mut ocr_read = None;
     if cfg.ocr.is_some() || cfg.ocr_words.is_some() {
-        match ocr_image(&data, header, src, cfg, quiet) {
+        match ocr_image(data, header, src, cfg, quiet) {
             // Whatever OCR's confidence in the words it took: it is reported
             // (`doc:ocrReadings`), not a reason to send the image to a model.
             // Whether a model reads an image OCR read is the run's to say.
             Ok(read) if read.read_something || !model_after => {
-                return Ok(render_image_ocr(read, src, args, quiet));
+                return Ok(image_ocr_out(read, src, args, quiet));
             }
             Ok(read) => {
                 if !quiet {
@@ -1691,7 +1751,7 @@ fn convert_image(
     }
     let (w, h) = header
         .map(|h| (h.width, h.height))
-        .or_else(|| fluree_doc_pdf::image::dimensions(&data))
+        .or_else(|| fluree_doc_pdf::image::dimensions(data))
         .filter(|&(w, h)| w > 0 && h > 0)
         .ok_or_else(|| format!("{} header declares no usable size", format.mime()))?;
     let mut doc = fluree_doc_pdf::image::page_of(w, h, false);
@@ -1707,7 +1767,7 @@ fn convert_image(
         .collect();
     let mut elements: Vec<Element> = Vec::new();
     let page = "p0_full";
-    let readings = match image_readings(stem, page, &data, format.mime(), cfg, cfg.escalate) {
+    let readings = match image_readings(stem, page, data, format.mime(), cfg, cfg.escalate) {
         Ok(readings) => readings,
         // OCR read it and took no word: the model failing leaves that
         // reading, as it leaves a placed picture's, not the conversion
@@ -1718,7 +1778,7 @@ fn convert_image(
                 if !quiet {
                     eprintln!("warning: {stem}: the configured model could not read it: {e}");
                 }
-                return Ok(render_image_ocr(read, src, args, quiet));
+                return Ok(image_ocr_out(read, src, args, quiet));
             }
             _ => return Err(e),
         },
@@ -1779,7 +1839,11 @@ fn convert_image(
         }
     }
     past_limits(stem, &notes, args.format, quiet);
-    Ok(render(elements, src, args, sizes, &notes))
+    Ok(ImageOut {
+        elements,
+        sizes,
+        notes,
+    })
 }
 
 /// The model readings of an image read whole, as a page: a reading someone
@@ -1906,6 +1970,9 @@ fn read_media_with(
         order.entry(m.tag()).or_insert(i);
     }
     let total = fluree_doc_model::pictures(media.clone()).len();
+    // Described apart from their reading, once it is done: each picture's
+    // bytes read again, one at a time, as they are read for it.
+    let to_describe = cfg.describe.as_ref().map(|o| (o, media.clone()));
     let mut reader = MediaReader {
         stem,
         cfg,
@@ -2061,7 +2128,68 @@ fn read_media_with(
             total - quiet_unread,
         );
     }
+    // Each description after the text read in its picture, with it.
+    if let Some((options, media)) = to_describe {
+        let described = describe_pictures(stem, media, bytes, options, cfg, quiet);
+        out.read.extend(
+            (described.elements.into_iter()).filter_map(|e| Some((e.describes.clone()?, vec![e]))),
+        );
+        out.descriptions = described.readings;
+    }
     out
+}
+
+/// The pictures a document places in its flow (`media`), described by the
+/// configured reader ([`fluree_doc_image::describe::picture_requests`]):
+/// each image once, read one at a time by `bytes`, within what one document
+/// sends. What was not sent is said ([`report_declined`]).
+fn describe_pictures(
+    stem: &str,
+    media: Vec<fluree_doc_model::Media>,
+    bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    options: &fluree_doc_image::describe::Options,
+    cfg: &TierConfig,
+    quiet: bool,
+) -> fluree_doc_image::describe::Described {
+    let asked = fluree_doc_image::describe::picture_requests(media, bytes, options);
+    report_declined(stem, &asked.declined, cfg.verbose, quiet);
+    crate::escalate::describe::describe(stem, asked.requests, &cfg.config, quiet)
+}
+
+/// Say on stderr what was not sent to be described: each picture that
+/// could not be read, by name; those past what one document sends, in one
+/// note; those left out by choice (under the floor, holding text, a scan)
+/// or in a format nothing here decodes (an EMF drawing, a GIF logo), each
+/// by name under `--verbose` only, as a signature's logo is in every
+/// e-mail.
+fn report_declined(
+    stem: &str,
+    declined: &[(String, fluree_doc_image::describe::Declined)],
+    verbose: bool,
+    quiet: bool,
+) {
+    use fluree_doc_image::describe::{Allowance, Declined};
+    if quiet {
+        return;
+    }
+    let mut past = 0usize;
+    for (name, why) in declined {
+        match why {
+            Declined::PastAllowance => past += 1,
+            Declined::Unreadable(e) => eprintln!("warning: {stem}_{name}: not described: {e}"),
+            other if verbose => eprintln!("note: {stem}_{name}: not described: {other}"),
+            _ => {}
+        }
+    }
+    if past > 0 {
+        let a = Allowance::DOCUMENT;
+        eprintln!(
+            "note: {stem}: {past} picture(s) not described, past the {} images or {} MiB one \
+             document sends",
+            a.images,
+            a.bytes >> 20
+        );
+    }
 }
 
 /// The notes for a document's images not sent to the model: past
@@ -2641,13 +2769,17 @@ fn warn_listed_scores(
 
 /// The output of a bare image as OCR read it ([`ocr_image`]), warned about
 /// as a PDF's page nothing read is.
-fn render_image_ocr(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> Rendered {
+fn image_ocr_out(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> ImageOut {
     warn_listed_scores(read.scores, &read.notes.ocr, quiet);
     if let (Some(note), false) = (read.notes.summary(), quiet) {
         eprintln!("warning: {}: {note}", src.stem);
     }
     past_limits(src.stem, &read.notes, args.format, quiet);
-    render(read.elements, src, args, read.sizes, &read.notes)
+    ImageOut {
+        elements: read.elements,
+        sizes: read.sizes,
+        notes: read.notes,
+    }
 }
 
 /// What OCR made of a bare image.
@@ -3415,6 +3547,12 @@ fn convert_pdf(
     if let Some(keep) = pages {
         a.elements.retain(|e: &Element| keep.contains(&e.page));
     }
+    // After every reading of the pages, so a description follows the text
+    // the figure ends up with; on the pages asked for.
+    let descriptions = match &cfg.describe {
+        Some(options) => describe_pdf(stem, &mut a, &doc, &raw, pages, options, cfg, quiet),
+        None => Vec::new(),
+    };
     // The elements are those written from here, but for the notes: their
     // tables' copies are spent, the document read short to the most pages
     // whose glyphs and copies fit, before the notes, the pages and the
@@ -3519,6 +3657,7 @@ fn convert_pdf(
             .collect(),
         info: fluree_doc_pdf::info::read(&raw),
         ocr,
+        descriptions,
         attachments: embedded.iter().map(|f| f.info.clone()).collect(),
         ..Default::default()
     };
@@ -3548,6 +3687,76 @@ fn convert_pdf(
         notes.unread_regions.clear();
     }
     Ok(render(a.elements, src, args, sizes, &notes))
+}
+
+/// A PDF's figures and photographs described by the configured reader
+/// ([`fluree_doc_pdf::describe::plan`]): each cut from its page's render,
+/// one page at a time, prepared and charged to what one document sends
+/// ([`fluree_doc_image::describe::crop_request`]), sent, and each
+/// description placed after its figure; a photograph with no figure around
+/// it gets one, where its description was kept. The readings, for the
+/// notes.
+#[allow(clippy::too_many_arguments)]
+fn describe_pdf(
+    stem: &str,
+    a: &mut fluree_doc_pdf::document::Analysis,
+    doc: &fluree_doc_pdf::Document,
+    pdf: &hayro_syntax::Pdf,
+    pages: Option<&[usize]>,
+    options: &fluree_doc_image::describe::Options,
+    cfg: &TierConfig,
+    quiet: bool,
+) -> Vec<fluree_doc_model::DescriptionReading> {
+    use fluree_doc_image::describe::{self, Declined};
+    let plan = fluree_doc_pdf::describe::plan(
+        doc,
+        &a.elements,
+        &a.figures,
+        pages,
+        options.allowance.images,
+    );
+    // Left out by choice: named under `--verbose`, as a placed picture is.
+    if cfg.verbose && !quiet {
+        for (name, why) in &plan.declined {
+            let why = match *why {
+                "text" => "it holds text, which OCR reads".to_string(),
+                "small" => format!(
+                    "its pixels are under the {} × {} a model is sent",
+                    fluree_doc_model::MIN_SHORT_SIDE_PX,
+                    fluree_doc_model::MIN_LONG_SIDE_PX
+                ),
+                _ => "a scanned page, which OCR reads".to_string(),
+            };
+            eprintln!("note: {stem}_{name}: not described: {why}");
+        }
+    }
+    let mut declined: Vec<(String, Declined)> = Vec::new();
+    declined.extend((0..plan.past).map(|_| (String::new(), Declined::PastAllowance)));
+    let mut left = options.allowance;
+    let mut requests = Vec::new();
+    fluree_doc_pdf::describe::for_each_crop(pdf, doc, &plan, |c, pixels| {
+        let asked = describe::crop_request(
+            &c.name,
+            c.page,
+            c.figures.clone(),
+            pixels,
+            c.drawing,
+            options,
+            &mut left,
+        );
+        match asked {
+            Ok(r) => requests.push(r),
+            Err(why) => declined.push((c.name.clone(), why)),
+        }
+    });
+    report_declined(stem, &declined, cfg.verbose, quiet);
+    let described = crate::escalate::describe::describe(stem, requests, &cfg.config, quiet);
+    let figures: Vec<&str> = (described.elements.iter())
+        .filter_map(|e| e.describes.as_deref())
+        .collect();
+    fluree_doc_pdf::describe::insert_figures(&mut a.elements, &plan, &figures);
+    describe::place(&mut a.elements, described.elements);
+    described.readings
 }
 
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF

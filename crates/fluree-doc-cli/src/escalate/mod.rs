@@ -9,6 +9,7 @@
 //! With nothing configured this module is never entered and the binary makes
 //! no network connection at all.
 
+pub(crate) mod describe;
 pub(crate) mod gemini;
 pub(crate) mod jobs;
 
@@ -163,13 +164,13 @@ fn in_batches<B: AsRef<[u8]>>(
 
 /// What a reader answers for one image: its text, `None` for an image with
 /// nothing printed on it, or why it could not be read.
-type Answer = Result<Option<String>, String>;
+pub(crate) type Answer = Result<Option<String>, String>;
 
 /// `read` applied to each of `items` by up to `workers` threads, the
 /// results in the order of `items`. A panic in `read` is not caught: the
 /// scope raises it again once the threads are joined, as it would be raised
 /// on one thread.
-fn read_each<T: Sync>(
+pub(crate) fn read_each<T: Sync>(
     items: &[T],
     workers: usize,
     read: impl Fn(&T) -> Answer + Sync,

@@ -472,6 +472,9 @@ pub(crate) struct TierConfig {
     pub emit_anchors: bool,
     /// Call the configured reader during this run.
     pub escalate: bool,
+    /// Describe pictures with the configured reader, and how
+    /// (`--describe-images`): checked configured before it is set.
+    pub describe: Option<fluree_doc_image::describe::Options>,
     /// The mode this run reads in ([`Self::resolve_mode`]).
     pub mode: crate::mode::Mode,
     /// What the config file says, loaded once per invocation rather than per
@@ -500,6 +503,7 @@ impl TierConfig {
             ocr: None,
             emit_anchors: std::env::var_os("FDOC_VLM_ANCHORS").is_some(),
             escalate: false,
+            describe: None,
             mode: crate::mode::Mode::Deterministic,
             config: crate::config::Config::default(),
             config_path: None,
