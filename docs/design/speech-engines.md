@@ -115,11 +115,13 @@ other run, whisper.cpp's threads spinning while they waited for a core.)
 ### Decoded by ffmpeg
 
 The tables above were measured when symphonia decoded the sound, its channels
-averaged. ffmpeg as it is run now adds them instead, in a stereo recording
-whose codec decodes to floats (AAC, MP3): the sound is 3 dB louder, and its
-peaks are clipped (455 samples of the report, up to 1.36). Both recordings
-here are stereo. Measured again with ffmpeg 8.0.1, the detector on, four
-threads, two runs each giving the same text:
+averaged. The ones below were measured with ffmpeg 8.0.1, the detector on,
+four threads, two runs each giving the same text, **before its mix was
+fixed**: the channels of a stereo recording whose codec decodes to floats
+(AAC, MP3) were added, 3 dB louder, and their peaks clipped (455 samples of
+the report, up to 1.36). Both recordings here are stereo. They are
+[averaged now](ffmpeg.md#mixing-channels), and the loudest sample of either is no
+louder than in the file.
 
 | | | wall (load) | peak memory | vs the model | vs faster-whisper |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -132,11 +134,11 @@ threads, two runs each giving the same text:
 
 Peak memory is `fdoc`'s; ffmpeg's own 16 MiB are beside it.
 
-The level is what changed the words, and the first turn's time: the same
-decoding with the channels averaged starts the report at 0:03 again, as the
-model does, and not at 0:01, where the louder sound before the first word
-passed the detector for speech. Words otherwise than the model's, the detector
-on, five beams:
+The level is what had changed the words, and the first turn's time: with the
+channels averaged the report starts at 0:03, as the model has it, and not at
+0:01, where the louder sound before the first word passed the detector for
+speech. Words otherwise than the model's, the detector on, five beams; the
+rows that average are the mix as it is now:
 
 | | tiny | base | small | small-q8_0 |
 | --- | ---: | ---: | ---: | ---: |
@@ -150,8 +152,9 @@ on, five beams:
 whisper.cpp's author also publishes small with its weights in 8 bits
 (`small-q8_0`) and in 5 (`small-q5_1`). Both against small, with base as the
 low mark, on the same recordings as below and above, decoded by ffmpeg; the
-models taken in turn, two passes, each giving the same text. Words otherwise
-than the model's reading:
+models taken in turn, two passes, each giving the same text. The report and
+the extract, both stereo, were measured before the [mix was
+fixed](#decoded-by-ffmpeg). Words otherwise than the model's reading:
 
 | | base | small | small-q8_0 | small-q5_1 |
 | --- | ---: | ---: | ---: | ---: |
@@ -161,8 +164,8 @@ than the model's reading:
 | German | 8.8 % | 5.5 % | 5.5 % | 6.9 % |
 | English, clean | 5.1 % | 6.2 % | 6.2 % | 5.9 % |
 | English, noisy | 11.0 % | 5.6 % | 5.6 % | 8.5 % |
-| the report | 4.3 % | 3.9 % | 5.2 % | 5.0 % |
-| the extract | 2.8 % | 2.1 % | 2.1 % | 2.1 % |
+| the report, before the mix was fixed | 4.3 % | 3.9 % | 5.2 % | 5.0 % |
+| the extract, before the mix was fixed | 2.8 % | 2.1 % | 2.1 % | 2.1 % |
 
 Wall time in seconds, the load average at the start in brackets, both passes:
 
@@ -274,8 +277,7 @@ cap.
   2.3 GiB.
 - **Times.** With the detector, the first turn starts at 3.58 s, where the
   model places it (0:03); without it, at 0:00: Whisper times the stretch it
-  heard, silence before the speech included. As ffmpeg decodes it, 3 dB
-  [louder](#decoded-by-ffmpeg), that turn starts at 0:01. Turns are longer than the
+  heard, silence before the speech included. Turns are longer than the
   model's, which cuts at each change of voice: the report is two or three
   turns, against the model's four, of three speakers.
 - **Speed.** Base heard these recordings 13 to 29 times faster than they
