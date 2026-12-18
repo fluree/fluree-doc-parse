@@ -100,9 +100,13 @@ once what OCR read is known (`Prepared::decide`):
   and is described.
 
 For a PDF's picture, the reading weighed is that of the routed regions
-lying mostly in the crop, or holding it (`OcrEvidence::of_region`); for a
-bare image or a placed picture, the reading of the whole picture
-(`OcrEvidence::of_picture`).
+lying mostly in the crop, or holding it (`OcrEvidence::of_region`), each
+region's words found by its index among the page's routed regions and
+counted in the share of its characters that lie in the crop: a figure cut
+from part of a larger picture is not given the words of the rest. The
+confidence is the reading's, which a page read whole gives for all its
+regions. For a bare image or a placed picture, the reading of the whole
+picture (`OcrEvidence::of_picture`).
 
 ### The lines probe, measured
 

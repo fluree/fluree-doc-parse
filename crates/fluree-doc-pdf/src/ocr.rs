@@ -321,6 +321,29 @@ fn mean_and_min(confs: impl Iterator<Item = f64>) -> (Option<f64>, Option<f64>) 
 }
 
 impl Injected {
+    /// Each region the reading was to read ([`Injected::regions`]), with
+    /// the words taken in it ([`Injected::regions_taken`]). The two are
+    /// keyed apart: `regions_taken` by the region's index among the page's
+    /// routed regions, `regions` by place, every routed region in order for
+    /// a page read whole and the one read for a region's reading
+    /// (`Crop::Region(i)`, region `i`), so a region's words are found by
+    /// its routed index, not its place in `regions`.
+    pub fn region_words(&self) -> Vec<(BBox, usize)> {
+        let routed = |place: usize| match self.crop {
+            Crop::Region(i) => i,
+            Crop::Page => place,
+        };
+        (self.regions.iter().enumerate())
+            .map(|(place, region)| {
+                let words = (self.regions_taken.iter())
+                    .filter(|(i, _)| *i == routed(place))
+                    .map(|(_, n)| n)
+                    .sum();
+                (*region, words)
+            })
+            .collect()
+    }
+
     fn new(page: usize, crop: Crop) -> Self {
         Injected {
             page,

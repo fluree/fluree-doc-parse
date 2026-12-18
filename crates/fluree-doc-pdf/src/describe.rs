@@ -338,34 +338,56 @@ impl OcrEvidence {
 
     /// Of a picture of a PDF page, cut at `bbox` (display frame) on `page`:
     /// the readings of the regions OCR read that lie mostly in it, or that
-    /// it lies mostly in ([`INSIDE_FIGURE`]), each region's words counted.
-    /// `None` where OCR read no such region: the picture was not read (no
-    /// engine, no words written for it, or a picture the router sends no
-    /// reader), and the description is decided without OCR.
+    /// it lies mostly in ([`INSIDE_FIGURE`]). `None` where OCR read no such
+    /// region: the picture was not read (no engine, no words written for
+    /// it, or a picture the router sends no reader), and the description is
+    /// decided without OCR.
+    ///
+    /// A region's words are counted as far as they are the crop's: in the
+    /// share of the region's characters ([`crate::ocr::Injected::chars`],
+    /// by their centre) that lie in the crop, all of them for a region the
+    /// crop holds whole. A crop that is part of a larger region (one of two
+    /// figures cut from one picture) is not given the words of the rest,
+    /// which its cover does not count either. The confidence is the
+    /// reading's, which a reading of several regions gives for them all.
     pub fn of_region(
         injected: &[crate::ocr::Injected],
         page: usize,
         bbox: &BBox,
     ) -> Option<OcrEvidence> {
+        let centre = |c: &BBox| ((c.x0 + c.x1) * 0.5, (c.y0 + c.y1) * 0.5);
         let mut taken: Vec<(&crate::ocr::Injected, usize)> = Vec::new();
         for r in injected.iter().filter(|r| r.page == page) {
-            let read: Vec<usize> = (r.regions.iter().enumerate())
-                .filter(|(_, region)| {
-                    crate::figure::share_inside(region, bbox) >= INSIDE_FIGURE
-                        || crate::figure::share_inside(bbox, region) >= INSIDE_FIGURE
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if read.is_empty() {
+            let mut read = false;
+            let mut words = 0.0;
+            for (region, n) in r.region_words() {
+                if crate::figure::share_inside(&region, bbox) < INSIDE_FIGURE
+                    && crate::figure::share_inside(bbox, &region) < INSIDE_FIGURE
+                {
+                    continue;
+                }
+                read = true;
+                let (mut all, mut here) = (0usize, 0usize);
+                for c in &r.chars {
+                    let (x, y) = centre(c);
+                    if region.contains(x, y) {
+                        all += 1;
+                        here += usize::from(bbox.contains(x, y));
+                    }
+                }
+                words += if all == 0 {
+                    n as f64
+                } else {
+                    n as f64 * here as f64 / all as f64
+                };
+            }
+            if !read {
                 continue;
             }
             let words = if r.refused.is_some() {
                 0
             } else {
-                (r.regions_taken.iter())
-                    .filter(|(i, _)| read.contains(i))
-                    .map(|(_, n)| n)
-                    .sum()
+                words.round() as usize
             };
             taken.push((r, words));
         }
@@ -694,8 +716,8 @@ mod tests {
         assert!(none.candidates.is_empty());
     }
 
-    /// An OCR reading of `page`, `regions` read with the words taken in
-    /// each, its characters boxed at `chars`.
+    /// A whole OCR reading of `page`, `regions` read with the words taken
+    /// in each, its characters boxed at `chars`.
     fn injected(
         page: usize,
         regions: Vec<BBox>,
@@ -705,7 +727,7 @@ mod tests {
     ) -> crate::ocr::Injected {
         crate::ocr::Injected {
             page,
-            crop: crate::ocr::Crop::Region(0),
+            crop: crate::ocr::Crop::Page,
             refused: None,
             taken: taken.iter().map(|(_, n)| n).sum(),
             dropped: 0,
@@ -770,6 +792,49 @@ mod tests {
         let mut refused = read;
         refused[0].refused = Some("words off the picture");
         assert_eq!(OcrEvidence::of_picture(&refused, 600.0, 800.0).words, 0);
+    }
+
+    #[test]
+    fn a_regions_reading_is_counted_by_its_routed_index() {
+        // The reading of a page's third routed region: its one region, its
+        // words keyed by the region's index on the page, 2.
+        let region = bbox(100.0, 100.0, 300.0, 200.0);
+        let chars: Vec<BBox> = (0..12)
+            .map(|i| {
+                let x = 105.0 + 15.0 * f64::from(i);
+                bbox(x, 120.0, x + 10.0, 130.0)
+            })
+            .collect();
+        let mut read = injected(1, vec![region], vec![(2, 12)], chars, 0.99);
+        read.crop = crate::ocr::Crop::Region(2);
+        assert_eq!(read.region_words(), [(region, 12)]);
+        let got = OcrEvidence::of_region(&[read], 1, &region).unwrap();
+        assert_eq!(got.words, 12, "{got:?}");
+    }
+
+    #[test]
+    fn a_crop_that_is_part_of_a_region_is_given_the_words_of_its_part() {
+        // One picture read as one region, two figures cut from it: twenty
+        // characters in its left half, none in its right.
+        let region = bbox(0.0, 0.0, 400.0, 200.0);
+        let chars: Vec<BBox> = (0..20)
+            .map(|i| {
+                let (x, y) = (
+                    10.0 + 18.0 * f64::from(i % 10),
+                    20.0 + 40.0 * f64::from(i / 10),
+                );
+                bbox(x, y, x + 12.0, y + 20.0)
+            })
+            .collect();
+        let read = vec![injected(1, vec![region], vec![(0, 30)], chars, 0.99)];
+        let left = OcrEvidence::of_region(&read, 1, &bbox(0.0, 0.0, 200.0, 200.0)).unwrap();
+        let right = OcrEvidence::of_region(&read, 1, &bbox(200.0, 0.0, 400.0, 200.0)).unwrap();
+        assert_eq!((left.words, right.words), (30, 0), "{left:?} {right:?}");
+        assert_eq!(right.cover, 0.0);
+        // The top left quarter holds the first line's ten characters: half
+        // the characters, half the words.
+        let top = OcrEvidence::of_region(&read, 1, &bbox(0.0, 0.0, 200.0, 50.0)).unwrap();
+        assert_eq!(top.words, 15, "{top:?}");
     }
 
     #[test]
