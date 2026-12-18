@@ -135,6 +135,7 @@ pub enum Commands {
     ///
     /// Examples:
     ///   fdoc config gemini --credentials ~/sa-key.json
+    ///   fdoc config gemini --api-key-file ~/.config/gemini-api-key
     ///   fdoc config show
     Config {
         #[command(subcommand)]
@@ -233,7 +234,8 @@ pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
     /// transcript, an email, a PNG, JPEG or TIFF image, a Word, Excel or
     /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
-    /// file, an EPUB book, RTF, a media asset or a record)
+    /// file, an EPUB book, RTF, an audio or video recording, a media asset
+    /// or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 
@@ -389,6 +391,17 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub comments: bool,
 
+    /// Also ask for a description of each shot of a video, each placed at
+    /// its time as a description (`doc:Description`)
+    ///
+    /// A recording's speech, and a video's text on the screen, are always
+    /// asked for: they are its content. A shot's description is the
+    /// model's text, not the recording's, so it is asked for only with
+    /// this flag. A recording is read by the configured model, or its
+    /// answer given with --tier-results, in any mode.
+    #[arg(long)]
+    pub describe_shots: bool,
+
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own
     ///
@@ -467,18 +480,25 @@ pub enum ConfigCommands {
         /// Value; `true`/`false` and integers keep their type
         value: String,
     },
-    /// Configure Google Vertex AI as the deep reader
+    /// Configure Gemini as the deep reader, on Vertex AI or the Gemini API
     ///
-    /// Point this at a service-account JSON key holding the Vertex AI User
-    /// role. The key is validated here rather than mid-batch.
+    /// Vertex AI: point --credentials at a service-account JSON key holding
+    /// the Vertex AI User role. The Gemini API (Google AI Studio): point
+    /// --api-key-file at a file holding the API key alone. The file is
+    /// checked here rather than mid-batch; the key itself is never written
+    /// to the config.
+    #[command(group(clap::ArgGroup::new("service").required(true).args(["credentials", "api_key_file"])))]
     Gemini {
-        /// Path to the service-account JSON key
+        /// Path to the service-account JSON key (Vertex AI)
         #[arg(long, value_name = "FILE")]
-        credentials: PathBuf,
-        /// Cloud project; read from the key file when omitted
-        #[arg(long, value_name = "ID")]
+        credentials: Option<PathBuf>,
+        /// Path to a file holding a Gemini API key (the Gemini API)
+        #[arg(long, value_name = "FILE")]
+        api_key_file: Option<PathBuf>,
+        /// Cloud project, for Vertex AI; read from the key file when omitted
+        #[arg(long, value_name = "ID", conflicts_with = "api_key_file")]
         project: Option<String>,
-        /// Model name, passed to Vertex unchanged
+        /// Model name, passed to the service unchanged
         #[arg(long, value_name = "NAME")]
         model: Option<String>,
     },

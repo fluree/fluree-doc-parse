@@ -41,6 +41,61 @@ pub(crate) fn read_image(
     }
 }
 
+/// How long a recording's reading may take, its answer read whole: ten
+/// minutes. The model listens to the whole recording and writes its
+/// transcript, tens of thousands of tokens for an hour of talk, and a
+/// request given up and made again is paid for again, so the bound is
+/// set well past the slowest reading rather than near an image's.
+const MEDIA_TIMEOUT_SECS: u64 = 600;
+
+/// The configured model, as `fluree-doc-media` asks one: the recording sent
+/// inline as one part, the engine's prompt after it, the answer asked as
+/// JSON that follows the engine's schema.
+pub(crate) struct MediaReader {
+    reader: gemini::Reader,
+    model: String,
+}
+
+impl MediaReader {
+    /// The configured reader, or why there is none.
+    pub(crate) fn open(config: &Config) -> Result<MediaReader, String> {
+        Ok(MediaReader {
+            reader: open_reader(config)?,
+            model: config.model().to_string(),
+        })
+    }
+
+    /// What its requests were billed so far.
+    pub(crate) fn usage(&self) -> gemini::Usage {
+        self.reader.usage()
+    }
+}
+
+/// The configured Gemini reader, on the service the config names
+/// ([`Config::gemini_auth`]), or why there is none.
+fn open_reader(config: &Config) -> Result<gemini::Reader, String> {
+    gemini::Reader::open(&config.gemini_auth()?, config.model())
+}
+
+impl fluree_doc_media::Model for MediaReader {
+    fn name(&self) -> Option<&str> {
+        Some(&self.model)
+    }
+
+    fn answer(&self, media: &[u8], request: &fluree_doc_media::Request) -> Result<String, String> {
+        self.reader
+            .generate(&gemini::Ask {
+                media,
+                mime: request.mime,
+                prompt: &request.prompt,
+                schema: Some(&request.schema),
+                max_output_tokens: request.max_output_tokens,
+                timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
+            })?
+            .ok_or_else(|| "the model answered nothing".into())
+    }
+}
+
 /// What [`read_images`] gives, by crop.
 #[derive(Default)]
 pub(crate) struct ImagesRead {
@@ -75,12 +130,7 @@ pub(crate) fn read_images<'b>(
     if images.is_empty() {
         return Ok(out);
     }
-    let gemini = &config.escalation.gemini;
-    let credentials = gemini
-        .credentials
-        .as_deref()
-        .ok_or("no credentials are set for gemini")?;
-    let reader = gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?;
+    let reader = open_reader(config)?;
     if verbose {
         eprintln!(
             "{}: reading {} image(s) as one page each with {}",
@@ -112,6 +162,9 @@ pub(crate) fn read_images<'b>(
             Ok(None) => out.empty.push(crop.to_string()),
             Err(e) => out.failures.push((crop.to_string(), e)),
         }
+    }
+    if verbose {
+        eprintln!("{}: {}", file.display(), reader.usage());
     }
     Ok(out)
 }
@@ -264,12 +317,7 @@ pub(crate) fn read_document(
     if crops.is_empty() {
         return Ok(Readings::default());
     }
-    let gemini = &config.escalation.gemini;
-    let credentials = gemini
-        .credentials
-        .as_deref()
-        .ok_or("no credentials are set for gemini")?;
-    let reader = gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?;
+    let reader = open_reader(config)?;
 
     // The addresses the file states, so the reader is told rather than left
     // to invent one.
@@ -285,7 +333,7 @@ pub(crate) fn read_document(
     }
 
     let workers = config.escalation.concurrency.clamp(1, 32).min(crops.len());
-    read_crops(
+    let read = read_crops(
         &crops,
         workers,
         |crop| {
@@ -293,7 +341,11 @@ pub(crate) fn read_document(
             escalate::prompt_for_crop_with(crop, hints, &anchors)
         },
         |crop, prompt| reader.read(&crop.png, prompt),
-    )
+    );
+    if verbose {
+        eprintln!("{}: {}", file.display(), reader.usage());
+    }
+    read
 }
 
 /// Read every crop with `read`, prompted by `prompt`, on `workers` threads,

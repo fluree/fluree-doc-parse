@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
+  as well as on Vertex AI with a service account's key: `fdoc config gemini
+  --api-key-file <file>` names a file holding the key
+  (`escalation.gemini.api_key_file`; the config never holds the key
+  itself), or, with no
+  credential file in the config, `GEMINI_API_KEY` gives it. A file the
+  config names always wins over the variable, so a key set in a shell for
+  other tools never moves a Vertex AI deployment onto a service with other
+  terms; a config naming both files is refused, and `fdoc config gemini`
+  removes the other when it sets one. The key is sent in the
+  `x-goog-api-key` header, never in the URL, and replaced by `[redacted]` in
+  any message that quotes it. Both services are sent the same
+  `generateContent` body, which the Gemini API's pages document field for
+  field (checked 2026-12-18), and a recording is held to the same 20 MB
+  request. A request the service refuses now says what it said
+  (`INVALID_ARGUMENT: …`), not only its status, and `--verbose` prints the
+  tokens each document's requests were billed (`usageMetadata`: prompt,
+  response, thinking).
+
+- Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3`) by
+  one call to a multimodal model, the library making none: WAV, AIFF, MP3,
+  AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG transport and
+  program streams, FLV and ASF are recognised by their content
+  (`fluree_doc_read::Kind::Media`; not a HEIF, AVIF or WebP image, a short
+  text that happens to open with sync bytes, or a UTF-16 text) and their
+  containers read, without decoding and against hostile lengths, for their
+  duration (none where it is stated as zero; a chained Ogg file's links
+  added up), tracks and codecs. `request` gives the media type Vertex AI
+  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  and a JSON schema within Vertex's structured-output subset, and refuses a
+  recording past one inline request (20 MB, base64 included), an hour of
+  audio or 45 minutes of video; `place` reads the answer, dropping and
+  counting in `doc:parseWarnings` each entry that does not hold (one stating
+  a field twice included; an answer stating a list twice is refused), and
+  puts speech (turns, by the transcript reader's `utterance_turns`), the
+  text on the screen (`doc:onScreen`) and, with `--describe-shots`, each
+  shot (a timed `doc:Description`) on one timeline, the reading recorded as
+  a `TranscriptionReading` in `Notes::transcriptions`
+  (`doc:transcriptionReadings`): a record of its own beside
+  `DescriptionReading`, as one call makes a whole recording's elements and
+  names no figure. `Sent` gains `duration_ms`, written `duration_ms` as
+  `start_ms` and `end_ms` are, what audio and video are billed by. `fdoc`
+  sends a recording to the configured Gemini model in any mode, as it has no
+  other reading, or reads the answer from `--tier-results`
+  (`<stem>_media.json`), which for a run of recordings alone needs no OCR
+  assets; without either, or with `--no-escalate`, a recording is refused
+  saying what to set, and an e-mail's recording attachment is listed as not
+  converted, with why. A `media` fuzz target reads both halves.
+
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`
@@ -20,7 +69,7 @@
   (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
   `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
   output of a document without these elements, but a media asset's JSON
-  (below). No reader produces them yet.
+  (below).
 - A media asset's section titles carry their span as `time`, not as a
   `turn` with no speaker: a turn is speech. In `--format json` a section
   title's `"turn": {"start_ms": …, "end_ms": …}` is now

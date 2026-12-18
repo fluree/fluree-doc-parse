@@ -23,6 +23,7 @@ fdoc convert printed.xps
 fdoc convert call.vtt
 fdoc convert reply.eml
 fdoc convert episode.axf
+fdoc convert talk.mp3                      # with a model configured
 fdoc convert article.xml --reading-plan plan.json
 ```
 
@@ -55,7 +56,9 @@ By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx
 text file that writes Markdown's markup is read as Markdown. A transcript or an email is
 also recognised by its content whatever its name, because both often arrive
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
-[Email](email.md#detection). A PDF-only command given another format fails cleanly rather
+[Email](email.md#detection). An audio or video recording is recognised by its
+container (WAV, MP3, MP4, WebM, …), and read only by a multimodal model:
+see [Audio and video](audio-video.md). A PDF-only command given another format fails cleanly rather
 than producing empty output.
 
 A format with no reader yet is refused by name: `convert` fails on it with

@@ -1,14 +1,24 @@
-//! Google Vertex AI as the deep reader.
+//! Gemini as the deep reader, on Vertex AI or on the Gemini API.
 //!
-//! Service-account credentials only. A key file is a thing a user can put on
-//! a machine and revoke centrally, which is what a batch job wants; the
-//! interactive flows are for a person at a terminal and would make every
-//! unattended run a login prompt.
+//! Two ways in, each a credential a user can put on a machine and revoke
+//! centrally, which is what a batch job wants; the interactive flows are for
+//! a person at a terminal and would make every unattended run a login
+//! prompt.
 //!
-//! Auth is the documented JWT-bearer exchange: sign a short assertion with
-//! the key's private half, trade it for an access token, use the token until
-//! it expires. Nothing here is Google-specific beyond the endpoints, so a
-//! second provider is a second module rather than a rework of this one.
+//! - **Vertex AI**, with a service account's key: the documented JWT-bearer
+//!   exchange — sign a short assertion with the key's private half, trade it
+//!   for an access token, use the token until it expires.
+//! - **The Gemini API** (Google AI Studio), with an API key, sent in the
+//!   `x-goog-api-key` header and never in the URL, which is what lands in a
+//!   proxy's or a server's logs.
+//!
+//! Both take the same `generateContent` body ([`request_body`]): the
+//! Gemini API's reference and guides document the fields it sends
+//! (`inlineData`, `generationConfig.responseMimeType` and the OpenAPI
+//! `responseSchema` with `propertyOrdering`, `mediaResolution`,
+//! `thinkingConfig`; checked 2026-12-18), as Vertex AI's do. Nothing here is
+//! Google-specific beyond the endpoints, so a second provider is a second
+//! module rather than a rework of this one.
 
 use base64::Engine;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,6 +41,16 @@ const REQUEST_TIMEOUT_SECS: u64 = 120;
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 
+/// The Gemini API's `generateContent`, for `{model}`.
+const API_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+
+/// The header the Gemini API reads its key from.
+const API_KEY_HEADER: &str = "x-goog-api-key";
+
+/// Most of an error response read for its message: a service's error is a
+/// few hundred bytes, and a proxy's page in its place is no message.
+const ERROR_BODY_BYTES: u64 = 64 * 1024;
+
 /// The fields this reads from a service-account key file.
 struct ServiceAccount {
     client_email: String,
@@ -38,26 +58,146 @@ struct ServiceAccount {
     project_id: String,
 }
 
+/// A Gemini API key. Never printed: its `Debug` says only that there is
+/// one, and every message a request's failure makes is passed through
+/// [`ApiKey::redact`] first.
+struct ApiKey(String);
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(..)")
+    }
+}
+
+impl ApiKey {
+    /// A key as a file or the environment holds it, the space around it
+    /// dropped; `from` names where, for the message, which never quotes
+    /// what was read.
+    fn parse(raw: &str, from: &str) -> Result<ApiKey, String> {
+        let key = raw.trim();
+        if key.is_empty() {
+            return Err(format!("{from} holds no API key"));
+        }
+        // A header value: visible ASCII on one line. Anything else is not a
+        // key, and sent it would fail as a request this cannot explain.
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!("{from} does not hold an API key alone on one line"));
+        }
+        Ok(ApiKey(key.to_string()))
+    }
+
+    /// `text` with the key, wherever it appears, replaced.
+    fn redact(&self, text: &str) -> String {
+        text.replace(&self.0, "[redacted]")
+    }
+}
+
+/// Which service a reader calls, and with what it signs in.
+enum Service {
+    /// Vertex AI, with a service account's key traded for access tokens.
+    Vertex {
+        account: ServiceAccount,
+        project: String,
+        /// `(token, unix expiry)`, minted on first use.
+        token: std::sync::Mutex<Option<(String, u64)>>,
+    },
+    /// The Gemini API, with an API key.
+    Api(ApiKey),
+}
+
 pub struct Reader {
-    account: ServiceAccount,
-    project: String,
+    service: Service,
     model: String,
     agent: ureq::Agent,
-    /// `(token, unix expiry)`, minted on first use.
-    token: std::sync::Mutex<Option<(String, u64)>>,
+    /// What the requests made so far were billed, as their answers say.
+    usage: std::sync::Mutex<Usage>,
+}
+
+/// Tokens billed, as `usageMetadata` reports them, over the requests made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Requests answered.
+    pub requests: u64,
+    /// `promptTokenCount`: the media and the prompt.
+    pub prompt: u64,
+    /// `candidatesTokenCount`: the answer.
+    pub response: u64,
+    /// `thoughtsTokenCount`: the model's thinking, billed as output.
+    pub thoughts: u64,
+}
+
+impl Usage {
+    /// What one response says it was billed, or nothing where it says not.
+    fn of(v: &serde_json::Value) -> Usage {
+        let m = &v["usageMetadata"];
+        let n = |k: &str| m.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        Usage {
+            requests: 1,
+            prompt: n("promptTokenCount"),
+            response: n("candidatesTokenCount"),
+            thoughts: n("thoughtsTokenCount"),
+        }
+    }
+
+    fn add(&mut self, other: Usage) {
+        self.requests += other.requests;
+        self.prompt += other.prompt;
+        self.response += other.response;
+        self.thoughts += other.thoughts;
+    }
+}
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} request(s): {} prompt tokens, {} response tokens, {} thinking tokens",
+            self.requests, self.prompt, self.response, self.thoughts
+        )
+    }
 }
 
 impl Reader {
-    /// Load a reader from a service-account key.
+    /// Load a reader for the service `auth` names, reading its key.
     ///
     /// Fails here rather than at the first request: a batch that dies on
     /// document forty because the key was malformed has already spent forty
     /// documents' worth of someone's time.
-    pub fn open(
-        credentials: &std::path::Path,
-        project: Option<&str>,
-        model: &str,
-    ) -> Result<Reader, String> {
+    pub fn open(auth: &crate::config::GeminiAuth, model: &str) -> Result<Reader, String> {
+        use crate::config::{GeminiAuth, API_KEY_ENV};
+        let service = match auth {
+            GeminiAuth::ServiceAccount {
+                credentials,
+                project,
+            } => Self::vertex(credentials, project.as_deref())?,
+            GeminiAuth::ApiKeyFile(path) => {
+                let raw = std::fs::read_to_string(path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                Service::Api(ApiKey::parse(&raw, &path.display().to_string())?)
+            }
+            GeminiAuth::ApiKeyEnv => {
+                let raw = std::env::var(API_KEY_ENV).map_err(|e| format!("{API_KEY_ENV}: {e}"))?;
+                Service::Api(ApiKey::parse(&raw, API_KEY_ENV)?)
+            }
+        };
+        Ok(Reader {
+            service,
+            model: model.to_string(),
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
+                .build()
+                .into(),
+            usage: std::sync::Mutex::new(Usage::default()),
+        })
+    }
+
+    /// What the requests made so far were billed.
+    pub fn usage(&self) -> Usage {
+        self.usage.lock().map(|u| *u).unwrap_or_default()
+    }
+
+    /// Vertex AI, from a service-account key.
+    fn vertex(credentials: &std::path::Path, project: Option<&str>) -> Result<Service, String> {
         let text = std::fs::read_to_string(credentials)
             .map_err(|e| format!("{}: {e}", credentials.display()))?;
         let v: serde_json::Value =
@@ -74,23 +214,21 @@ impl Reader {
             project_id: field("project_id")?,
         };
         let project = project.unwrap_or(&account.project_id).to_string();
-        Ok(Reader {
+        Ok(Service::Vertex {
             account,
             project,
-            model: model.to_string(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
-                .build()
-                .into(),
             token: std::sync::Mutex::new(None),
         })
     }
 
     /// A valid access token, minting one if the held token is gone or nearly.
-    fn token(&self) -> Result<String, Failure> {
+    fn token(
+        &self,
+        account: &ServiceAccount,
+        token: &std::sync::Mutex<Option<(String, u64)>>,
+    ) -> Result<String, Failure> {
         let now = unix_now();
-        let mut held = self
-            .token
+        let mut held = token
             .lock()
             .map_err(|_| Failure::Fatal("token lock poisoned".into()))?;
         if let Some((t, expiry)) = held.as_ref() {
@@ -98,7 +236,7 @@ impl Reader {
                 return Ok(t.clone());
             }
         }
-        let assertion = self.assertion(now).map_err(Failure::Fatal)?;
+        let assertion = assertion(account, now).map_err(Failure::Fatal)?;
         let body =
             format!("grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion={assertion}");
         let request = |e| Failure::Request("token request", e);
@@ -120,34 +258,60 @@ impl Reader {
         Ok(token)
     }
 
-    /// The signed JWT that buys a token.
-    fn assertion(&self, now: u64) -> Result<String, String> {
-        use rsa::pkcs1v15::SigningKey;
-        use rsa::pkcs8::DecodePrivateKey;
-        use rsa::signature::{SignatureEncoding, Signer};
-        use rsa::RsaPrivateKey;
-
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let header = b64.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-        let claims = serde_json::json!({
-            "iss": self.account.client_email,
-            "scope": SCOPE,
-            "aud": TOKEN_URL,
-            "iat": now,
-            "exp": now + TOKEN_TTL_SECS,
-        });
-        let claims = b64.encode(serde_json::to_vec(&claims).map_err(|e| e.to_string())?);
-        let signing_input = format!("{header}.{claims}");
-
-        let key = RsaPrivateKey::from_pkcs8_pem(&self.account.private_key)
-            .map_err(|e| format!("private_key is not a PKCS#8 RSA key: {e}"))?;
-        let signature = SigningKey::<sha2::Sha256>::new(key).sign(signing_input.as_bytes());
-        Ok(format!(
-            "{signing_input}.{}",
-            b64.encode(signature.to_bytes())
-        ))
+    /// The header that signs a request in: the key itself for the Gemini
+    /// API, a token for Vertex AI, minted when there is none or it is old.
+    fn credential(&self) -> Result<(&'static str, String), Failure> {
+        match &self.service {
+            Service::Api(key) => Ok((API_KEY_HEADER, key.0.clone())),
+            Service::Vertex { account, token, .. } => Ok((
+                "Authorization",
+                format!("Bearer {}", self.token(account, token)?),
+            )),
+        }
     }
+}
 
+/// Where `generateContent` is for `model` on `service`. The key is never
+/// in it: a URL is what logs keep.
+fn endpoint(service: &Service, model: &str) -> String {
+    match service {
+        Service::Vertex { project, .. } => format!(
+            "https://aiplatform.googleapis.com/v1/projects/{project}/locations/global\
+             /publishers/google/models/{model}:generateContent"
+        ),
+        Service::Api(_) => format!("{API_URL}/{model}:generateContent"),
+    }
+}
+
+/// The signed JWT that buys a token.
+fn assertion(account: &ServiceAccount, now: u64) -> Result<String, String> {
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    use rsa::RsaPrivateKey;
+
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let header = b64.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = serde_json::json!({
+        "iss": account.client_email,
+        "scope": SCOPE,
+        "aud": TOKEN_URL,
+        "iat": now,
+        "exp": now + TOKEN_TTL_SECS,
+    });
+    let claims = b64.encode(serde_json::to_vec(&claims).map_err(|e| e.to_string())?);
+    let signing_input = format!("{header}.{claims}");
+
+    let key = RsaPrivateKey::from_pkcs8_pem(&account.private_key)
+        .map_err(|e| format!("private_key is not a PKCS#8 RSA key: {e}"))?;
+    let signature = SigningKey::<sha2::Sha256>::new(key).sign(signing_input.as_bytes());
+    Ok(format!(
+        "{signing_input}.{}",
+        b64.encode(signature.to_bytes())
+    ))
+}
+
+impl Reader {
     /// Read one crop rendered by us, which is always a PNG.
     pub fn read(&self, png: &[u8], prompt: &str) -> Result<Option<String>, String> {
         self.read_typed(png, "image/png", prompt)
@@ -166,49 +330,55 @@ impl Reader {
         mime: &str,
         prompt: &str,
     ) -> Result<Option<String>, String> {
-        let url = format!(
-            "https://aiplatform.googleapis.com/v1/projects/{}/locations/global\
-             /publishers/google/models/{}:generateContent",
-            self.project, self.model
-        );
-        let body = serde_json::json!({
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    { "inlineData": { "mimeType": mime,
-                                      "data": base64::engine::general_purpose::STANDARD.encode(bytes) } },
-                    { "text": prompt },
-                ],
-            }],
-            "generationConfig": {
-                // Transcription, not composition: the same pixels should give
-                // the same reading every time.
-                "temperature": 0,
-                "maxOutputTokens": 8000,
-                // Thinking is capped deliberately. Measured across reasoning
-                // levels, more of it makes transcription *worse* -- the model
-                // starts reconciling what it reads with what it expects a
-                // document to say -- as well as several times slower.
-                "thinkingConfig": if self.model.starts_with("gemini-3") {
-                    serde_json::json!({ "thinkingLevel": "LOW" })
-                } else {
-                    serde_json::json!({ "thinkingBudget": 0 })
-                },
-            },
-        });
+        self.generate(&Ask {
+            media: bytes,
+            mime,
+            prompt,
+            ..Ask::default()
+        })
+    }
+
+    /// Send one media part and a prompt, as [`Ask`] says, and return the
+    /// model's text, or `None` where it returned nothing.
+    pub fn generate(&self, ask: &Ask<'_>) -> Result<Option<String>, String> {
+        let url = endpoint(&self.service, &self.model);
+        let body = request_body(&self.model, ask);
         let v = with_retries(
             || {
-                let token = self.token()?;
-                self.agent
+                let (header, value) = self.credential()?;
+                let mut resp = self
+                    .agent
                     .post(&url)
-                    .header("Authorization", &format!("Bearer {token}"))
+                    .config()
+                    .timeout_global(Some(ask.timeout))
+                    // An error status is read for the service's own
+                    // message, which says which field it refused.
+                    .http_status_as_error(false)
+                    .build()
+                    .header(header, &value)
                     .content_type("application/json")
                     .send_json(&body)
-                    .and_then(|mut resp| resp.body_mut().read_json::<serde_json::Value>())
+                    .map_err(|e| Failure::Request("read", e))?;
+                let status = resp.status().as_u16();
+                if !(200..300).contains(&status) {
+                    let text = resp
+                        .body_mut()
+                        .with_config()
+                        .limit(ERROR_BODY_BYTES)
+                        .read_to_string()
+                        .unwrap_or_default();
+                    return Err(Failure::Status("read", status, error_message(&text)));
+                }
+                resp.body_mut()
+                    .read_json::<serde_json::Value>()
                     .map_err(|e| Failure::Request("read", e))
             },
             std::thread::sleep,
-        )?;
+        )
+        .map_err(|e| self.redact(&e))?;
+        if let Ok(mut u) = self.usage.lock() {
+            u.add(Usage::of(&v));
+        }
         // A reading that stopped early is not a short reading, it is half of
         // one — and it looks exactly like a complete reading of a shorter
         // page. Nothing downstream can tell the difference, and a page
@@ -219,6 +389,102 @@ impl Reader {
         }
         Ok(text_of(&v))
     }
+
+    /// `text` with this reader's key, if it has one, replaced: a message
+    /// a request's failure makes is printed, and a service or a proxy may
+    /// quote what it was sent.
+    fn redact(&self, text: &str) -> String {
+        match &self.service {
+            Service::Api(key) => key.redact(text),
+            Service::Vertex { .. } => text.to_string(),
+        }
+    }
+}
+
+/// What an error response says went wrong: the `error.status` and
+/// `error.message` Google's services answer with, else the start of the
+/// body as it came.
+fn error_message(body: &str) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let e = parsed.as_ref().map(|v| &v["error"]);
+    let field = |k: &str| e.and_then(|e| e.get(k)).and_then(serde_json::Value::as_str);
+    match (field("status"), field("message")) {
+        (Some(s), Some(m)) => format!("{s}: {m}"),
+        (None, Some(m)) => m.to_string(),
+        _ => body.trim().chars().take(300).collect(),
+    }
+}
+
+/// The body of a `generateContent` request for `ask` to `model`.
+///
+/// With a schema, the answer is asked as JSON that follows it, through
+/// `responseMimeType` and `responseSchema`, the OpenAPI subset Vertex AI's
+/// structured output takes with `propertyOrdering` (checked 2026-12-18 on
+/// its "Structured output" page; its API reference marks both fields
+/// deprecated in favour of a newer `responseFormat`, which its guide does
+/// not yet document for Gemini 2.5, so the documented pair is kept).
+fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
+    let mut config = serde_json::json!({
+        // Transcription, not composition: the same pixels should give
+        // the same reading every time.
+        "temperature": 0,
+        "maxOutputTokens": ask.max_output_tokens,
+        // Thinking is capped deliberately. Measured across reasoning
+        // levels, more of it makes transcription *worse* -- the model
+        // starts reconciling what it reads with what it expects a
+        // document to say -- as well as several times slower.
+        "thinkingConfig": if model.starts_with("gemini-3") {
+            serde_json::json!({ "thinkingLevel": "LOW" })
+        } else {
+            serde_json::json!({ "thinkingBudget": 0 })
+        },
+    });
+    // Structured output: the answer is JSON that follows the schema.
+    if let Some(schema) = ask.schema {
+        config["responseMimeType"] = "application/json".into();
+        config["responseSchema"] = schema.clone();
+    }
+    serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "inlineData": { "mimeType": ask.mime,
+                                  "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
+                { "text": ask.prompt },
+            ],
+        }],
+        "generationConfig": config,
+    })
+}
+
+/// One request [`Reader::generate`] sends: a media part, a prompt after
+/// it, and what the answer may be.
+pub struct Ask<'a> {
+    pub media: &'a [u8],
+    /// The media type declared for it.
+    pub mime: &'a str,
+    pub prompt: &'a str,
+    /// The schema the answer follows, asked as JSON; `None` for text.
+    pub schema: Option<&'a serde_json::Value>,
+    pub max_output_tokens: u32,
+    /// How long the request may take, its response read whole, before it
+    /// is given up and made again.
+    pub timeout: std::time::Duration,
+}
+
+impl Default for Ask<'_> {
+    /// An image's reading: text, at most 8,000 tokens, in
+    /// [`REQUEST_TIMEOUT_SECS`].
+    fn default() -> Self {
+        Ask {
+            media: &[],
+            mime: "",
+            prompt: "",
+            schema: None,
+            max_output_tokens: 8000,
+            timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
+        }
+    }
 }
 
 /// Why an attempt at a request failed.
@@ -227,6 +493,9 @@ enum Failure {
     /// the token exchange before it (named here, for the message): made
     /// again when [`retryable`].
     Request(&'static str, ureq::Error),
+    /// The service answered a request (named) with an error status, and
+    /// said why: made again when [`retryable_status`].
+    Status(&'static str, u16, String),
     /// Nothing a retry can fix: a key that cannot sign, a token response
     /// without a token.
     Fatal(String),
@@ -252,6 +521,13 @@ fn with_retries<T>(
                 }
                 wait(std::time::Duration::from_secs(5 * (n as u64 + 1)));
             }
+            Err(Failure::Status(what, code, why)) => {
+                last = format!("{what} failed: http status {code}: {why}");
+                if !retryable_status(code) || n + 1 == RETRIES {
+                    break;
+                }
+                wait(std::time::Duration::from_secs(5 * (n as u64 + 1)));
+            }
         }
     }
     Err(last)
@@ -266,10 +542,16 @@ fn with_retries<T>(
 /// Anything else is a request a retry will not fix.
 fn retryable(e: &ureq::Error) -> bool {
     match e {
-        ureq::Error::StatusCode(c) => matches!(c, 429 | 500 | 502 | 503 | 504),
+        ureq::Error::StatusCode(c) => retryable_status(*c),
         ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::ConnectionFailed => true,
         _ => false,
     }
+}
+
+/// Whether an error status is worth a request made again: a rate limit or
+/// the transient 5xx family.
+fn retryable_status(code: u16) -> bool {
+    matches!(code, 429 | 500 | 502 | 503 | 504)
 }
 
 /// Attempts per crop, including the first.
@@ -363,6 +645,189 @@ mod tests {
                 .map(|a| a.map_err(|e| Failure::Request("read", e)))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_recording_is_sent_inline_with_its_schema_as_structured_output() {
+        let schema = serde_json::json!({ "type": "OBJECT", "properties": {} });
+        let ask = Ask {
+            media: b"RIFF",
+            mime: "audio/wav",
+            prompt: "Transcribe this recording.",
+            schema: Some(&schema),
+            max_output_tokens: 65_536,
+            ..Ask::default()
+        };
+        let body = request_body("gemini-2.5-flash", &ask);
+        let parts = &body["contents"][0]["parts"];
+        assert_eq!(parts[0]["inlineData"]["mimeType"], "audio/wav");
+        assert_eq!(parts[0]["inlineData"]["data"], "UklGRg==");
+        assert_eq!(parts[1]["text"], "Transcribe this recording.");
+        let config = &body["generationConfig"];
+        assert_eq!(config["responseMimeType"], "application/json");
+        assert_eq!(config["responseSchema"], schema);
+        assert_eq!(config["maxOutputTokens"], 65_536);
+        assert!(config.get("responseJsonSchema").is_none());
+        // An image's reading asks for text: no schema, no JSON.
+        let image = request_body("gemini-2.5-flash", &Ask::default());
+        assert!(image["generationConfig"].get("responseSchema").is_none());
+        assert_eq!(image["generationConfig"]["maxOutputTokens"], 8000);
+    }
+
+    #[test]
+    fn the_gemini_api_is_sent_its_key_in_a_header_never_in_the_url() {
+        let api = Service::Api(ApiKey("k3y-under-test".into()));
+        let url = endpoint(&api, "gemini-3-flash-preview");
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models\
+             /gemini-3-flash-preview:generateContent"
+        );
+        assert!(!url.contains("k3y") && !url.contains("key="), "{url}");
+        let reader = Reader {
+            service: api,
+            model: "m".into(),
+            agent: ureq::Agent::new_with_defaults(),
+            usage: Default::default(),
+        };
+        let (header, value) = reader.credential().ok().unwrap();
+        assert_eq!(
+            (header, value.as_str()),
+            ("x-goog-api-key", "k3y-under-test")
+        );
+        // Vertex AI keeps its project's endpoint.
+        let vertex = Service::Vertex {
+            account: ServiceAccount {
+                client_email: String::new(),
+                private_key: String::new(),
+                project_id: String::new(),
+            },
+            project: "p".into(),
+            token: Default::default(),
+        };
+        assert_eq!(
+            endpoint(&vertex, "gemini-2.5-flash"),
+            "https://aiplatform.googleapis.com/v1/projects/p/locations/global\
+             /publishers/google/models/gemini-2.5-flash:generateContent"
+        );
+    }
+
+    #[test]
+    fn a_key_is_never_quoted_by_what_reports_it() {
+        let key = ApiKey("k3y-under-test".into());
+        assert_eq!(format!("{key:?}"), "ApiKey(..)");
+        assert_eq!(
+            key.redact("400: API key k3y-under-test not valid"),
+            "400: API key [redacted] not valid"
+        );
+        // What is not a key alone on one line is refused, and the message
+        // names where it was read, not what.
+        assert_eq!(
+            ApiKey::parse("  k3y-under-test\n", "f").unwrap().0,
+            "k3y-under-test"
+        );
+        for raw in ["", " \n", "k3y under-test", "k3y\nunder-test", "clé"] {
+            let why = ApiKey::parse(raw, "/k").unwrap_err();
+            assert!(why.starts_with("/k "), "{why}");
+            assert!(!why.contains("k3y") && !why.contains("clé"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_refused_request_says_what_the_service_said() {
+        let body = r#"{"error":{"code":400,"message":"Invalid JSON payload received.",
+                       "status":"INVALID_ARGUMENT"}}"#;
+        assert_eq!(
+            error_message(body),
+            "INVALID_ARGUMENT: Invalid JSON payload received."
+        );
+        assert_eq!(
+            error_message("<html>bad gateway</html>"),
+            "<html>bad gateway</html>"
+        );
+        // Its status decides a retry as a transport's does.
+        let (got, calls, _) = attempted(vec![Err(Failure::Status(
+            "read",
+            400,
+            "INVALID_ARGUMENT: x".into(),
+        ))]);
+        assert_eq!(calls, 1);
+        assert_eq!(
+            got.unwrap_err(),
+            "read failed: http status 400: INVALID_ARGUMENT: x"
+        );
+        let (got, calls, _) = attempted(vec![
+            Err(Failure::Status("read", 429, "RESOURCE_EXHAUSTED".into())),
+            Ok("read"),
+        ]);
+        assert_eq!((got, calls), (Ok("read"), 2));
+    }
+
+    #[test]
+    fn both_services_are_sent_one_body_each_documents() {
+        // The Gemini API's reference and guides document every field this
+        // sends, as Vertex AI's do (checked 2026-12-18), so the body does
+        // not depend on the service. The schema goes as `responseSchema`,
+        // the OpenAPI subset the media schema is written in (upper-case
+        // types, `propertyOrdering`), which the Gemini API's audio guide
+        // still sends in its REST example, rather than the JSON Schema
+        // `responseJsonSchema` its newer guides show.
+        let schema = serde_json::json!({
+            "type": "OBJECT",
+            "properties": { "a": { "type": "STRING" } },
+            "propertyOrdering": ["a"],
+        });
+        let ask = Ask {
+            media: b"x",
+            mime: "audio/mp3",
+            prompt: "p",
+            schema: Some(&schema),
+            ..Ask::default()
+        };
+        let body = request_body("gemini-3-flash-preview", &ask);
+        let config = body["generationConfig"].as_object().unwrap();
+        let mut keys: Vec<&str> = config.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "maxOutputTokens",
+                "responseMimeType",
+                "responseSchema",
+                "temperature",
+                "thinkingConfig"
+            ]
+        );
+        assert_eq!(config["thinkingConfig"]["thinkingLevel"], "LOW");
+        assert_eq!(config["responseSchema"]["propertyOrdering"][0], "a");
+        let part = &body["contents"][0]["parts"][0]["inlineData"];
+        assert_eq!(
+            (part["mimeType"].as_str(), part["data"].as_str()),
+            (Some("audio/mp3"), Some("eA=="))
+        );
+    }
+
+    #[test]
+    fn what_a_response_was_billed_is_added_up() {
+        let mut u = Usage::default();
+        u.add(Usage::of(&serde_json::json!({ "usageMetadata": {
+            "promptTokenCount": 4416, "candidatesTokenCount": 900,
+            "thoughtsTokenCount": 120, "totalTokenCount": 5436 } })));
+        // A response that says nothing is still a request.
+        u.add(Usage::of(&serde_json::json!({})));
+        assert_eq!(
+            u,
+            Usage {
+                requests: 2,
+                prompt: 4416,
+                response: 900,
+                thoughts: 120
+            }
+        );
+        assert_eq!(
+            u.to_string(),
+            "2 request(s): 4416 prompt tokens, 900 response tokens, 120 thinking tokens"
+        );
     }
 
     #[test]

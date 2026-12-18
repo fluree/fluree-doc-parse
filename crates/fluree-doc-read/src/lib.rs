@@ -10,8 +10,9 @@
 //! match detect(&bytes, &hint) {
 //!     // Laid out as pages, with their geometry: `fluree-doc-pdf`,
 //!     // `fluree-doc-xps`, `fluree-doc-image`; a message and its
-//!     // attachments: `fluree-doc-email`.
-//!     Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email => { /* … */ }
+//!     // attachments: `fluree-doc-email`; a recording, heard by a model:
+//!     // `fluree-doc-media`.
+//!     Kind::Pdf | Kind::Xps | Kind::Image | Kind::Email | Kind::Media => { /* … */ }
 //!     kind => {
 //!         let reading = read(bytes, kind, &hint, &Options::default())?;
 //!         println!("{} elements", reading.elements.len());

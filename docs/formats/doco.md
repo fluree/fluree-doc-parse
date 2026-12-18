@@ -446,6 +446,26 @@ fluree-doc-parse: 1 description asked of a model was dropped (empty), not
 written: figure-2-4.
 ```
 
+## Transcription readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:transcriptionReadings": { "@type": "@json",
+                                 "@value": [
+    { "time": { "start_ms": 0, "end_ms": 754000 }, "model": "gemini-2.5-flash",
+      "prompt": "transcribe-video-shots-v1",
+      "sent": { "mime": "video/mp4", "bytes": 9381204, "duration_ms": 754000 } } ] } }
+```
+
+Present for a [recording](../inputs/audio-video.md): the one model reading
+that heard its speech and, for a video, saw the text on its screen and,
+asked, described its shots. A record of its own, not a description reading:
+it names no figure and is never dropped (an answer that is no reading fails
+the conversion; the entries it drops are counted in `doc:parseWarnings`).
+`time` is the stretch sent, the whole recording; `prompt` says what was asked
+(`transcribe-audio-v1`, `transcribe-video-v1`, `transcribe-video-shots-v1`);
+`sent` its media type, bytes and duration, which a provider bills by.
+
 ## OCR readings
 
 ```json
@@ -838,7 +858,8 @@ It is told apart by three things, none of them in its text:
 
 - its class, `doc:Description`;
 - its provenance: `doc:provenance` names the reader (`vlm`), and the reading
-  that wrote it is on the document node ([`doc:descriptionReadings`](#description-readings));
+  that wrote it is on the document node ([`doc:descriptionReadings`](#description-readings);
+  for a shot of a recording, [`doc:transcriptionReadings`](#transcription-readings));
 - what it describes: `doc:describes`, a reference to every node of the
   figure it describes (one per fragment of a drawing), each read before it;
   or the stretch of a recording, its `doc:startMs` and `doc:endMs`; or both,
