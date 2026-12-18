@@ -57,6 +57,7 @@ A1="-f lavfi -i sine=frequency=440:duration=1:sample_rate=4000"
 ffmpeg $A1 -ac 1 -c:a pcm_s16be pcm.mov
 ffmpeg $A1 -ac 1 -c:a pcm_u8 pcm.avi
 ffmpeg $A1 -ac 1 -c:a flac flac.mkv
+ffmpeg $A1 -ac 1 -c:a flac flac.oga
 ffmpeg -f lavfi -i sine=frequency=440:duration=2:sample_rate=8000 -ac 1 -c:a libvorbis -q:a 0 vorbis.mkv
 ffmpeg -f lavfi -i sine=frequency=440:duration=1:sample_rate=32000 -ac 1 -c:a ac3 -b:a 32k ac3.mkv
 ```

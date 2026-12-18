@@ -18,6 +18,8 @@ use crate::probe::Container;
 pub(crate) struct Extracted {
     pub(crate) container: Container,
     pub(crate) bytes: Vec<u8>,
+    /// ffmpeg decoded it: not the packets the recording holds.
+    pub(crate) decoded: bool,
 }
 
 /// The sound of `s`, a track of `data`, as a file a model takes; or why
@@ -36,37 +38,21 @@ pub(crate) fn extract(data: &[u8], s: &Stream) -> Result<Extracted, String> {
         }
         v
     };
-    match s.codec {
-        Codec::Aac if s.framed => Ok(Extracted {
-            container: Container::Adts,
-            bytes: joined(),
-        }),
-        Codec::Aac => adts(data, s).map(|bytes| Extracted {
-            container: Container::Adts,
-            bytes,
-        }),
-        Codec::MpegAudio => Ok(Extracted {
-            container: Container::MpegAudio,
-            bytes: joined(),
-        }),
-        Codec::Opus => opus(data, s).map(|bytes| Extracted {
-            container: Container::Ogg,
-            bytes,
-        }),
-        Codec::Vorbis => vorbis(data, s).map(|bytes| Extracted {
-            container: Container::Ogg,
-            bytes,
-        }),
-        Codec::Flac => flac(data, s).map(|bytes| Extracted {
-            container: Container::Flac,
-            bytes,
-        }),
-        Codec::Pcm(pcm) => wav(data, s, pcm).map(|bytes| Extracted {
-            container: Container::Wav,
-            bytes,
-        }),
-        _ => Err(not_separated(&s.name)),
-    }
+    let (container, bytes) = match s.codec {
+        Codec::Aac if s.framed => (Container::Adts, joined()),
+        Codec::Aac => (Container::Adts, adts(data, s)?),
+        Codec::MpegAudio => (Container::MpegAudio, joined()),
+        Codec::Opus => (Container::Ogg, opus(data, s)?),
+        Codec::Vorbis => (Container::Ogg, vorbis(data, s)?),
+        Codec::Flac => (Container::Flac, flac(data, s)?),
+        Codec::Pcm(pcm) => (Container::Wav, wav(data, s, pcm)?),
+        _ => return Err(not_separated(&s.name)),
+    };
+    Ok(Extracted {
+        container,
+        bytes,
+        decoded: false,
+    })
 }
 
 /// Why a codec's sound is not separated.

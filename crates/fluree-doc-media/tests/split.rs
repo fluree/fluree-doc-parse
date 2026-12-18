@@ -177,6 +177,20 @@ fn a_sound_no_model_takes_is_decoded_into_flac() {
 }
 
 #[test]
+fn a_sound_in_a_file_that_is_not_cut_as_it_is_is_decoded() {
+    // FLAC in Ogg, where only Opus and Vorbis are cut.
+    let name = "flac.oga";
+    let e = split(&fixture(name), &SplitOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("only Opus and Vorbis"), "{e}");
+    let Some(f) = ffmpeg() else { return };
+    let s = cut_with(&f, name, &SplitOptions::default()).unwrap();
+    assert_eq!(s.parts.len(), 1);
+    assert_eq!(s.parts[0].probe.container, Container::Flac);
+    assert_eq!(s.sound_decoder, Some(f.label()));
+    assert!(s.parts[0].duration_ms.abs_diff(1000) <= 50, "{:?}", s.parts);
+}
+
+#[test]
 fn long_sound_is_cut_into_parts_at_its_frames_each_a_recording_with_its_offset() {
     for name in [
         "tone.wav",

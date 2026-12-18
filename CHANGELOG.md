@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A recording's sound is cut into parts to its end in files where it was
+  not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
+  AAC file holding a tag with its cover art between two pieces joined, or
+  changing rate (the rest was left out, unsaid). A sound in a file that is
+  not cut as it is (FLAC or Speex in Ogg, MP3 in WAV) is decoded by ffmpeg
+  where there is one. An AVI file whose `AVIX` part states a length under
+  four bytes no longer panics.
+
 - A recording is decoded by an ffmpeg the user installs, 5.1 or later, run
   as a bounded subprocess (`fluree-doc-ffmpeg`); it is never shipped, and
   what needs no decoding needs none installed. It is found at `FDOC_FFMPEG`,

@@ -88,7 +88,8 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         }
         let len = Cursor::at(data, at + 4).u32_le().unwrap_or(0) as usize;
         let end = (at + 8).saturating_add(len).min(data.len());
-        for c in chunks(&data[at + 12..end], MAX_CHUNKS) {
+        // A length too short for the type itself holds no list.
+        for c in chunks(data.get(at + 12..end).unwrap_or_default(), MAX_CHUNKS) {
             if &c.id == b"LIST" && c.data.starts_with(b"movi") {
                 movies.push(&c.data[4..]);
             }
@@ -288,5 +289,25 @@ pub(crate) fn sniff_key(codec: Codec, frame: &[u8]) -> bool {
             super::demux::annexb_nals(frame).any(|n| n.first().is_some_and(|b| b & 0x1F == 5))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_part_past_the_first_too_short_for_its_type_holds_nothing() {
+        let mut data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/seg.avi"
+        ))
+        .unwrap();
+        let packets = |d: &[u8]| super::demux(d, None).unwrap().video.unwrap().packets.len();
+        let whole = packets(&data);
+        for len in 0..5u8 {
+            data.extend([b'R', b'I', b'F', b'F', len, 0, 0, 0]);
+            data.extend(b"AVIX");
+            assert_eq!(packets(&data), whole);
+            data.truncate(data.len() - 12);
+        }
     }
 }
