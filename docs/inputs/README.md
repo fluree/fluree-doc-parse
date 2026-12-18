@@ -23,7 +23,7 @@ fdoc convert printed.xps
 fdoc convert call.vtt
 fdoc convert reply.eml
 fdoc convert episode.axf
-fdoc convert talk.mp3 --mode vlm
+fdoc convert talk.mp3                      # with a model configured
 fdoc convert article.xml --reading-plan plan.json
 ```
 

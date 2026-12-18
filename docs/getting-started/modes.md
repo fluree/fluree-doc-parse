@@ -57,6 +57,11 @@ files (`--ocr-words`) for the engine, and model readings from files
 (`--tier-results`) for the model. Giving them asks for the mode they belong
 to, so they are never ignored. See [sidecar formats](../integration/sidecar-formats.md).
 
+**A recording** (audio or video) is the exception: it has no reading but a
+model's, so it is read with the configured model in any mode, `--no-escalate`
+aside, and it builds on no OCR: a run of recordings alone with
+`--tier-results` needs no OCR assets. See [Audio and video](../inputs/audio-video.md#without-a-model).
+
 ## The two principles
 
 **Models arbitrate structure; the page tier owns its page.** Where the
