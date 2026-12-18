@@ -175,7 +175,6 @@
   public field, `left_out`, and `parse_attachments_of` returns it beside the
   files, as a pair; `fluree_doc_ooxml::short_name` and
   `fluree_doc_html::decode_or` are new.
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
 - XLSX: a number format that asks for more decimals than the 30 Excel's
   Format Cells dialog offers no longer panics the reader, or spells its
   zeros into every cell it styles. Such a format is read at 30 decimals, and
