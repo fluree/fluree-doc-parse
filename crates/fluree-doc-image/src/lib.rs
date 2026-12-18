@@ -357,12 +357,7 @@ fn max_tiff_pages() -> usize {
 /// an engine misreads what it reads. Transparent pixels are laid over
 /// white, as a page draws them.
 pub fn texty(image: &Decoded) -> bool {
-    pixels_texty(&image.pixels)
-}
-
-/// [`texty`] of pixels, however they were come by: decoded, or cut from a
-/// page's render.
-pub(crate) fn pixels_texty(p: &Pixels) -> bool {
+    let p = &image.pixels;
     p.width.min(p.height) >= fluree_doc_pdf::route::MIN_TEXT_LINE_PX
         && fluree_doc_vision::texty::pixels_look_like_text(p)
 }

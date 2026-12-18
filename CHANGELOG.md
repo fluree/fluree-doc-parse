@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A picture is taken for text, and left to OCR rather than described, only
+  when it *is* text: its lines of text hold half its ink or more, or cover
+  0.15 of it with a quarter of its ink (a page, a letter, a screen, a form).
+  A chart, a diagram or a photograph whose title, labels or legend stay
+  legible lines at the size sent is described now, where the lines alone
+  turned it away (nine of sixteen charts and diagrams measured), and OCR
+  still reads its text. A PDF's image the router's probe takes for text is
+  cut from its page and judged by the same rule, at most 64 beyond the 64
+  sent. `fluree_doc_vision::texty::text_lines` says how many lines an image
+  holds and the share of its area and of its ink inside them;
+  `fluree_doc_image::describe::is_text` is the rule, measured with
+  `examples/describe_probe.rs` on public and generated images in
+  `docs/design/image-description.md`.
 - Pictures are described on request: `fdoc convert --describe-images`
   (`--describe-language`) sends each picture that holds no text to the
   configured model reader and places its answer, a short paragraph, after

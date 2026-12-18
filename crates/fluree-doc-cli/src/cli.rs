@@ -395,11 +395,13 @@ pub struct ConvertArgs {
     ///
     /// Each written as a `doc:Description` after the figure it describes,
     /// in every format, and recorded in `doc:descriptionReadings`. Not sent:
-    /// pictures under 48 × 400 pixels, those holding lines of text (OCR's),
-    /// a PDF's scanned pages. Each image once, shrunk to 768 pixels on its
-    /// long side, at most 64 a document. Works in any mode, and is an error
-    /// without a configured reader. Off by default: a description is a
-    /// model's sentence, not the document's.
+    /// pictures under 48 × 400 pixels, those that are text (a page, a
+    /// screen, a form: OCR's), a PDF's scanned pages; a chart or a photograph
+    /// with some text in it is described, and OCR still reads its text. Each
+    /// image once, shrunk to 768 pixels on its long side, at most 64 a
+    /// document. Works in any mode, and is an error without a configured
+    /// reader. Off by default: a description is a model's sentence, not the
+    /// document's.
     #[arg(long)]
     pub describe_images: bool,
 

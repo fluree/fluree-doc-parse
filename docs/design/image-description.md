@@ -39,11 +39,14 @@ All three must hold:
   an icon, a rule, a bullet or a signature's logo. For an encoded picture
   the floor is read from its header, before anything is decoded, so a
   1 × 10,000 strip costs no decode.
-- **Not text.** A picture holding lines of text (a scan, a screenshot of
-  text, a photographed form) is OCR's, or the escalation's, and a
-  description of it would be a worse transcription. A PDF page the router
-  takes for a scan is not described at all, nor a page-sized image, nor an
-  image the probe already took for text.
+- **Not text.** A picture that *is* text (a page, a letter, a screenshot of
+  a page, a form) is OCR's, or the escalation's, and a description of it
+  would be a worse transcription. A chart, a diagram, a map or a photograph
+  with some text in it (a title, axis labels, a legend, a sign) is
+  described, and where OCR is asked for it reads that text as before: the
+  OCR reading and the description stand side by side, the description after
+  it. A PDF page the router takes for a scan is not described at all, nor a
+  page-sized image.
 - **Each image once, within an allowance.** A picture drawn several times
   (a logo on every page, the same part placed twice) is sent once, and its
   description placed after each figure that draws it. One document sends at
@@ -52,25 +55,82 @@ All three must hold:
 
 ### The text rule, measured
 
-The pixel probe has two rules for text: *ink on paper* (two tones, many
-transitions along the rows) and *lines of text* (framed lines of narrow
-runs). Run on public photographs at full size, it took all three for text:
+The pixel probe OCR uses takes a picture for text by either of two rules,
+*ink on paper* (two tones, many transitions along the rows) and *lines of
+text* (framed lines of narrow runs). Neither tells a picture of text from a
+picture with text in it: ink on paper is true of anything on a flat ground,
+a planet on black or a chart on white, and a chart's title and axis labels
+are lines of text. So a description asks what share of the picture its
+lines of text make (`fluree_doc_vision::texty::text_lines`), measured on the
+picture as it is sent, shrunk to 768 pixels (at full size, the texture of
+fur or ironwork reads as lines):
 
-| Image | ink on paper | lines of text, full size | lines of text, ≤ 1536 px |
-|-------|:---:|:---:|:---:|
-| A cat, 1920 × 1918 | no | yes | no |
-| The Eiffel tower, 2900 × 5367 | no | yes | no |
-| The Earth from Apollo 17, 3000 × 3002 | yes | no | no |
-| A generated bar chart | yes | no | no |
-| A generated page of text | yes | yes | yes |
+- **ink in lines**: the share of the picture's ink (its pixels off the
+  ground) that lies inside a line. A page is nearly all lines; a chart's
+  bars, curves and slices, a diagram's shapes, a photograph's subject are
+  ink outside any line.
+- **cover**: the share of the picture's area inside a line.
 
-Ink on paper is true of anything on a flat background, a planet on black
-or a chart on white, and the texture of fur or ironwork reads as lines of
-narrow runs at full resolution. So for a description, text is *lines of
-text* alone, judged on the image as it would be sent, shrunk to 768
-pixels. A raster chart whose labels are legible lines at that size is taken
-for text and not described; a chart drawn as vectors in a PDF is cut from
-the render and sent whatever its labels (a drawing is not probed).
+A picture is text (`fluree_doc_image::describe::is_text`) when it holds
+lines of text and they hold at least **half its ink**, or cover at least
+**0.15** of it with at least **a quarter** of its ink (a screen or a form,
+whose rules, boxes and bars hold the rest). Measured with
+`cargo run -p fluree-doc-image --example describe_probe` on 21 public images
+(Wikimedia Commons: photographs, charts, diagrams, a map, scanned historical
+documents, a typed letter, a page laid out in columns) and 14 generated ones
+(charts with labels of 14 to 24 pixels, slanted or not, a pie with a legend,
+a line chart, a flowchart, pages of text at 150 and 300 dpi, a sparse memo,
+a form, a mail client's screen, a letter and a slide photographed on a
+desk). *OCR's probe* is the probe OCR uses, at full size; *before* is the
+rule this replaced, lines of text alone at 768 pixels:
+
+| Image | Lines | Cover | Ink in lines | OCR's probe | Before | Described |
+|-------|------:|------:|-------------:|:-----------:|:------:|:---------:|
+| Photograph: a cat, 1920 × 1918 | 0 | 0 | 0 | text | yes | yes |
+| Photograph: the Earth, 3000 × 3002 | 0 | 0 | 0 | text | yes | yes |
+| Photograph: the Eiffel tower, 2900 × 5367 | 0 | 0 | 0 | text | yes | yes |
+| Photograph: a street of shop signs | 0 | 0 | 0 | text | yes | yes |
+| Photograph: an open printed book | 0 | 0 | 0 | – | yes | yes |
+| Pie chart, labels around it | 0 | 0 | 0 | – | yes | yes |
+| Pie chart, title and legend | 2 | 0.077 | 0.07 | text | **no** | yes |
+| Line chart, title, legend, grid | 3 | 0.106 | 0.18 | text | **no** | yes |
+| Bar chart, 1851–2020 on black | 1 | 0.019 | 0.03 | text | yes | yes |
+| Bar chart, axis titles, slanted year labels | 3 | 0.100 | 0.08 | text | **no** | yes |
+| Flowchart, labels in its boxes | 1 | 0.021 | 0.00 | text | yes | yes |
+| Layer diagram, labels in its boxes | 0 | 0 | 0 | text | yes | yes |
+| Map, blank | 0 | 0 | 0 | text | yes | yes |
+| Generated bar charts, labels 14 to 24 px, 4 of them | 2–4 | 0.031–0.107 | 0.02–0.05 | text | **no** | yes |
+| Generated line chart, 4 series | 2 | 0.027 | 0.13 | text | **no** | yes |
+| Generated pie, legend | 1 | 0.030 | 0.01 | text | yes | yes |
+| Generated flowchart | 5 | 0.050 | 0.24 | text | **no** | yes |
+| Generated slide, photographed | 0 | 0 | 0 | text | yes | yes |
+| Typed letter, two pages, 1500 × 881 | 29 | 0.405 | 0.96 | text | no | **no** |
+| Generated page, 11 pt at 150 dpi | 38 | 0.430 | 0.99 | text | no | **no** |
+| Generated page, two columns at 300 dpi | 39 | 0.566 | 0.91 | text | no | **no** |
+| Generated memo, six lines | 6 | 0.070 | 0.89 | text | no | **no** |
+| Generated form | 15 | 0.168 | 0.31 | text | no | **no** |
+| Generated mail client's screen | 20 | 0.289 | 0.41 | text | no | **no** |
+| Scans of four handwritten or engraved historical documents | 0 | 0 | 0 | text | yes | yes |
+| A page laid out in columns, small text on colour | 0 | 0 | 0 | text | yes | yes |
+| Generated letter, photographed askew | 0 | 0 | 0 | text | yes | yes |
+
+One more was not sent by its size: a 320 × 320 column chart, under the
+floor.
+
+Every chart, diagram and photograph is described (the rule before turned
+away nine of the sixteen charts and diagrams in the table); every page, letter, memo,
+form and screen whose lines the probe finds is not. The charts and diagrams
+have at most 0.24 of their ink in lines (a flowchart's labels in its boxes)
+and cover at most 0.107 (slanted year labels); the pages, at least 0.89,
+the screen and the form 0.41 and 0.31 over 0.289 and 0.168. The rule leans
+to describing: a picture of text the probe finds no lines in (handwriting,
+engraving on parchment, small text shrunk to 768 pixels, a page
+photographed askew) is described, at the cost of a call, as what it is, and
+OCR reads it all the same where asked for; a chart taken for text would
+lose its only reading. A PDF's image the router's probe took for text is no
+longer left out on that probe: it is cut from the render and judged by
+this rule, so a raster chart in a PDF is described too. At most 64 such
+images are cut beyond the 64 sent, as many of them are text.
 
 ## How it is sent
 
@@ -163,3 +223,4 @@ description failed are told apart by the reading alone.
 | A CMYK JPEG | decoded to RGB and sent as any other |
 | A 20,000 × 2,000 panorama | shrunk to 768 × 77 and sent |
 | A PDF of 50 pages of 10 photographs | 64 sent, the 436 others counted in one note, none of them cut from a render |
+| A PDF of 500 screenshots of pages and 10 photographs | the photographs sent; at most 64 screenshots cut and judged, the rest counted |

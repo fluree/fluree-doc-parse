@@ -17,11 +17,13 @@
 //!   short side, 400 on the long one), it is an icon, a rule or a
 //!   signature's logo, and a sentence about it says nothing the document
 //!   needs.
-//! - **Not text**: a picture holding lines of text (a scan, a screenshot of
-//!   text, a photographed form), by the pixel probe's rule for them judged
-//!   at the size it would be sent at ([`prepare`]), is OCR's, or the
-//!   escalation's, and is not described. So is a PDF page that is a scan
-//!   (`fluree_doc_pdf::describe`).
+//! - **Not text**: a picture that *is* text (a page, a letter, a screenshot
+//!   of a page, a form), its lines holding most of its ink or covering much
+//!   of it, judged at the size it would be sent at ([`is_text`]), is OCR's,
+//!   or the escalation's, and is not described. A chart, a diagram or a
+//!   photograph with some text in it is described, and its text read by
+//!   OCR as before where an engine is configured. A PDF page that is a scan
+//!   is not described either (`fluree_doc_pdf::describe`).
 //! - **Each image once, within an allowance** ([`Allowance`]): a logo drawn
 //!   on every page is sent once, and placed after each figure that draws it;
 //!   past the images or the bytes one document sends, the rest are not sent,
@@ -36,6 +38,7 @@ use crate::{decode, header, Decoded};
 use fluree_doc_model::{
     DescriptionReading, Element, Media, Picture, PictureReader, Sent, Unread, DESCRIPTION,
 };
+use fluree_doc_vision::texty::TextLines;
 use fluree_doc_vision::{Layout, Pixels};
 use image::{DynamicImage, ImageBuffer};
 use std::io::Cursor;
@@ -278,30 +281,61 @@ pub fn prepare(pixels: Pixels) -> Result<Image, Declined> {
     encoded_image(img).map_err(Declined::Unreadable)
 }
 
-/// Whether `img`, shrunk to be sent, holds lines of text: the pixel
-/// probe's rule for them ([`fluree_doc_vision::texty::lines_of_text`]), as
-/// [`crate::texty`] applies it, alone. A scan, a screenshot of text or a
-/// photographed form holds them; a photograph, a chart or a logo does not,
-/// however much of it is dark marks on a light ground, which is the
-/// probe's other rule ([`fluree_doc_vision::texty::ink_on_paper`]). That
-/// rule is there for OCR, which costs nothing per image and is better
-/// asked of a chart than not; for a description it would turn away the
-/// charts and the pictures on a plain ground the description is for.
-///
-/// Probed as sent, not as stored: at a phone's or a camera's full
-/// resolution, fur, foliage or a lattice of girders makes rows of narrow
-/// runs on a ground that the rule takes for lines; shrunk to
-/// [`MAX_SENT_SIDE`] they blur into the texture they are, while a screen's
-/// or a scan's lines of text stay lines (a 14-pixel line of a 1,920-pixel
-/// screen comes out 5 pixels high, over the rule's least of 4). Measured in
-/// `docs/design/image-description.md`.
+/// Whether `img`, shrunk to be sent, is text ([`is_text`]).
 fn looks_like_text(img: &DynamicImage) -> bool {
+    lines_in(img).is_some_and(|l| is_text(&l))
+}
+
+/// Least share of an image's ink inside lines of text for the image to be
+/// text: a page, a letter, a memo. Measured at the size sent, a page of
+/// text has 0.89 to 0.99 of its ink in lines, where the charts, diagrams
+/// and photographs measured have 0.24 at most (a flowchart's labels in its
+/// boxes): their bars, curves, slices and shapes are ink outside any line.
+pub const MIN_TEXT_INK_SHARE: f64 = 0.5;
+
+/// Least share of an image's area inside lines of text, with
+/// [`MIN_SCREEN_INK_SHARE`] of its ink in them, for an image that is a
+/// screen or a form: lines over much of it, among rules, boxes and bars
+/// that hold the rest of the ink. Measured at the size sent, a screen of
+/// mail and a form cover 0.29 and 0.17; a chart's title, axis labels and
+/// legend cover 0.11 at most (a bar chart's labels set at a slant).
+pub const MIN_SCREEN_COVER: f64 = 0.15;
+
+/// The share of its ink in lines a screen or a form must also have
+/// ([`MIN_SCREEN_COVER`]): 0.41 and 0.31 measured, where a chart dense
+/// with labels has under 0.2.
+pub const MIN_SCREEN_INK_SHARE: f64 = 0.25;
+
+/// Whether an image whose lines of text are `lines`, probed at the size it
+/// is sent, *is* text (a page, a letter, a screenshot of a page, a form),
+/// which OCR reads and a description would only transcribe worse; a chart,
+/// a diagram or a photograph with some text in it is not, and is described.
+///
+/// Holding lines of text is not enough: a chart's title, its axis labels
+/// and its legend are lines, and a description is for the chart. So the
+/// lines must also hold most of the image's ink ([`MIN_TEXT_INK_SHARE`]),
+/// or cover much of it with a good part of its ink ([`MIN_SCREEN_COVER`],
+/// [`MIN_SCREEN_INK_SHARE`]). The rule leans to describing: a picture of
+/// text it misses (a scan of handwriting, whose lines the probe does not
+/// find, or a page photographed askew) costs a call and is described as
+/// what it is, and OCR reads it all the same where an engine is
+/// configured; a chart it took for text would lose its only reading.
+/// Measured in `docs/design/image-description.md`
+/// (`examples/describe_probe.rs`).
+pub fn is_text(lines: &TextLines) -> bool {
+    lines.hold_text()
+        && (lines.ink_share >= MIN_TEXT_INK_SHARE
+            || (lines.cover >= MIN_SCREEN_COVER && lines.ink_share >= MIN_SCREEN_INK_SHARE))
+}
+
+/// The lines of text the probe finds in `img` ([`TextLines`]), its grey
+/// taken as the probe takes it: the mean of the channels, transparency laid
+/// over white, as a page draws it.
+fn lines_in(img: &DynamicImage) -> Option<TextLines> {
     let (w, h) = (img.width(), img.height());
     if w.min(h) < fluree_doc_pdf::route::MIN_TEXT_LINE_PX {
-        return false;
+        return None;
     }
-    // The probe's grey: the mean of the channels, transparency laid over
-    // white, as a page draws it.
     let luma: Vec<u8> = match img {
         DynamicImage::ImageLuma8(b) => b.to_vec(),
         DynamicImage::ImageRgb8(b) => b
@@ -318,7 +352,19 @@ fn looks_like_text(img: &DynamicImage) -> bool {
             })
             .collect(),
     };
-    fluree_doc_vision::texty::lines_of_text(w as usize, h as usize, &luma)
+    fluree_doc_vision::texty::text_lines(w as usize, h as usize, &luma)
+}
+
+/// The lines of text in `pixels` as they would be sent, shrunk to
+/// [`MAX_SENT_SIDE`]: what [`prepare`] judges them by, for a caller that
+/// measures the rule (`examples/describe_probe.rs`).
+pub fn text_lines_as_sent(pixels: Pixels) -> Result<Option<TextLines>, String> {
+    text_lines_within(pixels, MAX_SENT_SIDE)
+}
+
+/// As [`text_lines_as_sent`], shrunk to `cap` on the long side.
+pub fn text_lines_within(pixels: Pixels, cap: u32) -> Result<Option<TextLines>, String> {
+    Ok(lines_in(&shrunk(pixels, cap)?))
 }
 
 /// As [`prepare`], for a drawing whose text the document's own text layer

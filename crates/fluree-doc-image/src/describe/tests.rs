@@ -511,3 +511,68 @@ fn a_sparse_screen_of_text_is_declined_and_a_chart_without_lines_of_text_is_sent
         ("image/png", 768, 512)
     );
 }
+
+/// `w × h` RGB pixels of a bar chart on white whose title and axis labels
+/// stay legible lines of text at the size sent: a title over six bars, a
+/// label under each.
+fn labelled_chart(w: u32, h: u32) -> Pixels {
+    let text = |x: u32, y: u32, y0: u32, rows: u32, x0: u32, x1: u32| {
+        (y0..y0 + rows).contains(&y) && (x0..x1).contains(&x) && x % 14 < 8 && x % 90 > 12
+    };
+    let data = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let bar = x.saturating_sub(150) / 220;
+            let top = 200 + (bar % 3) * 150;
+            let in_bar = x >= 150 && x % 220 < 150 && bar < 6 && y > top && y < h - 160;
+            let title = text(x, y, 40, 26, 300, w - 300);
+            let label = bar < 6 && text(x, y, h - 110, 24, 150 + bar * 220, 150 + bar * 220 + 150);
+            if title || label {
+                [20, 20, 20]
+            } else if in_bar {
+                [40, 90 + bar as u8 * 20, 200]
+            } else {
+                [255, 255, 255]
+            }
+        })
+        .collect();
+    Pixels::new(w, h, Layout::Rgb8, data).unwrap()
+}
+
+#[test]
+fn a_chart_whose_labels_are_legible_lines_is_described_and_a_page_is_not() {
+    let chart = labelled_chart(1536, 1024);
+    // Its title and labels are lines of text at the size sent, which the
+    // probe's rule alone took for text: most of its ink is its bars.
+    let lines = text_lines_as_sent(chart.clone()).unwrap().unwrap();
+    assert!(lines.hold_text(), "{lines:?}");
+    assert!(lines.ink_share < MIN_TEXT_INK_SHARE, "{lines:?}");
+    assert!(!is_text(&lines));
+    assert!(prepare(chart).is_ok());
+    let page = text_lines_as_sent(page_of_text(1600, 1200))
+        .unwrap()
+        .unwrap();
+    assert!(is_text(&page), "{page:?}");
+}
+
+#[test]
+fn an_image_is_text_by_the_ink_its_lines_hold_or_the_area_they_cover() {
+    let lines = |lines: usize, cover: f64, ink_share: f64| TextLines {
+        lines,
+        row_share: cover,
+        cover,
+        ink_share,
+    };
+    // As measured at the size sent (docs/design/image-description.md).
+    let page = lines(38, 0.43, 0.99);
+    let memo = lines(6, 0.07, 0.89);
+    let screen = lines(20, 0.289, 0.41);
+    let form = lines(15, 0.168, 0.31);
+    assert!([page, memo, screen, form].iter().all(is_text));
+    let slanted_labels = lines(3, 0.107, 0.05);
+    let flowchart = lines(5, 0.05, 0.24);
+    let curves = lines(3, 0.106, 0.18);
+    assert!(![slanted_labels, flowchart, curves].iter().any(is_text));
+    // No lines, whatever their shares: not text.
+    assert!(!is_text(&lines(0, 0.0, 0.0)));
+}

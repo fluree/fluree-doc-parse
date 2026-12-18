@@ -11,9 +11,14 @@
 //!   pictures and all; so is an image covering nine tenths of its page each
 //!   way ([`PAGE_SIZED`]), a scan bound into a born-digital document or a
 //!   page's background.
-//! - **A picture holding text is not described**: one the router's probe
-//!   took for text ([`crate::ImagePlacement::texty`]), routed to OCR or a
-//!   model as a region of text, and a figure drawn over one.
+//! - **A picture that is text is not described**, but that is judged on
+//!   its crop, by the rule every described picture is held to
+//!   (`fluree_doc_image::describe::is_text`): the router's probe
+//!   ([`crate::ImagePlacement::texty`]) takes a chart with legible labels
+//!   for text as readily as a capture of a page, and its OCR reading and a
+//!   description can stand side by side. Such a picture, and a figure
+//!   drawn over one, is cut and probed ([`Candidate::drawing`] false)
+//!   rather than sent as a drawing.
 //! - **A picture under the floor a model is sent is not described**, by its
 //!   own pixels ([`crate::ImagePlacement::grid`]): a logo or an icon drawn
 //!   large holds no more than its pixels show.
@@ -23,6 +28,12 @@
 //!
 //! A figure's text is in the text layer, so a drawing is not probed for
 //! text: its labels would make the probe take a chart for a page of text.
+//!
+//! At most `max` candidates are kept, in reading order, and at most `max`
+//! more among the pictures the router's probe took for text, since many of
+//! those are text and declined once cut: so a document of screenshots of
+//! pages does not crowd its photographs out, and no more than twice `max`
+//! crops are cut.
 
 use crate::extract::Document;
 use crate::geom::BBox;
@@ -60,8 +71,13 @@ pub struct Candidate {
     /// figure's own id, or, for a picture drawn with no figure around it,
     /// one made for each place it is drawn ([`Candidate::new_figures`]).
     pub figures: Vec<String>,
-    /// A drawing, whose text the layer holds: not probed for text.
+    /// A drawing, whose text the layer holds: not probed for text. False
+    /// for a picture, and for a figure drawn over a picture the router's
+    /// probe took for text: their crop is probed.
     pub drawing: bool,
+    /// The router's probe took its picture for text: it may be, and is
+    /// counted apart from the others against `max` ([`plan`]).
+    pub maybe_text: bool,
     /// The figures no element draws yet, made for it, each with its page
     /// and box ([`insert_figures`]).
     pub new_figures: Vec<(String, usize, BBox)>,
@@ -73,16 +89,17 @@ pub struct Plan {
     /// What is sent, by page and from the top of each.
     pub candidates: Vec<Candidate>,
     /// What is not, by a name for it (`figure-2-0`, `p2_image3`), with why:
-    /// `scan`, `text`, `small`.
+    /// `scan`, `small`.
     pub declined: Vec<(String, &'static str)>,
-    /// Candidates past `max`, not sent.
+    /// Candidates past `max` ([`plan`]), not cut.
     pub past: usize,
 }
 
 /// The figures and pictures of `doc` to describe, on the pages `pages`
-/// names (all where `None`), at most `max` of them, the first in reading
-/// order kept: `figures` are those the analysis found, `elements` what it
-/// made of them.
+/// names (all where `None`), the first in reading order kept: at most
+/// `max` of them, and `max` more the router's probe took for text
+/// ([`Candidate::maybe_text`]). `figures` are those the analysis found,
+/// `elements` what it made of them.
 pub fn plan(
     doc: &Document,
     elements: &[Element],
@@ -120,10 +137,6 @@ pub fn plan(
             let over_text = images.iter().any(|(_, b, im)| {
                 im.texty == Some(true) && crate::figure::share_inside(b, &f.bbox) >= INSIDE_FIGURE
             });
-            if over_text {
-                out.declined.push((f.id.clone(), "text"));
-                continue;
-            }
             let new_figures = if drawn.contains(f.id.as_str()) {
                 Vec::new()
             } else {
@@ -134,7 +147,8 @@ pub fn plan(
                 page: pi,
                 bbox: f.bbox,
                 figures: vec![f.id.clone()],
-                drawing: true,
+                drawing: !over_text,
+                maybe_text: over_text,
                 new_figures,
             });
         }
@@ -150,10 +164,6 @@ pub fn plan(
                 pw > 0.0 && ph > 0.0 && b.width() / pw > PAGE_SIZED && b.height() / ph > PAGE_SIZED;
             if scanned || page_sized {
                 out.declined.push((name, "scan"));
-                continue;
-            }
-            if im.texty == Some(true) {
-                out.declined.push((name, "text"));
                 continue;
             }
             if fluree_doc_model::under_model_floor(im.grid.0, im.grid.1) {
@@ -176,6 +186,7 @@ pub fn plan(
                 bbox: b,
                 figures: vec![figure.clone()],
                 drawing: false,
+                maybe_text: im.texty == Some(true),
                 new_figures: vec![(figure, pi, b)],
             });
         }
@@ -186,12 +197,15 @@ pub fn plan(
             .partial_cmp(&(b.page, b.bbox.y0, b.bbox.x0))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    for (n, mut c) in found.into_iter().enumerate() {
-        if n >= max {
+    let (mut sure, mut maybe) = (0usize, 0usize);
+    for mut c in found {
+        let kept = if c.maybe_text { &mut maybe } else { &mut sure };
+        if *kept >= max {
             out.past += 1;
             continue;
         }
-        c.name = format!("p{}_d{n}", c.page);
+        *kept += 1;
+        c.name = format!("p{}_d{}", c.page, out.candidates.len());
         out.candidates.push(c);
     }
     out
@@ -320,6 +334,7 @@ mod tests {
             bbox: b,
             figures: vec![id.into()],
             drawing: false,
+            maybe_text: false,
             new_figures: vec![(id.into(), page, b)],
         }
     }
@@ -426,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn figures_and_photographs_are_described_and_scans_text_and_icons_are_not() {
+    fn figures_and_pictures_are_planned_and_scans_and_icons_are_not() {
         let photo = bbox(50.0, 300.0, 400.0, 550.0);
         let d = doc(vec![
             page(
@@ -441,7 +456,8 @@ mod tests {
                         (1600, 1200),
                         Some(7),
                     ),
-                    // A capture of text, routed to OCR.
+                    // A capture the router's probe took for text, routed
+                    // to OCR: cut, to be probed as described pictures are.
                     (
                         bbox(420.0, 300.0, 590.0, 500.0),
                         Some(true),
@@ -492,7 +508,7 @@ mod tests {
         let mut chart = Element::new("doco:Figure", "Sales", "rust", "fills");
         chart.figure = Some("figure-0-0".into());
         let plan = plan(&d, &[chart], &figures, None, 10);
-        let got: Vec<(&str, &[String], bool, usize)> = plan
+        let got: Vec<(&str, &[String], bool, bool, usize)> = plan
             .candidates
             .iter()
             .map(|c| {
@@ -500,6 +516,7 @@ mod tests {
                     c.name.as_str(),
                     c.figures.as_slice(),
                     c.drawing,
+                    c.maybe_text,
                     c.new_figures.len(),
                 )
             })
@@ -507,12 +524,20 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("p0_d0", &["figure-0-0".to_string()][..], true, 0),
+                ("p0_d0", &["figure-0-0".to_string()][..], true, false, 0),
                 (
                     "p0_d1",
                     &["figure-0-image0".to_string(), "figure-0-image1".to_string()][..],
                     false,
+                    false,
                     2
+                ),
+                (
+                    "p0_d2",
+                    &["figure-0-image2".to_string()][..],
+                    false,
+                    true,
+                    1
                 ),
             ]
         );
@@ -520,7 +545,6 @@ mod tests {
         assert_eq!(
             plan.declined,
             [
-                ("p0_image2".to_string(), "text"),
                 ("p0_image3".to_string(), "small"),
                 ("figure-1-0".to_string(), "scan"),
                 ("p1_image0".to_string(), "scan"),
@@ -528,10 +552,13 @@ mod tests {
             ]
         );
         // Past the most one document sends, the first in reading order
-        // are kept; only on the pages asked for.
+        // are kept, and as many again of those that may be text; only on
+        // the pages asked for.
         let few = super::plan(&d, &[], &figures, None, 1);
-        assert_eq!((few.candidates.len(), few.past), (1, 1));
+        assert_eq!((few.candidates.len(), few.past), (2, 1));
         assert_eq!(few.candidates[0].new_figures.len(), 1);
+        assert!(few.candidates[1].maybe_text);
+        assert_eq!(few.candidates[1].name, "p0_d1");
         let none = super::plan(&d, &[], &figures, Some(&[2]), 10);
         assert!(none.candidates.is_empty());
     }

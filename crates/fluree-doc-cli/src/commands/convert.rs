@@ -1666,8 +1666,9 @@ fn names_a_conversion(name: &str) -> bool {
 /// saying so matters more here than anywhere else, because an empty document
 /// is otherwise indistinguishable from a blank image.
 ///
-/// With `--describe-images`, a picture that holds no lines of text (a
-/// photograph, a chart) is also described, after whatever was read in it.
+/// With `--describe-images`, a picture that is not text (a photograph, a
+/// chart, even with labels in it) is also described, after whatever was read
+/// in it.
 fn convert_image(
     data: Vec<u8>,
     src: &Source,
@@ -2163,7 +2164,7 @@ fn describe_pictures(
 
 /// Say on stderr what was not sent to be described: each picture that
 /// could not be read, by name; those past what one document sends, in one
-/// note; those left out by choice (under the floor, holding text, a scan)
+/// note; those left out by choice (under the floor, text, a scan)
 /// or in a format nothing here decodes (an EMF drawing, a GIF logo), each
 /// by name under `--verbose` only, as a signature's logo is in every
 /// e-mail.
@@ -3724,7 +3725,6 @@ fn describe_pdf(
     if cfg.verbose && !quiet {
         for (name, why) in &plan.declined {
             let why = match *why {
-                "text" => "it holds text, which OCR reads".to_string(),
                 "small" => format!(
                     "its pixels are under the {} × {} a model is sent",
                     fluree_doc_model::MIN_SHORT_SIDE_PX,
@@ -3740,6 +3740,11 @@ fn describe_pdf(
     let mut left = options.allowance;
     let mut requests = Vec::new();
     fluree_doc_pdf::describe::for_each_crop(pdf, doc, &plan, |c, pixels| {
+        // Spent: the rest are counted, not shrunk and encoded for nothing.
+        if left.is_spent() {
+            declined.push((c.name.clone(), Declined::PastAllowance));
+            return;
+        }
         let asked = describe::crop_request(
             &c.name,
             c.page,
