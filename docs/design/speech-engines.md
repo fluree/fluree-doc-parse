@@ -310,8 +310,8 @@ cap.
 - The walk decodes a window (ten minutes), hears it, and keeps its
   segments; a window's last segment, if it starts in the window's second
   half, is dropped and the next window starts at it, so a sentence cut by
-  the window is heard whole. The language detected in the first window is
-  kept for the rest.
+  the window is heard whole. The language detected in the first window that
+  holds speech is kept for the rest.
 - whisper.cpp applies its voice activity detector only in the call that
   owns its context, not in the one on a separate state that whisper-rs
   uses, so the detector is run here: its stretches of speech, widened by

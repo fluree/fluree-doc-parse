@@ -164,7 +164,8 @@ impl PcmSource for Samples<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     /// The language spoken, an ISO 639-1 code (`en`, `fr`), or `None` for
-    /// the engine to detect it in the first window and hear the rest in it.
+    /// the engine to detect it in the first window that holds speech and
+    /// hear the rest in it.
     pub language: Option<String>,
     /// The most sound given to the engine at once ([`DEFAULT_WINDOW_MS`],
     /// at least [`MIN_WINDOW_MS`]).
@@ -218,7 +219,7 @@ pub struct Transcript {
     /// none outside it.
     pub segments: Vec<Segment>,
     /// The language heard in: the one asked for, else the one the engine
-    /// detected in the first window.
+    /// detected in the first window that holds speech; `None` where none does.
     pub language: Option<String>,
     /// How long the sound heard lasts, as decoded: not what the container
     /// states, which a file cut short or lying does not hold.
@@ -290,8 +291,8 @@ pub fn clock(ms: u64) -> String {
 /// that segment did, and hears it whole. Only where that would move on by
 /// less than half a window (a window that is one long segment, or none) is
 /// the window kept whole and the next started at its end. The language
-/// detected in the first window is the one the others are heard in, so a
-/// recording is not heard in two languages across a cut.
+/// detected in the first window that holds speech is the one the others are
+/// heard in, so a recording is not heard in two languages across a cut.
 pub fn transcribe(
     source: &mut dyn PcmSource,
     engine: &dyn SpeechEngine,
@@ -343,9 +344,7 @@ pub fn transcribe(
         out.windows += 1;
         out.samples_heard += len as u64;
         out.non_speech += heard.non_speech;
-        if language.is_none() {
-            language = heard.language.clone();
-        }
+        let detected = heard.language;
         let mut segments = Vec::with_capacity(heard.segments.len());
         for s in heard.segments {
             let text = clean(&s.text);
@@ -362,6 +361,11 @@ pub fn transcribe(
                 end_ms: s.end_ms.clamp(start, len_ms),
                 text,
             });
+        }
+        // A window of music or noise has no language, whatever the engine
+        // guesses: the next is not heard in it.
+        if language.is_none() && !segments.is_empty() {
+            language = detected;
         }
         segments.sort_by_key(|s| (s.start_ms, s.end_ms));
         // Where the next window starts, in this one's samples.
@@ -587,6 +591,24 @@ mod tests {
         assert_eq!(given[1], ((60_000 * PER_MS) as usize, Some("en".into())));
         assert_eq!(t.samples_heard, 120_000 * PER_MS);
         assert_eq!(t.duration_ms, 110_000);
+    }
+
+    #[test]
+    fn a_window_without_speech_does_not_choose_the_language() {
+        // A minute of music, tagged, then speech: each window is asked what
+        // it is in until one holds words, and nothing heard is in none.
+        let pcm = silence(150_000);
+        let music = || vec![(0, 60_000, "[Music]")];
+        let engine = Scripted::new(vec![music(), vec![(0, 59_000, "Bonjour.")], vec![]]);
+        let o = Options::default().with_window_ms(60_000);
+        let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
+        let given = engine.given.lock().unwrap().clone();
+        let asked: Vec<_> = given.iter().map(|(_, l)| l.as_deref()).collect();
+        assert_eq!(asked, [None, None, Some("en")]);
+        assert_eq!(t.language.as_deref(), Some("en"));
+        let engine = Scripted::new(vec![music(), music(), music()]);
+        let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
+        assert_eq!((t.language, t.non_speech), (None, 3));
     }
 
     #[test]
