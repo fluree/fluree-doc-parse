@@ -458,8 +458,10 @@ fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
     let video = slides(&dir);
     std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
     let run = |extra: &[&str]| convert(&dir, &video, &[extra, &["-f", "text"]].concat());
-    let err = failed(&run(&["--on-screen"]));
-    assert!(err.contains("--mode ocr"), "{err}");
+    for cut in [&[][..], &["--split=segments"], &["--max-part-seconds", "9"]] {
+        let err = failed(&run(&[&["--on-screen"], cut].concat()));
+        assert!(err.contains("--mode ocr"), "{err}");
+    }
     // Only a model describes a shot.
     let err = failed(&run(&["--describe-shots"]));
     assert!(err.contains("multimodal model"), "{err}");

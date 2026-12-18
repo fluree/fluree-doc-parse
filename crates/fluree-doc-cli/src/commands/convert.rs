@@ -1300,7 +1300,8 @@ fn convert_media(
     if here {
         // What is asked for and cannot be read is said before it is heard.
         let readable = super::screen::readable(cfg);
-        if probe.has_video() && args.on_screen && args.split.is_none() && !readable {
+        let frames = args.split == Some(SplitHow::Frames);
+        if probe.has_video() && args.on_screen && !frames && !readable {
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
         // Beside Whisper it takes about as long as the hearing; beside

@@ -753,13 +753,14 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | subtitles | none | not read | `-v` says so |
 | | `--on-screen`, a model | the model | with `--describe-shots`, its shots |
 | | `--on-screen`, no model | OCR | without OCR: an error |
-| | `--split=frames` | OCR, the frames as figures | `--describe-shots`: a note |
+| | `--split=frames`, a model | OCR, or the model for a frame OCR reads nothing in, the frames as figures | `--describe-shots`: a note |
+| | `--split=frames`, no model | OCR, the frames as figures | without OCR: the figures alone, and a note; `--describe-shots`: a note |
 | | `--describe-shots`, a model | the model | and its shots |
-| | `--describe-shots`, no model | | an error: only a model describes shots; with `--transcribe whisper`, a note |
+| | `--describe-shots`, no model | | an error: only a model describes shots; where Whisper is [chosen](#choosing-it), a note |
 
 - `--transcribe whisper` says that nothing of a recording goes to a model:
-  with subtitles and `--on-screen`, the picture is read by OCR though a model
-  is configured.
+  with subtitles and `--on-screen` or `--split=frames`, the picture is read by
+  OCR though a model is configured. `--no-escalate` sends none of it either.
 - `--transcript` says where the words come from before what hears them:
   `auto` takes subtitles first, with either engine; `model` passes over them
   and has the engine chosen, Whisper included, hear the speech; `subtitles`
