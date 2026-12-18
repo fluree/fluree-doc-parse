@@ -375,6 +375,13 @@ default) takes, in this order:
    file named with a language, if there is one only. A file marked
    `forced` (`talk.en.forced.srt`) is never taken. A sidecar is taken as
    it is, with no coverage test: one put there names itself.
+
+A subtitle file, named or beside, is read **as a track holding its cues
+would be**, through the same grouping (`fluree_doc_transcript::captions`,
+then `caption_turns_within`): a line opening with a dash is another voice,
+and the `NOTE`s before a WebVTT file's first cue, which a track has no
+place for, are not read. The same file converted on its own (`fdoc convert
+talk.srt`) is a transcript, its dashes kept as written and its notes read.
 3. else a **text track of its container**, chosen by the rule below;
 4. else the model, as without subtitles.
 

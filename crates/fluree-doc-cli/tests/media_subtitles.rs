@@ -173,9 +173,9 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     // Converting the directory reads it with its recording, not alone.
     let (text, err) = ok(&fdoc(&dir, &["convert", "talks", "-f", "text"]));
     assert!(err.contains("is read as the subtitles of"), "{err}");
-    // Read as `fdoc convert talk.en.srt` reads it: the file reader takes
-    // no dash for a change of voice.
-    assert_eq!(text.trim(), "Good morning. - Morning. - Ready?", "{err}");
+    // Read as its track would be: a dash opening a line is another voice,
+    // where `fdoc convert talk.en.srt` alone keeps it as written.
+    assert_eq!(text.trim(), "Good morning.\n\nMorning.\n\nReady?", "{err}");
     // A forced file is not the speech.
     std::fs::rename(rec.join("talk.en.srt"), rec.join("talk.en.forced.srt")).unwrap();
     let err = failed(&convert(&dir, &rec.join("talk.webm"), &[]));

@@ -568,7 +568,7 @@ pub fn read_track(s: &Subtitles, index: usize) -> Result<Reading, MediaError> {
             MAX_GROUPING_BYTES >> 20
         ))
     })?;
-    let elements = turn_elements(turns);
+    let elements = turn_elements(turns, PROVENANCE);
     let end = t.cues.iter().map(|c| c.end_ms).max().unwrap_or(0);
     let mut warnings: Vec<ParseWarning> = t
         .dropped
@@ -599,14 +599,15 @@ pub fn read_track(s: &Subtitles, index: usize) -> Result<Reading, MediaError> {
     Ok(Reading { elements, notes })
 }
 
-fn turn_elements(turns: Vec<(Turn, String)>) -> Vec<Element> {
+/// Turns as `doco:Paragraph`s of provenance and evidence `provenance`.
+fn turn_elements(turns: Vec<(Turn, String)>, provenance: &'static str) -> Vec<Element> {
     turns
         .into_iter()
         .enumerate()
         .map(|(i, (turn, text))| Element {
             id: format!("elem-{:05}", i + 1),
             turn: Some(turn),
-            ..Element::new("doco:Paragraph", text, PROVENANCE, PROVENANCE)
+            ..Element::new("doco:Paragraph", text, provenance, provenance)
         })
         .collect()
 }
@@ -701,27 +702,35 @@ pub fn sidecar<'a>(
     }
 }
 
-/// A subtitle file's cues as the recording's turns: the file read as a
-/// WebVTT or SubRip transcript is (`fluree_doc_transcript::parse`), the
-/// reading's record naming the file `name` (without its directory) and
-/// what its name says of it (`said`, [`sidecar_name`]), for a recording of
-/// `duration_ms`.
+/// A subtitle file's cues as the recording's turns, read as a text
+/// track's are: the file's cues taken as captions
+/// (`fluree_doc_transcript::captions`) and grouped by the same
+/// `caption_turns_within`, so that a dash opening a line is another voice
+/// in a file as in a track; the reading's record naming the file `name`
+/// (without its directory) and what its name says of it (`said`,
+/// [`sidecar_name`]), for a recording of `duration_ms`. The turns'
+/// provenance is the file's format (`vtt`, `srt`).
 pub fn read_subtitle_file(
     bytes: &[u8],
     name: &str,
     said: Option<&SidecarName>,
     duration_ms: Option<u64>,
 ) -> Result<Reading, MediaError> {
-    let format = fluree_doc_transcript::Format::sniff(bytes)
-        .ok_or_else(|| MediaError::Subtitles(format!("{name}: not a WebVTT or SubRip file")))?;
-    let elements = fluree_doc_transcript::parse(bytes)
+    if fluree_doc_transcript::Format::sniff(bytes).is_none() {
+        return Err(MediaError::Subtitles(format!(
+            "{name}: not a WebVTT or SubRip file"
+        )));
+    }
+    let (format, captions) = fluree_doc_transcript::captions(bytes)
         .map_err(|e| MediaError::Subtitles(format!("{name}: {e}")))?;
-    let end = elements
-        .iter()
-        .filter_map(|e| e.time_span())
-        .map(|s| s.end_ms)
-        .max()
-        .unwrap_or(0);
+    let turns = caption_turns_within(&captions, &mut Bounded(0)).map_err(|_| {
+        MediaError::Subtitles(format!(
+            "{name}: grouping its cues into turns takes more than {} MiB",
+            MAX_GROUPING_BYTES >> 20
+        ))
+    })?;
+    let elements = turn_elements(turns, format.tag());
+    let end = captions.iter().map(|c| c.end_ms).max().unwrap_or(0);
     let notes = Notes {
         subtitles: vec![SubtitleReading {
             time: TimeSpan::new(0, duration_ms.unwrap_or(end)),
@@ -734,7 +743,7 @@ pub fn read_subtitle_file(
             file: Some(name.to_string()),
             language: said.and_then(|f| f.language.clone()),
             name: None,
-            cues: None,
+            cues: Some(captions.len()),
             default: false,
             forced: said.is_some_and(|f| f.forced),
             hearing_impaired: said.is_some_and(|f| f.hearing_impaired),

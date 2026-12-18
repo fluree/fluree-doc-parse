@@ -558,6 +558,22 @@ fn a_subtitle_file_is_read_as_a_transcript_and_named_in_the_reading() {
         (Some("talk.en.vtt"), "WebVTT", Some("en"), None)
     );
     assert_eq!(reading.time, TimeSpan::new(0, 2000));
+    assert_eq!(reading.cues, Some(2));
+    // A file and a track of the same cues give the same turns: a dash
+    // opening a line is another voice in both.
+    let srt = fixture("subtitles/speech.srt");
+    let from_file = read_subtitle_file(&srt, "talk.srt", None, Some(2000)).unwrap();
+    let s = subtitles(&fixture("subs.mkv"));
+    let from_track = read_track(&s, 0).unwrap();
+    let said = |r: &Reading| {
+        r.elements
+            .iter()
+            .map(|e| (e.text.clone(), e.turn.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said(&from_file), said(&from_track));
+    assert_eq!(said(&from_file).len(), 3);
+    assert_eq!(from_file.elements[1].provenance, "srt");
     assert!(matches!(
         read_subtitle_file(b"not subtitles", "x.srt", None, None),
         Err(MediaError::Subtitles(_))

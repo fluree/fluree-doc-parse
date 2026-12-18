@@ -33,6 +33,13 @@
   extension. Apple's `elng` and `tagc` are checked on a file written by
   that specification.
 
+- A recording's subtitle file (`--subtitles`, or a `.srt` or `.vtt` beside
+  it) is read as a text track holding the same cues is, through one
+  grouping (`fluree_doc_transcript::captions`, then
+  `caption_turns_within`): a line opening with a dash is another voice in
+  both, and both give the same turns. The file's reading records its cue
+  count. A transcript converted on its own is read as before.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as
