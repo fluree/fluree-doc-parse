@@ -453,6 +453,27 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub on_screen: bool,
 
+    /// Read a recording's sound track in this language (`fr`, `fra`,
+    /// `en-GB`), and its subtitles in the same one
+    ///
+    /// Of several sound tracks, the one its container declares in the
+    /// language is read, the one it flags as the default first; a recording
+    /// that declares others and not this one is refused, its tracks listed.
+    /// The one track of a recording, or the one --audio-track names, is
+    /// read whatever it declares, its speech taken to be in LANG. Without
+    /// this flag, the track flagged as the default is read, else the first,
+    /// and its speech is in the language it declares.
+    #[arg(long, value_name = "LANG", value_parser = language)]
+    pub audio_language: Option<String>,
+
+    /// Read this sound track of a recording, counted from 1 as `-v` lists
+    /// them
+    ///
+    /// The others are sent to no model: a recording of several is sent as
+    /// one that holds this one alone.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+    pub audio_track: Option<u16>,
+
     /// Read a recording in parts even when one request would take it:
     /// `--split` or `--split=segments` cuts a video at its keyframes,
     /// `--split=frames` reads its sound and its frames apart
@@ -531,6 +552,15 @@ pub struct ConvertArgs {
     /// its caption track.
     #[arg(long, value_name = "FILE")]
     pub reading_plan: Option<PathBuf>,
+}
+
+/// A `--audio-language`: a code that names a language.
+fn language(code: &str) -> Result<String, String> {
+    if fluree_doc_media::subtitles::names_a_language(code) {
+        Ok(code.to_string())
+    } else {
+        Err("not a language's code (`en`, `eng`, `en-GB`)".into())
+    }
 }
 
 #[derive(Args, Debug)]

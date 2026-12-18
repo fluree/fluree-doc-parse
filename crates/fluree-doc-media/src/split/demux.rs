@@ -5,7 +5,7 @@
 //! Read from the container's own index where it has one (an ISO base
 //! media file's sample tables, an AVI file's `idx1`), or by walking its
 //! packets (Matroska's blocks, Ogg's pages, a transport stream's packets),
-//! no packet's payload read. Only the first audio track and the first video
+//! no packet's payload read. Only one audio track and the first video
 //! track are kept: one is what is separated, the other what a video is cut
 //! into segments by.
 //!
@@ -266,13 +266,21 @@ pub(crate) struct Demuxed {
 pub(crate) struct NotDemuxed(pub(crate) String);
 
 /// The tracks of `data`, a file of `container`. A container whose packets
-/// this module does not list (ASF) is refused, with why.
-pub(crate) fn demux(data: &[u8], container: Container) -> Result<Demuxed, NotDemuxed> {
+/// this module does not list (ASF) is refused, with why. Its sound is the
+/// track `audio` tells, by what its container tells it by
+/// ([`crate::Track::id`]); the first, where it tells none.
+pub(crate) fn demux(
+    data: &[u8],
+    container: Container,
+    audio: Option<u64>,
+) -> Result<Demuxed, NotDemuxed> {
     match container {
-        Container::Mp4 | Container::QuickTime | Container::ThreeGpp => super::bmff::demux(data),
-        Container::Matroska | Container::WebM => super::mkv::demux(data),
-        Container::Avi => super::avi::demux(data),
-        Container::MpegTs => super::ts::demux_ts(data),
+        Container::Mp4 | Container::QuickTime | Container::ThreeGpp => {
+            super::bmff::demux(data, audio)
+        }
+        Container::Matroska | Container::WebM => super::mkv::demux(data, audio),
+        Container::Avi => super::avi::demux(data, audio),
+        Container::MpegTs => super::ts::demux_ts(data, audio),
         Container::MpegPs => super::ts::demux_ps(data),
         Container::Flv => super::flv::demux(data),
         Container::Asf => Err(NotDemuxed(

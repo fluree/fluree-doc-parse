@@ -652,6 +652,45 @@ fn gap_error(container: Container, g: Gap, budget: u64, longest_us: u64) -> Medi
     )
 }
 
+/// The recording `data` with one sound track, [`SplitOptions::audio_track`],
+/// and its first video track: a file of its own to send whole, its packets
+/// copied, where the recording holds several sound tracks and a model given
+/// them all would hear any. A recording of sound alone is that track's sound
+/// as [`super::split`] separates it. What cannot be written again so is
+/// refused, with why.
+pub fn one_sound_track(
+    data: &[u8],
+    options: &SplitOptions,
+) -> Result<(Vec<u8>, Probe), MediaError> {
+    // Whole: bounded by nothing but what it is.
+    let unbounded = SplitOptions {
+        request: options
+            .request
+            .with_max_request_bytes(u64::MAX / 8)
+            .with_max_duration_ms(u64::MAX / 8000)
+            .with_max_video_duration_ms(u64::MAX / 8000)
+            .with_speech(true),
+        max_duration_ms: u64::MAX,
+        max_part_ms: None,
+        ..*options
+    };
+    let p = probe(data)?;
+    let cut = if p.has_video() {
+        segment(data, &unbounded)?
+    } else {
+        super::split(data, &unbounded)?
+    };
+    let mut parts = cut.parts;
+    match (parts.pop(), parts.is_empty()) {
+        (Some(whole), true) if whole.offset_ms == 0 => Ok((whole.bytes, whole.probe)),
+        _ => Err(refused(
+            p.container,
+            cut.audio_left_out
+                .unwrap_or_else(|| "it could not be written again as one file".into()),
+        )),
+    }
+}
+
 /// Cut the video `data` at its keyframes into segments, each sent whole.
 /// See the module's documentation. The parts of the [`Split`] returned are
 /// the segments, its frames none; [`Split::cut`] says so.
@@ -743,7 +782,8 @@ fn packet_segments(
     longest: u64,
 ) -> Result<Vec<Piece>, MediaError> {
     let c = probe.container;
-    let d = super::demux::demux(data, c).map_err(|e| refused(c, e.0))?;
+    let track = super::told_by(probe, options.audio_track).map_err(|w| refused(c, w))?;
+    let d = super::demux::demux(data, c, track).map_err(|e| refused(c, e.0))?;
     let v = d
         .video
         .ok_or_else(|| refused(c, "its video track's packets are not listed"))?;
@@ -867,7 +907,8 @@ fn ts_segments(
     longest: u64,
 ) -> Result<Vec<Piece>, MediaError> {
     let c = probe.container;
-    let ix = ts::index(data).map_err(|w| refused(c, w))?;
+    let track = super::told_by(probe, options.audio_track).map_err(|w| refused(c, w))?;
+    let ix = ts::index(data, track).map_err(|w| refused(c, w))?;
     let end_us = probe
         .duration_ms
         .unwrap_or(0)
@@ -914,7 +955,7 @@ fn ts_segments(
     let mut out = Vec::with_capacity(groups.len());
     for (x, y) in groups {
         let mut bytes = ix.tables.clone();
-        bytes.extend(&data[at[x]..at[y]]);
+        ix.copy(data, at[x], at[y], &mut bytes);
         // Each segment ends where the next starts.
         out.push((
             bytes,
@@ -1025,13 +1066,13 @@ mod tests {
         ] {
             let data = fixture(name);
             let c = probe(&data).unwrap().container;
-            let d = super::super::demux::demux(&data, c).unwrap();
+            let d = super::super::demux::demux(&data, c, None).unwrap();
             let (v, a) = (d.video.unwrap(), d.audio.unwrap());
             let s = segment(&data, &options).unwrap();
             let (mut nv, mut na) = (0, 0);
             let mut shown: Vec<u64> = Vec::new();
             for p in &s.parts {
-                let e = super::super::demux::demux(&p.bytes, p.probe.container).unwrap();
+                let e = super::super::demux::demux(&p.bytes, p.probe.container, None).unwrap();
                 let (sv, sa) = (e.video.unwrap(), e.audio.unwrap());
                 assert!(sv.packets[0].key, "{name}: a segment opens on a keyframe");
                 nv += sv.packets.len();

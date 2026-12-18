@@ -5,9 +5,9 @@
 
 use fluree_doc_ffmpeg::{Ffmpeg, Limits};
 use fluree_doc_media::{
-    probe, request, sendable, split, split_with, time_frame_readings, Container, Decoder,
-    FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind, PART_NOT_READ,
-    THRESHOLD,
+    one_sound_track, probe, request, sendable, split, split_with, time_frame_readings, Container,
+    Decoder, FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind,
+    PART_NOT_READ, THRESHOLD,
 };
 use fluree_doc_model::{Element, TimeSpan};
 use serde_json::json;
@@ -472,4 +472,71 @@ fn a_recording_whose_speech_is_not_asked_for_is_cut_into_its_frames_alone() {
         Some("its speech is not asked for")
     );
     assert!(!s.frames.is_empty());
+}
+
+/// Of two sound tracks, the parts hold the one chosen, copied or decoded.
+/// The second is a tone, the first silence: the sizes tell them apart.
+#[test]
+fn the_parts_hold_the_sound_track_chosen() {
+    let size = |s: &Split| s.parts.iter().map(|p| p.bytes.len()).sum::<usize>();
+    let one = |nth| {
+        SplitOptions::default()
+            .with_pictures(false)
+            .with_audio_track(Some(nth))
+    };
+    for name in [
+        "tracks.mp4",
+        "tracks.mkv",
+        "tracks.ts",
+        "tracks.avi",
+        "tracks.mka",
+    ] {
+        let data = fixture(name);
+        let [first, second] = [0, 1].map(|nth| split(&data, &one(nth)).unwrap());
+        assert!(size(&second) > size(&first) + 500, "{name}");
+        let gone = split(&data, &one(2)).unwrap_err().to_string();
+        assert!(gone.contains("no sound track 3"), "{gone}");
+    }
+    // Decoded: a program stream tells its tracks by no name of its own.
+    let Some(ffmpeg) = ffmpeg() else {
+        return;
+    };
+    let [first, second] = [0, 1].map(|nth| cut_with(&ffmpeg, "tracks.mpg", &one(nth)).unwrap());
+    assert_eq!(first.sound_decoder, None, "the first is separated");
+    assert!(second.sound_decoder.is_some());
+    assert_eq!(second.parts[0].probe.container, Container::Flac);
+    // A tone at full rate: far more than silence's FLAC would hold.
+    assert!(size(&second) > 10_000, "{}", size(&second));
+}
+
+/// What ffmpeg hears in a recording written again with one sound track is
+/// the track chosen: the first silent, the second a tone.
+#[test]
+fn ffmpeg_hears_the_sound_track_kept_in_what_is_written_again() {
+    use fluree_doc_ffmpeg::{Demuxer, Input, Track};
+    let Some(ffmpeg) = ffmpeg() else {
+        return;
+    };
+    for name in ["tracks.mp4", "tracks.mkv", "tracks.ts", "tracks.avi"] {
+        for (nth, tone) in [(0, false), (1, true)] {
+            let o = SplitOptions::default().with_audio_track(Some(nth));
+            let (bytes, p) = one_sound_track(&fixture(name), &o).unwrap();
+            let demuxer = match p.container {
+                Container::MpegTs => Demuxer::MpegTs,
+                Container::Avi => Demuxer::Avi,
+                Container::Matroska | Container::WebM => Demuxer::Matroska,
+                _ => Demuxer::Mov,
+            };
+            let input = Input::bytes(&bytes, demuxer).unwrap();
+            let mut pcm = ffmpeg.pcm(&input, Track::Nth(0), 60_000).unwrap();
+            let mut heard = Vec::new();
+            while pcm.read(&mut heard).unwrap() > 0 {}
+            assert_eq!(pcm.errors(), (0, None), "{name} {nth}");
+            let seconds = heard.len() as f64 / 16_000.0;
+            assert!((2.7..3.4).contains(&seconds), "{name} {nth}: {seconds} s");
+            let middle = &heard[16_000..32_000];
+            let loud = middle.iter().map(|s| s.abs()).fold(0.0, f32::max) > 0.05;
+            assert_eq!(loud, tone, "{name} {nth}");
+        }
+    }
 }

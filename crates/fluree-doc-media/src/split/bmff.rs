@@ -21,7 +21,7 @@ pub(crate) struct Tables<'a> {
     pub(crate) stco: Option<(&'a [u8], bool)>,
 }
 
-pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
+pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemuxed> {
     let mut steps = 0;
     let top = boxes(data, &mut steps);
     let moov =
@@ -50,7 +50,8 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
             TrackKind::Audio => &mut out.audio,
             TrackKind::Video => &mut out.video,
         };
-        if slot.is_some() {
+        let other = kind == TrackKind::Audio && audio.is_some() && audio != id.map(u64::from);
+        if slot.is_some() || other {
             continue;
         }
         let (scale, duration) = child(&mdia, b"mdhd")

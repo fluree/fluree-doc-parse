@@ -20,18 +20,13 @@
 use super::text;
 use super::{Format, Found, Gather, Sample, TextTrack, Unread};
 use crate::probe::ebml::{
-    children, doc_type, element, uint, El, BLOCK, BLOCK_DURATION, BLOCK_GROUP, CLUSTER, CODEC_ID,
-    INFO, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TOP_LEVEL, TRACKS, TRACK_ENTRY,
-    TRACK_TYPE,
+    children, doc_type, element, language, string, uint, El, BLOCK, BLOCK_DURATION, BLOCK_GROUP,
+    CLUSTER, CODEC_ID, FLAG_DEFAULT, INFO, NAME, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE,
+    TOP_LEVEL, TRACKS, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE,
 };
 use crate::probe::MAX_STEPS;
 use std::io::Read;
 
-const TRACK_NUMBER: u32 = 0xD7;
-const NAME: u32 = 0x536E;
-const LANGUAGE: u32 = 0x22_B59C;
-const LANGUAGE_BCP47: u32 = 0x22_B59D;
-const FLAG_DEFAULT: u32 = 0x88;
 const FLAG_FORCED: u32 = 0x55AA;
 const FLAG_HEARING_IMPAIRED: u32 = 0x55AB;
 const DEFAULT_DURATION: u32 = 0x23_E383;
@@ -43,9 +38,8 @@ const CONTENT_COMP_ALGO: u32 = 0x4254;
 const CONTENT_COMP_SETTINGS: u32 = 0x4255;
 const CONTENT_ENCRYPTION: u32 = 0x5035;
 
-/// Matroska's track type for subtitles, and for audio.
+/// Matroska's track type for subtitles.
 const SUBTITLE: u64 = 17;
-const AUDIO: u64 = 2;
 
 /// How long a cue whose block states no duration, in a track with no
 /// default duration, lasts at most: until the track's next cue, or this.
@@ -147,15 +141,8 @@ fn bytes<'a>(data: &'a [u8], e: &El) -> &'a [u8] {
     &data[e.start..e.end]
 }
 
-fn string(data: &[u8], e: &El) -> String {
-    String::from_utf8_lossy(bytes(data, e))
-        .trim_end_matches('\0')
-        .trim()
-        .to_string()
-}
-
-/// One track entry: a text track to read, an audio track's language, or a
-/// subtitle track of a kind not read.
+/// One track entry: a text track to read, or a subtitle
+/// track of a kind not read.
 fn entry(data: &[u8], t: &El, steps: &mut usize, open: &mut Vec<Open>, found: &mut Found) {
     let fields = children(data, t.start, t.end, steps);
     let find = |id: u32| fields.iter().find(|f| f.id == id);
@@ -165,19 +152,7 @@ fn entry(data: &[u8], t: &El, steps: &mut usize, open: &mut Vec<Open>, found: &m
             .map_or(absent, |v| v != 0)
     };
     let kind = find(TRACK_TYPE).and_then(|f| uint(bytes(data, f)));
-    // `LanguageBCP47` wins over `Language` where both are there; `Language`
-    // absent is English, Matroska's default.
-    let language = find(LANGUAGE_BCP47)
-        .map(|f| string(data, f))
-        .filter(|l| !l.is_empty())
-        .or_else(|| Some(find(LANGUAGE).map_or_else(|| "eng".to_string(), |f| string(data, f))))
-        .filter(|l| super::lang::key(l).is_some());
-    if kind == Some(AUDIO) {
-        if found.audio.is_none() {
-            found.audio = Some(language);
-        }
-        return;
-    }
+    let language = language(data, &fields).filter(|l| super::lang::key(l).is_some());
     if kind != Some(SUBTITLE) {
         return;
     }

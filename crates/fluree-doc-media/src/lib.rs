@@ -56,7 +56,7 @@ pub use request::{
     VIDEO_TOKENS_PER_SECOND,
 };
 pub use split::{
-    frame_figure, frame_part, read_split, segment, sendable, split, split_with,
+    frame_figure, frame_part, one_sound_track, read_split, segment, sendable, split, split_with,
     time_frame_readings, Cut, Decoder, Frame, FrameOptions, FrameReport, Kept, Part, Split,
     SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, THRESHOLD,
     VIDEO_SOUND_PART_MS,

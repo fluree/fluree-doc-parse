@@ -140,6 +140,8 @@ pub(super) fn avi(data: &[u8]) -> Result<Probe, Unreadable> {
     let mut duration_ms: Option<u64> = None;
     let mut frames_us: Option<(u64, u64)> = None;
     let mut total_frames: Option<u64> = None;
+    // The streams before: the number its chunks go by, every kind counted.
+    let mut streams = 0u64;
     for c in chunks(&hdrl.data[4..], MAX_CHUNKS) {
         match &c.id {
             b"avih" => {
@@ -149,6 +151,8 @@ pub(super) fn avi(data: &[u8]) -> Result<Probe, Unreadable> {
                 frames_us = Some((u64::from(frames), u64::from(us)));
             }
             b"LIST" if c.data.starts_with(b"strl") => {
+                let index = streams;
+                streams += 1;
                 let parts = chunks(&c.data[4..], MAX_CHUNKS);
                 let Some(strh) = parts.iter().find(|p| &p.id == b"strh") else {
                     continue;
@@ -176,7 +180,7 @@ pub(super) fn avi(data: &[u8]) -> Result<Probe, Unreadable> {
                     _ => continue,
                 };
                 if tracks.len() < super::MAX_TRACKS {
-                    tracks.push(track);
+                    tracks.push(track.with_id(index));
                 }
                 // dwLength units of dwScale / dwRate seconds.
                 let t = (rate > 0)

@@ -47,7 +47,7 @@ mod webm;
 
 pub use demux::MAX_PACKETS;
 pub use frames::{Frame, FrameOptions, FrameReport, Kept, THRESHOLD};
-pub use segment::segment;
+pub use segment::{one_sound_track, segment};
 
 use crate::answer::{place_parts, PartAnswer, Reading};
 use crate::probe::{probe_as, Container, Probe};
@@ -89,6 +89,11 @@ pub struct SplitOptions {
     pub frames: FrameOptions,
     /// The longest recording split ([`DEFAULT_MAX_SPLIT_DURATION_MS`]).
     pub max_duration_ms: u64,
+    /// The sound track read, by its place among the recording's
+    /// ([`Probe::audio_tracks`], from 0). `None`, the one its container
+    /// flags as the default, else the first ([`Probe::audio_track`]). The
+    /// others are in no part and no segment.
+    pub audio_track: Option<usize>,
     /// Look for frames in a video. On by default.
     pub pictures: bool,
     /// The longest a part lasts, in milliseconds, under what one request
@@ -102,6 +107,7 @@ impl Default for SplitOptions {
         SplitOptions {
             request: Options::default(),
             frames: FrameOptions::default(),
+            audio_track: None,
             max_duration_ms: DEFAULT_MAX_SPLIT_DURATION_MS,
             pictures: true,
             max_part_ms: None,
@@ -118,6 +124,14 @@ impl SplitOptions {
     /// The same, frames kept by `frames`.
     pub fn with_frames(self, frames: FrameOptions) -> Self {
         SplitOptions { frames, ..self }
+    }
+
+    /// The same, the sound track `nth` read ([`SplitOptions::audio_track`]).
+    pub fn with_audio_track(self, nth: Option<usize>) -> Self {
+        SplitOptions {
+            audio_track: nth,
+            ..self
+        }
     }
 
     /// The same, frames looked for or not.
@@ -285,6 +299,40 @@ pub struct Decoder<'a> {
     pub path: Option<&'a Path>,
 }
 
+fn no_track(nth: Option<usize>) -> String {
+    format!("it holds no sound track {}", nth.map_or(0, |n| n + 1))
+}
+
+/// What the container of `probe` tells the sound track read by, for the
+/// readers of its packets ([`demux::demux`], [`ts::index`]); refused where
+/// it tells it by nothing and it is not the first, the one they read then.
+fn told_by(probe: &Probe, nth: Option<usize>) -> Result<Option<u64>, String> {
+    match probe.audio_track(nth) {
+        Some((n, t)) if n > 0 && t.id.is_none() => Err(format!(
+            "its sound track {} is not told from the first, in {}",
+            n + 1,
+            probe.container
+        )),
+        None if nth.is_some() => Err(no_track(nth)),
+        t => Ok(t.and_then(|(_, t)| t.id)),
+    }
+}
+
+/// The sound track `t`, the `n`-th of `probe`, as ffmpeg is told it: by its
+/// number where ffmpeg keeps the container's (an ISO base media file's
+/// track ID, a transport stream's PID), as one that this crate does not
+/// list does not then shift it; else by its place.
+pub(crate) fn ffmpeg_track(probe: &Probe, n: usize, t: &crate::Track) -> FfmpegTrack {
+    let kept = matches!(
+        probe.container,
+        Container::Mp4 | Container::QuickTime | Container::ThreeGpp | Container::MpegTs
+    );
+    match t.id.and_then(|id| u32::try_from(id).ok()) {
+        Some(id) if kept => FfmpegTrack::Id(id),
+        _ => FfmpegTrack::Nth(n),
+    }
+}
+
 /// The longest a part of a recording's sound lasts, under what one request
 /// may hold. A video's is cut into even parts, so that the last is no stub,
 /// and into few enough of them for [`MAX_PARTS`], with room for the parts
@@ -363,19 +411,35 @@ fn cut(
             .map(|input| (ffmpeg, input))
             .map_err(|e| e.to_string())
     };
+    let track = probe.audio_track(options.audio_track);
+    if options.audio_track.is_some() && track.is_none() {
+        return Err(MediaError::NotSendable {
+            container: probe.container,
+            why: no_track(options.audio_track),
+        });
+    }
+    // Which it is to ffmpeg: by what the container tells it by, where that
+    // is what ffmpeg knows it by; else by its place.
+    let decoded = track.map_or(FfmpegTrack::Nth(0), |(n, t)| ffmpeg_track(&probe, n, t));
+    let told = told_by(&probe, options.audio_track);
     let sound = if alone && probe.has_video() {
         Some(Err(format!(
             "its sound is not separated from its pictures, in {}",
             probe.container
         )))
+    } else if let Err(why) = &told {
+        Some(Err(why.clone()))
     } else if alone {
         Some(Ok(audio::Extracted {
             container: probe.container,
             bytes: Vec::new(),
         }))
     } else {
-        match demux::demux(data, probe.container) {
-            Ok(d) => d.audio.map(|s| audio::extract(data, &s)),
+        match demux::demux(data, probe.container, told.unwrap_or_default()) {
+            Ok(d) => match d.audio {
+                Some(s) => Some(audio::extract(data, &s)),
+                None => track.map(|_| Err("its sound's packets are not listed".into())),
+            },
             Err(e) => probe
                 .has_audio()
                 .then(|| Err(format!("its packets could not be read: {}", e.0))),
@@ -393,7 +457,7 @@ fn cut(
             decode("it")
                 .and_then(|(ffmpeg, input)| {
                     ffmpeg
-                        .flac(input, FfmpegTrack::Nth(0), MAX_DECODED)
+                        .flac(input, decoded, MAX_DECODED)
                         .map_err(|e| e.to_string())
                 })
                 .map(|bytes| {
@@ -605,7 +669,7 @@ pub fn sendable(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Probe), Medi
         container: Container::Aiff,
         why,
     };
-    let d = demux::demux(data, Container::Aiff).map_err(|e| refused(e.0))?;
+    let d = demux::demux(data, Container::Aiff, None).map_err(|e| refused(e.0))?;
     let s = d.audio.ok_or_else(|| refused("it holds no sound".into()))?;
     if matches!(s.codec, demux::Codec::Other) {
         return Err(refused(format!(

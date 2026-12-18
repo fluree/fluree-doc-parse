@@ -21,6 +21,11 @@ pub(crate) const TRACKS: u32 = 0x1654_AE6B;
 pub(crate) const TRACK_ENTRY: u32 = 0xAE;
 pub(crate) const TRACK_TYPE: u32 = 0x83;
 pub(crate) const CODEC_ID: u32 = 0x86;
+pub(crate) const TRACK_NUMBER: u32 = 0xD7;
+pub(crate) const NAME: u32 = 0x536E;
+pub(crate) const LANGUAGE: u32 = 0x22_B59C;
+pub(crate) const LANGUAGE_BCP47: u32 = 0x22_B59D;
+pub(crate) const FLAG_DEFAULT: u32 = 0x88;
 pub(crate) const CLUSTER: u32 = 0x1F43_B675;
 pub(crate) const TIMESTAMP: u32 = 0xE7;
 pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
@@ -95,6 +100,22 @@ pub(crate) fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
         end,
         sized: size.is_some(),
     })
+}
+
+pub(crate) fn string(data: &[u8], e: &El) -> String {
+    String::from_utf8_lossy(&data[e.start..e.end])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string()
+}
+
+/// A track entry's language: `LanguageBCP47` where there is one, else
+/// `Language`, which absent is English, Matroska's default.
+pub(crate) fn language(data: &[u8], fields: &[El]) -> Option<String> {
+    let find = |id: u32| fields.iter().find(|f| f.id == id).map(|f| string(data, f));
+    find(LANGUAGE_BCP47)
+        .filter(|l| !l.is_empty())
+        .or_else(|| Some(find(LANGUAGE).unwrap_or_else(|| "eng".into())))
 }
 
 /// The children of `data[start..end]`, `steps` counting each against
@@ -220,7 +241,19 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
                         _ => continue,
                     };
                     if tracks.len() < super::MAX_TRACKS {
-                        tracks.push(Track::new(kind, codec_name(&codec)));
+                        let find = |id: u32| fields.iter().find(|f| f.id == id);
+                        let number = |id: u32| find(id).and_then(|f| uint(&data[f.start..f.end]));
+                        tracks.push(Track {
+                            id: number(TRACK_NUMBER),
+                            name: find(NAME)
+                                .map(|f| string(data, f))
+                                .filter(|n| !n.is_empty()),
+                            // Set where absent, as Matroska says.
+                            default: kind == TrackKind::Audio
+                                && number(FLAG_DEFAULT).is_none_or(|v| v != 0),
+                            ..Track::new(kind, codec_name(&codec))
+                                .with_language(language(data, &fields))
+                        });
                     }
                 }
             }

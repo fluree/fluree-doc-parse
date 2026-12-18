@@ -23,7 +23,7 @@
 use super::text;
 use super::{Format, Found, Gather, TextTrack};
 use crate::bytes::Cursor;
-use crate::probe::bmff::{boxes, child, Bx};
+use crate::probe::bmff::{boxes, child, language, name, tkhd, Bx};
 use crate::probe::{TrackKind, MAX_STEPS};
 use crate::split::bmff::{fragments, media_time, samples, tables, timed};
 use crate::split::demux::{us, Codec, Stream};
@@ -63,15 +63,9 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
         let Some(mdia) = child(parts, b"mdia").map(|m| boxes(m.body, &mut steps)) else {
             continue;
         };
-        let language = child(&mdia, b"elng")
-            .and_then(|b| elng(b.body))
-            .or_else(|| child(&mdia, b"mdhd").and_then(|b| mdhd_language(b.body)));
+        let language = language(&mdia);
         let handler = child(&mdia, b"hdlr").and_then(|h| Cursor::at(h.body, 8).fourcc());
         if handler == Some(*b"soun") {
-            // The first sound track's language is the speech's.
-            if found.audio.is_none() {
-                found.audio = Some(language);
-            }
             continue;
         }
         let Some(stbl) = child(&mdia, b"minf")
@@ -103,14 +97,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
         };
         let udta = child(parts, b"udta").map(|u| boxes(u.body, &mut steps));
         let udta = udta.as_deref().unwrap_or_default();
-        let name = child(udta, b"name")
-            .map(|b| {
-                String::from_utf8_lossy(b.body)
-                    .trim_end_matches('\0')
-                    .trim()
-                    .to_string()
-            })
-            .filter(|n| !n.is_empty());
+        let name = name(udta);
         let kinds = roles(udta);
         let forced = kinds.iter().any(|k| k == "forced-subtitle")
             || forced_only.contains(&id)
@@ -219,31 +206,6 @@ fn referenced(traks: &[Vec<Bx>], kind: &[u8; 4], steps: &mut usize) -> Vec<u32> 
         }
     }
     ids
-}
-
-/// A `tkhd`'s track ID and flags.
-fn tkhd(body: &[u8]) -> Option<(u32, u32)> {
-    let mut c = Cursor::new(body);
-    let version = c.u8()?;
-    let flags = u32::from_be_bytes([0, c.u8()?, c.u8()?, c.u8()?]);
-    c.skip(if version == 1 { 16 } else { 8 })?;
-    Some((c.u32_be()?, flags))
-}
-
-/// An `mdhd`'s language, past its version, flags and times.
-fn mdhd_language(body: &[u8]) -> Option<String> {
-    let version = *body.first()?;
-    let at = if version == 1 { 4 + 28 } else { 4 + 16 };
-    super::lang::mdhd(Cursor::at(body, at).u16_be()?)
-}
-
-/// An `elng` box's BCP 47 tag, past its version and flags.
-fn elng(body: &[u8]) -> Option<String> {
-    let tag = String::from_utf8_lossy(body.get(4..)?)
-        .trim_end_matches('\0')
-        .trim()
-        .to_string();
-    (!tag.is_empty() && tag.len() <= 64).then_some(tag)
 }
 
 /// The DASH roles a track's `kind` boxes give it: each a full box holding

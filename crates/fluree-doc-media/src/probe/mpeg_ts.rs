@@ -86,7 +86,32 @@ pub(crate) fn section(payload: &[u8]) -> Option<(u8, &[u8])> {
     Some((table, body))
 }
 
-pub(crate) fn stream_type(t: u8) -> Option<(TrackKind, &'static str)> {
+/// What the stream a program map's entry `e` names holds, by its type and
+/// the `descriptors` after it: DVB sends AC-3, E-AC-3 and DTS as private
+/// data (type 0x06) that only a descriptor tells.
+pub(crate) fn stream(e: &[u8], descriptors: &[u8]) -> Option<(TrackKind, &'static str)> {
+    let is = |tag: u8| descriptor(descriptors, tag).is_some();
+    match e[0] {
+        0x06 if is(0x6A) => Some((TrackKind::Audio, "AC-3")),
+        0x06 if is(0x7A) => Some((TrackKind::Audio, "E-AC-3")),
+        0x06 if is(0x7B) => Some((TrackKind::Audio, "DTS")),
+        t => stream_type(t),
+    }
+}
+
+/// The body of the first descriptor of `tag` among `descriptors`.
+fn descriptor(mut descriptors: &[u8], tag: u8) -> Option<&[u8]> {
+    while let [t, len, rest @ ..] = descriptors {
+        let body = rest.get(..usize::from(*len))?;
+        if *t == tag {
+            return Some(body);
+        }
+        descriptors = &rest[body.len()..];
+    }
+    None
+}
+
+fn stream_type(t: u8) -> Option<(TrackKind, &'static str)> {
     use TrackKind::{Audio, Video};
     Some(match t {
         0x01 => (Video, "MPEG-1 video"),
@@ -105,6 +130,13 @@ pub(crate) fn stream_type(t: u8) -> Option<(TrackKind, &'static str)> {
         0x87 => (Audio, "E-AC-3"),
         _ => return None,
     })
+}
+
+/// The language a stream's descriptors declare: the first code of an ISO
+/// 639 language descriptor (tag 0x0A).
+fn language(descriptors: &[u8]) -> Option<String> {
+    let code = descriptor(descriptors, 0x0A)?.get(..3)?;
+    Some(String::from_utf8_lossy(code).into_owned())
 }
 
 pub(super) fn ts(data: &[u8]) -> Result<Probe, Unreadable> {
@@ -146,12 +178,18 @@ pub(super) fn ts(data: &[u8]) -> Result<Probe, Unreadable> {
                     | usize::from(*body.get(3).unwrap_or(&0));
                 let mut at = 4 + info;
                 while let Some(e) = body.get(at..at + 5) {
-                    if let Some((kind, codec)) = stream_type(e[0]) {
+                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
+                    let end = (at + 5 + es).min(body.len());
+                    if let Some((kind, codec)) = stream(e, &body[at + 5..end]) {
                         if tracks.len() < super::MAX_TRACKS {
-                            tracks.push(Track::new(kind, codec.into()));
+                            let pid = (u64::from(e[1] & 0x1F) << 8) | u64::from(e[2]);
+                            tracks.push(
+                                Track::new(kind, codec.into())
+                                    .with_id(pid)
+                                    .with_language(language(&body[at + 5..end])),
+                            );
                         }
                     }
-                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
                     at += 5 + es;
                 }
             }
@@ -227,7 +265,7 @@ pub(super) fn ps(data: &[u8]) -> Result<Probe, Unreadable> {
     let (first, _) =
         pack(data, 0).ok_or_else(|| Unreadable::new("its first pack header is cut short"))?;
     let head_end = data.len().min(WINDOW);
-    let (mut video, mut audio, mut private) = (Vec::new(), Vec::new(), false);
+    let (mut video, mut audio) = (Vec::new(), Vec::new());
     let mut at = 0;
     let mut steps = 0;
     while at + 6 <= head_end && steps < super::MAX_STEPS {
@@ -255,7 +293,7 @@ pub(super) fn ps(data: &[u8]) -> Result<Probe, Unreadable> {
         match id {
             0xE0..=0xEF if !video.contains(&id) => video.push(id),
             0xC0..=0xDF if !audio.contains(&id) => audio.push(id),
-            0xBD => private = true,
+            0xBD if !audio.contains(&id) => audio.push(id),
             _ => {}
         }
         at += 6 + usize::from(u16::from_be_bytes([b[4], b[5]]));
@@ -264,14 +302,14 @@ pub(super) fn ps(data: &[u8]) -> Result<Probe, Unreadable> {
         .iter()
         .map(|_| Track::new(TrackKind::Video, "MPEG-1/2 video".into()))
         .collect();
-    tracks.extend(
-        audio
-            .iter()
-            .map(|_| Track::new(TrackKind::Audio, "MPEG audio".into())),
-    );
-    if private {
-        tracks.push(Track::new(TrackKind::Audio, "AC-3, DTS or PCM".into()));
-    }
+    // In the order they are met, as ffmpeg numbers them.
+    tracks.extend(audio.iter().map(|id| {
+        let codec = match id {
+            0xBD => "AC-3, DTS or PCM",
+            _ => "MPEG audio",
+        };
+        Track::new(TrackKind::Audio, codec.into())
+    }));
     tracks.truncate(super::MAX_TRACKS);
     // The last pack in the tail.
     let tail = data.len().saturating_sub(WINDOW);

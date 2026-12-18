@@ -21,7 +21,7 @@ struct Head {
     stream: Stream,
 }
 
-pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
+pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemuxed> {
     let body = &data[12.min(data.len())..];
     let top = chunks(body, MAX_CHUNKS);
     let hdrl = top
@@ -35,10 +35,11 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         }
         heads.push(head(&chunks(&c.data[4..], MAX_CHUNKS)));
     }
-    // The first audio and the first video stream are kept, by index.
-    let audio = heads
-        .iter()
-        .position(|h| h.as_ref().is_some_and(|h| h.kind == TrackKind::Audio));
+    // One audio and the first video stream are kept, by index.
+    let audio = heads.iter().enumerate().position(|(i, h)| {
+        h.as_ref().is_some_and(|h| h.kind == TrackKind::Audio)
+            && audio.is_none_or(|a| a == i as u64)
+    });
     let video = heads
         .iter()
         .position(|h| h.as_ref().is_some_and(|h| h.kind == TrackKind::Video));

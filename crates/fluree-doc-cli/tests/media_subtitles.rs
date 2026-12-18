@@ -401,3 +401,65 @@ fn a_subtitled_recording_attached_to_an_email_is_read_with_no_model() {
     assert!(err.contains("its subtitle track 3"), "{err}");
     assert!(!err.contains("given with --subtitles"), "{err}");
 }
+
+/// Two sound tracks, English and French (the default), and subtitles in
+/// both, the English the default.
+#[test]
+fn the_sound_track_read_chooses_the_subtitles() {
+    let dir = workdir("sound-track", &[]);
+    let file = fixture("tracks.mkv");
+    for (flags, track, subtitles) in [
+        (&[][..], 2, "subtitle track 5"),
+        (&["--audio-language", "en"], 1, "subtitle track 4"),
+        (&["--audio-track", "1"], 1, "subtitle track 4"),
+        // The track named, its speech said to be in another language.
+        (
+            &["--audio-track", "2", "--audio-language", "eng"],
+            2,
+            "subtitle track 4",
+        ),
+    ] {
+        let (_, err) = ok(&convert(&dir, &file, flags));
+        let read = format!("its sound track {track} of 2 is read");
+        assert!(err.contains(&read), "{flags:?}: {err}");
+        assert!(err.contains(subtitles), "{flags:?}: {err}");
+        assert!(!err.contains("SpeechLanguageUnknown"), "{err}");
+    }
+    let (_, err) = ok(&convert(&dir, &file, &["-v"]));
+    assert!(
+        err.contains("its sound tracks: 1 (Opus, eng), 2 (Opus, fra, \"Doublage\", default)"),
+        "{err}"
+    );
+    let err = failed(&convert(&dir, &file, &["--audio-language", "de"]));
+    assert!(
+        err.contains("none of its 2 sound tracks is declared in it: 1 (Opus, eng)"),
+        "{err}"
+    );
+    let err = failed(&convert(&dir, &file, &["--audio-track", "3"]));
+    assert!(err.contains("it holds 2 sound track(s)"), "{err}");
+    let err = failed(&convert(&dir, &file, &["--audio-language", "und"]));
+    assert!(err.contains("not a language's code"), "{err}");
+}
+
+/// Speech in a language its container does not name: the default subtitles
+/// are read, and said to be.
+#[test]
+fn undeclared_speech_takes_the_default_subtitles_and_says_so() {
+    let dir = workdir("undeclared", &[]);
+    let file = dir.join("undeclared.mkv");
+    let mut data = std::fs::read(fixture("subs.mkv")).unwrap();
+    // The sound track's language, the first declared, made `und`.
+    let at = data
+        .windows(7)
+        .position(|w| w == b"\x22\xB5\x9C\x83eng")
+        .expect("a declared language");
+    data[at + 4..at + 7].copy_from_slice(b"und");
+    std::fs::write(&file, data).unwrap();
+    let (_, err) = ok(&convert(&dir, &file, &[]));
+    assert!(
+        err.contains("SpeechLanguageUnknown (1): the speech's language"),
+        "{err}"
+    );
+    let (_, err) = ok(&convert(&dir, &file, &["--audio-language", "en"]));
+    assert!(!err.contains("SpeechLanguageUnknown"), "{err}");
+}

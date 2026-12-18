@@ -201,3 +201,25 @@ forced-only track paired by a `forc` reference, its cues marked `frcd`):
 written box by box by `subtitles/apple.py` (`python3 subtitles/apple.py
 subs-apple.mov`), from the specification, not by an Apple tool; `ffprobe`
 reads its three tracks and their cues.
+
+`tracks.*` hold two sound tracks, English silence then a French tone, so
+that what was read tells which: the second flagged as the default in the MP4
+and the Matroska, the first in `tracks.mka`, none flagged in the transport
+stream, and neither language nor default in the AVI and the program stream.
+The Matroska has English (default) and French subtitles beside them.
+
+```sh
+V="-f lavfi -i testsrc=size=64x48:rate=10:duration=3"
+A="-f lavfi -i anullsrc=r=16000:cl=mono -f lavfi -i sine=frequency=440:sample_rate=16000"
+M="-map 0 -map 1 -map 2 -t 3 -metadata:s:a:0 language=eng -metadata:s:a:1 language=fra \
+  -metadata:s:a:1 title=Doublage -disposition:a:0 0 -disposition:a:1 default"
+X="-c:v libx264 -preset ultrafast -crf 40 -g 10 -bf 0 -pix_fmt yuv420p"
+ffmpeg $V $A $M $X -c:a aac -b:a 16k tracks.mp4
+ffmpeg $V $A $M $X -c:a aac -b:a 16k tracks.ts
+ffmpeg $V $A $M $X -c:a libmp3lame -b:a:0 8k -b:a:1 16k tracks.avi
+ffmpeg $V $A -i subtitles/speech.srt -i subtitles/speech.srt $M -map 3 -map 4 $X -c:a libopus -c:s srt \
+  -b:a 12k -metadata:s:s:0 language=eng -metadata:s:s:1 language=fra -disposition:s:0 default tracks.mkv
+ffmpeg $A -map 0 -map 1 -t 3 -metadata:s:a:0 language=eng -metadata:s:a:1 language=fra \
+  -disposition:a:0 default -disposition:a:1 0 -c:a flac tracks.mka
+ffmpeg $V $A -map 0 -map 1 -map 2 -t 3 -c:v mpeg1video -r 25 -q:v 31 -c:a mp2 -b:a 32k tracks.mpg
+```

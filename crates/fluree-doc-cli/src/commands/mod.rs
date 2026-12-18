@@ -115,6 +115,8 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         transcript: crate::cli::TranscriptFrom::Auto,
         subtitles: None,
         on_screen: false,
+        audio_track: None,
+        audio_language: None,
         split: None,
         no_split: false,
         max_part_seconds: None,

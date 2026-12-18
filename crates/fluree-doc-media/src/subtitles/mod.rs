@@ -11,8 +11,9 @@
 //! track replaces the transcription only when [`select`] finds it
 //! **in the speech's language, not forced, and not partial**:
 //!
-//! - **The language.** The track's language and the first audio track's,
-//!   as the container declares them, compared by the language they name
+//! - **The language.** The track's language and the speech's, which is the
+//!   sound track's read ([`Subtitles::audio_language`]), as the container
+//!   declares them, compared by the language they name
 //!   ([`same_language`]: `eng`, `en` and `en-GB` are one). Where either is
 //!   not declared (`und`, or nothing), a track is taken only if its
 //!   container flags it as the default one.
@@ -37,7 +38,7 @@
 //! lists such tracks.
 
 mod bmff;
-mod lang;
+pub(crate) mod lang;
 mod mkv;
 mod text;
 
@@ -85,6 +86,15 @@ pub const CUE_TOO_LONG: &str = "CueTooLong";
 pub const CUE_UNREADABLE: &str = "CueUnreadable";
 /// Cues past [`MAX_CUES`] or [`MAX_TEXT_BYTES`]: not read.
 pub const PAST_CUE_LIMIT: &str = "PastCueLimit";
+/// The subtitles read were taken with the speech's language not known:
+/// the default track's, which may be a translation.
+pub const SPEECH_LANGUAGE_UNKNOWN: &str = "SpeechLanguageUnknown";
+
+/// Whether `declared` names a language: an ISO 639 code (`en`, `eng`) or a
+/// BCP 47 tag (`en-GB`), not `und`.
+pub fn names_a_language(declared: &str) -> bool {
+    lang::key(declared).is_some()
+}
 
 /// The text subtitle formats read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,8 +248,10 @@ pub struct Subtitles {
     pub tracks: Vec<TextTrack>,
     /// It holds a sound track.
     pub has_audio: bool,
-    /// The first sound track's language, as declared; `None` where none
-    /// is, or there is no sound.
+    /// The speech's language: the one declared of the sound track read
+    /// unasked ([`crate::Probe::audio_track`]), `None` where none is, or
+    /// there is no sound. A caller who reads another track, or knows the
+    /// language otherwise, sets it before [`select`].
     pub audio_language: Option<String>,
     /// Its subtitle tracks of kinds not read.
     pub unread: Vec<Unread>,
@@ -251,8 +263,6 @@ pub struct Subtitles {
 #[derive(Default)]
 struct Found {
     tracks: Vec<TextTrack>,
-    /// The first sound track's declared language, once one is seen.
-    audio: Option<Option<String>>,
     unread: Vec<Unread>,
 }
 
@@ -344,9 +354,9 @@ pub fn subtitles(data: &[u8]) -> Subtitles {
     let Some(container) = sniff(data) else {
         return Subtitles::default();
     };
-    let duration_ms = crate::probe_as(data, container)
-        .ok()
-        .and_then(|p| p.duration_ms);
+    let probe = crate::probe_as(data, container).ok();
+    let duration_ms = probe.as_ref().and_then(|p| p.duration_ms);
+    let audio = probe.as_ref().and_then(|p| p.audio_track(None));
     let mut gather = Gather {
         cues: 0,
         bytes: 0,
@@ -370,8 +380,8 @@ pub fn subtitles(data: &[u8]) -> Subtitles {
     }
     Subtitles {
         tracks,
-        has_audio: found.audio.is_some(),
-        audio_language: found.audio.flatten(),
+        has_audio: audio.is_some(),
+        audio_language: audio.and_then(|(_, t)| t.language.clone()),
         unread: found.unread,
         duration_ms,
     }
@@ -579,6 +589,13 @@ pub fn read_track(s: &Subtitles, index: usize) -> Result<Reading, MediaError> {
             count: *count,
         })
         .collect();
+    if s.has_audio && s.audio_language.is_none() {
+        warnings.push(ParseWarning {
+            page: 0,
+            kind: SPEECH_LANGUAGE_UNKNOWN.into(),
+            count: 1,
+        });
+    }
     warnings.sort_by(|a, b| a.kind.cmp(&b.kind));
     let notes = Notes {
         warnings,

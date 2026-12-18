@@ -33,7 +33,7 @@ const REFERENCE_BLOCK: u32 = 0xFB;
 /// them in a byte.
 const MAX_LACED: usize = 256;
 
-pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
+pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemuxed> {
     let (_, after) =
         doc_type(data).ok_or_else(|| NotDemuxed("its EBML header is cut short".into()))?;
     let mut steps = 0usize;
@@ -82,7 +82,7 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
                         s.entry = super::webm::element(TRACK_ENTRY, &data[t.start..t.end]);
                     }
                     match s.kind {
-                        TrackKind::Audio if out.audio.is_none() => {
+                        TrackKind::Audio if out.audio.is_none() && audio.is_none_or(|a| a == n) => {
                             audio_n = Some(n);
                             out.audio = Some(s);
                         }

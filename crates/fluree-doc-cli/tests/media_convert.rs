@@ -644,3 +644,41 @@ fn an_aiff_is_read_as_the_wav_it_is_sent_as() {
     assert!(doco.contains("audio/wav"), "{doco}");
     assert!(doco.contains("A tone."), "{doco}");
 }
+
+/// Of two sound tracks, one call is sent a file that holds the one read.
+#[test]
+fn a_recording_of_several_sound_tracks_is_sent_with_the_one_read_alone() {
+    let answer = r#"{"turns":[{"speaker":"A","start":"00:01.000","end":"00:02.000","text":"Hello."}],"on_screen":[]}"#;
+    let dir = workdir("tracks", &[("tracks", answer)]);
+    for file in ["tracks.mp4", "tracks.ts", "tracks.avi", "tracks.mka"] {
+        let out = convert(&dir, file, "text", &["--audio-track", "2", "-v"]);
+        assert_eq!(stdout(&out).trim(), "A: Hello.", "{file}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("written again with that sound track alone"),
+            "{err}"
+        );
+        assert!(err.contains("its sound track 2 of 2 is read"), "{err}");
+    }
+    // One that cannot be written again with one is read in parts.
+    let dir = workdir("tracks-parts", &[]);
+    std::fs::write(dir.join("answers/tracks_media_1.json"), answer).unwrap();
+    if !ffmpeg() {
+        return;
+    }
+    let out = convert(&dir, "tracks.mpg", "text", &["--audio-track", "2"]);
+    assert!(stdout(&out).contains("Hello."));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not sent whole with one sound track"), "{err}");
+    assert!(err.contains("its sound is decoded by ffmpeg"), "{err}");
+    let err = failed(&convert(
+        &dir,
+        "tracks.mpg",
+        "text",
+        &["--audio-track", "2", "--no-split"],
+    ));
+    assert!(
+        err.contains("--no-split: it holds several sound tracks"),
+        "{err}"
+    );
+}

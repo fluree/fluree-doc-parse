@@ -5,7 +5,8 @@
 //! one timeline.
 
 use fluree_doc_media::{
-    probe, segment, Container, Cut, MediaError, Options, SplitOptions, TrackKind,
+    one_sound_track, probe, request, segment, Container, Cut, MediaError, Options, SplitOptions,
+    TrackKind,
 };
 use serde_json::json;
 
@@ -144,4 +145,123 @@ fn the_answers_of_segments_are_put_back_on_one_timeline_joined_at_their_cuts() {
     );
     assert_eq!(reading.notes.transcriptions.len(), s.parts.len());
     assert_eq!(reading.notes.transcriptions[1].sent.mime, "video/mp4");
+}
+
+/// Two sound tracks: English silence, then a French tone, the default.
+const TRACKS: [&str; 3] = ["tracks.mp4", "tracks.mkv", "tracks.ts"];
+
+/// The one sound track of `bytes`, beside one of video.
+fn only_sound(bytes: &[u8]) -> fluree_doc_media::Track {
+    let p = probe(bytes).unwrap();
+    assert_eq!(p.tracks.len(), 2, "{p:?}");
+    assert!(p.has_video());
+    let sound = p.audio_tracks().next().unwrap().clone();
+    sound
+}
+
+#[test]
+fn a_recording_says_the_language_the_name_and_the_default_of_its_sound_tracks() {
+    for name in TRACKS.into_iter().chain(["tracks.mka"]) {
+        let p = probe(&fixture(name)).unwrap();
+        let spoken: Vec<_> = p.audio_tracks().map(|t| t.language.as_deref()).collect();
+        assert_eq!(spoken, [Some("eng"), Some("fra")], "{name}");
+        // A transport stream flags no default: its first is read.
+        let read = match name {
+            "tracks.mp4" | "tracks.mkv" => 1,
+            _ => 0,
+        };
+        assert_eq!(p.audio_track(None).unwrap().0, read, "{name}");
+        assert_eq!(p.audio_track(Some(0)).unwrap().0, 0, "{name}");
+        assert_eq!(p.audio_track(Some(2)), None, "{name}");
+        assert_eq!(p.audio_in("fr"), Some(1), "{name}");
+        assert_eq!(p.audio_in("de"), None, "{name}");
+    }
+    let p = probe(&fixture("tracks.mkv")).unwrap();
+    assert_eq!(
+        p.audio_track(None).unwrap().1.name.as_deref(),
+        Some("Doublage")
+    );
+    // AVI declares none of it, and tells its streams by their number.
+    let p = probe(&fixture("tracks.avi")).unwrap();
+    let told: Vec<_> = p
+        .audio_tracks()
+        .map(|t| (t.id, t.language.clone()))
+        .collect();
+    assert_eq!(told, [(Some(1), None), (Some(2), None)]);
+}
+
+/// The tone compresses to more than the silence: which of the two a
+/// segment holds is told by its sound's bytes.
+#[test]
+fn each_segment_holds_the_sound_track_chosen_alone() {
+    for name in TRACKS.into_iter().chain(["tracks.avi"]) {
+        let data = fixture(name);
+        let mut size = [0usize; 2];
+        for (nth, size) in size.iter_mut().enumerate() {
+            let s = segment(&data, &short().with_audio_track(Some(nth))).unwrap();
+            assert!(s.parts.len() > 1, "{name}");
+            for p in &s.parts {
+                only_sound(&p.bytes);
+                *size += p.bytes.len();
+            }
+        }
+        assert!(size[1] > size[0] + 500, "{name}: {size:?}");
+        let unasked = segment(&data, &short()).unwrap();
+        let unasked: usize = unasked.parts.iter().map(|p| p.bytes.len()).sum();
+        let read = probe(&data).unwrap().audio_track(None).unwrap().0;
+        assert_eq!(unasked, size[read], "{name}");
+        assert!(matches!(
+            segment(&data, &short().with_audio_track(Some(2))),
+            Err(MediaError::NotSegmented { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_recording_of_several_sound_tracks_is_written_again_with_one() {
+    for name in TRACKS.into_iter().chain(["tracks.avi"]) {
+        let data = fixture(name);
+        let whole = probe(&data).unwrap().duration_ms.unwrap();
+        for nth in [0, 1] {
+            let o = SplitOptions::default().with_audio_track(Some(nth));
+            let (bytes, p) = one_sound_track(&data, &o).unwrap_or_else(|e| panic!("{name}: {e}"));
+            only_sound(&bytes);
+            assert_eq!(probe(&bytes).unwrap().container, p.container);
+            let d = p.duration_ms.unwrap();
+            assert!(d.abs_diff(whole) <= 250, "{name}: {d} of {whole}");
+            assert!(request(&p, &Options::default()).is_ok(), "{name}");
+        }
+    }
+    // Sound alone: that track's, as it is separated.
+    let o = SplitOptions::default().with_audio_track(Some(1));
+    let (bytes, p) = one_sound_track(&fixture("tracks.mka"), &o).unwrap();
+    assert_eq!(p.container, Container::Flac);
+    assert_eq!(probe(&bytes).unwrap().tracks.len(), 1);
+}
+
+/// What ffprobe would read of a transport stream cut: its program map
+/// names the streams kept alone, its checksum right.
+#[test]
+fn a_transport_stream_s_map_names_the_sound_kept_alone() {
+    let data = fixture("tracks.ts");
+    let o = SplitOptions::default().with_audio_track(Some(1));
+    let (bytes, _) = one_sound_track(&data, &o).unwrap();
+    let pids: std::collections::BTreeSet<u16> = bytes
+        .chunks(188)
+        .map(|p| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]))
+        .collect();
+    assert!(pids.contains(&0x102) && !pids.contains(&0x101), "{pids:?}");
+    let map = bytes
+        .chunks(188)
+        .filter(|p| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]) == 0x1000)
+        .collect::<Vec<_>>();
+    assert_eq!(map.len(), 1);
+    let len = (usize::from(map[0][6] & 0x0F) << 8) | usize::from(map[0][7]);
+    // The checksum of a section with its own checksum is nought.
+    let crc = map[0][5..8 + len].iter().fold(u32::MAX, |crc, b| {
+        (0..8).fold(crc ^ (u32::from(*b) << 24), |crc, _| {
+            (crc << 1) ^ if crc >> 31 == 1 { 0x04C1_1DB7 } else { 0 }
+        })
+    });
+    assert_eq!(crc, 0);
 }

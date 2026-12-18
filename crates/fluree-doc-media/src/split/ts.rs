@@ -1,14 +1,12 @@
 //! The sound of an MPEG transport stream or program stream: the payloads
-//! of its first audio stream's PES packets, gathered from the transport
+//! of one audio stream's PES packets, gathered from the transport
 //! packets (or program stream packets) that carry them, each timed by its
 //! presentation time stamp. AAC there is in ADTS frames and MPEG audio in
 //! its own frames already, so the payloads joined are the elementary
-//! stream. Pictures are not read from these containers: their packets are
-//! scattered as the sound's are, and the video they carry (MPEG-2, H.264
-//! in broadcast) is decoded by no decoder this crate builds by default.
+//! stream.
 
 use super::demux::{codec_of, Demuxed, NotDemuxed, Stream};
-use crate::probe::mpeg_ts::{layout, pack, packet, section, stream_type};
+use crate::probe::mpeg_ts::{layout, pack, packet, section, stream};
 use crate::probe::{TrackKind, MAX_STEPS};
 
 /// A PES packet's header: its stream ID, where its payload starts, and its
@@ -65,7 +63,7 @@ fn since(first: u64, pts: u64) -> u64 {
     ticks * 100 / 9
 }
 
-pub(crate) fn demux_ts(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
+pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDemuxed> {
     let (size, off) =
         layout(data).ok_or_else(|| NotDemuxed("its packets are not in sync".into()))?;
     let mut pmt: Option<u16> = None;
@@ -123,8 +121,12 @@ pub(crate) fn demux_ts(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
                 let mut at = 4 + info;
                 while let Some(e) = body.get(at..at + 5) {
                     let es_pid = (u16::from(e[1] & 0x1F) << 8) | u16::from(e[2]);
-                    match stream_type(e[0]) {
-                        Some((TrackKind::Audio, name)) if audio.is_none() => {
+                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
+                    let end = (at + 5 + es).min(body.len());
+                    match stream(e, &body[at + 5..end]) {
+                        Some((TrackKind::Audio, name))
+                            if audio.is_none() && track.is_none_or(|t| t == u64::from(es_pid)) =>
+                        {
                             audio = Some((
                                 es_pid,
                                 Stream::new(TrackKind::Audio, codec_of(name), name.into()),
@@ -133,7 +135,6 @@ pub(crate) fn demux_ts(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
                         Some((TrackKind::Video, _)) => video_named = true,
                         _ => {}
                     }
-                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
                     at += 5 + es;
                 }
             }
@@ -249,11 +250,70 @@ pub(crate) struct Index {
     pub(crate) tables: Vec<u8>,
     /// The video stream's codec, as the program map names it.
     pub(crate) video: &'static str,
-    /// The PES packets of the video and of the first audio stream opening,
+    /// The PES packets of the video and of the audio stream read opening,
     /// in the order they are in the file.
     pub(crate) openings: Vec<Opening>,
     /// Where the last whole packet ends.
     pub(crate) end: usize,
+    /// The packets left out of every segment, by PID: the audio streams not
+    /// read, and then the program maps after the first, which name them.
+    left_out: Vec<u16>,
+}
+
+impl Index {
+    /// The packets of `data` from `from` to `to`, each where one begins,
+    /// without those left out.
+    pub(crate) fn copy(&self, data: &[u8], from: usize, to: usize, out: &mut Vec<u8>) {
+        let span = &data[from..to];
+        if self.left_out.is_empty() {
+            return out.extend_from_slice(span);
+        }
+        for unit in span.chunks(self.size) {
+            let pid = packet(&unit[unit.len().saturating_sub(188)..]).map(|p| p.0);
+            if pid.is_none_or(|pid| !self.left_out.contains(&pid)) {
+                out.extend_from_slice(unit);
+            }
+        }
+    }
+}
+
+/// The checksum a program table ends with: CRC-32 as MPEG-2 writes it,
+/// most significant bit first.
+fn crc(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(u32::MAX, |crc, b| {
+        (0..8).fold(crc ^ (u32::from(*b) << 24), |crc, _| {
+            (crc << 1) ^ if crc >> 31 == 1 { 0x04C1_1DB7 } else { 0 }
+        })
+    })
+}
+
+/// The program map packet `p` written again without the streams of
+/// `left_out`; `None` where its table goes on in another packet.
+fn map_without(p: &[u8], left_out: &[u16]) -> Option<Vec<u8>> {
+    let (.., payload, _) = packet(p)?;
+    let table = payload.get(1 + usize::from(*payload.first()?)..)?;
+    let len = (usize::from(*table.get(1)? & 0x0F) << 8) | usize::from(*table.get(2)?);
+    let table = table.get(..(3 + len).checked_sub(4)?)?;
+    let info = (usize::from(*table.get(10)? & 0x0F) << 8) | usize::from(*table.get(11)?);
+    let mut at = 12 + info;
+    let mut kept = table.get(..at)?.to_vec();
+    while at < table.len() {
+        let e = table.get(at..at + 5)?;
+        let end = at + 5 + ((usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]));
+        if !left_out.contains(&((u16::from(e[1] & 0x1F) << 8) | u16::from(e[2]))) {
+            kept.extend_from_slice(table.get(at..end)?);
+        }
+        at = end;
+    }
+    let len = kept.len() + 4 - 3;
+    kept[1] = (kept[1] & 0xF0) | (len >> 8) as u8;
+    kept[2] = len as u8;
+    kept.extend(crc(&kept).to_be_bytes());
+    // A payload alone, opening a table at once; the rest is stuffing.
+    let mut out = vec![p[0], p[1], p[2], 0x10 | (p[3] & 0x0F), 0];
+    out.extend(kept);
+    out.resize(188, 0xFF);
+    Some(out)
 }
 
 /// Whether the start of a picture's PES payload, `es`, opens a picture a
@@ -288,13 +348,17 @@ fn opens_a_key(codec: &str, es: &[u8]) -> bool {
 /// packets, found without decoding: a picture is a keyframe where its
 /// first transport packet sets the random access indicator, or where its
 /// codec's headers open it ([`opens_a_key`]). At most [`MAX_STEPS`]
-/// packets are read; the openings are bounded by the packets.
-pub(crate) fn index(data: &[u8]) -> Result<Index, String> {
+/// packets are read; the openings are bounded by the packets. Its sound is
+/// the stream of PID `track`, the first where none is told; the others are
+/// left out of what is cut.
+pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
     let (size, off) = layout(data).ok_or("its packets are not in sync")?;
     let mut pmt: Option<u16> = None;
     let (mut pat_packet, mut pmt_packet): (Option<&[u8]>, Option<&[u8]>) = (None, None);
     let mut video: Option<(u16, &'static str)> = None;
     let mut audio: Option<u16> = None;
+    let mut left_out: Vec<u16> = Vec::new();
+    let mut clock: Option<u16> = None;
     let mut openings = Vec::new();
     let mut ticks: Vec<i64> = Vec::new();
     let mut first: Option<u64> = None;
@@ -331,16 +395,25 @@ pub(crate) fn index(data: &[u8]) -> Result<Index, String> {
                 let mut e_at = 4 + info;
                 while let Some(e) = body.get(e_at..e_at + 5) {
                     let es_pid = (u16::from(e[1] & 0x1F) << 8) | u16::from(e[2]);
-                    match stream_type(e[0]) {
+                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
+                    let end = (e_at + 5 + es).min(body.len());
+                    match stream(e, &body[e_at + 5..end]) {
                         Some((TrackKind::Video, name)) if video.is_none() => {
                             video = Some((es_pid, name))
                         }
-                        Some((TrackKind::Audio, _)) if audio.is_none() => audio = Some(es_pid),
+                        Some((TrackKind::Audio, _))
+                            if audio.is_none() && track.is_none_or(|t| t == u64::from(es_pid)) =>
+                        {
+                            audio = Some(es_pid)
+                        }
+                        Some((TrackKind::Audio, _)) => left_out.push(es_pid),
                         _ => {}
                     }
-                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
                     e_at += 5 + es;
                 }
+                clock = body
+                    .get(..2)
+                    .map(|b| (u16::from(b[0] & 0x1F) << 8) | u16::from(b[1]));
                 pmt_packet = Some(&data[unit..unit + size]);
             }
             continue;
@@ -393,12 +466,24 @@ pub(crate) fn index(data: &[u8]) -> Result<Index, String> {
         });
     };
     let mut tables = pat.to_vec();
-    tables.extend(pmt_p);
+    if left_out.is_empty() {
+        tables.extend(pmt_p);
+    } else {
+        if clock.is_some_and(|c| left_out.contains(&c)) {
+            return Err("its clock is in a sound track that is not read".into());
+        }
+        let (stamp, p) = pmt_p.split_at(size - 188);
+        tables.extend(stamp);
+        tables
+            .extend(map_without(p, &left_out).ok_or("its program map is longer than one packet")?);
+        left_out.extend(pmt);
+    }
     Ok(Index {
         size,
         tables,
         video: codec,
         openings,
         end,
+        left_out,
     })
 }

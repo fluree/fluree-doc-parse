@@ -187,10 +187,55 @@ fn known(scale: u64, dur: u64) -> Option<u64> {
         .flatten()
 }
 
+/// A `tkhd`'s track ID and flags.
+pub(crate) fn tkhd(body: &[u8]) -> Option<(u32, u32)> {
+    let mut c = Cursor::new(body);
+    let version = c.u8()?;
+    let flags = u32::from_be_bytes([0, c.u8()?, c.u8()?, c.u8()?]);
+    c.skip(if version == 1 { 16 } else { 8 })?;
+    Some((c.u32_be()?, flags))
+}
+
+/// An `mdhd`'s language, past its version, flags and times.
+fn mdhd_language(body: &[u8]) -> Option<String> {
+    let version = *body.first()?;
+    let at = if version == 1 { 4 + 28 } else { 4 + 16 };
+    crate::subtitles::lang::mdhd(Cursor::at(body, at).u16_be()?)
+}
+
+/// An `elng` box's BCP 47 tag, past its version and flags.
+fn elng(body: &[u8]) -> Option<String> {
+    let tag = String::from_utf8_lossy(body.get(4..)?)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    (!tag.is_empty() && tag.len() <= 64).then_some(tag)
+}
+
+/// A track's language, from its media box: the `elng` box (BCP 47) where
+/// there is one, else `mdhd`'s packed ISO 639-2/T code.
+pub(crate) fn language(mdia: &[Bx<'_>]) -> Option<String> {
+    child(mdia, b"elng")
+        .and_then(|b| elng(b.body))
+        .or_else(|| child(mdia, b"mdhd").and_then(|b| mdhd_language(b.body)))
+}
+
+/// A track's name, from its user data: the `name` box, where FFmpeg and
+/// QuickTime write its title.
+pub(crate) fn name(udta: &[Bx<'_>]) -> Option<String> {
+    child(udta, b"name")
+        .map(|b| {
+            String::from_utf8_lossy(b.body)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string()
+        })
+        .filter(|n| !n.is_empty())
+}
+
 struct Trak {
     id: u32,
-    kind: TrackKind,
-    codec: String,
+    track: Track,
     scale: u64,
     duration_ms: Option<u64>,
 }
@@ -227,14 +272,8 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
             break;
         }
         let parts = boxes(t.body, &mut steps);
-        let id = child(&parts, b"tkhd")
-            .and_then(|b| {
-                let mut c = Cursor::new(b.body);
-                let version = c.u8()?;
-                c.skip(3 + if version == 1 { 16 } else { 8 })?;
-                c.u32_be()
-            })
-            .unwrap_or(0);
+        let head = child(&parts, b"tkhd").and_then(|b| tkhd(b.body));
+        let id = head.map_or(0, |h| h.0);
         let Some(mdia) = child(&parts, b"mdia").map(|m| boxes(m.body, &mut steps)) else {
             continue;
         };
@@ -253,10 +292,20 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
                 child(&stbl, b"stsd").and_then(|s| sample_codec(s.body, kind, &mut steps))
             })
             .unwrap_or_else(|| "unknown".into());
+        let udta = child(&parts, b"udta").map(|u| boxes(u.body, &mut steps));
+        let track = Track {
+            name: name(udta.as_deref().unwrap_or_default()),
+            // *Track enabled*, which FFmpeg and Apple set on the track a
+            // player takes unasked.
+            default: kind == TrackKind::Audio && head.is_some_and(|h| h.1 & 1 != 0),
+            ..Track::new(kind, codec).with_language(language(&mdia))
+        };
         traks.push(Trak {
             id,
-            kind,
-            codec,
+            track: match head {
+                Some(_) => track.with_id(u64::from(id)),
+                None => track,
+            },
             scale,
             duration_ms: known(scale, dur),
         });
@@ -269,10 +318,7 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
     }
     Ok(Probe {
         container,
-        tracks: traks
-            .into_iter()
-            .map(|t| Track::new(t.kind, t.codec))
-            .collect(),
+        tracks: traks.into_iter().map(|t| t.track).collect(),
         duration_ms,
         bytes: data.len() as u64,
     })

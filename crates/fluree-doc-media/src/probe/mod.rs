@@ -112,11 +112,64 @@ pub struct Track {
     /// identifier as the file writes it (a four-character code, a
     /// Matroska codec ID).
     pub codec: String,
+    /// What the container tells it by: an ISO base media file's track ID,
+    /// a Matroska track number, a transport stream's PID, an AVI stream's
+    /// index. `None` where it tells none, or this crate does not read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// Its language as declared (`eng`, `en-GB`), by a container that
+    /// states languages (MP4, QuickTime, Matroska, WebM, transport stream);
+    /// `None` where none is, or it names no language (`und`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Its name, as its container gives it: `Director's commentary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its container flags it as the one a player takes unasked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 impl Track {
     pub(crate) fn new(kind: TrackKind, codec: String) -> Self {
-        Track { kind, codec }
+        Track {
+            kind,
+            codec,
+            id: None,
+            language: None,
+            name: None,
+            default: false,
+        }
+    }
+
+    /// The same, told by `id`.
+    pub(crate) fn with_id(self, id: u64) -> Self {
+        Track {
+            id: Some(id),
+            ..self
+        }
+    }
+
+    /// The same, in the language declared as `language`, where it names one.
+    pub(crate) fn with_language(self, language: Option<String>) -> Self {
+        Track {
+            language: language.filter(|l| crate::subtitles::lang::key(l).is_some()),
+            ..self
+        }
+    }
+
+    /// The track as a person would tell it from another: `AAC, eng,
+    /// "Commentary", default`.
+    pub fn describe(&self) -> String {
+        let mut said = vec![self.codec.clone()];
+        said.push(
+            self.language
+                .clone()
+                .unwrap_or_else(|| "no language".into()),
+        );
+        said.extend(self.name.as_ref().map(|n| format!("{n:?}")));
+        said.extend(self.default.then(|| "default".to_string()));
+        said.join(", ")
     }
 }
 
@@ -140,6 +193,40 @@ impl Probe {
 
     pub fn has_audio(&self) -> bool {
         self.tracks.iter().any(|t| t.kind == TrackKind::Audio)
+    }
+
+    /// Its sound tracks, in the container's order.
+    pub fn audio_tracks(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(|t| t.kind == TrackKind::Audio)
+    }
+
+    /// The sound track read, and its place among [`Probe::audio_tracks`],
+    /// from 0: the `nth`, else the first its container flags as the
+    /// default, else the first.
+    pub fn audio_track(&self, nth: Option<usize>) -> Option<(usize, &Track)> {
+        let mut all = self.audio_tracks().enumerate();
+        match nth {
+            Some(n) => all.nth(n),
+            None => all
+                .find(|(_, t)| t.default)
+                .or_else(|| self.audio_tracks().next().map(|t| (0, t))),
+        }
+    }
+
+    /// The place among [`Probe::audio_tracks`] of the track in `language`
+    /// (compared as [`crate::subtitles::same_language`] does): the first
+    /// flagged as the default, else the first.
+    pub fn audio_in(&self, language: &str) -> Option<usize> {
+        let spoken = |t: &Track| {
+            t.language
+                .as_deref()
+                .is_some_and(|l| crate::subtitles::same_language(l, language))
+        };
+        let all = || self.audio_tracks().enumerate().filter(|(_, t)| spoken(t));
+        all()
+            .find(|(_, t)| t.default)
+            .or_else(|| all().next())
+            .map(|(n, _)| n)
     }
 }
 
