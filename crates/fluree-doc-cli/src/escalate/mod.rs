@@ -59,16 +59,22 @@ pub(crate) struct MediaReader {
 impl MediaReader {
     /// The configured reader, or why there is none.
     pub(crate) fn open(config: &Config) -> Result<MediaReader, String> {
-        let gemini = &config.escalation.gemini;
-        let credentials = gemini
-            .credentials
-            .as_deref()
-            .ok_or("no credentials are set for gemini")?;
         Ok(MediaReader {
-            reader: gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?,
+            reader: open_reader(config)?,
             model: config.model().to_string(),
         })
     }
+
+    /// What its requests were billed so far.
+    pub(crate) fn usage(&self) -> gemini::Usage {
+        self.reader.usage()
+    }
+}
+
+/// The configured Gemini reader, on the service the config names
+/// ([`Config::gemini_auth`]), or why there is none.
+fn open_reader(config: &Config) -> Result<gemini::Reader, String> {
+    gemini::Reader::open(&config.gemini_auth()?, config.model())
 }
 
 impl fluree_doc_media::Model for MediaReader {
@@ -124,12 +130,7 @@ pub(crate) fn read_images<'b>(
     if images.is_empty() {
         return Ok(out);
     }
-    let gemini = &config.escalation.gemini;
-    let credentials = gemini
-        .credentials
-        .as_deref()
-        .ok_or("no credentials are set for gemini")?;
-    let reader = gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?;
+    let reader = open_reader(config)?;
     if verbose {
         eprintln!(
             "{}: reading {} image(s) as one page each with {}",
@@ -161,6 +162,9 @@ pub(crate) fn read_images<'b>(
             Ok(None) => out.empty.push(crop.to_string()),
             Err(e) => out.failures.push((crop.to_string(), e)),
         }
+    }
+    if verbose {
+        eprintln!("{}: {}", file.display(), reader.usage());
     }
     Ok(out)
 }
@@ -313,12 +317,7 @@ pub(crate) fn read_document(
     if crops.is_empty() {
         return Ok(Readings::default());
     }
-    let gemini = &config.escalation.gemini;
-    let credentials = gemini
-        .credentials
-        .as_deref()
-        .ok_or("no credentials are set for gemini")?;
-    let reader = gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?;
+    let reader = open_reader(config)?;
 
     // The addresses the file states, so the reader is told rather than left
     // to invent one.
@@ -334,7 +333,7 @@ pub(crate) fn read_document(
     }
 
     let workers = config.escalation.concurrency.clamp(1, 32).min(crops.len());
-    read_crops(
+    let read = read_crops(
         &crops,
         workers,
         |crop| {
@@ -342,7 +341,11 @@ pub(crate) fn read_document(
             escalate::prompt_for_crop_with(crop, hints, &anchors)
         },
         |crop, prompt| reader.read(&crop.png, prompt),
-    )
+    );
+    if verbose {
+        eprintln!("{}: {}", file.display(), reader.usage());
+    }
+    read
 }
 
 /// Read every crop with `read`, prompted by `prompt`, on `workers` threads,

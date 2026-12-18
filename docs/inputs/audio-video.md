@@ -10,8 +10,10 @@ A recording is read by **one call to a multimodal model**, which hears its
 speech and sees its pictures. The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call and decodes no sample. `fdoc` sends the request to the configured
-provider (Gemini on Vertex AI), in any mode: there is no other reading of a
-recording to fall back on.
+provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
+gemini`](../cli/config.md)), in any mode: there is no other reading of a
+recording to fall back on. Both services are sent the same request, and the
+limits below hold for both.
 
 ## Formats
 
