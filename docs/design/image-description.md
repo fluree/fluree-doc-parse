@@ -320,7 +320,9 @@ upload them.
 
 ### The media resolution
 
-So the CLI sets Gemini 3's cost itself: a description request asks for
+So the CLI sets the cost of Gemini 3 and later itself (Gemini 4 takes a
+media resolution as Gemini 3 does, the provider's media resolution page,
+Dec 2026): a description request asks for
 `generationConfig.mediaResolution` `MEDIA_RESOLUTION_LOW`, **280 tokens an
 image** where the default is 1,120 (one image a request, so the request's
 setting is the image's). The provider calls `low` "sufficient for most
@@ -353,9 +355,13 @@ thinking page lists with `minimal` (Dec 2026), Gemini 3 Flash, 3.1 and 3.5
 Flash-Lite and 3.6 Flash, matched by the start of their id. Any other
 Gemini 3 model is sent `LOW`, which each that reads text takes: a Pro
 (3 Pro takes `LOW` and `HIGH`, 3.1 Pro `LOW` to `HIGH`), a Flash that
-does not take `minimal` (3.8 Flash), a model released since. Matching on
-"flash" in the id would send `MINIMAL` to 3.8 Flash. Gemini 2.x is sent a
-thinking budget of none, as before. Measured on Gemini 3 Flash
+does not take `minimal` (3.8 Flash), a model released since. Gemini 4
+(Carbon, Neon, Hydrogen) takes a level too, `LOW` and up, and is sent
+`LOW`: the page calls `thinkingBudget` deprecated on it, mapped to the
+nearest level with a warning, and its thinking cannot be turned off.
+Matching on "flash" in the id would send `MINIMAL` to 3.8 Flash. Gemini
+2.x is sent a thinking budget of none, as before, as is an id that names
+no generation (`gemini-flash-latest`). Measured on Gemini 3 Flash
 (`gemini-3-flash-preview`, the Gemini API, `--verbose`'s
 `usageMetadata`, Dec 2026) on ten images, `fdoc convert --mode ocr
 --describe-images`: two (a page of text, a page in coloured panels) were

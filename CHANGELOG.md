@@ -25,13 +25,18 @@
   lowest level (`thinkingConfig.thinkingLevel` `MINIMAL`), as do the
   other models the provider lists as taking it (3.1 and 3.5 Flash-Lite,
   3.6 Flash); any other Gemini 3 model, a Pro or 3.8 Flash, which do not
-  take it, is sent `LOW`. At `LOW` a description thought 400 to
-  1,150 tokens for an answer of 60 to 90, 80 to 90 % of its cost; at
-  `MINIMAL` it thinks none, and eight pictures measured were described as
-  well for about a fifth of the cost. A transcription keeps `LOW`.
-- `fdoc convert --describe-images` asks Gemini 3 for a description at its
-  lowest media resolution (`generationConfig.mediaResolution`
-  `MEDIA_RESOLUTION_LOW`): at most 280 tokens an image, where the default
+  take it, is sent `LOW`, as is Gemini 4. At `LOW` a description thought
+  400 to 1,150 tokens for an answer of 60 to 90, 80 to 90 % of its cost;
+  at `MINIMAL` it thinks none, and eight pictures measured were described
+  as well for about a fifth of the cost. A transcription keeps `LOW`.
+- A Gemini 4 model (`gemini-4-carbon`, `-neon`, `-hydrogen`) is asked to
+  think by `thinkingConfig.thinkingLevel`, as Gemini 3 is, in an
+  escalation as in a description. It was sent `thinkingBudget: 0`, which
+  the provider calls deprecated on Gemini 4 and maps to a level with a
+  warning: Gemini 4's thinking cannot be turned off.
+- `fdoc convert --describe-images` asks Gemini 3 and later for a
+  description at the lowest media resolution
+  (`generationConfig.mediaResolution` `MEDIA_RESOLUTION_LOW`): at most 280 tokens an image, where the default
   bills 1,120 whatever the image's size. A transcription keeps the
   default, and Gemini 2.x, which bills the 768-pixel image as one tile, is
   sent no resolution.

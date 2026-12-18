@@ -850,8 +850,8 @@ figures past the 64 are not cut from a render, nor past 64 more the pixel
 probe took for text (cut to be judged by the description's text rule). Each
 picture is shrunk to **768 pixels** on its long side, and one whose short
 side would then be under 48 pixels is not sent; a description longer than
-**1,500 characters** is dropped. The CLI asks Gemini 3 for each at its
-lowest media resolution, at most **280 tokens** an image. Measured: [Describing
+**1,500 characters** is dropped. The CLI asks Gemini 3 and later for each at
+the lowest media resolution, at most **280 tokens** an image. Measured: [Describing
 pictures](../design/image-description.md#the-cap-measured).
 
 ## Time
