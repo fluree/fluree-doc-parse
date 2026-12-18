@@ -364,13 +364,15 @@ reported: a clean document says nothing.
 ```
 
 The same statement for the images a document places in its flow: a picture
-in a DOCX, a picture anchored to an XLSX sheet's cells, an image an e-mail
-shows in its body. Their text is read as a bare image's is — by OCR
-(mode `ocr`, `--ocr-words`), by a model's reading supplied (`--tier-results`)
-or by the configured model (mode `vlm`) — and placed after the figure the image is drawn
-as. An image nothing read is listed here, so a
-pasted screenshot whose text is missing is not taken for a picture with
-none.
+in a DOCX, a picture anchored to an XLSX sheet's cells, a picture on a
+slide (PPTX, `.ppt`, ODP), a picture an OpenDocument text or sheet anchors,
+an image an EPUB's page or an e-mail's body shows, and a picture on an XPS
+page that no crop of the page is cut from. Their text is read as a bare
+image's is — by OCR (mode `ocr`, `--ocr-words`), by a model's reading
+supplied (`--tier-results`) or by the configured model (mode `vlm`) — and
+placed after the figure the image is drawn as. An image nothing read is
+listed here, so a pasted screenshot whose text is missing is not taken for
+a picture with none.
 
 `figure` joins to the figure's `doc:figure`; `image` is the name its crop
 and its words go by (`<stem>_m1.png`, `<stem>_m1.json`); `part` is where the

@@ -200,13 +200,10 @@ impl PartNames {
         budget: &mut Budget,
     ) -> Result<MediaSource, TooLarge> {
         let source = match rels.get(rid) {
-            Some(r) if !r.external => MediaSource::Part(if self.exact.contains(&r.target) {
-                r.target.clone()
-            } else {
-                self.folded
-                    .get(&r.target.to_lowercase())
-                    .map_or_else(|| r.target.clone(), Clone::clone)
-            }),
+            Some(r) if !r.external => MediaSource::Part(
+                self.find(&r.target)
+                    .map_or_else(|| r.target.clone(), str::to_string),
+            ),
             Some(r) => MediaSource::External(r.target.clone()),
             None => MediaSource::Missing(rid.to_string()),
         };
@@ -215,6 +212,97 @@ impl PartNames {
         budget.spend_text(name)?;
         Ok(source)
     }
+
+    /// The part the package holds under `name`: exactly that one, or else
+    /// one whose name differs only in case. `None` where it holds neither.
+    pub fn find(&self, name: &str) -> Option<&str> {
+        match self.exact.get(name) {
+            Some(n) => Some(n),
+            None => self.folded.get(&name.to_lowercase()).map(String::as_str),
+        }
+    }
+
+    /// Where the image a URI reference names is, written by a part in the
+    /// directory `dir`, as an OpenDocument frame (`xlink:href`) or an EPUB
+    /// page (`<img src>`) names one ([`href_part`]): a part of the package,
+    /// found as [`PartNames::find`] finds it, or named as resolved where it
+    /// holds none, to fail to read; or a file outside it, named as written.
+    /// `rooted` says what a path from the root (`/images/a.png`) is: the
+    /// package's root, or one outside it.
+    ///
+    /// Each name is a copy, for each figure that draws the image: it is
+    /// spent from `budget` as an image a figure names
+    /// ([`Budget::spend_media`]).
+    pub fn href(
+        &self,
+        dir: &str,
+        href: &str,
+        rooted: bool,
+        budget: &mut Budget,
+    ) -> Result<MediaSource, TooLarge> {
+        let source = match href_part(dir, href, rooted) {
+            Some(part) => MediaSource::Part(self.find(&part).map_or(part, str::to_string)),
+            None => MediaSource::External(href.trim().to_string()),
+        };
+        budget.spend_media(source.name())?;
+        Ok(source)
+    }
+}
+
+/// The longest URI reference [`href_part`] resolves: a longer one names no
+/// part, as a part name is not that long.
+pub const MAX_HREF_BYTES: usize = 4 << 10;
+
+/// The archive path a relative URI reference (`href`) names from the
+/// directory `dir` of the part writing it, as an OpenDocument frame or an
+/// EPUB page names a picture: its `%XX` escapes decoded (an escape that is
+/// not UTF-8 kept as written), a fragment or a query dropped, `.` and `..`
+/// segments followed. `None` where it names nothing inside the package: a
+/// URL with a scheme (`https:`, `file:`, `data:`), a network path
+/// (`//host/a.png`), a path climbing above the package's root
+/// (`../../etc/passwd`), an empty one (`#top` names the page itself), one
+/// longer than [`MAX_HREF_BYTES`], and a path from the root (`/a.png`)
+/// unless `rooted` says such a path is from the package's root. What it
+/// names is only ever looked for among the archive's entries: nothing
+/// outside the package is read.
+pub fn href_part(dir: &str, href: &str, rooted: bool) -> Option<String> {
+    let href = href.trim();
+    if href.len() > MAX_HREF_BYTES || has_scheme(href) || href.starts_with("//") {
+        return None;
+    }
+    let path = href.split(['#', '?']).next().unwrap_or("");
+    if path.is_empty() {
+        return None;
+    }
+    let decoded = fluree_doc_model::percent_decode(path.as_bytes());
+    let path = String::from_utf8(decoded).unwrap_or_else(|_| path.to_string());
+    let (mut parts, rest): (Vec<&str>, &str) = match path.strip_prefix('/') {
+        Some(rest) if rooted => (Vec::new(), rest),
+        Some(_) => return None,
+        None => (dir.split('/').filter(|s| !s.is_empty()).collect(), &path),
+    };
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Whether a URI reference starts with a scheme (RFC 3986: a letter, then
+/// letters, digits, `+`, `-` or `.`, then `:`), as a URL does and a path
+/// does not; a drive letter (`C:`) is one, and names no part either.
+fn has_scheme(href: &str) -> bool {
+    let Some((scheme, _)) = href.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 impl<'a> Package<'a> {
@@ -1009,5 +1097,63 @@ mod tests {
             panic!()
         };
         assert_eq!(attr(&e, "name").as_deref(), Some("R&D"));
+    }
+
+    #[test]
+    fn an_href_names_a_part_only_inside_the_package() {
+        let at = |href: &str| href_part("OEBPS/text", href, true);
+        assert_eq!(at("../images/a.png").as_deref(), Some("OEBPS/images/a.png"));
+        assert_eq!(at("./b%20c.png#x?y").as_deref(), Some("OEBPS/text/b c.png"));
+        assert_eq!(at("/OEBPS/a.png").as_deref(), Some("OEBPS/a.png"));
+        // Nothing above the root, nothing with a scheme, no network path,
+        // whether spelled out or escaped.
+        for outside in [
+            "../../../etc/passwd",
+            "..%2F..%2F..%2Fetc%2Fpasswd",
+            "https://example.org/a.png",
+            "file:///etc/passwd",
+            "data:image/png;base64,AAAA",
+            "C:\\photo.png",
+            "//host/a.png",
+            "",
+            " ",
+            "#top",
+            "../../..",
+        ] {
+            assert_eq!(at(outside), None, "{outside}");
+        }
+        assert_eq!(at(&"a/".repeat(MAX_HREF_BYTES)), None);
+        // A path from the root is the package's only where it says so.
+        assert_eq!(href_part("", "/Pictures/a.png", false), None);
+        assert_eq!(
+            href_part("", "./Pictures/a.png", false).as_deref(),
+            Some("Pictures/a.png")
+        );
+    }
+
+    #[test]
+    fn an_href_is_found_as_a_relationship_target_is_and_spent() {
+        let bytes = package(&[("Pictures/Photo.PNG", "x")]);
+        let pkg = Package::open(&bytes).unwrap();
+        let names = PartNames::new(&pkg);
+        let mut budget = Budget::default();
+        let left = budget.memory_left();
+        let found = names
+            .href("", "Pictures/photo.png", false, &mut budget)
+            .unwrap();
+        assert_eq!(found, MediaSource::Part("Pictures/Photo.PNG".into()));
+        assert!(budget.memory_left() < left);
+        assert_eq!(
+            names
+                .href("", "Pictures/gone.png", false, &mut budget)
+                .unwrap(),
+            MediaSource::Part("Pictures/gone.png".into())
+        );
+        assert_eq!(
+            names
+                .href("", " ../photo.png ", false, &mut budget)
+                .unwrap(),
+            MediaSource::External("../photo.png".into())
+        );
     }
 }

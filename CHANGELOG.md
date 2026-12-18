@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+- **Output changes (XPS):** a picture on an XPS page that no crop of the
+  page is cut from (one beside a page's own picture, one a page of text
+  holds outside its routed regions, any on a page read as text) is a
+  `doco:Figure` where it is drawn, its text its path's
+  `AutomationProperties.Name` (else `HelpText`), its id
+  `figure-<page>-<n>`; its image part is read whole as a DOCX picture's is
+  (OCR, `--ocr-words`, `--tier-results`, a model), the text read after the
+  figure, or listed in `doc:unreadImages`. Such pictures were left out
+  without a word before. A page that is a picture, and a raster region of a
+  page of text, are read as they were. `fdoc dev render-routed` writes
+  their crops as `<stem>_m<n>.png`. `fluree_doc_xps::PageImage` gains
+  `alt`; `fluree_doc_xps::place_figures` places pictures as figures with
+  their `Media`.
+- **Output changes (EPUB):** an image a book's page draws (`<img src>`, an
+  SVG `<image>`) is a `doco:Figure` after the paragraph, list item or table
+  holding it, its text its `alt`, its id `figure-0-<n>`, `n` counted through
+  the book past any id a page names itself (`<figure data-figure>`); its
+  image is listed as media, by the part its source names
+  relative to the page, and read as a DOCX picture's is (OCR,
+  `--ocr-words`, `--tier-results`, a model), the text read after the figure,
+  or listed in `doc:unreadImages`. A book's images were left out before. A
+  source naming anything outside the package (a URL, `file:`, a path
+  climbing above its root) is a figure whose image is not in the file, never
+  read; a `data:` image, or one the page hides, is no figure.
+  `fluree_doc_epub::Epub` gains `media`, and `parse_package_within` reads an
+  opened package; `fluree_doc_html::parse_with_images_within` reads a page
+  with the images it draws.
+- **Output changes (OpenDocument):** a picture in an `.odt`, `.ods` or
+  `.odp` is a `doco:Figure` where it is read (after the paragraph it is
+  anchored to, after the table whose cell holds it, in a slide's order, on a
+  sheet by its cell), its text its description (`svg:desc`) else its title
+  (`svg:title`), its id `figure-<page>-<n>`; its image is listed as media and
+  read as a DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a
+  model), the text read after the figure, or listed in `doc:unreadImages`.
+  Pictures were left out before. A chart's or an embedded object's
+  replacement image is one, and so is a picture in a text box whose text
+  is not read (in a table's or a sheet's cell, among a sheet's shapes or
+  in a group of them); a table's or a text box's preview image, a header's
+  or footer's logo, a comment's or a slide's notes' picture is not; a
+  footnote's picture is a figure with its note; a linked image is a figure
+  whose image is not in the file.
+  `fluree_doc_odf::parse_package_within` reads an opened package within a
+  budget with its pictures (`Odf`); `fluree_doc_xlsx::GridSheet` gains
+  `figures` (`GridFigure`), placed by `grid_elements`;
+  `fluree_doc_ooxml::href_part` and `PartNames::href` resolve a relative
+  URI reference to a part, never to anything outside the package.
+- **Output changes (PPTX):** a picture on a slide (`p:pic`) is a
+  `doco:Figure` where the slide places it, its text the picture's
+  alternative text (`descr`, else its `title`, as a DOCX picture's) and its
+  id `figure-<slide>-<n>`, `n` counted through the deck; its image is listed
+  as media, as a DOCX's is: with `fdoc convert --mode ocr` (or `--ocr-words`,
+  `--tier-results`, a model in `vlm` mode) the text read in it follows the
+  figure, and with nothing to read it, it is listed in `doc:unreadImages`
+  (`NotRead`) and in the summary of what the output is missing. A deck's
+  pictures were left out before. A picture an `mc:Fallback` repeats for the
+  choice it stands in for is listed once; one linked to a file outside the
+  package (`r:link`) is a figure listed as not in the file; a picture filling
+  a shape or a background is decoration, and not listed.
+  `fluree_doc_pptx::parse_package_within` gives a deck's elements,
+  information and pictures from an opened package, `read_media` and
+  `read_media_head` their bytes.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's one
   budget; title, creators (at most 256) and dates from the package document.

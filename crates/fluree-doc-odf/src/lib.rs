@@ -39,8 +39,11 @@ mod sheet;
 mod tree;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge, PART_BYTES};
-use fluree_doc_model::{DocumentInfo, Element};
-use fluree_doc_ooxml::Package;
+use fluree_doc_model::{DocumentInfo, Element, Media};
+/// The opened package [`parse_package_within`] reads, and the bytes of an
+/// image part it lists, whole or only its first, as the DOCX and XLSX
+/// readers give them.
+pub use fluree_doc_ooxml::{read_media, read_media_head, Package};
 use tree::{Role, Tree};
 
 /// The most cells a spreadsheet's sheets may hold, repeats counted.
@@ -136,16 +139,53 @@ fn parse_within(
 ) -> Result<(Vec<Element>, DocumentInfo, Format), OdfError> {
     let format = Format::sniff(bytes).ok_or(OdfError::NotOdf)?;
     let mut pkg = Package::open(bytes).map_err(OdfError::Zip)?;
-    let content = tree(&mut pkg, "content.xml", budget)?.ok_or(OdfError::NoContent)?;
+    let read = parse_package_within(&mut pkg, format, budget)?;
+    Ok((read.elements, read.info, format))
+}
+
+/// An OpenDocument file read ([`parse_package_within`]).
+#[derive(Debug)]
+pub struct Odf {
+    /// Its elements, in reading order.
+    pub elements: Vec<Element>,
+    /// What `meta.xml` declares.
+    pub info: DocumentInfo,
+    /// The pictures its frames place, each a figure among `elements`
+    /// (`figure-<page>-<n>`), with where its image is, for a caller to read
+    /// ([`fluree_doc_model::read_pictures`]).
+    pub media: Vec<Media>,
+}
+
+/// [`parse_with_info`] of an opened package of `format`
+/// ([`Format::sniff`]), within `budget`, with the pictures its frames place
+/// ([`Odf::media`]).
+///
+/// **A picture is a figure.** A frame holding an image (`draw:frame` over
+/// `draw:image`), or an object's replacement image (a chart's, an embedded
+/// object's), is an empty `doco:Figure` where the frame is read: after the
+/// paragraph it is anchored to, after the table whose cell holds it, in a
+/// slide's order, or on a sheet by the cell it is anchored to. Its text is
+/// its description (`svg:desc`), else its title (`svg:title`); its id is
+/// `figure-<page>-<n>`, `n` counted through the document. Where a frame
+/// gives one image in several formats, the first that is not SVG is the
+/// one listed. A picture in a page's header or footer, a comment, a master
+/// page or a shape's fill is not one.
+pub fn parse_package_within(
+    pkg: &mut Package<'_>,
+    format: Format,
+    budget: &mut Budget,
+) -> Result<Odf, OdfError> {
+    let content = tree(pkg, "content.xml", budget)?.ok_or(OdfError::NoContent)?;
+    let mut pics = Pictures::new(pkg);
     let mut out = match format {
         Format::Text => {
-            let styles = tree(&mut pkg, "styles.xml", budget)?;
+            let styles = tree(pkg, "styles.xml", budget)?;
             let mut content = content;
             content.roles = style_roles(&content, styles.as_ref());
-            text_elements(&content, styles.as_ref(), budget)?
+            text_elements(&content, styles.as_ref(), &mut pics, budget)?
         }
-        Format::Spreadsheet => sheet::elements(&content, budget)?,
-        Format::Presentation => slide_elements(&content, budget)?,
+        Format::Spreadsheet => sheet::elements(&content, &mut pics, budget)?,
+        Format::Presentation => slide_elements(&content, &mut pics, budget)?,
     };
     let source = format.source();
     for (i, e) in out.iter_mut().enumerate() {
@@ -156,12 +196,16 @@ fn parse_within(
         }
     }
     // What the package says of itself is not worth refusing it over.
-    let info = tree(&mut pkg, "meta.xml", budget)
+    let info = tree(pkg, "meta.xml", budget)
         .ok()
         .flatten()
         .map(|m| info(&m))
         .unwrap_or_default();
-    Ok((out, info, format))
+    Ok(Odf {
+        elements: out,
+        info,
+        media: pics.media,
+    })
 }
 
 /// [`parse_with_info`], the elements alone.
@@ -328,6 +372,23 @@ fn frames_in(t: &Tree, id: usize, out: &mut Vec<usize>) {
             "frame" => out.push(c),
             "note" | "annotation" => {}
             _ => frames_in(t, c, out),
+        }
+    }
+}
+
+/// [`frames_in`], and the frames each of those holds in its own text box,
+/// each after the frame holding it: where a frame's text is not read as
+/// flow (a table's cell, a sheet's cell or shapes), its pictures are still
+/// the document's.
+fn frames_within(t: &Tree, id: usize, out: &mut Vec<usize>) {
+    for c in t.elements(id) {
+        match t.node(c).name.as_str() {
+            "frame" => {
+                out.push(c);
+                frames_within(t, c, out);
+            }
+            "note" | "annotation" => {}
+            _ => frames_within(t, c, out),
         }
     }
 }
@@ -556,8 +617,9 @@ fn paragraph(
 const MAX_LIST_DEPTH: usize = 9;
 
 /// The flow of a text body, a text box or a note: headings, paragraphs,
-/// lists, tables, sections. `list` is the depth of the list it is in, if
-/// it is in one: a paragraph there is a list item at that depth.
+/// lists, tables, sections, frames. `list` is the depth of the list it is
+/// in, if it is in one: a paragraph there is a list item at that depth.
+#[allow(clippy::too_many_arguments)]
 fn flow(
     t: &Tree,
     id: usize,
@@ -565,44 +627,188 @@ fn flow(
     list: Option<usize>,
     out: &mut Vec<Element>,
     asides: &mut Vec<Aside>,
+    pics: &mut Pictures,
     budget: &mut Budget,
 ) -> Result<(), TooLarge> {
-    // A paragraph's frames, read after it: a text box anchored to it.
-    let frames_after = |c: usize,
-                        out: &mut Vec<Element>,
-                        asides: &mut Vec<Aside>,
-                        budget: &mut Budget|
-     -> Result<(), TooLarge> {
-        let mut frames = Vec::new();
-        frames_in(t, c, &mut frames);
-        for f in frames {
-            flow(t, f, page, None, out, asides, budget)?;
-        }
-        Ok(())
-    };
     for c in t.elements(id) {
         match t.node(c).name.as_str() {
             name @ ("h" | "p") => {
                 block(t, c, name == "h", page, list, out, asides, budget)?;
-                frames_after(c, out, asides, budget)?;
+                // A paragraph's frames, read after it: a picture or a text
+                // box anchored to it.
+                let mut frames = Vec::new();
+                frames_in(t, c, &mut frames);
+                for f in frames {
+                    frame(t, f, page, out, asides, pics, budget)?;
+                }
             }
             // A list in a list's item is a level deeper.
             "list" => {
                 let depth = list.map_or(0, |d| d + 1).min(MAX_LIST_DEPTH);
-                flow(t, c, page, Some(depth), out, asides, budget)?
+                flow(t, c, page, Some(depth), out, asides, pics, budget)?
             }
             "list-item" | "list-header" => {
-                flow(t, c, page, Some(list.unwrap_or(0)), out, asides, budget)?
+                let depth = Some(list.unwrap_or(0));
+                flow(t, c, page, depth, out, asides, pics, budget)?
             }
-            "table" => push_table(t, c, page, out, asides, budget)?,
+            "table" => {
+                push_table(t, c, page, out, asides, budget)?;
+                // The pictures its cells hold, after it, as a DOCX's, a
+                // text box's in a cell too.
+                let mut frames = Vec::new();
+                frames_within(t, c, &mut frames);
+                for f in frames {
+                    out.extend(pics.figure(t, f, page, budget)?);
+                }
+            }
+            "frame" => frame(t, c, page, out, asides, pics, budget)?,
             "section" | "index-body" | "table-of-content" | "alphabetical-index"
-            | "illustration-index" | "table-index" | "bibliography" | "text-box" | "frame" => {
-                flow(t, c, page, list, out, asides, budget)?
+            | "illustration-index" | "table-index" | "bibliography" | "text-box" => {
+                flow(t, c, page, list, out, asides, pics, budget)?
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// A frame of [`flow`]: its picture's figure, where it holds one, then
+/// what its text box holds. Apart from [`flow`] for the reason [`block`]
+/// is.
+#[inline(never)]
+fn frame(
+    t: &Tree,
+    f: usize,
+    page: usize,
+    out: &mut Vec<Element>,
+    asides: &mut Vec<Aside>,
+    pics: &mut Pictures,
+    budget: &mut Budget,
+) -> Result<(), TooLarge> {
+    out.extend(pics.figure(t, f, page, budget)?);
+    flow(t, f, page, None, out, asides, pics, budget)
+}
+
+/// The pictures a document's frames place, as they are read: counted
+/// through the document, so each figure's id, and the name its image goes
+/// by ([`Media::tag`]), is the document's alone.
+pub(crate) struct Pictures {
+    names: fluree_doc_ooxml::PartNames,
+    count: usize,
+    media: Vec<Media>,
+    /// Whether a frame's picture is a figure where it is read: not in a
+    /// page's header or footer, whose picture is its logo, nor in a
+    /// comment, which is not the document's text.
+    placing: bool,
+}
+
+impl Pictures {
+    fn new(pkg: &Package<'_>) -> Self {
+        Pictures {
+            names: fluree_doc_ooxml::PartNames::new(pkg),
+            count: 0,
+            media: Vec::new(),
+            placing: true,
+        }
+    }
+
+    /// The figure of `frame` on `page`, where it shows a picture
+    /// ([`image_of`]) and pictures are placed where it is read: spent from
+    /// `budget`, and its image listed. Its text is its description, else
+    /// its title, as a DOCX picture's.
+    pub(crate) fn figure(
+        &mut self,
+        t: &Tree,
+        frame: usize,
+        page: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Element>, TooLarge> {
+        let Some((id, alt)) = self.listed(t, frame, page, budget)? else {
+            return Ok(None);
+        };
+        budget.spend_elements(1)?;
+        budget.spend_text(&alt)?;
+        let mut f = element("doco:Figure", alt, None, page);
+        f.figure = Some(id);
+        Ok(Some(f))
+    }
+
+    /// [`Pictures::figure`] before its element is made: the figure's id and
+    /// text, its image listed and spent, for a caller that makes the
+    /// element itself and spends it then (a sheet's, laid out by
+    /// `fluree_doc_xlsx::grid_elements`).
+    pub(crate) fn listed(
+        &mut self,
+        t: &Tree,
+        frame: usize,
+        page: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<(String, String)>, TooLarge> {
+        if !self.placing {
+            return Ok(None);
+        }
+        let Some(href) = image_of(t, frame) else {
+            return Ok(None);
+        };
+        let said = |name: &str| -> Result<String, TooLarge> {
+            let Some(n) = child(t, frame, name) else {
+                return Ok(String::new());
+            };
+            room_for_text(t, n, budget)?;
+            Ok(t.all_text(n))
+        };
+        let (desc, title) = (said("desc")?, said("title")?);
+        let alt = fluree_doc_ooxml::alt_text(&desc, &title);
+        let source = self.names.href("", href, false, budget)?;
+        self.count += 1;
+        let id = format!("figure-{page}-{}", self.count);
+        self.media.push(Media {
+            figure: id.clone(),
+            source,
+            index: 0,
+        });
+        Ok(Some((id, alt)))
+    }
+
+    /// `read`, no frame's picture a figure while it runs.
+    fn not_placing<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let placing = std::mem::replace(&mut self.placing, false);
+        let r = read(self);
+        self.placing = placing;
+        r
+    }
+}
+
+/// The image a frame shows, as a figure: its first `draw:image` that names
+/// one and is not SVG, which no reader of pictures reads, else the first
+/// that names one. A frame holds what it shows in several forms, in the
+/// order it would have them shown: an image in several formats, an object
+/// (a chart, a formula, an embedded document) and its replacement image,
+/// or a table or a text box and an image of it, a preview. The table or
+/// the text box is read as text ([`flow`]), so an image after one is its
+/// preview, and no figure. An image whose bytes the frame holds itself
+/// (`office:binary-data`, as a flat file writes) names none.
+fn image_of(t: &Tree, frame: usize) -> Option<&str> {
+    let mut first = None;
+    for c in t.elements(frame) {
+        match t.node(c).name.as_str() {
+            "table" | "text-box" => return first,
+            "image" => {}
+            _ => continue,
+        }
+        let Some(href) = t.attr(c, "href").filter(|h| !h.trim().is_empty()) else {
+            continue;
+        };
+        let typed_svg = t
+            .attr(c, "mime-type")
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("image/svg+xml"));
+        let named = href.trim().to_ascii_lowercase();
+        if !typed_svg && !named.ends_with(".svg") && !named.ends_with(".svgz") {
+            return Some(href);
+        }
+        first.get_or_insert(href);
+    }
+    first
 }
 
 /// A heading (`heading`) or a paragraph of [`flow`], `list` as there,
@@ -680,6 +886,7 @@ fn read_asides(
     asides: Vec<Aside>,
     page: usize,
     out: &mut Vec<Element>,
+    pics: &mut Pictures,
     budget: &mut Budget,
 ) -> Result<(), TooLarge> {
     let mut notes = Vec::new();
@@ -687,16 +894,31 @@ fn read_asides(
     for a in asides {
         let mut els = Vec::new();
         let mut nested = Vec::new();
-        flow(t, a.body, page, None, &mut els, &mut nested, budget)?;
-        for (i, e) in els.iter_mut().enumerate() {
+        let mut read =
+            |pics: &mut Pictures| flow(t, a.body, page, None, &mut els, &mut nested, pics, budget);
+        // A comment's pictures are not the document's.
+        if a.evidence == "comment" {
+            pics.not_placing(read)?;
+        } else {
+            read(pics)?;
+        }
+        // Its label opens its first paragraph, a picture before it left
+        // as it is.
+        let mut labelled = false;
+        for e in els.iter_mut() {
+            if e.kind == "doco:Figure" {
+                e.evidence = a.evidence;
+                continue;
+            }
             if e.kind != "doco:Table" {
                 e.kind = "doco:Paragraph".into();
                 e.level = None;
-                if i == 0 && !a.label.is_empty() {
+                if !labelled && !a.label.is_empty() {
                     budget.spend_text(&a.label)?;
                     e.text = format!("{} {}", a.label, e.text);
                 }
             }
+            labelled = true;
             e.evidence = a.evidence;
         }
         if a.evidence == "comment" {
@@ -715,18 +937,23 @@ fn read_asides(
 fn text_elements(
     content: &Tree,
     styles: Option<&Tree>,
+    pics: &mut Pictures,
     budget: &mut Budget,
 ) -> Result<Vec<Element>, TooLarge> {
     let mut body = Vec::new();
     let mut asides = Vec::new();
     if let Some(text) = content.find(0, "text") {
-        flow(content, text, 0, None, &mut body, &mut asides, budget)?;
+        flow(content, text, 0, None, &mut body, &mut asides, pics, budget)?;
     }
     let (notes, comments): (Vec<Aside>, Vec<Aside>) =
         asides.into_iter().partition(|a| a.evidence != "comment");
     let mut after = Vec::new();
-    read_asides(content, notes, 0, &mut after, budget)?;
-    let mut furniture = |name: &str, evidence: &'static str| -> Result<Vec<Element>, TooLarge> {
+    read_asides(content, notes, 0, &mut after, pics, budget)?;
+    // A page header's or footer's picture is its logo, not a figure.
+    let mut furniture = |name: &str,
+                         evidence: &'static str,
+                         pics: &mut Pictures|
+     -> Result<Vec<Element>, TooLarge> {
         let mut out: Vec<Element> = Vec::new();
         // What a master page's header says that another's said already.
         let mut seen = std::collections::HashSet::new();
@@ -739,7 +966,9 @@ fn text_elements(
         for m in styles.elements(masters) {
             for h in styles.elements(m).filter(|&h| styles.node(h).name == name) {
                 let mut els = Vec::new();
-                flow(styles, h, 0, None, &mut els, &mut Vec::new(), budget)?;
+                pics.not_placing(|pics| {
+                    flow(styles, h, 0, None, &mut els, &mut Vec::new(), pics, budget)
+                })?;
                 for mut e in els {
                     if e.kind != "doco:Table" {
                         e.kind = "doco:Paragraph".into();
@@ -754,12 +983,12 @@ fn text_elements(
         }
         Ok(out)
     };
-    let mut out = furniture("header", "header")?;
-    let footer = furniture("footer", "footer")?;
+    let mut out = furniture("header", "header", pics)?;
+    let footer = furniture("footer", "footer", pics)?;
     out.extend(body);
     out.extend(after);
     out.extend(footer);
-    read_asides(content, comments, 0, &mut out, budget)?;
+    read_asides(content, comments, 0, &mut out, pics, budget)?;
     Ok(out)
 }
 
@@ -829,7 +1058,11 @@ fn style_roles(content: &Tree, styles: Option<&Tree>) -> std::collections::HashM
 /// A presentation: each slide a page; its title frame a level-1 heading,
 /// the rest of its frames' text, lists and tables in order. Speaker notes
 /// are not read.
-fn slide_elements(content: &Tree, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
+fn slide_elements(
+    content: &Tree,
+    pics: &mut Pictures,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, TooLarge> {
     let mut out = Vec::new();
     let Some(pres) = content.find(0, "presentation") else {
         return Ok(out);
@@ -840,8 +1073,8 @@ fn slide_elements(content: &Tree, budget: &mut Budget) -> Result<Vec<Element>, T
         .collect();
     for (page, p) in pages.into_iter().enumerate() {
         let mut asides = Vec::new();
-        slide_shapes(content, p, page, &mut out, &mut asides, budget)?;
-        read_asides(content, asides, page, &mut out, budget)?;
+        slide_shapes(content, p, page, &mut out, &mut asides, pics, budget)?;
+        read_asides(content, asides, page, &mut out, pics, budget)?;
     }
     Ok(out)
 }
@@ -852,6 +1085,7 @@ fn slide_shapes(
     page: usize,
     out: &mut Vec<Element>,
     asides: &mut Vec<Aside>,
+    pics: &mut Pictures,
     budget: &mut Budget,
 ) -> Result<(), TooLarge> {
     for c in t.elements(id) {
@@ -863,7 +1097,7 @@ fn slide_shapes(
                     // Its paragraphs, each spent as it is read, joined.
                     let mut parts = Vec::new();
                     for b in t.elements(c) {
-                        flow(t, b, page, None, &mut parts, asides, budget)?;
+                        flow(t, b, page, None, &mut parts, asides, pics, budget)?;
                     }
                     let text = tidy(
                         &parts
@@ -877,10 +1111,14 @@ fn slide_shapes(
                     }
                     continue;
                 }
+                // A frame's picture, where the slide places it.
+                if t.node(c).name == "frame" {
+                    out.extend(pics.figure(t, c, page, budget)?);
+                }
                 let before = out.len();
                 // A shape's own paragraphs (a custom shape holds them), or
                 // the text box or table inside a frame.
-                flow(t, c, page, None, out, asides, budget)?;
+                flow(t, c, page, None, out, asides, pics, budget)?;
                 // A bulleted text box: its paragraphs are list items when
                 // the frame is an outline.
                 if class == "outline" {
@@ -891,7 +1129,7 @@ fn slide_shapes(
                     }
                 }
             }
-            "g" => slide_shapes(t, c, page, out, asides, budget)?,
+            "g" => slide_shapes(t, c, page, out, asides, pics, budget)?,
             _ => {}
         }
     }

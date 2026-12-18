@@ -178,6 +178,7 @@ fn read(
             cells,
             merges,
             frozen_rows: found.map_or(0, |s| s.frozen_rows),
+            ..GridSheet::default()
         });
     }
     let info = wb
