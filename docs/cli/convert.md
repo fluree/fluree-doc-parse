@@ -38,6 +38,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--describe-shots` | with a model, also ask for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
 | `--reading-plan <FILE>` | read XML and JSON records, and media assets, by this [reading plan](../inputs/records.md#the-reading-plan): which fields are text, in which order, and what the tracks are. An `.xml` or `.json` input is read only with one. See [Records](../inputs/records.md) |
 | `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
@@ -267,7 +268,7 @@ Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
 transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
 97-2003 file, an Excel binary workbook, an OpenDocument file, an EPUB book, RTF, a DOCX,
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
-TSV) or a media asset**, which are told apart by their content. A file
+TSV), an audio or video recording or a media asset**, which are told apart by their content. A file
 whose signature names its format (a PDF, a DOCX, …) is read as that
 format whatever its name, with a plan or not.
 

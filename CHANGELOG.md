@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3
+  --mode vlm`) by one call to a multimodal model, the library making none:
+  WAV, AIFF, MP3, AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG
+  transport and program streams, FLV and ASF are recognised by their content
+  (`fluree_doc_read::Kind::Media`; not a HEIF, AVIF or WebP image) and their
+  containers read, without decoding and against hostile lengths, for their
+  duration, tracks and codecs. `request` gives the media type the provider
+  takes, a named prompt and a JSON schema, and refuses a recording past one
+  inline request (20 MB, base64 included) or an hour; `place` reads the
+  answer, dropping and counting in `doc:parseWarnings` each entry that does
+  not hold, and puts speech (turns, by the transcript reader's
+  `utterance_turns`), the text on the screen (`doc:onScreen`) and, with
+  `--describe-shots`, each shot (a timed `doc:Description`) on one timeline,
+  the reading recorded in `doc:descriptionReadings`. `fdoc` sends it to the
+  configured Gemini model, or reads the answer from `--tier-results`
+  (`<stem>_media.json`); without either, a recording is refused saying what
+  to set. A `media` fuzz target reads both halves.
+
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`
