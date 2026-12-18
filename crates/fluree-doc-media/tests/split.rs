@@ -252,6 +252,12 @@ fn a_file_cut_short_says_how_much_of_it_is_there() {
         let whole = probe(&data).unwrap().duration_ms.unwrap();
         assert!(there + 1000 <= whole, "{name}: {there} of {whole}");
     }
+    // One that is whole and states a minute, as its subtitles may last.
+    let mut long = fixture("seg.mp4");
+    let at = long.windows(4).position(|w| w == b"mvhd").unwrap() + 4;
+    long[at + 16..at + 20].copy_from_slice(&60_000u32.to_be_bytes());
+    assert_eq!(probe(&long).unwrap().duration_ms, Some(60_000));
+    assert_eq!(held(&long), None);
     // An MP4 with its index first, as one to be streamed is written: its
     // sample offsets, none of which changes here, go past its end.
     let mut data = fixture("seg.mp4");
@@ -280,6 +286,19 @@ fn what_an_edit_list_cuts_out_is_neither_heard_nor_shown() {
     // Its pictures are cut in the middle: no segment of them is whole.
     let e = segment(&data, &SplitOptions::default()).unwrap_err();
     assert!(e.to_string().contains("several pieces"), "{e}");
+    // The end first: its sound is not what its packets in order are.
+    let mut back = data.clone();
+    let lists: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"elst")
+        .collect();
+    assert_eq!(lists.len(), 2);
+    for at in lists {
+        let (first, second) = (at + 12, at + 24);
+        back[first..second].copy_from_slice(&data[second..second + 12]);
+        back[second..second + 12].copy_from_slice(&data[first..second]);
+    }
+    let e = split(&back, &SplitOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("out of order"), "{e}");
     let Some(f) = ffmpeg() else { return };
     let s = cut_with(&f, "edits.mp4", &SplitOptions::default()).unwrap();
     assert!(s.frames.last().unwrap().end_ms <= 2_000, "{:?}", s.frames);
