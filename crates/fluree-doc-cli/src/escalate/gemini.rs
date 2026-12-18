@@ -182,37 +182,7 @@ impl Reader {
              /publishers/google/models/{}:generateContent",
             self.project, self.model
         );
-        let mut config = serde_json::json!({
-            // Transcription, not composition: the same pixels should give
-            // the same reading every time.
-            "temperature": 0,
-            "maxOutputTokens": ask.max_output_tokens,
-            // Thinking is capped deliberately. Measured across reasoning
-            // levels, more of it makes transcription *worse* -- the model
-            // starts reconciling what it reads with what it expects a
-            // document to say -- as well as several times slower.
-            "thinkingConfig": if self.model.starts_with("gemini-3") {
-                serde_json::json!({ "thinkingLevel": "LOW" })
-            } else {
-                serde_json::json!({ "thinkingBudget": 0 })
-            },
-        });
-        // Structured output: the answer is JSON that follows the schema.
-        if let Some(schema) = ask.schema {
-            config["responseMimeType"] = "application/json".into();
-            config["responseSchema"] = schema.clone();
-        }
-        let body = serde_json::json!({
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    { "inlineData": { "mimeType": ask.mime,
-                                      "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
-                    { "text": ask.prompt },
-                ],
-            }],
-            "generationConfig": config,
-        });
+        let body = request_body(&self.model, ask);
         let v = with_retries(
             || {
                 let token = self.token()?;
@@ -239,6 +209,48 @@ impl Reader {
         }
         Ok(text_of(&v))
     }
+}
+
+/// The body of a `generateContent` request for `ask` to `model`.
+///
+/// With a schema, the answer is asked as JSON that follows it, through
+/// `responseMimeType` and `responseSchema`, the OpenAPI subset Vertex AI's
+/// structured output takes with `propertyOrdering` (checked 2026-12-18 on
+/// its "Structured output" page; its API reference marks both fields
+/// deprecated in favour of a newer `responseFormat`, which its guide does
+/// not yet document for Gemini 2.5, so the documented pair is kept).
+fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
+    let mut config = serde_json::json!({
+        // Transcription, not composition: the same pixels should give
+        // the same reading every time.
+        "temperature": 0,
+        "maxOutputTokens": ask.max_output_tokens,
+        // Thinking is capped deliberately. Measured across reasoning
+        // levels, more of it makes transcription *worse* -- the model
+        // starts reconciling what it reads with what it expects a
+        // document to say -- as well as several times slower.
+        "thinkingConfig": if model.starts_with("gemini-3") {
+            serde_json::json!({ "thinkingLevel": "LOW" })
+        } else {
+            serde_json::json!({ "thinkingBudget": 0 })
+        },
+    });
+    // Structured output: the answer is JSON that follows the schema.
+    if let Some(schema) = ask.schema {
+        config["responseMimeType"] = "application/json".into();
+        config["responseSchema"] = schema.clone();
+    }
+    serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "inlineData": { "mimeType": ask.mime,
+                                  "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
+                { "text": ask.prompt },
+            ],
+        }],
+        "generationConfig": config,
+    })
 }
 
 /// One request [`Reader::generate`] sends: a media part, a prompt after
@@ -413,6 +425,33 @@ mod tests {
                 .map(|a| a.map_err(|e| Failure::Request("read", e)))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_recording_is_sent_inline_with_its_schema_as_structured_output() {
+        let schema = serde_json::json!({ "type": "OBJECT", "properties": {} });
+        let ask = Ask {
+            media: b"RIFF",
+            mime: "audio/wav",
+            prompt: "Transcribe this recording.",
+            schema: Some(&schema),
+            max_output_tokens: 65_536,
+            ..Ask::default()
+        };
+        let body = request_body("gemini-2.5-flash", &ask);
+        let parts = &body["contents"][0]["parts"];
+        assert_eq!(parts[0]["inlineData"]["mimeType"], "audio/wav");
+        assert_eq!(parts[0]["inlineData"]["data"], "UklGRg==");
+        assert_eq!(parts[1]["text"], "Transcribe this recording.");
+        let config = &body["generationConfig"];
+        assert_eq!(config["responseMimeType"], "application/json");
+        assert_eq!(config["responseSchema"], schema);
+        assert_eq!(config["maxOutputTokens"], 65_536);
+        assert!(config.get("responseJsonSchema").is_none());
+        // An image's reading asks for text: no schema, no JSON.
+        let image = request_body("gemini-2.5-flash", &Ask::default());
+        assert!(image["generationConfig"].get("responseSchema").is_none());
+        assert_eq!(image["generationConfig"]["maxOutputTokens"], 8000);
     }
 
     #[test]

@@ -65,18 +65,17 @@ const VIDEO_ANSWER: &str = r#"{
   "shots": [{"start": "00:00.000", "end": "00:02.000", "description": "Colour bars with a moving counter."}]
 }"#;
 
+/// `fdoc convert` of a fixture with the model's answers in `answers/`:
+/// nothing else, no mode and nothing of OCR's, which a recording does not
+/// build on.
 fn convert(dir: &Path, file: &str, format: &str, extra: &[&str]) -> Output {
     let path = fixture(file);
-    // `--tier-results` is the vlm mode's, which builds on OCR: no words
-    // are read from `answers/`, it only stands for the OCR assets.
     let mut args = vec![
         "convert",
         path.to_str().unwrap(),
         "-f",
         format,
         "--tier-results",
-        "answers",
-        "--ocr-words",
         "answers",
     ];
     args.extend(extra);
@@ -140,15 +139,192 @@ fn an_audio_file_is_a_transcript() {
     }
 }
 
+fn failed(out: &Output) -> String {
+    assert!(!out.status.success());
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 #[test]
 fn a_recording_without_a_model_is_refused_saying_what_reads_it() {
     let dir = workdir("none", &[]);
     let path = fixture("tone.mp3");
-    let out = fdoc(&dir, &["convert", path.to_str().unwrap()]);
-    assert!(!out.status.success());
+    let err = failed(&fdoc(&dir, &["convert", path.to_str().unwrap()]));
+    assert!(
+        err.contains("no provider is set")
+            && err.contains("fdoc config gemini")
+            && err.contains("--tier-results"),
+        "{err}"
+    );
+    // Asked for no call at all: said so, and what reads it instead.
+    let err = failed(&fdoc(
+        &dir,
+        &["convert", path.to_str().unwrap(), "--no-escalate"],
+    ));
+    assert!(err.contains("--no-escalate calls none"), "{err}");
+}
+
+/// A config in `dir/home` naming Gemini, with `credentials` as its key
+/// file's content (`None`: a key file that is not there).
+fn configured(dir: &Path, credentials: Option<&str>) {
+    let key = dir.join("home").join("key.json");
+    if let Some(c) = credentials {
+        std::fs::write(&key, c).unwrap();
+    }
+    std::fs::write(
+        dir.join("home").join("config.toml"),
+        format!(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            key.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_recording_is_read_with_the_configured_model_in_any_mode() {
+    // No network here: a key file that holds no key is opened before any
+    // request, and refused. That it is opened at all, with no `--mode vlm`
+    // and in `--mode deterministic`, is what this shows.
+    let dir = workdir("configured", &[]);
+    configured(&dir, Some("{}"));
+    let path = fixture("tone.wav");
+    for extra in [&[][..], &["--mode", "deterministic"][..]] {
+        let mut args = vec!["convert", path.to_str().unwrap()];
+        args.extend(extra);
+        let err = failed(&fdoc(&dir, &args));
+        assert!(
+            err.contains("key.json: no client_email"),
+            "{extra:?}: {err}"
+        );
+    }
+    // A provider set up with a key file that is not there says which.
+    let dir = workdir("missing-key", &[]);
+    configured(&dir, None);
+    let err = failed(&fdoc(&dir, &["convert", path.to_str().unwrap()]));
+    assert!(err.contains("credentials file is missing"), "{err}");
+}
+
+#[test]
+fn a_directory_of_recordings_reads_its_answers_with_no_ocr_assets() {
+    let answer =
+        r#"{"turns": [{"speaker": "A", "start": "0:00.5", "end": "0:01.5", "text": "Hello."}]}"#;
+    let dir = workdir("folder", &[("tone", answer)]);
+    let rec = dir.join("recordings");
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::copy(fixture("tone.flac"), rec.join("tone.flac")).unwrap();
+    let out = fdoc(
+        &dir,
+        &[
+            "convert",
+            "recordings",
+            "-f",
+            "text",
+            "--tier-results",
+            "answers",
+        ],
+    );
+    assert_eq!(stdout(&out).trim(), "A: Hello.");
+    // With a document beside them that OCR may read, the mode's needs are
+    // asked for as before.
+    std::fs::write(rec.join("notes.pdf"), b"%PDF-1.4\n").unwrap();
+    let err = failed(&fdoc(
+        &dir,
+        &["convert", "recordings", "--tier-results", "answers"],
+    ));
+    assert!(err.contains("OCR assets"), "{err}");
+}
+
+/// A message carrying `file` as an attachment named `name`.
+fn eml_with(name: &str, file: &[u8]) -> Vec<u8> {
+    let mut m = b"From: a@example.org\r\n\
+To: b@example.org\r\n\
+Subject: Voicemail\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"mix-41\"\r\n\
+\r\n\
+--mix-41\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+A message was left for you.\r\n\
+--mix-41\r\n"
+        .to_vec();
+    m.extend(
+        format!(
+            "Content-Type: audio/wav; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\
+             Content-Transfer-Encoding: binary\r\n\r\n"
+        )
+        .bytes(),
+    );
+    m.extend(file);
+    m.extend(b"\r\n--mix-41--\r\n");
+    m
+}
+
+#[test]
+fn a_recording_attached_to_an_email_is_read_by_the_model_or_said_left_out() {
+    let answer = r#"{"turns": [{"speaker": "Caller", "start": "0:00.2", "end": "0:01.8", "text": "Call me back."}]}"#;
+    let dir = workdir("email", &[("voicemail", answer)]);
+    std::fs::write(
+        dir.join("mail.eml"),
+        eml_with(
+            "voicemail.wav",
+            &std::fs::read(fixture("tone.wav")).unwrap(),
+        ),
+    )
+    .unwrap();
+    // The message is not a recording: the run builds on OCR as any other
+    // does, and words from files stand for its assets.
+    let out = fdoc(
+        &dir,
+        &[
+            "convert",
+            "mail.eml",
+            "-f",
+            "text",
+            "--attachments",
+            "saved",
+            "--parse-attachments",
+            "--tier-results",
+            "answers",
+            "--ocr-words",
+            "answers",
+        ],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("A message was left for you."), "{text}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("1 of 1 attached file(s) converted"), "{err}");
+    let converted: Vec<_> = std::fs::read_dir(dir.join("saved").join("mail"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    assert_eq!(converted.len(), 1, "{converted:?}");
+    let heard = std::fs::read_to_string(&converted[0]).unwrap();
+    assert_eq!(heard.trim(), "Caller: Call me back.");
+
+    // No model: the message is converted, the recording said left out,
+    // with why, and the run succeeds.
+    let out = fdoc(
+        &dir,
+        &[
+            "convert",
+            "mail.eml",
+            "-f",
+            "text",
+            "--attachments",
+            "unread",
+            "--parse-attachments",
+        ],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("A message was left for you."), "{text}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("--mode vlm") && err.contains("gemini"),
+        err.contains("0 of 1 attached file(s) converted")
+            && err.contains("voicemail.wav: a recording is read by a multimodal model"),
         "{err}"
     );
 }
