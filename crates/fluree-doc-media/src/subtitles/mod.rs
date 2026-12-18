@@ -677,6 +677,8 @@ pub fn sidecar_name(stem: &str, file: &str) -> Option<SidecarName> {
     for part in rest.split('.').filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
             "forced" => name.forced = true,
+            // Hindi, for the hard of hearing (`talk.hi.hi.srt`).
+            "hi" if hi.is_some() => name.hearing_impaired = true,
             "hi" => hi = Some(part),
             "sdh" | "cc" => name.hearing_impaired = true,
             p if name.language.is_none() && lang::key(p).is_some() => {

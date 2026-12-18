@@ -1109,6 +1109,7 @@ dependencies = [
  "hayro",
  "hayro-syntax",
  "image",
+ "libc",
  "memmap2",
  "png 0.17.16",
  "rsa",

@@ -52,6 +52,16 @@ impl Packet {
     }
 }
 
+/// A stretch of a track that its edit list plays: from `from_us` to `to_us`
+/// on the track's own clock (`u64::MAX`, to its end), at `at_us` in the
+/// recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub(crate) at_us: u64,
+    pub(crate) from_us: u64,
+    pub(crate) to_us: u64,
+}
+
 /// How a PCM track lays out its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pcm {
@@ -129,6 +139,11 @@ pub(crate) struct Stream {
     /// How long after the recording starts the track does: the empty edits
     /// its edit list opens with.
     pub(crate) delay_us: u64,
+    /// What its edit list plays, where it has one, in the order it does.
+    pub(crate) edits: Vec<Edit>,
+    /// Its edit list plays it in pieces that copying its packets does not
+    /// give: some of it twice or out of order, or pictures cut in the middle.
+    pub(crate) rearranged: bool,
     /// Some of its samples are described by another sample entry than the
     /// first, the one kept: what reads them all as the first one's reads
     /// some of them wrong.
@@ -169,6 +184,8 @@ impl Stream {
             timescale: 0,
             shift_us: 0,
             delay_us: 0,
+            edits: Vec::new(),
+            rearranged: false,
             mixed: false,
             frame_us: 0,
             presented: false,

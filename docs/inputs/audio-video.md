@@ -75,6 +75,12 @@ gives is checked against it. A chained Ogg file (one recording after another)
 lasts as long as its links together; a fragmented MP4 whose fragments state
 no start is timed by its fragments one after the other.
 
+A file cut short, as a download that stopped is, is read for what it holds.
+Where it is an MP4, Matroska, AVI, MP3 or FLAC file that states a second or
+more than is there, `fdoc` says so on stderr, with both lengths. The other
+containers state no more than they hold, and nothing tells that they were
+longer.
+
 ## What is sent
 
 The whole file, base64-encoded, as one inline part, then the prompt, with a
@@ -198,7 +204,11 @@ minutes, until the file is `ACTIVE`, reads
 it with a `fileData` part (`fileUri`, `mimeType`) in place of the inline
 data, and deletes it (`DELETE /v1beta/files/{name}`) whatever came of it: read
 or not, ended `FAILED`, never `ACTIVE`, its state not answered, or `fdoc`
-interrupted (Ctrl-C, or `SIGTERM`).
+interrupted (Ctrl-C, `SIGTERM` or `SIGHUP`). It then exits with status 130,
+within 10 seconds where the network is down; a second Ctrl-C ends it at
+once, and the files stay. A signal it was started to ignore, as `nohup` has
+it ignore the end of its terminal, stays ignored. A file still being sent
+when it is interrupted has no name yet, and cannot be deleted.
 A file is 2 GB at most, a project holds 20 GB, and a file left behind is
 deleted by the provider after 48 hours: a deletion that fails is said on
 stderr, and so is an upload whose answer was lost, sent again, which may have
@@ -238,7 +248,8 @@ as even as the keyframes allow.
 Not cut, and said why: an MPEG **program stream** and **ASF/WMV** (their
 packets are not read here), a track that is **encrypted**, a codec
 pairing the written container does not carry (VP9 with AAC in Matroska,
-an FLV of Sorenson H.263 or VP6), and keyframes **further apart** than one
+an FLV of Sorenson H.263 or VP6), an MP4 whose edit list cuts a track in
+several pieces, and keyframes **further apart** than one
 segment holds (its size or its duration): a stretch from one keyframe to
 the next is never cut. Each segment is bounded: 64 segments at most, each
 written within its bound or refused.
@@ -287,6 +298,10 @@ keeps long parts, its unnamed speakers being numbered afresh in each
 part is a file of its own, read back with this crate's own probe; it carries
 its **offset** in the whole. A FLAC part states its own sample count; an
 Opus part after the first plays from its first sample (pre-skip 0).
+
+What an MP4's **edit list** cuts out, at either end or in the middle, is not
+sent, and what follows a cut is timed as it plays. A sound the list plays
+twice or out of order is decoded by ffmpeg.
 
 The answers are put back on **one timeline**: what the model times in a part
 is shifted by the part's offset, and speech is grouped into turns once over
@@ -860,6 +875,8 @@ let info = probe(&bytes)?;                      // container, tracks, duration
 let reading = read(&bytes, &Options::default(), &MyModel)?;
 // reading.elements: the timeline; reading.notes: warnings, the reading
 ```
+
+`held_ms(&bytes, &info)` tells how much of a file cut short is there.
 
 `fluree_doc_media::request` and `place` are the two halves of `read`, for a
 caller that sends the request its own way. `sendable` gives the bytes to

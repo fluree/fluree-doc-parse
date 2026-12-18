@@ -407,7 +407,30 @@ pub(crate) fn options(ffmpeg: &Ffmpeg) -> Vec<OsString> {
 /// channels mixed by weights that sum to 1 at most. Where a codec decodes to
 /// floats (AAC, MP3), ffmpeg's own weights (`-ac 1`) sum to more: two
 /// channels alike come out 3 dB louder, past full scale, and are clipped.
-const SOUND: &str = "aresample=16000:async=1:first_pts=0:ochl=mono:rematrix_maxval=1";
+/// The centre, where a film's speech is, weighs twice a front channel, and
+/// one behind about a third of one.
+const SOUND: &str =
+    "aresample=16000:async=1:first_pts=0:ochl=mono:rematrix_maxval=1:clev=1:slev=0.354";
+
+/// What has ffmpeg count time from the start of `input` ([`Input::clock`]),
+/// where it takes it: it copies no track it could not make out, a picture
+/// whose size is not stated among what is there of it, and would end there,
+/// with nothing given of the other. Tried alone first, at the cost of
+/// opening the file.
+pub(crate) fn clock(ffmpeg: &Ffmpeg, input: &Input<'_>) -> Result<Vec<OsString>, Error> {
+    let clock = input.clock();
+    if clock.is_empty() {
+        return Ok(clock);
+    }
+    let mut args = options(ffmpeg);
+    args.extend(input.args()?);
+    args.extend(clock.iter().cloned());
+    let mut run = Running::start(&ffmpeg.path, &args, ffmpeg.limits)?;
+    match run.read_to_end(0) {
+        Ok(_) => Ok(clock),
+        Err(_) => Ok(Vec::new()),
+    }
+}
 
 fn sound_args(ffmpeg: &Ffmpeg, input: &Input<'_>, track: Track) -> Result<Vec<OsString>, Error> {
     let mut args = options(ffmpeg);
@@ -427,6 +450,7 @@ pub(crate) fn pcm(
     let mut args = sound_args(ffmpeg, input, track)?;
     let most = format!("{}.{:03}", max_ms / 1000, max_ms % 1000);
     args.extend(["-t", &most, "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"].map(OsString::from));
+    args.extend(clock(ffmpeg, input)?);
     Ok(Pcm {
         run: Running::start(&ffmpeg.path, &args, ffmpeg.limits)?,
         buf: vec![0; 64 << 10],
@@ -456,6 +480,7 @@ pub(crate) fn flac(
         ]
         .map(OsString::from),
     );
+    args.extend(clock(ffmpeg, input)?);
     let mut run = Running::start(&ffmpeg.path, &args, ffmpeg.limits)?;
     run.read_to_end(max_bytes)
 }

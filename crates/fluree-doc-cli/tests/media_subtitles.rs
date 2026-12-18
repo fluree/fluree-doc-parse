@@ -268,7 +268,7 @@ fn on_screen_in_segments_asks_each_for_its_picture_and_keeps_the_subtitles_once(
         )
     };
     let dir = workdir("segments", &[]);
-    for k in 1..=3 {
+    for k in 1..=2 {
         std::fs::write(dir.join(format!("answers/seg_media_{k}.json")), answer(k)).unwrap();
     }
     std::fs::copy(fixture("seg.mp4"), dir.join("seg.mp4")).unwrap();
@@ -284,25 +284,18 @@ fn on_screen_in_segments_asks_each_for_its_picture_and_keeps_the_subtitles_once(
         ok(&convert(&dir, &dir.join("seg.mp4"), &a))
     };
     let (text, err) = run("text");
-    assert!(err.contains("into 3 segment(s)"), "{err}");
+    assert!(err.contains("into 2 segment(s)"), "{err}");
     // Each segment's text on the screen at its own offset, the subtitles'
     // turns among them once, the model's turns not asked for and dropped.
     let order: Vec<&str> = text.split("\n\n").map(str::trim).collect();
     assert_eq!(
         order,
-        [
-            "CARD 1",
-            "First line.",
-            "CARD 2",
-            "Second.",
-            "Third.",
-            "CARD 3"
-        ],
+        ["CARD 1", "First line.", "CARD 2", "Second.", "Third."],
         "{err}"
     );
-    assert!(err.contains("NotAsked (3)"), "{err}");
+    assert!(err.contains("NotAsked (2)"), "{err}");
     let (doco, _) = run("doco");
-    assert_eq!(doco.matches("screen-video-v1").count(), 3, "{doco}");
+    assert_eq!(doco.matches("screen-video-v1").count(), 2, "{doco}");
     assert!(doco.contains("doc:subtitleReadings"), "{doco}");
 }
 

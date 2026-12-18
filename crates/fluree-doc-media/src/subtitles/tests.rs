@@ -491,6 +491,9 @@ fn a_subtitle_file_named_for_a_recording_says_its_language_and_kind() {
     let hindi = n("talk.hi.srt").unwrap();
     assert_eq!(hindi.language.as_deref(), Some("hi"));
     assert!(!hindi.hearing_impaired);
+    let both = n("talk.hi.hi.srt").unwrap();
+    assert_eq!(both.language.as_deref(), Some("hi"));
+    assert!(both.hearing_impaired);
     for both in ["talk.en.hi.srt", "talk.hi.en.srt"] {
         let name = n(both).unwrap();
         assert_eq!(name.language.as_deref(), Some("en"), "{both}");

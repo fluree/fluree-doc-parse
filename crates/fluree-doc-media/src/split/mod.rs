@@ -402,19 +402,6 @@ fn cut(
         probe.container,
         Container::Wav | Container::MpegAudio | Container::Adts | Container::Flac | Container::Ogg
     );
-    // What ffmpeg is given, made once, and only where it is needed: a copy
-    // of a recording in memory is a file written.
-    let held = std::cell::OnceCell::new();
-    let decode = |what: &str| -> Result<(&Ffmpeg, &fluree_doc_ffmpeg::Input<'_>), String> {
-        let d = decoder.ok_or_else(|| format!("{what} is decoded by ffmpeg, and none is given"))?;
-        let ffmpeg = d
-            .ffmpeg
-            .map_err(|e| format!("{what} is decoded by ffmpeg: {e}"))?;
-        held.get_or_init(|| frames::input(data, d.path, probe.container))
-            .as_ref()
-            .map(|input| (ffmpeg, input))
-            .map_err(|e| e.to_string())
-    };
     let track = probe.audio_track(options.audio_track);
     if options.audio_track.is_some() && track.is_none() {
         return Err(MediaError::NotSendable {
@@ -425,6 +412,21 @@ fn cut(
     // Which it is to ffmpeg: by what the container tells it by, where that
     // is what ffmpeg knows it by; else by its place.
     let decoded = track.map_or(FfmpegTrack::Nth(0), |(n, t)| ffmpeg_track(&probe, n, t));
+    // What ffmpeg is given, made once, and only where it is needed: a copy
+    // of a recording in memory is a file written.
+    let held = std::cell::OnceCell::new();
+    let decode = |what: &str| -> Result<(&Ffmpeg, &fluree_doc_ffmpeg::Input<'_>), String> {
+        let d = decoder.ok_or_else(|| format!("{what} is decoded by ffmpeg, and none is given"))?;
+        let ffmpeg = d
+            .ffmpeg
+            .map_err(|e| format!("{what} is decoded by ffmpeg: {e}"))?;
+        held.get_or_init(|| {
+            frames::input(data, d.path, probe.container).map(|i| i.with_sound(decoded))
+        })
+        .as_ref()
+        .map(|input| (ffmpeg, input))
+        .map_err(|e| e.to_string())
+    };
     let told = told_by(&probe, options.audio_track);
     let demuxed = (!alone)
         .then(|| demux::demux(data, probe.container, told.as_ref().ok().copied().flatten()));
@@ -738,6 +740,42 @@ pub fn sendable(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Probe), Medi
         ),
     })?;
     Ok((std::borrow::Cow::Owned(wav), p))
+}
+
+/// How much of the recording `data`, read as `probe`, is there, in
+/// milliseconds, where its file was cut short, as a download that stopped is:
+/// less by a second or more than the duration it states. `None` where it is
+/// whole, and where it states no more than it holds, as a transport stream,
+/// an Ogg file or a fragmented MP4 does not.
+pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
+    let stated = probe.duration_ms?;
+    let held = match probe.container {
+        Container::MpegAudio | Container::Flac => chunk::held_us(data, probe.container)?,
+        c @ (Container::Mp4
+        | Container::QuickTime
+        | Container::ThreeGpp
+        | Container::Matroska
+        | Container::WebM
+        | Container::Avi) => {
+            let d = demux::demux(data, c, None).ok()?;
+            let tracks = || [&d.audio, &d.video].into_iter().flatten();
+            // An AVI file's index is not read: its first list's size tells.
+            let riff = data.get(4..8).and_then(|b| b.try_into().ok());
+            let past = riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len());
+            let cut = match c {
+                Container::Avi => past,
+                // Not one whose packets are more than are listed.
+                _ => tracks().any(|s| s.truncated && s.packets.len() < MAX_PACKETS),
+            };
+            if !cut {
+                return None;
+            }
+            let ends = tracks().flat_map(|s| s.packets.iter().map(|p| s.shown_us(p)));
+            ends.max().unwrap_or(0)
+        }
+        _ => return None,
+    } / 1000;
+    (stated >= held.saturating_add(1000)).then_some(held)
 }
 
 /// Put what was read in each frame at the frame's time: the elements placed

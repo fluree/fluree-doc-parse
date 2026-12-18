@@ -1150,9 +1150,10 @@ pub(super) struct Recording<'a> {
 
 /// Whether another program that opens `path` reads what was read here: a file
 /// on disk, not a pipe, which is read already, nor a name for what this
-/// process has open (`/dev/stdin`, `/dev/fd/3`), which is another's there.
-fn decodable(path: &Path) -> bool {
-    path.is_file() && !["/dev", "/proc"].iter().any(|d| path.starts_with(d))
+/// process has open (`/dev/stdin`, `/dev/fd/3`), which is another's there;
+/// nor one whose bytes were `rewrapped`, as an AIFF's are.
+fn decodable(path: &Path, rewrapped: bool) -> bool {
+    !rewrapped && path.is_file() && !["/dev", "/proc"].iter().any(|d| path.starts_with(d))
 }
 
 /// The sound track of a recording that is read, and its speech's language.
@@ -1253,8 +1254,19 @@ fn convert_media(
     };
     // The file that holds those bytes, not the AIFF they were rewrapped from.
     let rewrapped = matches!(data, std::borrow::Cow::Owned(_));
-    let file = src.path.filter(|p| !rewrapped && decodable(p));
+    let file = src.path.filter(|p| decodable(p, rewrapped));
     let data = &*data;
+    if let (Some(held), Some(stated), false) = (
+        fluree_doc_media::held_ms(data, &probe),
+        probe.duration_ms,
+        quiet,
+    ) {
+        eprintln!(
+            "warning: {stem}: cut short: it states {} s and holds {}; the rest is not read",
+            stated / 1000,
+            held / 1000
+        );
+    }
     // Its speech from its subtitles where they hold it: read with no call,
     // the model asked only for a video's picture, where that is asked for.
     let sound = sound(&probe, stem, args, cfg.verbose, quiet)?;
@@ -5294,10 +5306,12 @@ mod tests {
 
     #[test]
     fn another_program_is_given_no_name_of_what_this_one_has_open() {
-        assert!(decodable(Path::new(env!("CARGO_MANIFEST_PATH"))));
-        assert!(!decodable(Path::new("no such file")));
+        let file = Path::new(env!("CARGO_MANIFEST_PATH"));
+        assert!(decodable(file, false));
+        assert!(!decodable(file, true), "its bytes are not those read");
+        assert!(!decodable(Path::new("no such file"), false));
         for open in ["/dev/stdin", "/dev/fd/0", "/proc/self/exe"] {
-            assert!(!decodable(Path::new(open)), "{open}");
+            assert!(!decodable(Path::new(open), false), "{open}");
         }
     }
 

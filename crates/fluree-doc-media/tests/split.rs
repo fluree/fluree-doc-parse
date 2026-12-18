@@ -5,9 +5,9 @@
 
 use fluree_doc_ffmpeg::{Ffmpeg, Limits};
 use fluree_doc_media::{
-    one_sound_track, probe, request, sendable, split, split_with, time_frame_readings, Container,
-    Decoder, FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind,
-    PART_NOT_READ, THRESHOLD,
+    held_ms, one_sound_track, probe, request, segment, sendable, split, split_with,
+    time_frame_readings, Container, Decoder, FrameOptions, Kept, MediaError, Options, Split,
+    SplitOptions, TrackKind, PART_NOT_READ, THRESHOLD,
 };
 use fluree_doc_model::{Element, TimeSpan};
 use serde_json::json;
@@ -218,6 +218,90 @@ fn sound_is_put_where_it_is_heard_in_the_recording() {
             .duration_ms,
         Some(4_000)
     );
+}
+
+#[test]
+fn a_file_cut_short_says_how_much_of_it_is_there() {
+    let held = |data: &[u8]| held_ms(data, &probe(data).unwrap());
+    for name in [
+        "seg.mp4",
+        "late.mp4",
+        "edits.mp4",
+        "late.mkv",
+        "seg-vp9.webm",
+        "seg.avi",
+        "late.flv",
+        "late.ts",
+        "late.mpg",
+        "tone.mp3",
+        "tone.flac",
+        "tone.ogg",
+        "tone.wav",
+        "tone.aac",
+        "fragmented.mp4",
+        "live.webm",
+        "tone.m4a",
+        "bars.mov",
+        "bars.3gp",
+    ] {
+        assert_eq!(held(&fixture(name)), None, "{name}");
+    }
+    for name in ["late.mkv", "seg.avi", "tone.mp3"] {
+        let data = fixture(name);
+        let there = held(&data[..data.len() * 2 / 5]).expect(name);
+        let whole = probe(&data).unwrap().duration_ms.unwrap();
+        assert!(there + 1000 <= whole, "{name}: {there} of {whole}");
+    }
+    // One that is whole and states a minute, as its subtitles may last.
+    let mut long = fixture("seg.mp4");
+    let at = long.windows(4).position(|w| w == b"mvhd").unwrap() + 4;
+    long[at + 16..at + 20].copy_from_slice(&60_000u32.to_be_bytes());
+    assert_eq!(probe(&long).unwrap().duration_ms, Some(60_000));
+    assert_eq!(held(&long), None);
+    // An MP4 with its index first, as one to be streamed is written: its
+    // sample offsets, none of which changes here, go past its end.
+    let mut data = fixture("seg.mp4");
+    let at = data.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+    let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let moov = data[at + size..].to_vec();
+    data.truncate(at + size * 2 / 5);
+    data[at..at + 4].copy_from_slice(&(size as u32 * 2 / 5).to_be_bytes());
+    data.truncate(at + size * 2 / 5);
+    data.extend(moov);
+    assert!(
+        held(&data).is_some_and(|ms| ms < 3_000),
+        "{:?}",
+        held(&data)
+    );
+}
+
+#[test]
+fn what_an_edit_list_cuts_out_is_neither_heard_nor_shown() {
+    // Of four seconds, from 0.5 to 1.5 and from 2 to 3 are played.
+    let data = fixture("edits.mp4");
+    let s = split(&data, &SplitOptions::default()).unwrap();
+    assert_eq!(s.parts[0].offset_ms, 0);
+    let lasts = s.parts[0].duration_ms;
+    assert!(lasts.abs_diff(2_000) <= 260, "{lasts}");
+    // Its pictures are cut in the middle: no segment of them is whole.
+    let e = segment(&data, &SplitOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("several pieces"), "{e}");
+    // The end first: its sound is not what its packets in order are.
+    let mut back = data.clone();
+    let lists: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"elst")
+        .collect();
+    assert_eq!(lists.len(), 2);
+    for at in lists {
+        let (first, second) = (at + 12, at + 24);
+        back[first..second].copy_from_slice(&data[second..second + 12]);
+        back[second..second + 12].copy_from_slice(&data[first..second]);
+    }
+    let e = split(&back, &SplitOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("out of order"), "{e}");
+    let Some(f) = ffmpeg() else { return };
+    let s = cut_with(&f, "edits.mp4", &SplitOptions::default()).unwrap();
+    assert!(s.frames.last().unwrap().end_ms <= 2_000, "{:?}", s.frames);
 }
 
 #[test]

@@ -63,10 +63,10 @@ pub use request::{
 };
 pub use screen::{legible, merge_screen_text, MIN_CONFIDENCE};
 pub use split::{
-    frame_figure, frame_part, one_sound_track, read_split, segment, sendable, split, split_with,
-    time_frame_readings, Cut, Decoder, Frame, FrameOptions, FrameReport, Kept, Part, Split,
-    SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, TEXT_FRAMES, THRESHOLD,
-    VIDEO_SOUND_PART_MS,
+    frame_figure, frame_part, held_ms, one_sound_track, read_split, segment, sendable, split,
+    split_with, time_frame_readings, Cut, Decoder, Frame, FrameOptions, FrameReport, Kept, Part,
+    Split, SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, TEXT_FRAMES,
+    THRESHOLD, VIDEO_SOUND_PART_MS,
 };
 
 use std::fmt;

@@ -78,6 +78,8 @@ impl Track {
 pub struct Input<'a> {
     path: std::borrow::Cow<'a, Path>,
     demuxer: Demuxer,
+    /// The sound track read with its pictures ([`Input::with_sound`]).
+    sound: Track,
     /// The file written for a recording held in memory, removed with it.
     _held: Option<Temporary>,
 }
@@ -89,7 +91,18 @@ impl<'a> Input<'a> {
         Input {
             path: path.into(),
             demuxer,
+            sound: Track::Nth(0),
             _held: None,
+        }
+    }
+
+    /// The same, its sound track the one `track` says, not the first: a
+    /// recording starts with the first of its pictures or of that sound,
+    /// and all ffmpeg gives is timed from there, whichever it is asked for.
+    pub fn with_sound(self, track: Track) -> Self {
+        Input {
+            sound: track,
+            ..self
         }
     }
 
@@ -107,6 +120,7 @@ impl<'a> Input<'a> {
         Ok(Input {
             path: held.0.clone().into(),
             demuxer,
+            sound: Track::Nth(0),
             _held: Some(held),
         })
     }
@@ -126,6 +140,24 @@ impl<'a> Input<'a> {
         args.push("-i".into());
         args.push(name);
         Ok(args)
+    }
+
+    /// What follows a run's own output. Of a transport or program stream,
+    /// ffmpeg counts time from the first packet of the tracks it is asked
+    /// for, not of the file: asked for the sound alone, one that starts
+    /// three seconds after the picture is given from 0. A second output of
+    /// both tracks, of no length and written nowhere, has it count from the
+    /// first of the two.
+    pub(crate) fn clock(&self) -> Vec<OsString> {
+        if !matches!(self.demuxer, Demuxer::MpegTs | Demuxer::MpegPs) {
+            return Vec::new();
+        }
+        let sound = format!("{}?", self.sound.map());
+        [
+            "-map", "0:V:0?", "-map", &sound, "-c", "copy", "-t", "0", "-f", "null", "-",
+        ]
+        .map(OsString::from)
+        .to_vec()
     }
 }
 

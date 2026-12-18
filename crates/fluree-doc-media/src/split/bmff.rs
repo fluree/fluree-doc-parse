@@ -5,7 +5,8 @@
 //! lists its samples in each movie fragment's track runs (`trun`) instead.
 
 use super::demux::{
-    codec_of, offset_in, us, us_signed, Codec, Demuxed, NotDemuxed, Pcm, Stream, MAX_CONFIG,
+    codec_of, offset_in, us, us_signed, Codec, Demuxed, Edit, NotDemuxed, Packet, Pcm, Stream,
+    MAX_CONFIG,
 };
 use crate::bytes::Cursor;
 use crate::probe::bmff::{boxes, child, object_name, sample_name, Bx};
@@ -97,13 +98,80 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         }
         fragments(data, &top, &mut tracks, mvex.as_deref(), &mut steps);
     }
-    // Sound an edit list leaves out is not heard: its packets are dropped,
-    // but the last that starts before what is, which the decoder starts from.
-    if let Some(s) = &mut out.audio {
-        let before = s.packets.partition_point(|p| p.time_us < s.shift_us);
-        s.packets.drain(..before.saturating_sub(1));
+    for s in [&mut out.audio, &mut out.video].into_iter().flatten() {
+        if fragmented {
+            // Written before its samples were known: where it starts is all
+            // its edit list says.
+            s.edits.truncate(1);
+            s.edits.iter_mut().for_each(|e| e.to_us = u64::MAX);
+        }
+        match s.kind {
+            TrackKind::Audio => play_sound(s),
+            TrackKind::Video => play_pictures(s),
+        }
     }
     Ok(out)
+}
+
+/// Leave of the sound `s` what its edit list plays, timed as it does: the
+/// packets it cuts out are dropped, those after a cut moved to where they
+/// are heard. The last that starts before the first is kept, which the
+/// decoder starts from.
+fn play_sound(s: &mut Stream) {
+    let before = s.packets.partition_point(|p| p.time_us < s.shift_us);
+    s.packets.drain(..before.saturating_sub(1));
+    let Some(&last) = s.edits.last() else { return };
+    if s.edits.windows(2).any(|w| w[1].from_us < w[0].to_us) {
+        s.rearranged = true;
+        return;
+    }
+    // Where what is at `t` on the track's clock is, on the one its first
+    // edit sets ([`Stream::placed_us`]).
+    let (shift, delay) = (s.shift_us, s.delay_us);
+    let moved = |e: &Edit, t: u64| {
+        let at = e.at_us.saturating_add(t.saturating_sub(e.from_us));
+        at.saturating_sub(delay).saturating_add(shift)
+    };
+    let packets = std::mem::take(&mut s.packets);
+    for (i, p) in packets.iter().enumerate() {
+        let k = s.edits.partition_point(|e| e.from_us <= p.time_us);
+        let Some(e) = k.checked_sub(1).map(|k| s.edits[k]) else {
+            s.packets.push(*p);
+            continue;
+        };
+        // One that goes on past a cut is kept where most of it is heard.
+        let half = packets
+            .get(i + 1)
+            .map_or(0, |next| next.time_us.saturating_sub(p.time_us) / 2);
+        let heard = if k < s.edits.len() {
+            p.time_us.saturating_add(half) < e.to_us
+        } else {
+            p.time_us < e.to_us.saturating_add(TICKS_US)
+        };
+        if heard {
+            s.packets.push(Packet {
+                time_us: moved(&e, p.time_us),
+                ..*p
+            });
+        }
+    }
+    let end = s.duration_us.unwrap_or(u64::MAX).min(last.to_us);
+    s.duration_us = (end < u64::MAX).then(|| moved(&last, end));
+}
+
+/// Leave of the pictures of `s` those up to the end of what its edit list
+/// plays. A cut in the middle of them is not followed here: what comes after
+/// it is seldom a picture a decoder can start from.
+fn play_pictures(s: &mut Stream) {
+    s.rearranged = s.edits.len() > 1;
+    let Some(&Edit { to_us, .. }) = s.edits.first().filter(|_| !s.rearranged) else {
+        return;
+    };
+    let ends = to_us.saturating_add(TICKS_US);
+    while s.packets.len() > 1 && s.packets.last().is_some_and(|p| p.pts_us() >= ends) {
+        s.packets.pop();
+    }
+    s.duration_us = s.duration_us.map(|d| d.min(to_us));
 }
 
 /// A movie's timescale, which its tracks' edits last in.
@@ -114,8 +182,8 @@ pub(crate) fn movie_scale(movie: &[Bx<'_>]) -> u64 {
 }
 
 /// Set when the track of `parts`, a `trak`'s boxes, starts ([`Stream::shift_us`],
-/// [`Stream::delay_us`]), as its edit list says. Only where the first edit
-/// that is not empty starts is read: what later ones cut out is not.
+/// [`Stream::delay_us`]), as the first edit of its list that is not empty
+/// says, and what the list plays ([`Stream::edits`]).
 pub(crate) fn edit(
     parts: &[Bx<'_>],
     movie_scale: u64,
@@ -123,12 +191,13 @@ pub(crate) fn edit(
     s: &mut Stream,
     steps: &mut usize,
 ) {
-    let edits = child(parts, b"edts")
+    s.edits = child(parts, b"edts")
         .map(|e| boxes(e.body, steps))
-        .and_then(|e| child(&e, b"elst").and_then(|l| first_edit(l.body)));
-    if let Some((delay, start)) = edits {
-        s.delay_us = us(delay, movie_scale);
-        s.shift_us = us(start, scale);
+        .and_then(|e| child(&e, b"elst").map(|l| edits(l.body, movie_scale, scale)))
+        .unwrap_or_default();
+    if let Some(first) = s.edits.first() {
+        s.delay_us = first.at_us;
+        s.shift_us = first.from_us;
     }
 }
 
@@ -155,29 +224,63 @@ pub(crate) fn sample_entry(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     b
 }
 
-/// How an edit list starts: how long its empty edits (media time -1) delay
-/// the track, in the movie's timescale, and the media time of the first
-/// edit that is not empty, in the track's. `None` where it holds none.
-fn first_edit(elst: &[u8]) -> Option<(u64, u64)> {
+/// What an edit list plays, its empty edits (media time -1) only moving
+/// what follows later. How long an edit lasts is in the movie's timescale,
+/// where it starts in the track's; one that lasts 0 goes to the track's end.
+fn edits(elst: &[u8], movie_scale: u64, scale: u64) -> Vec<Edit> {
     let mut c = Cursor::new(elst);
-    let version = c.u8()?;
-    c.skip(3)?;
-    let n = c.u32_be()?;
-    let mut delay = 0u64;
-    for _ in 0..n.min(16) {
-        let (lasts, t) = if version == 1 {
-            (c.u64_be()?, c.u64_be()? as i64)
+    let mut out: Vec<Edit> = Vec::new();
+    let version = c.u8();
+    let Some(n) = c.skip(3).and_then(|_| c.u32_be()) else {
+        return out;
+    };
+    let mut at = 0u64;
+    for _ in 0..n.min(MAX_EDITS) {
+        let edit = if version == Some(1) {
+            c.u64_be().zip(c.u64_be().map(|t| t as i64))
         } else {
-            (u64::from(c.u32_be()?), i64::from(c.u32_be()? as i32))
+            let lasts = c.u32_be().map(u64::from);
+            lasts.zip(c.u32_be().map(|t| i64::from(t as i32)))
         };
-        c.skip(4)?;
-        if t >= 0 {
-            return Some((delay, t as u64));
+        let (Some((lasts, from)), Some(_)) = (edit, c.skip(4)) else {
+            break;
+        };
+        if let Ok(from) = u64::try_from(from) {
+            let from_us = us(from, scale);
+            let edit = Edit {
+                at_us: us(at, movie_scale),
+                from_us,
+                to_us: match lasts {
+                    0 => u64::MAX,
+                    _ if movie_scale == 0 => u64::MAX,
+                    n => from_us.saturating_add(us(n, movie_scale)),
+                },
+            };
+            match out.last_mut() {
+                // One that goes on from the one before is no cut.
+                Some(e)
+                    if from_us.abs_diff(e.to_us) <= TICKS_US
+                        && edit
+                            .at_us
+                            .abs_diff(e.at_us.saturating_add(e.to_us - e.from_us))
+                            <= TICKS_US =>
+                {
+                    e.to_us = edit.to_us
+                }
+                _ => out.push(edit),
+            }
         }
-        delay = delay.saturating_add(lasts);
+        at = at.saturating_add(lasts);
     }
-    None
+    out
 }
+
+/// The most edits read of a list.
+const MAX_EDITS: u32 = 1 << 16;
+
+/// How far apart two times may be and be the same, one of them cut to the
+/// movie's clock: two ticks of one of 600 a second, the coarsest usual.
+const TICKS_US: u64 = 3_400;
 
 /// A full box's (timescale, duration), as `mdhd` lays them out.
 pub(crate) fn timed(body: &[u8]) -> Option<(u64, u64)> {
@@ -666,5 +769,53 @@ pub(crate) fn fragments(
         if let Some((_, scale, s)) = tracks.iter_mut().find(|t| t.0 == id) {
             s.duration_us = Some(s.duration_us.unwrap_or(0).max(us(end, *scale)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The body of a version 0 edit list: how long each edit lasts, and
+    /// from where, in thousandths of a second.
+    fn elst(edits: &[(u32, i32)]) -> Vec<u8> {
+        let mut b = vec![0; 4];
+        b.extend((edits.len() as u32).to_be_bytes());
+        for (lasts, from) in edits {
+            b.extend(lasts.to_be_bytes());
+            b.extend(from.to_be_bytes());
+            b.extend([0, 1, 0, 0]);
+        }
+        b
+    }
+
+    /// When each packet of 100 ms of a four-second sound is heard, in
+    /// tenths of a second, what `list` plays of it.
+    fn heard(list: &[(u32, i32)]) -> Option<Vec<i64>> {
+        let mut s = Stream::new(TrackKind::Audio, Codec::Aac, "AAC".into());
+        s.edits = edits(&elst(list), 1000, 1000);
+        (s.delay_us, s.shift_us) = s.edits.first().map_or((0, 0), |e| (e.at_us, e.from_us));
+        (0..40).for_each(|k| assert!(s.push(40, k, 1, k as u64 * 100_000, true)));
+        play_sound(&mut s);
+        let at = s.packets.iter().map(|p| s.placed_us(p) / 100_000);
+        (!s.rearranged).then(|| at.collect())
+    }
+
+    #[test]
+    fn sound_is_heard_where_its_edit_list_plays_it() {
+        // The packet before the first is the decoder's alone.
+        assert_eq!(heard(&[(250, 1000)]).unwrap(), [-1, 0, 1, 2]);
+        // Late, then two stretches, a second cut out between them.
+        let got = heard(&[(500, -1), (200, 0), (250, 1200)]).unwrap();
+        assert_eq!(got, [5, 6, 7, 8, 9]);
+        // Silence between two stretches that follow each other.
+        let got = heard(&[(200, 0), (1000, -1), (150, 200)]).unwrap();
+        assert_eq!(got, [0, 1, 12, 13]);
+        // One list in pieces that cut nothing out, and one to the end.
+        assert_eq!(heard(&[(200, 0), (50, 200)]).unwrap().len(), 3);
+        assert_eq!(heard(&[(0, 0)]).unwrap().len(), 40);
+        // Played twice, or the end first.
+        assert_eq!(heard(&[(200, 0), (200, 0)]), None);
+        assert_eq!(heard(&[(200, 2000), (200, 0)]), None);
     }
 }

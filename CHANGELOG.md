@@ -64,7 +64,13 @@
   state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
   included; one left there is said on stderr in each case, an upload whose
   answer was lost among them. The key goes with the file to Google's
-  addresses alone.
+  addresses alone, and follows no redirect. Every file is deleted at once
+  when `fdoc` is interrupted, a second Ctrl-C leaves them there, and a signal
+  it was started to ignore (`nohup`) does not interrupt it.
+
+- A recording whose file was cut short, as a download that stopped is, is
+  read for what it holds, and `fdoc` now says so: how long it states and how
+  much is there (`fluree_doc_media::held_ms`).
 
 - `Speaker 1` at the end of one part and `Speaker 1` at the start of the next
   are one turn only where speech runs through the cut: each part numbers the
@@ -76,7 +82,8 @@
 
 - The channels of a sound ffmpeg decodes are mixed to one no louder than they
   were. Stereo AAC or MP3 came out 3 dB louder, past full scale and clipped,
-  which moved the times and words heard in it.
+  which moved the times and words heard in it. In a surround sound the centre,
+  where the speech is, weighs twice a front channel, and those behind less.
 
 - What ffmpeg started and left running when it ended is killed with it, and
   no longer holds the conversion. It is given no path that names what `fdoc`
@@ -87,7 +94,13 @@
   Matroska's codec delay, an AVI stream's start and a transport or program
   stream's stamps are followed, in parts and in segments, which keep such a
   sound beside its picture. It was timed as if it ran on from 0. A recording
-  timed from later than 0 is placed on its own clock, frames included.
+  timed from later than 0 is placed on its own clock, frames included. Of a
+  transport or program stream, frames and sound that ffmpeg decodes are timed
+  from the first of the two, not each from its own start. What an MP4 edit
+  list cuts out in the middle or at the end is neither heard nor shown, and
+  what follows it is timed as played; a list that plays a sound twice or out
+  of order has it decoded by ffmpeg, and one that cuts the pictures in
+  several pieces is not cut into segments.
   Frames of sound laced in one Matroska block follow each other. A file cut
   short claims the time it holds, not the time it states; one whose track
   changes its sample description, or whose transport packets are scrambled,
@@ -96,7 +109,8 @@
 - A recording's sound is cut into parts to its end in files where it was
   not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
   AAC file holding a tag with its cover art between two pieces joined, or
-  changing rate (the rest was left out, unsaid). A sound in a file that is
+  changing rate (the rest was left out, unsaid). So is one that opens in
+  the middle of a frame, as the recording of a broadcast does (refused). A sound in a file that is
   not cut as it is (FLAC or Speex in Ogg, MP3 in WAV) is decoded by ffmpeg
   where there is one. An AVI file whose `AVIX` part states a length under
   four bytes no longer panics.

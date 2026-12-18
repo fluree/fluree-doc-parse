@@ -643,6 +643,7 @@ dependencies = [
  "fluree-doc-xps",
  "hayro",
  "hayro-syntax",
+ "libc",
  "memmap2",
  "png 0.17.16",
  "rsa",

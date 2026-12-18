@@ -92,6 +92,18 @@ impl ApiKey {
     }
 }
 
+/// What makes the requests, each of at most `secs`. A redirect is not
+/// followed: the API key's header would go along to wherever it leads, and
+/// nothing asked here answers with one. It is a failure, as any status that
+/// is no success.
+fn agent(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(secs)))
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
 /// Which service a reader calls, and with what it signs in.
 enum Service {
     /// Vertex AI, with a service account's key traded for access tokens.
@@ -186,10 +198,7 @@ impl Reader {
         Ok(Reader {
             service,
             model: model.to_string(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
-                .build()
-                .into(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: FILES_HOST.into(),
             wait: std::thread::sleep,
             usage: std::sync::Mutex::new(Usage::default()),
@@ -682,11 +691,9 @@ impl Reader {
         // the 48 hours, as a kill does.
         static SET: std::sync::Once = std::sync::Once::new();
         SET.call_once(|| {
-            let _ = ctrlc::set_handler(|| {
-                delete_held();
-                // As a shell reports a program its user interrupted.
-                std::process::exit(130);
-            });
+            let ignored = Ignored::now();
+            let _ = ctrlc::set_handler(interrupted);
+            ignored.restore();
         });
     }
 }
@@ -702,25 +709,99 @@ static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
 /// How long an interrupted run stays to delete a file.
 const LAST_DELETE_SECS: u64 = 10;
 
-/// Delete what is uploaded, asking once for each, and say what is left.
-fn delete_held() {
-    // Taken by a run that panicked or by one deleting it now: no matter.
-    let held = match HELD.lock() {
-        Ok(mut h) => std::mem::take(&mut *h),
-        Err(e) => std::mem::take(&mut *e.into_inner()),
-    };
-    for h in held {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(LAST_DELETE_SECS)))
-            .build()
-            .into();
-        if delete_file(&agent, &h.url, &h.key).is_err() {
-            eprintln!(
-                "warning: interrupted: the file uploaded could not be deleted; the provider \
-                 deletes it after 48 hours"
-            );
+/// What a program its user interrupted exits with, as a shell reports it.
+const INTERRUPTED: i32 = 130;
+
+/// The run is interrupted: what is uploaded is deleted, then it ends. Again,
+/// and it ends at once.
+fn interrupted() {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(INTERRUPTED);
+    }
+    // Beside the thread that is told of signals, which hears the second.
+    let deleting = std::thread::Builder::new().spawn(|| {
+        let _none_held = delete_held();
+        std::process::exit(INTERRUPTED);
+    });
+    if deleting.is_err() {
+        std::process::exit(INTERRUPTED);
+    }
+}
+
+/// Delete what is uploaded, every file at once and asked once, and say what
+/// is left. Files other documents upload meanwhile are deleted too; none is
+/// held any more while what this returns is.
+fn delete_held() -> std::sync::MutexGuard<'static, Vec<Held>> {
+    let mut said = false;
+    loop {
+        // Poisoned by a thread that panicked: its files are there all the same.
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_empty() {
+            return held;
+        }
+        let files = std::mem::take(&mut *held);
+        drop(held);
+        if !said {
+            eprintln!("interrupted: deleting what was uploaded (again to leave it there)");
+            said = true;
+        }
+        let agent = agent(LAST_DELETE_SECS);
+        std::thread::scope(|s| {
+            for h in &files {
+                s.spawn(|| {
+                    if delete_file(&agent, &h.url, &h.key).is_err() {
+                        eprintln!(
+                            "warning: interrupted: the file uploaded could not be deleted; the \
+                             provider deletes it after 48 hours"
+                        );
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// The signals this process was started to ignore, as `nohup` has it ignore
+/// the end of its terminal: they stay ignored, whatever handler is set.
+#[cfg(unix)]
+struct Ignored(Vec<libc::c_int>);
+
+#[cfg(unix)]
+impl Ignored {
+    fn now() -> Ignored {
+        let ignored = |&signal: &libc::c_int| {
+            // SAFETY: a null action changes nothing, and what is set is
+            // written to `old`, a plain C structure zero is a value of.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, std::ptr::null(), &mut old) == 0
+                    && old.sa_sigaction == libc::SIG_IGN
+            }
+        };
+        let handled = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+        Ignored(handled.into_iter().filter(ignored).collect())
+    }
+
+    fn restore(self) {
+        for signal in self.0 {
+            // SAFETY: ignoring a signal runs no code of ours.
+            unsafe { libc::signal(signal, libc::SIG_IGN) };
         }
     }
+}
+
+/// Windows has no signal to ignore.
+#[cfg(not(unix))]
+struct Ignored;
+
+#[cfg(not(unix))]
+impl Ignored {
+    fn now() -> Ignored {
+        Ignored
+    }
+
+    fn restore(self) {}
 }
 
 /// One request to delete the file at `url`. One that is not there is deleted:
@@ -1032,11 +1113,17 @@ mod tests {
                 let (method, path) = (words.next().unwrap(), words.next().unwrap());
                 let (status, body) = answer(method, path);
                 let _ = tell.send(format!("{method} {path}"));
+                // A redirect's body is where it leads.
+                let (to, body) = match status {
+                    300..400 => (body.as_str(), ""),
+                    _ => ("", body.as_str()),
+                };
                 // Status 0: the connection is dropped with no answer.
                 if status > 0 {
                     let _ = write!(
                         c.get_mut(),
                         "HTTP/1.1 {status} X\r\nx-goog-upload-url: {here}/send\r\n\
+                         location: {to}\r\n\
                          connection: close\r\ncontent-length: {}\r\n\r\n{body}",
                         body.len()
                     );
@@ -1050,7 +1137,7 @@ mod tests {
         Reader {
             service: Service::Api(ApiKey("secret-key".into())),
             model: "m".into(),
-            agent: ureq::Agent::new_with_defaults(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: host.into(),
             wait: |_| {},
             usage: Default::default(),
@@ -1122,44 +1209,127 @@ mod tests {
         }
     }
 
-    /// Run again by the test below, as a process of its own to interrupt.
+    /// Run again by the tests below, as a process of its own to interrupt.
     #[cfg(unix)]
     #[test]
-    fn interrupted_with_a_file_uploaded() {
+    fn interrupted_with_files_uploaded() {
         if let Ok(host) = std::env::var("FDOC_TEST_INTERRUPTED") {
-            let _held = reader_of(&host).upload(b"x", "video/mp4", "d").0.unwrap();
-            // Asks once more, to say it holds it.
-            let _ = reader_of(&host).state(&_held);
+            // Two documents at once, and one after they are deleted.
+            let reader = reader_of(&host);
+            for _ in 0..2 {
+                reader.upload(b"x", "video/mp4", "d").0.unwrap();
+            }
+            // Asks once more, to say it holds them.
+            let _ = reader.state(&Uploaded {
+                name: "files/held".into(),
+                uri: String::new(),
+            });
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
+    }
+
+    /// The test above as a process, its files uploaded to `host`, `asked`
+    /// being what that is asked. Started through `sh` after `first`.
+    #[cfg(unix)]
+    fn holding(
+        host: &str,
+        asked: &std::sync::mpsc::Receiver<String>,
+        first: &str,
+    ) -> std::process::Child {
+        let run = std::process::Command::new("sh")
+            .args(["-c", &format!("{first} exec \"$0\" \"$@\"")])
+            .arg(std::env::current_exe().unwrap())
+            .args(["interrupted_with_files_uploaded", "--nocapture"])
+            .env("FDOC_TEST_INTERRUPTED", host)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while next(asked) != "GET /v1beta/files/held" {}
+        run
+    }
+
+    #[cfg(unix)]
+    fn next(asked: &std::sync::mpsc::Receiver<String>) -> String {
+        asked
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+    }
+
+    /// `SIGTERM` is sent where a user's Ctrl-C would be: a shell has what it
+    /// runs in the background, these tests perhaps, ignore `SIGINT`.
+    #[cfg(unix)]
+    fn send(signal: &str, run: &std::process::Child) {
+        let sent = std::process::Command::new("kill")
+            .args([signal, &run.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
     }
 
     #[cfg(unix)]
     #[test]
     fn an_interrupted_run_deletes_what_it_uploaded() {
-        let (host, asked) = files_api(|_, path| match path {
-            "/send" => (200, file("ACTIVE")),
-            _ => (200, file("ACTIVE")),
-        });
-        let mut run = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["interrupted_with_a_file_uploaded", "--nocapture"])
-            .env("FDOC_TEST_INTERRUPTED", &host)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let next = || {
-            asked
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .unwrap()
-        };
-        while next() != "GET /v1beta/files/a" {}
-        let killed = std::process::Command::new("kill")
-            .args(["-INT", &run.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(killed.success());
-        assert_eq!(next(), "DELETE /v1beta/files/a");
+        let (host, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let mut run = holding(&host, &asked, "");
+        send("-TERM", &run);
+        assert_eq!(next(&asked), "DELETE /v1beta/files/a");
+        assert_eq!(next(&asked), "DELETE /v1beta/files/a");
         assert_eq!(run.wait().unwrap().code(), Some(130));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_interrupted_again_ends_at_once() {
+        let (host, asked) = files_api(|method, _| {
+            if method == "DELETE" {
+                // Not answered before the run gives up by itself.
+                std::thread::sleep(std::time::Duration::from_secs(2 * LAST_DELETE_SECS));
+            }
+            (200, file("ACTIVE"))
+        });
+        let mut run = holding(&host, &asked, "");
+        let start = std::time::Instant::now();
+        send("-TERM", &run);
+        // Signals pending together are one: the second is sent until heard.
+        let code = loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match run.try_wait().unwrap() {
+                Some(code) => break code,
+                None => send("-TERM", &run),
+            }
+        };
+        assert_eq!(code.code(), Some(130));
+        let took = start.elapsed().as_secs();
+        assert!(took < LAST_DELETE_SECS / 2, "{took} s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_a_run_is_started_to_ignore_does_not_end_it() {
+        let (host, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let mut run = holding(&host, &asked, "trap '' HUP;");
+        send("-HUP", &run);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(run.try_wait().unwrap().is_none());
+        assert!(asked.try_recv().is_err());
+        send("-TERM", &run);
+        assert_eq!(run.wait().unwrap().code(), Some(130));
+    }
+
+    #[test]
+    fn the_key_follows_no_redirect() {
+        let (elsewhere, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let (host, _) = files_api(move |_, _| (307, format!("{elsewhere}/x")));
+        let reader = reader_of(&host);
+        let uploaded = Uploaded {
+            name: "files/a".into(),
+            uri: String::new(),
+        };
+        assert!(reader.upload(b"x", "video/mp4", "d").0.is_err());
+        assert!(reader.state(&uploaded).is_err());
+        assert!(reader.delete(&uploaded).is_err());
+        assert_eq!(asked.try_iter().count(), 0);
     }
 
     #[test]
@@ -1240,7 +1410,7 @@ mod tests {
         let reader = Reader {
             service: api,
             model: "m".into(),
-            agent: ureq::Agent::new_with_defaults(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
             files_host: FILES_HOST.into(),
             wait: std::thread::sleep,
             usage: Default::default(),
