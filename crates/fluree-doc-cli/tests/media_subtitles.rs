@@ -452,6 +452,30 @@ fn the_text_a_video_shows_is_read_on_this_machine_once_for_the_time_it_is_shown(
     assert_eq!(figures, 6, "{doco}");
 }
 
+/// What keeps the picture from being read is said once, with why.
+#[test]
+fn a_picture_not_decoded_is_said_once() {
+    let dir = workdir("not-decoded", &[]);
+    let video = slides(&dir);
+    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    let words = dir.join("words");
+    let args = [
+        "convert",
+        video.to_str().unwrap(),
+        "--on-screen",
+        "-f",
+        "doco",
+    ];
+    let words = ["--ocr-words", words.to_str().unwrap()];
+    let (doco, err) = ok(&fdoc_without_ffmpeg(&dir, &[&args[..], &words].concat()));
+    assert!(
+        doco.contains("First line.") && doco.contains("PictureNotRead"),
+        "{doco}"
+    );
+    assert_eq!(err.matches("not read").count(), 1, "{err}");
+    assert!(!err.contains("not asked for"), "{err}");
+}
+
 #[test]
 fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
     let dir = workdir("flags", &[]);

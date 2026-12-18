@@ -3,6 +3,7 @@
 use crate::cli::{ConvertArgs, Format, SplitHow, TranscriptFrom};
 use crate::commands::common::{self, TierConfig};
 use crate::commands::content::ESTIMATE_BASE;
+use fluree_doc_media::hear::PICTURE_NOT_READ;
 use fluree_doc_pdf::document::Element;
 use fluree_doc_pdf::{outline, ExtractOptions};
 use fluree_doc_read::{ImagesRead, Kind, Route};
@@ -1337,6 +1338,10 @@ fn convert_media(
         if subtitles.is_some() && probe.has_video() && cfg.verbose {
             eprintln!("{stem}: the text the video shows is not read (--on-screen asks for it)");
         }
+        let unread = said.iter().flat_map(|s| &s.notes.warnings);
+        for w in unread.filter(|w| w.kind == PICTURE_NOT_READ && !quiet) {
+            eprintln!("note: {stem}: {}", media_warning(&w.kind, w.count));
+        }
         let notes = Default::default();
         return Ok(heard(Vec::new(), notes, said.as_ref(), src, args, quiet));
     }
@@ -1531,17 +1536,11 @@ pub(super) fn heard(
         None => elements,
     };
     if !quiet {
-        // What was met hearing it is said by what heard it (`hear::hear`).
-        for w in notes
-            .warnings
-            .iter()
-            .filter(|w| !super::hear::said(&w.kind))
-        {
-            let level = match w.kind == fluree_doc_media::hear::PICTURE_NOT_READ {
-                true => "note",
-                false => "warning",
-            };
-            eprintln!("{level}: {}: {}", src.stem, media_warning(&w.kind, w.count));
+        // What was met hearing it is said by what heard it (`hear::hear`),
+        // and a picture not read by what would have read it, with why.
+        let said = |kind: &str| super::hear::said(kind) || kind == PICTURE_NOT_READ;
+        for w in notes.warnings.iter().filter(|w| !said(&w.kind)) {
+            eprintln!("warning: {}: {}", src.stem, media_warning(&w.kind, w.count));
         }
     }
     render(elements, src, args, Vec::new(), &notes)
@@ -2201,7 +2200,7 @@ fn media_warning(kind: &str, count: usize) -> String {
         m::NOT_ASKED => "entries of a list not asked for, dropped",
         m::REPEATED_KEY => "entries stating a field twice, dropped",
         m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
-        m::hear::PICTURE_NOT_READ => {
+        PICTURE_NOT_READ => {
             "its picture is not read: that takes OCR (--mode ocr, with its assets) or a model"
         }
         m::PART_NOT_READ => "parts of the recording the model gave no reading of, left out",

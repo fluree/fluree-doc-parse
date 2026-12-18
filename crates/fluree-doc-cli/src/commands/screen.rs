@@ -145,11 +145,13 @@ pub(super) fn read(
     let figures = args.split == Some(SplitHow::Frames);
     let unread = read_frames(stem, &split, &mut elements, &mut notes, cfg, figures);
     if !quiet {
-        eprintln!(
-            "note: {stem}: {} frame(s) of its picture looked at ({}), and read on this machine",
-            split.frames.len() - unread,
-            split.frame_report.decoder.as_deref().unwrap_or("ffmpeg"),
-        );
+        if unread < split.frames.len() {
+            eprintln!(
+                "note: {stem}: {} frame(s) of its picture looked at ({}), and read on this machine",
+                split.frames.len() - unread,
+                split.frame_report.decoder.as_deref().unwrap_or("ffmpeg"),
+            );
+        }
         super::convert::frame_notes(stem, &split, r.cut_short);
         if unread > 0 {
             let hint = match readable(cfg) {

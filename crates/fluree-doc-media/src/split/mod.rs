@@ -612,8 +612,10 @@ fn cut(
         }
     }
     if out.parts.is_empty() && out.frames.is_empty() {
+        // A sound not asked for is no reason for anything.
+        let sound = out.audio_left_out.as_deref();
         let mut whys: Vec<&str> = [
-            out.audio_left_out.as_deref(),
+            sound.filter(|_| options.request.speech || out.frames_left_out.is_none()),
             out.frames_left_out.as_deref(),
         ]
         .into_iter()
