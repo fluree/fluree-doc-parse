@@ -5,6 +5,7 @@ pub(crate) mod content;
 pub mod convert;
 pub mod dev;
 pub mod forms;
+pub(crate) mod hear;
 pub mod ocr;
 pub mod render;
 pub mod triage;
@@ -112,6 +113,9 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         strict: false,
         comments: false,
         describe_shots: false,
+        transcribe: None,
+        whisper_model: None,
+        whisper_language: None,
         attachments: None,
         parse_attachments: false,
         reading_plan: None,

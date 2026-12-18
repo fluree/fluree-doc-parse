@@ -1014,10 +1014,10 @@ fn read_source(
     Ok(render(read.elements, src, args, Vec::new(), &read.notes))
 }
 
-/// Where a recording's reading comes from: the model's answer read from a
-/// file, or the configured model called, whatever the mode, since a
-/// recording has no reading without a model; or why neither can be had,
-/// in words that say what to set.
+/// Where a model's reading of a recording comes from: its answer read from
+/// a file, or the configured model called, whatever the mode; or why
+/// neither can be had, in words that say what to set. (A recording heard
+/// by Whisper instead is `commands::hear`.)
 enum MediaAnswer<'c> {
     File(&'c Path),
     Call,
@@ -1028,10 +1028,11 @@ fn media_answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<MediaAnsw
         return Ok(MediaAnswer::File(dir));
     }
     const ANSWER: &str =
-        "or give the model's answer with --tier-results DIR (DIR/<stem>_media.json)";
+        "or give the model's answer with --tier-results DIR (DIR/<stem>_media.json), or hear it \
+         on this machine with --transcribe whisper";
     if args.no_escalate {
         return Err(format!(
-            "a recording is read only by a multimodal model, and --no-escalate calls none: \
+            "a recording is read by a multimodal model, and --no-escalate calls none: \
              drop it, {ANSWER}"
         ));
     }
@@ -1056,6 +1057,18 @@ fn convert_media(
     args: &ConvertArgs,
     quiet: bool,
 ) -> Result<Rendered, String> {
+    // Heard by Whisper on this machine, where it is asked for or no model
+    // is configured: `commands::hear`.
+    if let Some(whisper) = super::hear::chosen(cfg, args)? {
+        let reading = super::hear::hear(data, src.stem, args, &whisper, cfg.verbose, quiet)?;
+        return Ok(render(
+            reading.elements,
+            src,
+            args,
+            Vec::new(),
+            &reading.notes,
+        ));
+    }
     use fluree_doc_media::Model;
     let stem = src.stem;
     let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
@@ -1673,11 +1686,15 @@ pub(crate) fn convert_carried(
         Kind::Image if f.info.inline || !readable_images => return None,
         // A recording is read only by a model, called or read from a file:
         // with neither, it is said as one left out, with why.
-        Kind::Media => {
-            if let Err(why) = media_answer(cfg, args) {
-                return Some(Err(why));
+        Kind::Media => match super::hear::chosen(cfg, args) {
+            Err(why) => return Some(Err(why)),
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if let Err(why) = media_answer(cfg, args) {
+                    return Some(Err(why));
+                }
             }
-        }
+        },
         _ => {}
     }
     let child = Source {

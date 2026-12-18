@@ -1,0 +1,329 @@
+//! A recording heard by Whisper on this machine (`--transcribe whisper`),
+//! rather than read by the configured model.
+//!
+//! Which of the two reads a recording ([`chosen`]): what `--transcribe`,
+//! `FDOC_TRANSCRIBE` or the config's `transcribe` names; unset, the model
+//! where one is configured and called (or its answer given with
+//! `--tier-results`), else Whisper where its model is set, else neither,
+//! which `convert` refuses saying what to set. Whisper is never chosen in
+//! place of a configured model without being asked: the model hears more
+//! (speakers, the screen), and a deployment that configured it meant it.
+//!
+//! The engine is opened once per invocation, on the first recording, and
+//! shared by every recording of the run, which it hears one at a time.
+
+use crate::cli::{ConvertArgs, TranscribeEngine};
+use crate::commands::common::TierConfig;
+use std::path::PathBuf;
+
+/// How Whisper hears this run's recordings, as the command line, the
+/// environment and the config set it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WhisperSettings {
+    pub model: PathBuf,
+    pub vad: Option<PathBuf>,
+    pub language: Option<String>,
+    pub threads: Option<usize>,
+    pub beam_size: Option<usize>,
+    pub max_minutes: u64,
+}
+
+/// The default of `whisper.max_minutes`: four hours
+/// (`fluree_doc_speech::DEFAULT_MAX_DURATION_MS`).
+pub(crate) const DEFAULT_MAX_MINUTES: u64 = 240;
+
+/// What a build without the `whisper` feature says when asked for Whisper.
+const NOT_BUILT: &str = "this build has no Whisper engine (it was built without the `whisper` \
+     feature: `cargo build --release -p fluree-doc-cli --features whisper`); use --transcribe model";
+
+const NO_MODEL: &str = "Whisper needs its model: --whisper-model FILE (or FDOC_WHISPER_MODEL, or \
+     whisper.model in the config); `python3 -I tools/whisper-assets/fetch.py DIR --models base` \
+     fetches one";
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|s| !s.trim().is_empty())
+}
+
+fn parse_engine(s: &str, from: &str) -> Result<TranscribeEngine, String> {
+    match s.trim() {
+        "model" => Ok(TranscribeEngine::Model),
+        "whisper" => Ok(TranscribeEngine::Whisper),
+        other => Err(format!(
+            "{from}: {other:?} is not what hears a recording (model, whisper)"
+        )),
+    }
+}
+
+/// Whether Whisper hears this run's recordings, and how: `None` where the
+/// model reads them, as before this engine existed.
+pub(crate) fn chosen(
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+) -> Result<Option<WhisperSettings>, String> {
+    chosen_with(cfg, args, var)
+}
+
+fn chosen_with(
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Option<WhisperSettings>, String> {
+    let w = &cfg.config.whisper;
+    let asked = match (args.transcribe, env("FDOC_TRANSCRIBE")) {
+        (Some(e), _) => Some(e),
+        (None, Some(v)) => Some(parse_engine(&v, "FDOC_TRANSCRIBE")?),
+        (None, None) => match &cfg.config.transcribe {
+            Some(v) => Some(parse_engine(v, "transcribe")?),
+            None => None,
+        },
+    };
+    let model = args
+        .whisper_model
+        .clone()
+        .or_else(|| env("FDOC_WHISPER_MODEL").map(PathBuf::from))
+        .or_else(|| w.model.clone());
+    match asked {
+        Some(TranscribeEngine::Model) => return Ok(None),
+        Some(TranscribeEngine::Whisper) => {}
+        None => {
+            let model_reads =
+                cfg.tier_results.is_some() || (!args.no_escalate && cfg.config.missing().is_none());
+            if model_reads || model.is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    if !cfg!(feature = "whisper") {
+        return Err(NOT_BUILT.into());
+    }
+    let model = model.ok_or(NO_MODEL)?;
+    let language = args
+        .whisper_language
+        .clone()
+        .or_else(|| env("FDOC_WHISPER_LANGUAGE"))
+        .or_else(|| w.language.clone());
+    // Checked now, so a bad code is said before any recording is decoded.
+    fluree_doc_speech::Options::default()
+        .with_language(language.as_deref())
+        .map_err(|e| e.to_string())?;
+    if w.threads == Some(0) {
+        return Err("whisper.threads: 0 threads hear nothing".into());
+    }
+    if matches!(w.beam_size, Some(0) | Some(17..)) {
+        return Err("whisper.beam_size: from 1 (greedy) to 16".into());
+    }
+    let max_minutes = w.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES);
+    if max_minutes == 0 {
+        return Err("whisper.max_minutes: 0 minutes hear nothing".into());
+    }
+    Ok(Some(WhisperSettings {
+        model,
+        vad: env("FDOC_WHISPER_VAD")
+            .map(PathBuf::from)
+            .or_else(|| w.vad.clone()),
+        language,
+        threads: w.threads,
+        beam_size: w.beam_size,
+        max_minutes,
+    }))
+}
+
+/// The engine of this run, opened on the first recording heard: a failure
+/// to open is every recording's error.
+#[cfg(feature = "whisper")]
+fn engine(
+    settings: &WhisperSettings,
+) -> Result<&'static fluree_doc_speech::whisper::WhisperEngine, String> {
+    use fluree_doc_speech::whisper::{WhisperEngine, WhisperOptions};
+    static ENGINE: std::sync::OnceLock<Result<WhisperEngine, String>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let defaults = WhisperOptions::default();
+            let options = WhisperOptions {
+                threads: settings.threads.unwrap_or(defaults.threads),
+                vad: settings.vad.clone(),
+                beam_size: settings.beam_size.unwrap_or(defaults.beam_size),
+            };
+            WhisperEngine::open(&settings.model, &options)
+        })
+        .as_ref()
+        .map_err(|e| format!("--transcribe whisper: {e}"))
+}
+
+/// What a kind of note on a local hearing means, `count` times.
+#[cfg(feature = "whisper")]
+fn warning(kind: &str, count: usize) -> Option<String> {
+    use fluree_doc_media::hear as h;
+    let what = match kind {
+        h::PICTURE_NOT_READ => "its picture was not read: Whisper hears the sound only".to_string(),
+        h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
+        h::UNDECODED_PACKETS => format!("{count} packets of its sound did not decode, skipped"),
+        h::CUT_SHORT => "its sound ends in an error: heard to there".to_string(),
+        _ => return None,
+    };
+    Some(format!("{kind}: {what}"))
+}
+
+/// Hear the recording `data` named `stem` with Whisper, as `settings`
+/// say; what it noted said on stderr unless `quiet`.
+#[cfg(feature = "whisper")]
+pub(crate) fn hear(
+    data: &[u8],
+    stem: &str,
+    args: &ConvertArgs,
+    settings: &WhisperSettings,
+    verbose: bool,
+    quiet: bool,
+) -> Result<fluree_doc_media::Reading, String> {
+    use fluree_doc_speech::SpeechEngine;
+    if args.describe_shots && !quiet {
+        eprintln!(
+            "note: {stem}: --describe-shots: Whisper reads no pictures, so no shot is described"
+        );
+    }
+    let engine = engine(settings)?;
+    let options = fluree_doc_speech::Options::default()
+        .with_language(settings.language.as_deref())
+        .map_err(|e| e.to_string())?
+        .with_max_duration_ms(settings.max_minutes.saturating_mul(60_000));
+    let started = std::time::Instant::now();
+    let reading =
+        fluree_doc_media::hear::hear(data, &options, engine).map_err(|e| e.to_string())?;
+    if !quiet {
+        for w in &reading.notes.warnings {
+            if let Some(w) = warning(&w.kind, w.count) {
+                eprintln!("note: {stem}: {w}");
+            }
+        }
+        if reading.elements.is_empty() {
+            eprintln!("note: {stem}: Whisper heard no speech, so the output is empty");
+        }
+    }
+    if verbose {
+        let r = &reading.notes.transcriptions[0];
+        eprintln!(
+            "{stem}: heard {} with {} ({}), language {}, in {:.1} s",
+            fluree_doc_speech::clock(r.sent.duration_ms.unwrap_or(0)),
+            engine.name(),
+            engine.model().unwrap_or("?"),
+            r.language.as_deref().unwrap_or("?"),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Ok(reading)
+}
+
+#[cfg(not(feature = "whisper"))]
+pub(crate) fn hear(
+    _data: &[u8],
+    _stem: &str,
+    _args: &ConvertArgs,
+    _settings: &WhisperSettings,
+    _verbose: bool,
+    _quiet: bool,
+) -> Result<fluree_doc_media::Reading, String> {
+    Err(NOT_BUILT.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn args(extra: &[&str]) -> ConvertArgs {
+        let mut argv = vec!["fdoc", "convert", "talk.mp3"];
+        argv.extend_from_slice(extra);
+        match crate::cli::Cli::parse_from(argv).command {
+            crate::cli::Commands::Convert(a) => a,
+            _ => unreachable!(),
+        }
+    }
+
+    fn cfg(toml: &str) -> TierConfig {
+        TierConfig {
+            config: toml::from_str(toml).unwrap(),
+            ..TierConfig::default()
+        }
+    }
+
+    const PROVIDER: &str =
+        "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\napi_key_file = \"/dev/null\"\n";
+
+    fn none(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn unset_the_model_reads_where_one_is_configured() {
+        let c = cfg(&format!(
+            "{PROVIDER}[whisper]\nmodel = \"/m/ggml-base.bin\"\n"
+        ));
+        assert_eq!(chosen_with(&c, &args(&[]), none), Ok(None));
+    }
+
+    #[test]
+    fn unset_whisper_hears_where_no_model_is_configured_and_its_model_is_set() {
+        let c = cfg("[whisper]\nmodel = \"/m/ggml-base.bin\"\nlanguage = \"fr\"\n");
+        let got = chosen_with(&c, &args(&[]), none);
+        if cfg!(feature = "whisper") {
+            let s = got.unwrap().unwrap();
+            assert_eq!(s.model, PathBuf::from("/m/ggml-base.bin"));
+            assert_eq!(s.language.as_deref(), Some("fr"));
+            assert_eq!(s.max_minutes, DEFAULT_MAX_MINUTES);
+        } else {
+            assert!(got.unwrap_err().contains("without the `whisper` feature"));
+        }
+        // With a model configured but --no-escalate, Whisper too.
+        let c = cfg(&format!(
+            "{PROVIDER}[whisper]\nmodel = \"/m/ggml-base.bin\"\n"
+        ));
+        assert_eq!(
+            chosen_with(&c, &args(&["--no-escalate"]), none).is_err(),
+            !cfg!(feature = "whisper")
+        );
+        // Neither: the model path, which says what to set.
+        assert_eq!(chosen_with(&cfg(""), &args(&[]), none), Ok(None));
+    }
+
+    #[test]
+    fn asked_for_whisper_needs_its_model_and_the_feature() {
+        let e = chosen_with(&cfg(PROVIDER), &args(&["--transcribe", "whisper"]), none).unwrap_err();
+        if cfg!(feature = "whisper") {
+            assert!(
+                e.contains("--whisper-model") && e.contains("fetch.py"),
+                "{e}"
+            );
+        } else {
+            assert!(e.contains("without the `whisper` feature"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_flag_is_over_the_variable_over_the_config() {
+        let c = cfg("transcribe = \"whisper\"\n[whisper]\nmodel = \"/m/a.bin\"\n");
+        assert_eq!(
+            chosen_with(&c, &args(&["--transcribe", "model"]), none),
+            Ok(None)
+        );
+        let env = |v: &str| (v == "FDOC_TRANSCRIBE").then(|| "model".to_string());
+        assert_eq!(chosen_with(&c, &args(&[]), env), Ok(None));
+        let bad = |v: &str| (v == "FDOC_TRANSCRIBE").then(|| "gemini".to_string());
+        let e = chosen_with(&c, &args(&[]), bad).unwrap_err();
+        assert!(
+            e.contains("FDOC_TRANSCRIBE") && e.contains("model, whisper"),
+            "{e}"
+        );
+    }
+
+    #[cfg(feature = "whisper")]
+    #[test]
+    fn a_bad_language_or_limit_is_refused_before_any_recording() {
+        let c = cfg("[whisper]\nmodel = \"/m/a.bin\"\n");
+        let e = chosen_with(&c, &args(&["--whisper-language", "French"]), none).unwrap_err();
+        assert!(e.contains("ISO 639-1"), "{e}");
+        let c = cfg("[whisper]\nmodel = \"/m/a.bin\"\nmax_minutes = 0\n");
+        assert!(chosen_with(&c, &args(&[]), none)
+            .unwrap_err()
+            .contains("max_minutes"));
+    }
+}

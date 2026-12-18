@@ -69,6 +69,16 @@ pub enum OcrEngineName {
     OarOcr,
 }
 
+/// What hears a recording's speech.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscribeEngine {
+    /// The configured multimodal model: speech with its speakers, a
+    /// video's text on the screen and its shots
+    Model,
+    /// Whisper, on this machine: speech only, no speaker, nothing sent
+    Whisper,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
@@ -400,6 +410,31 @@ pub struct ConvertArgs {
     /// answer given with --tier-results, in any mode.
     #[arg(long)]
     pub describe_shots: bool,
+
+    /// What hears a recording's speech: `model` (the configured model) or
+    /// `whisper` (Whisper, on this machine) [env: FDOC_TRANSCRIBE]
+    ///
+    /// Unset, the model hears it where one is configured, and Whisper
+    /// where none is (or with --no-escalate) and a Whisper model is set.
+    /// Whisper sends nothing anywhere, and hears the speech only: no
+    /// speaker, no text on the screen, no shot. Needs a build with the
+    /// `whisper` feature. Overrides `transcribe` in the config.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub transcribe: Option<TranscribeEngine>,
+
+    /// The Whisper model: a ggml file this build pins, as
+    /// tools/whisper-assets/fetch.py fetches it (`ggml-base.bin`)
+    /// [env: FDOC_WHISPER_MODEL]
+    ///
+    /// Checked against its SHA-256 before it is loaded. Overrides
+    /// `whisper.model` in the config.
+    #[arg(long, value_name = "FILE")]
+    pub whisper_model: Option<PathBuf>,
+
+    /// The language Whisper hears, an ISO 639-1 code (`en`, `fr`), or
+    /// `auto` to detect it (the default) [env: FDOC_WHISPER_LANGUAGE]
+    #[arg(long, value_name = "CODE")]
+    pub whisper_language: Option<String>,
 
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own

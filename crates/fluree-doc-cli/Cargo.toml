@@ -41,6 +41,8 @@ fluree-doc-image.workspace = true
 fluree-doc-conform.workspace = true
 fluree-doc-read.workspace = true
 fluree-doc-media.workspace = true
+# The speech engine interface and its options; the engine only with `whisper`.
+fluree-doc-speech.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true
@@ -67,3 +69,8 @@ default = ["ocr"]
 # Runtime and the models loaded at run time from `--models`. Without it,
 # `fdoc` still reads words an outside engine wrote (`--ocr-words`).
 ocr = ["fluree-doc-vision/oar"]
+# Whisper, on this machine (`--transcribe whisper`): whisper.cpp built from
+# source (needs cmake and a C++ compiler), symphonia (MPL-2.0) to decode
+# the sound, the ggml model loaded at run time from `--whisper-model`. Off
+# by default: without it a recording is read by the configured model only.
+whisper = ["fluree-doc-media/whisper", "fluree-doc-speech/whisper"]
