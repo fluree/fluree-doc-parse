@@ -367,3 +367,53 @@ fn the_memory_cap_is_the_kernel_s() {
     );
     assert!(run.error.is_some() || run.damage.0 > 0, "{n} frames");
 }
+
+/// A transport stream cut after its picture's parameters, which are sent
+/// with its keyframes: its size is not known, and its sound is read still.
+#[test]
+fn the_sound_beside_a_picture_not_made_out_is_decoded() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let path = made(
+        &ffmpeg,
+        "whole.ts",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=64x64:r=25:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=3",
+            "-c:v",
+            "mpeg2video",
+            "-g",
+            "500",
+            "-bf",
+            "0",
+            "-c:a",
+            "ac3",
+        ],
+    );
+    // The picture's packets (the first track's, 0x100) before its third one.
+    let mut pictures = 0;
+    let cut: Vec<u8> = std::fs::read(&path)
+        .unwrap()
+        .chunks(188)
+        .filter(|p| {
+            let video = (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == 0x100;
+            pictures += usize::from(video && p[1] & 0x40 != 0);
+            !video || pictures >= 3
+        })
+        .flatten()
+        .copied()
+        .collect();
+    let input = Input::bytes(&cut, Demuxer::MpegTs).unwrap();
+    // Not `samples`: ffmpeg reports the picture it cannot make out.
+    let mut sound = Vec::new();
+    let mut pcm = ffmpeg.pcm(&input, Track::Nth(0), 60_000).unwrap();
+    while pcm.read(&mut sound).unwrap() > 0 {}
+    assert!(sound.len() > 40_000, "{}", sound.len());
+    assert!(loudest(&sound, 500, 1000) > 0.05);
+    assert!(ffmpeg.flac(&input, Track::Nth(0), 1 << 20).is_ok());
+}
