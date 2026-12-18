@@ -324,7 +324,7 @@ pub fn resolve(i: &Inputs) -> Result<Resolved, String> {
     }
     if mode == Mode::Vlm && !i.provider && !sidecars {
         return Err(format!(
-            "mode vlm (from {source}) needs a model reader: run `fdoc config gemini --credentials <key.json>`, or read its readings from files with --tier-results"
+            "mode vlm (from {source}) needs a model reader: run `fdoc config gemini --credentials <key.json>` (Vertex AI) or `--api-key-file <file>` (the Gemini API), or read its readings from files with --tier-results"
         ));
     }
     let call_model = mode == Mode::Vlm && i.provider && !i.tier_results.any() && !i.no_escalate;

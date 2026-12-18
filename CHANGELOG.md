@@ -23,6 +23,26 @@
   enabling it takes on H.264's licensing). An AIFF of uncompressed PCM is
   rewrapped as WAV and sent as `audio/wav` (`sendable`); an AIFF-C of a
   real codec is still refused.
+
+- `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
+  as well as on Vertex AI with a service account's key: `fdoc config gemini
+  --api-key-file <file>` names a file holding the key
+  (`escalation.gemini.api_key_file`; the config never holds the key
+  itself), or, with no
+  credential file in the config, `GEMINI_API_KEY` gives it. A file the
+  config names always wins over the variable, so a key set in a shell for
+  other tools never moves a Vertex AI deployment onto a service with other
+  terms; a config naming both files is refused, and `fdoc config gemini`
+  removes the other when it sets one. The key is sent in the
+  `x-goog-api-key` header, never in the URL, and replaced by `[redacted]` in
+  any message that quotes it. Both services are sent the same
+  `generateContent` body, which the Gemini API's pages document field for
+  field (checked 2026-12-18), and a recording is held to the same 20 MB
+  request. A request the service refuses now says what it said
+  (`INVALID_ARGUMENT: …`), not only its status, and `--verbose` prints the
+  tokens each document's requests were billed (`usageMetadata`: prompt,
+  response, thinking).
+
 - Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3`) by
   one call to a multimodal model, the library making none: WAV, AIFF, MP3,
   AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG transport and

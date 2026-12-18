@@ -299,11 +299,44 @@ pub struct Escalation {
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Gemini {
-    /// Path to a Google service-account JSON key.
+    /// Path to a Google service-account JSON key: Gemini on Vertex AI.
     pub credentials: Option<PathBuf>,
-    /// Cloud project. Read from the key file when absent, which is almost
-    /// always the right answer.
+    /// Cloud project, for Vertex AI. Read from the key file when absent,
+    /// which is almost always the right answer.
     pub project: Option<String>,
+    /// Path to a file holding a Gemini API key (Google AI Studio): the
+    /// Gemini API. The file, not the key: a config is shown, copied and
+    /// shared, and a key in it would travel with it.
+    pub api_key_file: Option<PathBuf>,
+}
+
+/// The variable a Gemini API key may be given in, the name Google's own
+/// tools read.
+pub const API_KEY_ENV: &str = "GEMINI_API_KEY";
+
+/// How the Gemini reader signs in, and so which service it calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GeminiAuth {
+    /// Vertex AI, with a service account's key (`gemini.credentials`).
+    ServiceAccount {
+        credentials: PathBuf,
+        project: Option<String>,
+    },
+    /// The Gemini API, with an API key held in a file
+    /// (`gemini.api_key_file`).
+    ApiKeyFile(PathBuf),
+    /// The Gemini API, with an API key in [`API_KEY_ENV`].
+    ApiKeyEnv,
+}
+
+impl GeminiAuth {
+    /// The service it calls, as a user names it.
+    pub fn service(&self) -> &'static str {
+        match self {
+            GeminiAuth::ServiceAccount { .. } => "Vertex AI",
+            GeminiAuth::ApiKeyFile(_) | GeminiAuth::ApiKeyEnv => "the Gemini API",
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -348,17 +381,68 @@ impl Config {
     /// What stands between this config and a working reader, in words a user
     /// can act on. `None` when nothing does.
     pub fn missing(&self) -> Option<String> {
+        self.missing_with(|v| std::env::var(v).ok())
+    }
+
+    /// [`Config::missing`], the environment read through `env`.
+    fn missing_with(&self, env: impl Fn(&str) -> Option<String>) -> Option<String> {
         match self.escalation.provider.as_deref() {
             None => Some("no provider is set".into()),
-            Some("gemini") => match &self.escalation.gemini.credentials {
-                None => Some("no credentials are set for gemini".into()),
-                Some(p) if !p.exists() => Some(format!(
-                    "the gemini credentials file is missing: {}",
-                    p.display()
-                )),
-                Some(_) => None,
-            },
+            Some("gemini") => self.gemini_auth_with(env).err(),
             Some(other) => Some(format!("provider {other:?} is not one this build knows")),
+        }
+    }
+
+    /// How the Gemini reader signs in, or why it cannot.
+    pub fn gemini_auth(&self) -> Result<GeminiAuth, String> {
+        self.gemini_auth_with(|v| std::env::var(v).ok())
+    }
+
+    /// [`Config::gemini_auth`], the environment read through `env`.
+    ///
+    /// A file the config names wins over [`API_KEY_ENV`], which is read only
+    /// when it names none: the variable is Google's, set in a shell for
+    /// other tools as often as for this one, and the two services are not
+    /// interchangeable — they bill, and keep what they are sent, under
+    /// different terms — so a variable that happens to be set must not move
+    /// a deployment configured for Vertex AI onto the Gemini API. A config
+    /// naming both files is refused rather than one picked.
+    fn gemini_auth_with(&self, env: impl Fn(&str) -> Option<String>) -> Result<GeminiAuth, String> {
+        let g = &self.escalation.gemini;
+        let exists = |what: &str, p: &Path| {
+            if p.exists() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the gemini {what} file is missing: {}",
+                    p.display()
+                ))
+            }
+        };
+        match (&g.credentials, &g.api_key_file) {
+            (Some(_), Some(_)) => Err(
+                "gemini names both credentials (Vertex AI) and api_key_file (the Gemini API): \
+                 keep one"
+                    .into(),
+            ),
+            (Some(c), None) => {
+                exists("credentials", c)?;
+                Ok(GeminiAuth::ServiceAccount {
+                    credentials: c.clone(),
+                    project: g.project.clone(),
+                })
+            }
+            (None, Some(k)) => {
+                exists("API key", k)?;
+                Ok(GeminiAuth::ApiKeyFile(k.clone()))
+            }
+            (None, None) if env(API_KEY_ENV).is_some_and(|k| !k.trim().is_empty()) => {
+                Ok(GeminiAuth::ApiKeyEnv)
+            }
+            (None, None) => Err(format!(
+                "no credentials are set for gemini: a service-account key (credentials), \
+                 an API key file (api_key_file) or {API_KEY_ENV}"
+            )),
         }
     }
 
@@ -483,6 +567,35 @@ pub fn set(path: &Path, key: &str, value: Value) -> Result<(), String> {
     write(path, &text)
 }
 
+/// Remove one dotted key, if the file holds it; nothing else changes.
+///
+/// For a setting that replaces another: `fdoc config gemini` names one of
+/// two services, and a file left naming both is one no run would load
+/// ([`Config::gemini_auth`]).
+pub fn remove(path: &Path, key: &str) -> Result<(), String> {
+    use toml_edit::DocumentMut;
+
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let parts: Vec<&str> = key.split('.').collect();
+    let (last, parents) = parts.split_last().ok_or("empty key")?;
+    let mut node: Option<&mut dyn toml_edit::TableLike> = Some(doc.as_table_mut());
+    for p in parents {
+        node = node
+            .and_then(|t| t.get_mut(p))
+            .and_then(|i| i.as_table_like_mut());
+    }
+    let removed = node.and_then(|t| t.remove(last)).is_some();
+    if removed {
+        write(path, &doc.to_string())?;
+    }
+    Ok(())
+}
+
 /// A value a config key may take, as the CLI can express it.
 pub enum Value {
     Str(String),
@@ -576,12 +689,19 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # max_crops = 200
 
 [escalation.gemini]
-# Path to a Google service-account JSON key with the Vertex AI User role.
+# One of two ways to reach Gemini.
+#
+# Vertex AI: a Google service-account JSON key with the Vertex AI User role.
 # `fdoc config gemini --credentials <path>` writes this for you.
 # credentials = "/path/to/service-account.json"
 
-# Read from the key file when absent, which is usually right.
+# Vertex AI only; read from the key file when absent, which is usually right.
 # project = "my-gcp-project"
+
+# The Gemini API (Google AI Studio): a file holding an API key, alone, and
+# readable by you only. `fdoc config gemini --api-key-file <path>` writes
+# this for you. With neither key set, GEMINI_API_KEY is read.
+# api_key_file = "/path/to/gemini-api-key"
 
 [limits]
 # What one document may take; past it the document is refused, or a paged
@@ -618,8 +738,7 @@ mod tests {
     #[test]
     fn a_provider_without_a_credential_is_not_configured() {
         let c: Config = toml::from_str("[escalation]\nprovider = \"gemini\"\n").unwrap();
-        assert!(!c.reader_is_configured());
-        assert!(c.missing().unwrap().contains("credentials"));
+        assert!(c.missing_with(NO_ENV).unwrap().contains("credentials"));
     }
 
     #[test]
@@ -628,7 +747,73 @@ mod tests {
             "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = \"/nope/key.json\"\n",
         )
         .unwrap();
-        assert!(c.missing().unwrap().contains("/nope/key.json"));
+        assert!(c.missing_with(NO_ENV).unwrap().contains("/nope/key.json"));
+    }
+
+    /// A config read as TOML, whatever this machine's environment holds.
+    fn parsed(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    const NO_ENV: fn(&str) -> Option<String> = |_| None;
+
+    #[test]
+    fn an_api_key_file_reaches_the_gemini_api() {
+        let dir = std::env::temp_dir().join(format!("fdoc-cfg-key-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key");
+        fs::write(&key, "k").unwrap();
+        let c = parsed(&format!(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\napi_key_file = {:?}\n",
+            key.display().to_string()
+        ));
+        assert_eq!(c.missing_with(NO_ENV), None);
+        assert_eq!(c.gemini_auth_with(NO_ENV), Ok(GeminiAuth::ApiKeyFile(key)));
+        let _ = fs::remove_dir_all(&dir);
+        // Gone, it is reported by path, as a service account's key is.
+        let c = parsed(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\napi_key_file = \"/nope/key\"\n",
+        );
+        let why = c.missing_with(NO_ENV).unwrap();
+        assert!(why.contains("API key file is missing: /nope/key"), "{why}");
+    }
+
+    #[test]
+    fn the_environment_s_key_is_read_only_where_the_config_names_none() {
+        let env = |v: &str| (v == API_KEY_ENV).then(|| "k".to_string());
+        let bare = parsed("[escalation]\nprovider = \"gemini\"\n");
+        assert_eq!(bare.gemini_auth_with(env), Ok(GeminiAuth::ApiKeyEnv));
+        // Empty is unset.
+        let blank = |_: &str| Some("  ".to_string());
+        assert!(bare.missing_with(blank).unwrap().contains(API_KEY_ENV));
+        // A config set up for Vertex AI stays on it, the variable set or not.
+        let dir = std::env::temp_dir().join(format!("fdoc-cfg-sa-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sa = dir.join("sa.json");
+        fs::write(&sa, "{}").unwrap();
+        let vertex = parsed(&format!(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\ncredentials = {:?}\n",
+            sa.display().to_string()
+        ));
+        assert_eq!(
+            vertex.gemini_auth_with(env).map(|a| a.service()),
+            Ok("Vertex AI")
+        );
+        let _ = fs::remove_dir_all(&dir);
+        // No provider, no reader, whatever the environment holds.
+        assert_eq!(
+            Config::default().missing_with(env).as_deref(),
+            Some("no provider is set")
+        );
+    }
+
+    #[test]
+    fn a_config_naming_both_services_is_refused_rather_than_one_picked() {
+        let c = parsed(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\n\
+             credentials = \"/a.json\"\napi_key_file = \"/b\"\n",
+        );
+        assert!(c.missing_with(NO_ENV).unwrap().contains("keep one"));
     }
 
     #[test]
@@ -673,6 +858,30 @@ mod tests {
             Some(Path::new("/k.json"))
         );
         assert!(!c.escalation.enabled);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn removing_a_key_leaves_the_rest_of_its_table() {
+        let tmp = std::env::temp_dir().join(format!("fdoc-cfg-rm-{}", std::process::id()));
+        let path = tmp.join(CONFIG_FILE);
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            &path,
+            "# keep me\n[escalation.gemini]\ncredentials = \"/a.json\"\nproject = \"p\"\n",
+        )
+        .unwrap();
+        remove(&path, "escalation.gemini.credentials").unwrap();
+        // Absent, the key and the file are nothing to remove.
+        remove(&path, "escalation.gemini.credentials").unwrap();
+        remove(&tmp.join("none.toml"), "escalation.gemini.credentials").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# keep me") && text.contains("project"),
+            "{text}"
+        );
+        assert!(!text.contains("credentials"), "{text}");
         let _ = fs::remove_dir_all(&tmp);
     }
 

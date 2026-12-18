@@ -1040,7 +1040,7 @@ fn media_answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<MediaAnsw
         Some(why) => Err(format!(
             "a recording is read by a multimodal model, which hears its speech and sees its \
              pictures, and none is configured ({why}): run `fdoc config gemini --credentials \
-             <key.json>`, {ANSWER}"
+             <key.json>` (Vertex AI) or `--api-key-file <file>` (the Gemini API), {ANSWER}"
         )),
     }
 }
@@ -1102,6 +1102,9 @@ fn convert_media(
             let answer = reader
                 .answer(data, &request)
                 .map_err(|e| format!("the model gave no reading: {e}"))?;
+            if cfg.verbose {
+                eprintln!("{stem}: {}", reader.usage());
+            }
             (answer, Some(cfg.config.model().to_string()))
         }
     };
