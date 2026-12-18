@@ -374,15 +374,23 @@ fn entries(
     out
 }
 
-/// Read `answer`, the model's reply to `request` for the recording `probe`
-/// describes, into elements on one timeline. `model` is the model as the
-/// caller names it, recorded with the reading.
-pub fn place(
-    probe: &Probe,
+/// One answer's entries, valid, in its own times.
+pub(crate) struct Parsed {
+    said: Vec<Entry>,
+    shown: Vec<Entry>,
+    shots: Vec<Entry>,
+}
+
+/// Read `answer`, the model's reply to `request`, into its valid entries;
+/// what is dropped is counted in `tally`, and each entry read spends one of
+/// `budget`. An answer that is no JSON object holding a list of turns is
+/// no reading at all.
+fn parse(
     request: &Request,
     answer: &str,
-    model: Option<&str>,
-) -> Result<Reading, MediaError> {
+    tally: &mut Tally,
+    budget: &mut usize,
+) -> Result<Parsed, MediaError> {
     if answer.len() > MAX_ANSWER_BYTES {
         return Err(MediaError::Answer(format!(
             "{} bytes, past the {MAX_ANSWER_BYTES} read",
@@ -407,22 +415,20 @@ pub fn place(
         .and_then(Value::as_array)
         .ok_or_else(|| MediaError::Answer("it holds no list of turns".into()))?;
     let duration = request.duration_ms;
-    let mut tally = Tally::default();
-    let mut budget = MAX_ENTRIES;
     let said = entries(
         turns,
         "text",
         true,
         duration,
         repeated("turns"),
-        &mut budget,
-        &mut tally,
+        budget,
+        tally,
     );
     let mut list = |key: &'static str, text: &str, asked: bool, tally: &mut Tally| -> Vec<Entry> {
         match o.get(key) {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) if asked => {
-                entries(a, text, false, duration, repeated(key), &mut budget, tally)
+                entries(a, text, false, duration, repeated(key), budget, tally)
             }
             Some(Value::Array(a)) => {
                 a.iter().for_each(|_| tally.add(NOT_ASKED));
@@ -434,8 +440,43 @@ pub fn place(
             }
         }
     };
-    let shown = merge_repeats(list("on_screen", "text", request.on_screen, &mut tally));
-    let shots = list("shots", "description", request.shots, &mut tally);
+    let shown = list("on_screen", "text", request.on_screen, tally);
+    let shots = list("shots", "description", request.shots, tally);
+    Ok(Parsed { said, shown, shots })
+}
+
+/// The answers of a recording's parts, each read from `offset_ms` into the
+/// whole, and the `extra` elements placed at their times (a still of the
+/// video: `(start, rank, end, element)`, rank 1 as text on the screen is),
+/// as elements on one timeline in time order, named `elem-<n>` in order.
+///
+/// Speech is grouped into turns once, over all the parts: a turn a part's
+/// end cut goes on in the next part's first turn when the same speaker
+/// goes on, as an utterance does within a part. Never across one of
+/// `breaks`, where a part that was not read starts: what was said in it is
+/// missing, and the speech either side of it is not one turn.
+fn assemble(
+    parts: Vec<(u64, Parsed)>,
+    breaks: &[u64],
+    extra: Vec<(u64, u8, u64, Element)>,
+    tally: &mut Tally,
+) -> Vec<Element> {
+    let shift = |e: &mut Entry, by: u64| {
+        e.start = e.start.saturating_add(by);
+        e.end = e.end.saturating_add(by);
+    };
+    let (mut said, mut shown, mut shots) = (Vec::new(), Vec::new(), Vec::new());
+    for (offset, mut p) in parts {
+        for list in [&mut p.said, &mut p.shown, &mut p.shots] {
+            list.iter_mut().for_each(|e| shift(e, offset));
+        }
+        said.append(&mut p.said);
+        shown.append(&mut p.shown);
+        shots.append(&mut p.shots);
+    }
+    said.sort_by_key(|e| (e.start, e.end));
+    shown.sort_by_key(|e| (e.start, e.end));
+    let shown = merge_repeats(shown);
 
     // Speech over another speaker's, counted before turns are joined.
     let mut until: Option<(u64, Option<&str>)> = None;
@@ -462,7 +503,15 @@ pub fn place(
     // One timeline: a shot sets the scene, then what it shows, then what
     // is said, at the same instant.
     let mut timeline: Vec<(u64, u8, u64, Element)> = Vec::new();
-    for (turn, text) in utterance_turns(&utterances) {
+    let mut runs: Vec<&[Utterance]> = Vec::new();
+    let mut rest = utterances.as_slice();
+    for &b in breaks {
+        let k = rest.partition_point(|u| u.start_ms < b);
+        runs.push(&rest[..k]);
+        rest = &rest[k..];
+    }
+    runs.push(rest);
+    for (turn, text) in runs.into_iter().flat_map(utterance_turns) {
         let Turn { span, .. } = turn;
         timeline.push((
             span.start_ms,
@@ -497,25 +546,47 @@ pub fn place(
             },
         ));
     }
+    timeline.extend(extra);
     timeline.sort_by_key(|(start, rank, end, _)| (*start, *rank, *end));
-    let elements: Vec<Element> = timeline
+    timeline
         .into_iter()
         .enumerate()
         .map(|(i, (.., mut e))| {
             e.id = format!("elem-{:05}", i + 1);
             e
         })
-        .collect();
+        .collect()
+}
+
+/// What `tally` counted, as `doc:parseWarnings` lists it.
+fn warnings(tally: Tally) -> Vec<ParseWarning> {
+    tally
+        .0
+        .into_iter()
+        .map(|(kind, count)| ParseWarning {
+            page: 0,
+            kind: kind.into(),
+            count,
+        })
+        .collect()
+}
+
+/// Read `answer`, the model's reply to `request` for the recording `probe`
+/// describes, into elements on one timeline. `model` is the model as the
+/// caller names it, recorded with the reading.
+pub fn place(
+    probe: &Probe,
+    request: &Request,
+    answer: &str,
+    model: Option<&str>,
+) -> Result<Reading, MediaError> {
+    let mut tally = Tally::default();
+    let mut budget = MAX_ENTRIES;
+    let parsed = parse(request, answer, &mut tally, &mut budget)?;
+    let elements = assemble(vec![(0, parsed)], &[], Vec::new(), &mut tally);
+    let duration = request.duration_ms;
     let notes = Notes {
-        warnings: tally
-            .0
-            .into_iter()
-            .map(|(kind, count)| ParseWarning {
-                page: 0,
-                kind: kind.into(),
-                count,
-            })
-            .collect(),
+        warnings: warnings(tally),
         transcriptions: vec![TranscriptionReading {
             time: TimeSpan::new(0, duration),
             model: model.map(String::from),
@@ -528,6 +599,82 @@ pub fn place(
                 duration_ms: Some(duration),
             },
         }],
+        ..Notes::default()
+    };
+    Ok(Reading { elements, notes })
+}
+
+/// A part's answer that is no reading at all (not JSON, no list of turns):
+/// that part is left out, and the parts read are kept.
+pub const PART_NOT_READ: &str = "PartNotRead";
+
+/// One part of a recording as it was read: where it starts in the whole,
+/// the request it was sent with, its size as sent, and the model's answer
+/// (or why none came).
+pub(crate) struct PartAnswer<'a> {
+    pub(crate) offset_ms: u64,
+    pub(crate) request: &'a Request,
+    pub(crate) bytes: u64,
+    pub(crate) answer: Result<&'a str, String>,
+}
+
+/// Read the answers to a recording's parts into one reading: each part's
+/// entries put back at its offset, speech grouped into turns over all of
+/// them, and `extra` elements placed at their times among them. A part
+/// whose answer is no reading, or which got none, is left out and counted
+/// ([`PART_NOT_READ`]); when no part was read, that is the error.
+pub(crate) fn place_parts(
+    parts: &[PartAnswer<'_>],
+    extra: Vec<(u64, u8, u64, Element)>,
+    model: Option<&str>,
+) -> Result<Reading, MediaError> {
+    let mut tally = Tally::default();
+    let mut budget = MAX_ENTRIES;
+    let mut read = Vec::new();
+    let mut transcriptions = Vec::new();
+    let mut last_error = None;
+    let mut breaks = Vec::new();
+    for p in parts {
+        let parsed = match &p.answer {
+            Ok(a) => parse(p.request, a, &mut tally, &mut budget),
+            Err(e) => Err(MediaError::Model(e.clone())),
+        };
+        match parsed {
+            Ok(parsed) => {
+                read.push((p.offset_ms, parsed));
+                transcriptions.push(TranscriptionReading {
+                    time: TimeSpan::new(
+                        p.offset_ms,
+                        p.offset_ms.saturating_add(p.request.duration_ms),
+                    ),
+                    model: model.map(String::from),
+                    prompt: p.request.prompt_name.into(),
+                    sent: Sent {
+                        mime: p.request.mime.into(),
+                        bytes: p.bytes,
+                        width: None,
+                        height: None,
+                        duration_ms: Some(p.request.duration_ms),
+                    },
+                });
+            }
+            Err(e) => {
+                tally.add(PART_NOT_READ);
+                breaks.push(p.offset_ms);
+                last_error = Some(e);
+            }
+        }
+    }
+    if read.is_empty() {
+        if let Some(e) = last_error {
+            return Err(e);
+        }
+    }
+    breaks.sort_unstable();
+    let elements = assemble(read, &breaks, extra, &mut tally);
+    let notes = Notes {
+        warnings: warnings(tally),
+        transcriptions,
         ..Notes::default()
     };
     Ok(Reading { elements, notes })

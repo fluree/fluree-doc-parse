@@ -1058,7 +1058,9 @@ fn convert_media(
 ) -> Result<Rendered, String> {
     use fluree_doc_media::Model;
     let stem = src.stem;
-    let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
+    // An AIFF of PCM is sent rewrapped as WAV, which the provider lists.
+    let (data, probe) = fluree_doc_media::sendable(data).map_err(|e| e.to_string())?;
+    let data = &*data;
     let options = fluree_doc_media::Options::default().with_describe_shots(args.describe_shots);
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");

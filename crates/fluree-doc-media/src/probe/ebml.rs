@@ -11,26 +11,26 @@
 
 use super::{Container, Probe, Track, TrackKind, Unreadable};
 
-const EBML: u32 = 0x1A45_DFA3;
-const DOC_TYPE: u32 = 0x4282;
-const SEGMENT: u32 = 0x1853_8067;
-const INFO: u32 = 0x1549_A966;
-const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
-const DURATION: u32 = 0x4489;
-const TRACKS: u32 = 0x1654_AE6B;
-const TRACK_ENTRY: u32 = 0xAE;
-const TRACK_TYPE: u32 = 0x83;
-const CODEC_ID: u32 = 0x86;
-const CLUSTER: u32 = 0x1F43_B675;
-const TIMESTAMP: u32 = 0xE7;
-const SIMPLE_BLOCK: u32 = 0xA3;
-const BLOCK_GROUP: u32 = 0xA0;
-const BLOCK: u32 = 0xA1;
-const BLOCK_DURATION: u32 = 0x9B;
+pub(crate) const EBML: u32 = 0x1A45_DFA3;
+pub(crate) const DOC_TYPE: u32 = 0x4282;
+pub(crate) const SEGMENT: u32 = 0x1853_8067;
+pub(crate) const INFO: u32 = 0x1549_A966;
+pub(crate) const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
+pub(crate) const DURATION: u32 = 0x4489;
+pub(crate) const TRACKS: u32 = 0x1654_AE6B;
+pub(crate) const TRACK_ENTRY: u32 = 0xAE;
+pub(crate) const TRACK_TYPE: u32 = 0x83;
+pub(crate) const CODEC_ID: u32 = 0x86;
+pub(crate) const CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const TIMESTAMP: u32 = 0xE7;
+pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const BLOCK: u32 = 0xA1;
+pub(crate) const BLOCK_DURATION: u32 = 0x9B;
 
 /// The elements a segment holds, any of which ends a cluster of unknown
 /// size.
-const TOP_LEVEL: [u32; 9] = [
+pub(crate) const TOP_LEVEL: [u32; 9] = [
     0x114D_9B74,
     INFO,
     TRACKS,
@@ -71,14 +71,14 @@ fn header(data: &[u8], at: usize) -> Option<(u32, Option<u64>, usize)> {
 
 /// An element: its ID, where its data is, and where it ends (the end of
 /// what holds it, for one of unknown size or a size past it).
-struct El {
-    id: u32,
-    start: usize,
-    end: usize,
-    sized: bool,
+pub(crate) struct El {
+    pub(crate) id: u32,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) sized: bool,
 }
 
-fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
+pub(crate) fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
     let (id, size, start) = header(data, at)?;
     if start > limit {
         return None;
@@ -99,7 +99,7 @@ fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
 
 /// The children of `data[start..end]`, `steps` counting each against
 /// [`super::MAX_STEPS`].
-fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El> {
+pub(crate) fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El> {
     let mut out = Vec::new();
     let mut at = start;
     while at < end && *steps < super::MAX_STEPS {
@@ -113,11 +113,11 @@ fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El>
     out
 }
 
-fn uint(b: &[u8]) -> Option<u64> {
+pub(crate) fn uint(b: &[u8]) -> Option<u64> {
     (b.len() <= 8).then(|| b.iter().fold(0u64, |n, &x| (n << 8) | u64::from(x)))
 }
 
-fn float(b: &[u8]) -> Option<f64> {
+pub(crate) fn float(b: &[u8]) -> Option<f64> {
     let v = match b.len() {
         4 => f64::from(f32::from_be_bytes(b.try_into().ok()?)),
         8 => f64::from_be_bytes(b.try_into().ok()?),
@@ -127,7 +127,7 @@ fn float(b: &[u8]) -> Option<f64> {
 }
 
 /// The document type an EBML header names.
-fn doc_type(data: &[u8]) -> Option<(String, usize)> {
+pub(crate) fn doc_type(data: &[u8]) -> Option<(String, usize)> {
     let head = element(data, 0, data.len()).filter(|e| e.id == EBML)?;
     let mut steps = 0;
     let doc = children(data, head.start, head.end, &mut steps)
@@ -300,7 +300,7 @@ fn block_time(block: &[u8], base: u64, duration: u64) -> Option<u64> {
     u64::try_from(t.max(0)).ok()
 }
 
-fn codec_name(id: &str) -> String {
+pub(crate) fn codec_name(id: &str) -> String {
     let name = match id {
         "V_VP8" => "VP8",
         "V_VP9" => "VP9",

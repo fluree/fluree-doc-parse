@@ -1,0 +1,385 @@
+//! A recording's tracks as packets: where each lies in the file, when it
+//! is, and whether it is a keyframe; and what its codec needs to be read
+//! again (its configuration record, its rate and channels).
+//!
+//! Read from the container's own index where it has one (an ISO base
+//! media file's sample tables, an AVI file's `idx1`), or by walking its
+//! packets (Matroska's blocks, Ogg's pages, a transport stream's packets),
+//! no packet's payload read. Only the first audio track and the first video
+//! track are kept: one is what is separated, the other where frames come
+//! from.
+//!
+//! Every packet lies within the file, and is not empty: a table pointing
+//! past the end, a size that overflows, is cut where the file stops being
+//! what it says, never trusted. At most [`MAX_PACKETS`] are listed for a
+//! track, so a table of four billion entries costs at most so many.
+
+use crate::probe::{Container, TrackKind};
+use std::borrow::Cow;
+
+/// The most packets listed for one track: some 18 hours of 60-frame video,
+/// or 26 hours of AAC at 48 kHz. Past it, the rest of the track is not
+/// read, and the reading says so ([`Stream::truncated`]).
+pub const MAX_PACKETS: usize = 4_000_000;
+
+/// The most bytes a track gathered from scattered packets holds
+/// ([`Stream::own`]): 1 GiB, some 18 hours of 128 kbit/s audio.
+pub(crate) const MAX_OWNED: usize = 1 << 30;
+
+/// The longest configuration record kept (a codec's private data): far past
+/// any real one (a few dozen bytes; Vorbis' three headers some kilobytes).
+pub(crate) const MAX_CONFIG: usize = 1 << 20;
+
+/// One packet of a track: `len` bytes at `at` in the file, starting at
+/// `time_us` microseconds (its decoding time) from the recording's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Packet {
+    pub(crate) at: usize,
+    pub(crate) len: u32,
+    pub(crate) time_us: u64,
+    pub(crate) key: bool,
+}
+
+/// How a PCM track lays out its samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pcm {
+    /// Bits a sample: 8, 16, 24, 32 (64 for a float).
+    pub(crate) bits: u16,
+    pub(crate) big_endian: bool,
+    pub(crate) float: bool,
+    /// An 8-bit sample is signed (QuickTime's `twos`), not unsigned as in WAV.
+    pub(crate) signed_8: bool,
+}
+
+/// The codecs this module tells apart; the others by the name the probe
+/// gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Codec {
+    Aac,
+    /// MPEG audio, layer 1, 2 or 3.
+    MpegAudio,
+    Opus,
+    Vorbis,
+    Flac,
+    Pcm(Pcm),
+    Av1,
+    Vp8,
+    H264,
+    Other,
+}
+
+/// A track: its packets, in decoding order, and what reading them needs.
+#[derive(Debug, Clone)]
+pub(crate) struct Stream {
+    pub(crate) kind: TrackKind,
+    pub(crate) codec: Codec,
+    /// The codec by its common name, as the probe gives it.
+    pub(crate) name: String,
+    /// The codec's configuration: AAC's AudioSpecificConfig, the Opus
+    /// identification header (`OpusHead`), FLAC's metadata blocks
+    /// (STREAMINFO first, no `fLaC`), H.264's `avcC` record, AV1's
+    /// configuration OBUs. Empty where there is none.
+    pub(crate) config: Vec<u8>,
+    /// Vorbis' three header packets.
+    pub(crate) headers: Vec<Vec<u8>>,
+    /// Samples a second, for audio; 0 where not stated.
+    pub(crate) rate: u32,
+    pub(crate) channels: u16,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Bytes each packet lost to Matroska's header stripping, put back
+    /// before it is used.
+    pub(crate) strip: Vec<u8>,
+    pub(crate) packets: Vec<Packet>,
+    /// The packets' bytes, where the container scatters them (a transport
+    /// stream's payloads, cut in packets of 188 bytes): each packet's `at`
+    /// is then in here, not in the file. Empty where packets are in the file.
+    pub(crate) own: Vec<u8>,
+    /// The packets are already framed as their elementary stream is (AAC
+    /// in ADTS frames, as a transport stream carries it): joined, they are
+    /// the stream.
+    pub(crate) framed: bool,
+    /// More packets were indexed than [`MAX_PACKETS`], or the index ran past
+    /// the end of the file: the packets listed are what could be read.
+    pub(crate) truncated: bool,
+    /// The track's duration, where it states one, in microseconds.
+    pub(crate) duration_us: Option<u64>,
+}
+
+impl Stream {
+    pub(crate) fn new(kind: TrackKind, codec: Codec, name: String) -> Self {
+        Stream {
+            kind,
+            codec,
+            name,
+            config: Vec::new(),
+            headers: Vec::new(),
+            rate: 0,
+            channels: 0,
+            width: 0,
+            height: 0,
+            strip: Vec::new(),
+            packets: Vec::new(),
+            own: Vec::new(),
+            framed: false,
+            truncated: false,
+            duration_us: None,
+        }
+    }
+
+    /// The bytes of `p`, as the codec reads them.
+    pub(crate) fn payload<'a>(&'a self, data: &'a [u8], p: &Packet) -> Cow<'a, [u8]> {
+        let from = if self.own.is_empty() { data } else { &self.own };
+        let body = &from[p.at..p.at + p.len as usize];
+        if self.strip.is_empty() {
+            Cow::Borrowed(body)
+        } else {
+            let mut v = Vec::with_capacity(self.strip.len() + body.len());
+            v.extend_from_slice(&self.strip);
+            v.extend_from_slice(body);
+            Cow::Owned(v)
+        }
+    }
+
+    /// Add a packet of `len` bytes at `at`, if it lies within `data` and is
+    /// not empty, and the track is under [`MAX_PACKETS`]. `false` once no
+    /// more is taken: a caller stops its walk.
+    pub(crate) fn push(
+        &mut self,
+        data_len: usize,
+        at: usize,
+        len: u64,
+        time_us: u64,
+        key: bool,
+    ) -> bool {
+        if self.packets.len() >= MAX_PACKETS {
+            self.truncated = true;
+            return false;
+        }
+        let Ok(len32) = u32::try_from(len) else {
+            self.truncated = true;
+            return false;
+        };
+        let Some(end) = at.checked_add(len32 as usize) else {
+            self.truncated = true;
+            return false;
+        };
+        if end > data_len {
+            self.truncated = true;
+            return false;
+        }
+        if len32 > 0 {
+            self.packets.push(Packet {
+                at,
+                len: len32,
+                time_us,
+                key,
+            });
+        }
+        true
+    }
+
+    /// Add `bytes` as a packet held by the stream ([`Stream::own`]), within
+    /// [`MAX_OWNED`] bytes in all.
+    pub(crate) fn push_owned(&mut self, bytes: &[u8], time_us: u64, key: bool) -> bool {
+        if self.own.len().saturating_add(bytes.len()) > MAX_OWNED {
+            self.truncated = true;
+            return false;
+        }
+        let at = self.own.len();
+        self.own.extend_from_slice(bytes);
+        let len = self.own.len();
+        self.push(len, at, bytes.len() as u64, time_us, key)
+    }
+
+    /// When the track ends: its stated duration, else its last packet's
+    /// time.
+    pub(crate) fn end_us(&self) -> u64 {
+        let last = self.packets.last().map_or(0, |p| p.time_us);
+        self.duration_us.unwrap_or(last).max(last)
+    }
+}
+
+/// The tracks kept of a recording.
+#[derive(Debug, Default)]
+pub(crate) struct Demuxed {
+    pub(crate) audio: Option<Stream>,
+    pub(crate) video: Option<Stream>,
+}
+
+/// Why a recording's packets could not be listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotDemuxed(pub(crate) String);
+
+/// The tracks of `data`, a file of `container`. A container whose packets
+/// this module does not list (ASF) is refused, with why.
+pub(crate) fn demux(data: &[u8], container: Container) -> Result<Demuxed, NotDemuxed> {
+    match container {
+        Container::Mp4 | Container::QuickTime | Container::ThreeGpp => super::bmff::demux(data),
+        Container::Matroska | Container::WebM => super::mkv::demux(data),
+        Container::Avi => super::avi::demux(data),
+        Container::MpegTs => super::ts::demux_ts(data),
+        Container::MpegPs => super::ts::demux_ps(data),
+        Container::Flv => super::flv::demux(data),
+        Container::Asf => Err(NotDemuxed(
+            "its packets are not read here (ASF holds Windows Media codecs, which no model \
+             takes once separated)"
+                .into(),
+        )),
+        // AIFF's PCM is big-endian, which WAV is not: it is rewritten.
+        Container::Aiff => aiff(data),
+        // Files of audio alone are their own elementary stream.
+        Container::Wav
+        | Container::MpegAudio
+        | Container::Adts
+        | Container::Flac
+        | Container::Ogg => Err(NotDemuxed("it is audio alone".into())),
+    }
+}
+
+/// An AIFF or AIFF-C file's PCM, from its `COMM` and `SSND` chunks, in
+/// packets of a second or so of whole sample frames.
+fn aiff(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
+    let compressed = data.get(8..12) == Some(b"AIFC");
+    let mut at = 12usize;
+    let (mut comm, mut ssnd) = (None, None);
+    for _ in 0..4096 {
+        let (Some(id), Some(size)) = (data.get(at..at + 4), data.get(at + 4..at + 8)) else {
+            break;
+        };
+        let size = u32::from_be_bytes(size.try_into().unwrap_or_default()) as usize;
+        let body = &data[at + 8..data.len().min((at + 8).saturating_add(size))];
+        match id {
+            b"COMM" => comm = Some(body),
+            b"SSND" => ssnd = Some(body),
+            _ => {}
+        }
+        at = (at + 8).saturating_add(size).saturating_add(size & 1);
+    }
+    let comm = comm.ok_or_else(|| NotDemuxed("its common chunk (COMM) is missing".into()))?;
+    let ssnd = ssnd.ok_or_else(|| NotDemuxed("its sound data chunk (SSND) is missing".into()))?;
+    let mut c = crate::bytes::Cursor::at(comm, 0);
+    let short = || NotDemuxed("its common chunk (COMM) is cut short".into());
+    let channels = c.u16_be().ok_or_else(short)?;
+    let frames = c.u32_be().ok_or_else(short)?;
+    let bits = c.u16_be().ok_or_else(short)?;
+    let rate = c
+        .take(10)
+        .and_then(crate::probe::aiff::extended)
+        .ok_or_else(short)?;
+    let code = if compressed {
+        c.fourcc().ok_or_else(short)?
+    } else {
+        *b"NONE"
+    };
+    // A sample of 12 or 20 bits is stored in whole bytes, left-justified:
+    // as WAV stores it, with its bytes' width as its bits.
+    let stored = bits.div_ceil(8).saturating_mul(8);
+    let pcm = |big_endian, float, signed_8| Pcm {
+        bits: stored,
+        big_endian,
+        float,
+        signed_8,
+    };
+    let codec = match &code {
+        b"NONE" | b"twos" | b"in24" | b"in32" => Codec::Pcm(pcm(true, false, true)),
+        b"sowt" => Codec::Pcm(pcm(false, false, true)),
+        b"raw " => Codec::Pcm(pcm(false, false, false)),
+        b"fl32" | b"FL32" | b"fl64" | b"FL64" => Codec::Pcm(pcm(true, true, false)),
+        _ => Codec::Other,
+    };
+    let name = if matches!(codec, Codec::Pcm(_)) {
+        "PCM".to_string()
+    } else {
+        crate::probe::aiff::aifc_codec(&code)
+    };
+    let mut s = Stream::new(TrackKind::Audio, codec, name);
+    s.channels = channels;
+    s.rate = rate as u32;
+    // Sample frames are whole bytes: AIFF rounds a sample up to its bytes.
+    let block = usize::from(channels) * usize::from(bits.div_ceil(8));
+    let offset = crate::bytes::Cursor::at(ssnd, 0).u32_be().unwrap_or(0) as usize;
+    let start = offset_in(data, ssnd)
+        .saturating_add(8)
+        .saturating_add(offset);
+    let end = offset_in(data, ssnd) + ssnd.len();
+    let wanted = (frames as usize).saturating_mul(block);
+    let end = end.min(start.saturating_add(wanted));
+    if block == 0 || start >= end {
+        return Ok(Demuxed {
+            audio: Some(s),
+            video: None,
+        });
+    }
+    let step = (s.rate as usize)
+        .max(1)
+        .saturating_mul(block)
+        .clamp(block, 1 << 20)
+        / block
+        * block;
+    let mut at = start;
+    while at < end {
+        let len = step.min(end - at);
+        let time = us(((at - start) / block) as u64, u64::from(s.rate));
+        if !s.push(data.len(), at, len as u64, time, true) {
+            break;
+        }
+        at += len;
+    }
+    s.duration_us = Some(us(((end - start) / block) as u64, u64::from(s.rate)));
+    Ok(Demuxed {
+        audio: Some(s),
+        video: None,
+    })
+}
+
+/// `n` units of `1 / scale` second, in microseconds, saturating.
+pub(crate) fn us(n: u64, scale: u64) -> u64 {
+    if scale == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(n) * 1_000_000 / u128::from(scale)).unwrap_or(u64::MAX)
+}
+
+/// Where `part`, a slice of `data`, starts in it.
+pub(crate) fn offset_in(data: &[u8], part: &[u8]) -> usize {
+    (part.as_ptr() as usize).saturating_sub(data.as_ptr() as usize)
+}
+
+/// A codec named by the probe's common name, for the codecs told apart.
+pub(crate) fn codec_of(name: &str) -> Codec {
+    match name {
+        "AAC" => Codec::Aac,
+        "MP3" | "MP2" | "MP1" | "MPEG audio" => Codec::MpegAudio,
+        "Opus" => Codec::Opus,
+        "Vorbis" => Codec::Vorbis,
+        "FLAC" => Codec::Flac,
+        "AV1" => Codec::Av1,
+        "VP8" => Codec::Vp8,
+        "H.264" => Codec::H264,
+        _ => Codec::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packet_past_the_file_or_empty_is_not_listed() {
+        let mut s = Stream::new(TrackKind::Audio, Codec::Aac, "AAC".into());
+        assert!(s.push(100, 0, 10, 0, true));
+        assert!(s.push(100, 10, 0, 0, true));
+        assert!(!s.push(100, 95, 10, 0, true));
+        assert!(!s.push(100, usize::MAX, 10, 0, true));
+        assert_eq!(s.packets.len(), 1);
+        assert!(s.truncated);
+    }
+
+    #[test]
+    fn times_are_microseconds_and_saturate() {
+        assert_eq!(us(48_000, 48_000), 1_000_000);
+        assert_eq!(us(1, 0), 0);
+        assert_eq!(us(u64::MAX, 1), u64::MAX);
+    }
+}

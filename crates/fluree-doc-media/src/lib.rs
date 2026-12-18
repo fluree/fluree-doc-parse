@@ -38,12 +38,13 @@ mod answer;
 mod bytes;
 mod probe;
 mod request;
+mod split;
 
 pub use answer::{
     parse_time, place, Reading, CLAMPED_TO_DURATION, EMPTY_TEXT, END_BEFORE_START,
     END_TOLERANCE_MS, ENTRY_TOO_LONG, INVALID_ENTRY, INVALID_TIME, MAX_ANSWER_BYTES, MAX_ENTRIES,
-    MAX_ENTRY_CHARS, MAX_SPEAKER_CHARS, NOT_ASKED, OVERLAPPING_SPEECH, PAST_DURATION,
-    PAST_ENTRY_LIMIT, REPEATED_KEY,
+    MAX_ENTRY_CHARS, MAX_SPEAKER_CHARS, NOT_ASKED, OVERLAPPING_SPEECH, PART_NOT_READ,
+    PAST_DURATION, PAST_ENTRY_LIMIT, REPEATED_KEY,
 };
 pub use probe::{
     probe_as, sniff, Container, Probe, Track, TrackKind, Unreadable, MAX_STEPS, MAX_TRACKS,
@@ -52,6 +53,11 @@ pub use request::{
     mime, request, Options, Request, AUDIO_TOKENS_PER_SECOND, DEFAULT_MAX_DURATION_MS,
     DEFAULT_MAX_VIDEO_DURATION_MS, ENVELOPE_BYTES, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES,
     VIDEO_TOKENS_PER_SECOND,
+};
+pub use split::{
+    frame_figure, frame_part, read_split, sendable, split, time_frame_readings, Frame,
+    FrameOptions, FrameReport, Kept, Part, Split, SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS,
+    MAX_PACKETS, MAX_PARTS, THRESHOLD,
 };
 
 use std::fmt;
@@ -135,6 +141,9 @@ pub enum MediaError {
     NoDuration { container: Container },
     /// Longer than [`Options::max_duration_ms`].
     TooLong { duration_ms: u64, limit_ms: u64 },
+    /// Longer than [`SplitOptions::max_duration_ms`], or cut into more than
+    /// [`MAX_PARTS`] parts: too long to be read in parts.
+    TooLongToSplit { duration_ms: u64, limit_ms: u64 },
     /// Its request would be past [`Options::max_request_bytes`].
     TooLarge { request_bytes: u64, limit: u64 },
     /// The model gave no answer.
@@ -161,15 +170,24 @@ impl fmt::Display for MediaError {
             MediaError::TooLong { duration_ms, limit_ms } => write!(
                 f,
                 "the recording lasts {}, past the {} one model call is given (a transcript longer than \
-                 that risks being cut short); cut it into parts (not done by fdoc yet), or raise the limit",
+                 that risks being cut short); read it in parts (`fdoc convert` does on its own past the \
+                 limit, through `fluree_doc_media::split`), or raise the limit",
+                request::clock(*duration_ms),
+                request::clock(*limit_ms)
+            ),
+            MediaError::TooLongToSplit { duration_ms, limit_ms } => write!(
+                f,
+                "the recording lasts {}, past the {} a recording is read in parts up to (each part \
+                 is one model call); cut it shorter, or raise the limit",
                 request::clock(*duration_ms),
                 request::clock(*limit_ms)
             ),
             MediaError::TooLarge { request_bytes, limit } => write!(
                 f,
                 "its request would be {}, past the {} a model takes inline (the file is sent \
-                 base64-encoded, four bytes for three); cut it into parts under the limit (not done by \
-                 fdoc yet), or send it through the provider's file API: this library uploads nothing",
+                 base64-encoded, four bytes for three); read it in parts under the limit (`fdoc convert` \
+                 does on its own past the limit, through `fluree_doc_media::split`), or send it \
+                 through the provider's file API: this library uploads nothing",
                 megabytes(*request_bytes),
                 megabytes(*limit)
             ),
@@ -192,11 +210,11 @@ pub fn probe(data: &[u8]) -> Result<Probe, MediaError> {
     })
 }
 
-/// Read the recording `data` with `model`: [`probe()`], [`request()`], one
-/// call to `model`, [`place`].
+/// Read the recording `data` with `model`: [`sendable`] (an AIFF rewrapped
+/// as WAV), [`request()`], one call to `model`, [`place`].
 pub fn read(data: &[u8], options: &Options, model: &dyn Model) -> Result<Reading, MediaError> {
-    let probe = probe(data)?;
+    let (data, probe) = sendable(data)?;
     let request = request(&probe, options)?;
-    let answer = model.answer(data, &request).map_err(MediaError::Model)?;
+    let answer = model.answer(&data, &request).map_err(MediaError::Model)?;
     place(&probe, &request, &answer, model.name())
 }

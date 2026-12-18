@@ -168,8 +168,9 @@ pub struct Request {
 /// `m4a`, `mpeg`, `mpga`, `mp4`, `ogg`, `pcm`, `wav`, `webm`; video
 /// `x-flv`, `quicktime`, `mpeg`, `mpegs`, `mpg`, `mp4`, `webm`, `wmv`,
 /// `3gpp`, and, in its request reference, `avi`. The Gemini API lists
-/// `aac`, `aiff` and `opus` besides, which Vertex does not: AIFF is refused,
-/// as no type of Vertex's names it. A container listed only as video is
+/// `aac`, `aiff` and `opus` besides, which Vertex does not: AIFF is refused
+/// here, as no type of Vertex's names it; [`crate::sendable`] rewraps an
+/// AIFF of PCM as WAV first. A container listed only as video is
 /// declared as video when it holds sound alone.
 pub fn mime(probe: &Probe) -> Result<&'static str, String> {
     let video = probe.has_video();
@@ -177,7 +178,8 @@ pub fn mime(probe: &Probe) -> Result<&'static str, String> {
         Container::Wav => "audio/wav",
         Container::Aiff => {
             return Err(
-                "Vertex AI lists no media type for AIFF; convert it to WAV or FLAC, which it takes"
+                "Vertex AI lists no media type for AIFF; rewrap it as WAV first \
+                 (`fluree_doc_media::sendable` does, for PCM)"
                     .into(),
             )
         }

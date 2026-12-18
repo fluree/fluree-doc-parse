@@ -12,16 +12,16 @@
 
 use std::fmt;
 
-mod aiff;
+pub(crate) mod aiff;
 mod asf;
-mod bmff;
-mod ebml;
-mod flac;
+pub(crate) mod bmff;
+pub(crate) mod ebml;
+pub(crate) mod flac;
 mod flv;
-mod mpeg_audio;
-mod mpeg_ts;
-mod ogg;
-mod riff;
+pub(crate) mod mpeg_audio;
+pub(crate) mod mpeg_ts;
+pub(crate) mod ogg;
+pub(crate) mod riff;
 
 /// The most elements (boxes, chunks, pages, tags, packets) a reading walks
 /// in one file: a bound on its time whatever the file's structure, far

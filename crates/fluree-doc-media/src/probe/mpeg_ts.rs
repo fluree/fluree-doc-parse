@@ -28,7 +28,7 @@ const WINDOW: usize = 4 << 20;
 const SYNCED: usize = 5;
 
 /// The packet size and the offset of the first sync byte.
-fn layout(data: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn layout(data: &[u8]) -> Option<(usize, usize)> {
     [(188, 0), (192, 4)]
         .into_iter()
         .find(|&(size, off)| (0..SYNCED).all(|i| data.get(off + i * size) == Some(&0x47)))
@@ -43,7 +43,7 @@ pub(super) fn sniff(data: &[u8]) -> Option<Container> {
 
 /// A transport packet's PID, whether it opens a payload unit, and its
 /// payload; its clock reference if it carries one.
-fn packet(p: &[u8]) -> Option<(u16, bool, &[u8], Option<u64>)> {
+pub(crate) fn packet(p: &[u8]) -> Option<(u16, bool, &[u8], Option<u64>)> {
     if p.len() < 188 || p[0] != 0x47 {
         return None;
     }
@@ -76,7 +76,7 @@ fn packet(p: &[u8]) -> Option<(u16, bool, &[u8], Option<u64>)> {
 
 /// A PSI section opening a payload: its table ID and its body (after the
 /// five bytes that follow the length), within the packet.
-fn section(payload: &[u8]) -> Option<(u8, &[u8])> {
+pub(crate) fn section(payload: &[u8]) -> Option<(u8, &[u8])> {
     let pointer = usize::from(*payload.first()?);
     let s = payload.get(1 + pointer..)?;
     let table = *s.first()?;
@@ -86,7 +86,7 @@ fn section(payload: &[u8]) -> Option<(u8, &[u8])> {
     Some((table, body))
 }
 
-fn stream_type(t: u8) -> Option<(TrackKind, &'static str)> {
+pub(crate) fn stream_type(t: u8) -> Option<(TrackKind, &'static str)> {
     use TrackKind::{Audio, Video};
     Some(match t {
         0x01 => (Video, "MPEG-1 video"),
@@ -195,7 +195,7 @@ pub(super) fn ts(data: &[u8]) -> Result<Probe, Unreadable> {
 }
 
 /// A pack header at `at`: its system clock reference (90 kHz) and its length.
-fn pack(data: &[u8], at: usize) -> Option<(u64, usize)> {
+pub(crate) fn pack(data: &[u8], at: usize) -> Option<(u64, usize)> {
     let b = data.get(at..at + 14)?;
     if b[0..4] != [0, 0, 1, 0xBA] {
         return None;

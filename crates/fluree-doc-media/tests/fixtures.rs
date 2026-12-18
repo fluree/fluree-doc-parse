@@ -25,7 +25,8 @@ const EXPECTED: &[(&str, Container, &[&str], u64, u64, &str)] = &[
         &["PCM"],
         2000,
         0,
-        // Vertex lists no type for AIFF: read, and not sent.
+        // Vertex lists no type for AIFF: read, and sent only rewrapped as
+        // WAV (`sendable`, tests/split.rs).
         "-",
     ),
     (

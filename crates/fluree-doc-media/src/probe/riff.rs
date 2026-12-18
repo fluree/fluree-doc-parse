@@ -19,16 +19,16 @@ pub(super) fn sniff(data: &[u8]) -> Option<Container> {
 /// A chunk: its id, and its data as the file holds it, cut at the end of
 /// the data it sits in when its declared size runs past it (a file cut
 /// short, a size a streaming writer left at its maximum).
-struct Chunk<'a> {
-    id: [u8; 4],
-    data: &'a [u8],
+pub(crate) struct Chunk<'a> {
+    pub(crate) id: [u8; 4],
+    pub(crate) data: &'a [u8],
     /// Its declared size, which may be more than `data` holds.
-    declared: u64,
+    pub(crate) declared: u64,
 }
 
 /// The chunks of `data`, in order, each padded to an even size as RIFF
 /// pads them, at most `limit` of them.
-fn chunks(data: &[u8], limit: usize) -> Vec<Chunk<'_>> {
+pub(crate) fn chunks(data: &[u8], limit: usize) -> Vec<Chunk<'_>> {
     let mut out = Vec::new();
     let mut c = Cursor::new(data);
     while out.len() < limit {
@@ -55,10 +55,10 @@ fn chunks(data: &[u8], limit: usize) -> Vec<Chunk<'_>> {
 
 /// The most chunks read at one level: a WAV file holds a handful, an AVI
 /// header a few per stream.
-const MAX_CHUNKS: usize = 4096;
+pub(crate) const MAX_CHUNKS: usize = 4096;
 
 /// The name of a codec a `WAVEFORMATEX` tag names.
-pub(super) fn wave_codec(tag: u16) -> String {
+pub(crate) fn wave_codec(tag: u16) -> String {
     match tag {
         0x0001 => "PCM".into(),
         0x0002 => "MS ADPCM".into(),
@@ -209,7 +209,7 @@ pub(super) fn avi(data: &[u8]) -> Result<Probe, Unreadable> {
 }
 
 /// The name of a video codec a four-character code names.
-pub(super) fn video_fourcc(code: &[u8; 4]) -> String {
+pub(crate) fn video_fourcc(code: &[u8; 4]) -> String {
     let upper: Vec<u8> = code.iter().map(u8::to_ascii_uppercase).collect();
     match &upper[..] {
         b"H264" | b"X264" | b"AVC1" => "H.264".into(),

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Audio and video to Fluree document elements: the container read without decoding, the request a multimodal model is sent, and its answer placed on one timeline"
+description = "Audio and video to Fluree document elements: the container read without decoding, the request a multimodal model is sent, its answer placed on one timeline, and a recording cut into parts and frames"
 
 [dependencies]
 fluree-doc-model.workspace = true
@@ -12,3 +12,30 @@ fluree-doc-model.workspace = true
 fluree-doc-transcript.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Frames kept are sent as JPEGs (MIT or Apache-2.0). Encoding only.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# VP8 keyframes (MIT or Apache-2.0, pure Rust).
+image-webp = { version = "0.2", optional = true }
+# AV1 (BSD-2-Clause, pure Rust; built without its assembly). Its interface
+# is dav1d's C one, and `libc` names its error codes.
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"], optional = true }
+libc = { version = "0.2", optional = true }
+# H.264 (BSD-2-Clause code; H.264 itself is patent-encumbered, see the
+# `h264` feature below). Compiles Cisco's OpenH264 from source.
+openh264 = { version = "0.9", optional = true }
+
+[features]
+default = ["vp8"]
+# VP8 keyframes, through image-webp's decoder.
+vp8 = ["dep:image-webp"]
+# AV1 frames, through rav1d. Off by default: it is a large build, and its
+# interface is called through `unsafe` (its C one).
+av1 = ["dep:rav1d", "dep:libc"]
+# H.264 frames, through OpenH264 compiled from source. OFF BY DEFAULT, and
+# meant to stay so in anything published: H.264 is covered by patents
+# (pooled by Via LA, royalties past 100,000 units a year). Cisco's royalty
+# coverage applies only to Cisco's own prebuilt OpenH264 binary, downloaded
+# separately onto an end user's device; a build from source, which this is,
+# carries none, and neither does a server. A product enabling `h264` takes
+# that licensing on itself. See docs/inputs/audio-video.md.
+h264 = ["dep:openh264"]

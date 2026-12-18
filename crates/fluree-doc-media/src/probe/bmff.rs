@@ -31,14 +31,14 @@ fn media_brand(b: &[u8; 4]) -> bool {
 }
 
 /// A box: its type and its body, cut at the end of what holds it.
-struct Bx<'a> {
-    kind: [u8; 4],
-    body: &'a [u8],
+pub(crate) struct Bx<'a> {
+    pub(crate) kind: [u8; 4],
+    pub(crate) body: &'a [u8],
 }
 
 /// The boxes of `data`, one after the other, `steps` counting every box
 /// read against [`super::MAX_STEPS`] across the whole file.
-fn boxes<'a>(data: &'a [u8], steps: &mut usize) -> Vec<Bx<'a>> {
+pub(crate) fn boxes<'a>(data: &'a [u8], steps: &mut usize) -> Vec<Bx<'a>> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while *steps < super::MAX_STEPS {
@@ -70,7 +70,7 @@ fn boxes<'a>(data: &'a [u8], steps: &mut usize) -> Vec<Bx<'a>> {
     out
 }
 
-fn child<'l, 'a>(list: &'l [Bx<'a>], kind: &[u8; 4]) -> Option<&'l Bx<'a>> {
+pub(crate) fn child<'l, 'a>(list: &'l [Bx<'a>], kind: &[u8; 4]) -> Option<&'l Bx<'a>> {
     list.iter().find(|b| &b.kind == kind)
 }
 
@@ -450,7 +450,7 @@ fn object_type(esds: &[u8]) -> Option<u8> {
     c.u8()
 }
 
-fn object_name(oti: u8) -> Option<&'static str> {
+pub(crate) fn object_name(oti: u8) -> Option<&'static str> {
     Some(match oti {
         0x40 | 0x66..=0x68 => "AAC",
         0x69 | 0x6B => "MP3",
@@ -467,7 +467,7 @@ fn object_name(oti: u8) -> Option<&'static str> {
     })
 }
 
-fn sample_name(code: &[u8; 4]) -> String {
+pub(crate) fn sample_name(code: &[u8; 4]) -> String {
     match code {
         b"avc1" | b"avc3" => "H.264".into(),
         b"hvc1" | b"hev1" => "H.265".into(),
