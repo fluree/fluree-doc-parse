@@ -452,6 +452,54 @@ fn the_text_a_video_shows_is_read_on_this_machine_once_for_the_time_it_is_shown(
     assert_eq!(figures, 6, "{doco}");
 }
 
+/// `slides.mp4`, its index moved before its pictures, as a file made to be
+/// downloaded has it, encoded with no slide apart from the others.
+fn downloadable(dir: &Path) -> Vec<u8> {
+    let file = dir.join("whole.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-i", fixture("slides.mp4").to_str().unwrap()])
+        .args(["-vf", "noise=alls=20:allf=t", "-c:v", "mpeg4", "-g", "5"])
+        .args(["-movflags", "+faststart"])
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::read(file).unwrap()
+}
+
+#[test]
+fn a_picture_cut_short_ends_where_its_file_does() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("picture-cut", &[]);
+    let whole = downloadable(&dir);
+    let cut = &whole[..whole.len() * 6 / 10];
+    let video = dir.join("cut.mp4");
+    std::fs::write(dir.join("cut.srt"), SEG_SRT).unwrap();
+    std::fs::create_dir_all(dir.join("words")).unwrap();
+    for i in 1..120 {
+        let read = r#"{"width": 320, "height": 180, "words":
+            [{"text": "Harbour news", "box": [20, 20, 200, 40], "conf": 0.98}]}"#;
+        std::fs::write(dir.join(format!("words/cut_m{i}.json")), read).unwrap();
+    }
+    let read = |bytes: &[u8]| {
+        std::fs::write(&video, bytes).unwrap();
+        let words = dir.join("words");
+        let args = ["--ocr-words", words.to_str().unwrap(), "--on-screen"];
+        ok(&convert(
+            &dir,
+            &video,
+            &[&args[..], &["-f", "doco"]].concat(),
+        ))
+    };
+    let (doco, err) = read(cut);
+    let shown = timed(&doco).0.into_iter().find(|t| t.0 == "Harbour news");
+    let (_, start, end) = shown.unwrap();
+    assert!(start == 0 && (40_000..80_000).contains(&end), "{end}");
+    assert_eq!(err.matches("warning").count(), 1, "{err}");
+}
+
 /// What keeps the picture from being read is said once, with why.
 #[test]
 fn a_picture_not_decoded_is_said_once() {

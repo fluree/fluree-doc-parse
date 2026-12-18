@@ -577,6 +577,14 @@ fn cut(
             match decode("its picture") {
                 Ok((ffmpeg, input)) => {
                     let start_ms = start_us / 1000;
+                    // Where its file ends before it does, its last frame
+                    // lasts to there.
+                    let video = match &demuxed {
+                        Some(Ok(d)) => d.video.as_ref(),
+                        _ => None,
+                    };
+                    let ends = video.and_then(|v| picture_held_ms(data, probe.container, v));
+                    let duration = ends.unwrap_or(duration).min(duration);
                     let lasts = duration.saturating_sub(start_ms);
                     let (mut frames, mut report) =
                         frames::select(ffmpeg, input, &options.frames, lasts);
@@ -763,14 +771,11 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
         | Container::Avi) => {
             let d = demux::demux(data, c, None).ok()?;
             let tracks = || [&d.audio, &d.video].into_iter().flatten();
-            // An AVI file's index is not read: its first list's size tells.
-            let riff = data.get(4..8).and_then(|b| b.try_into().ok());
-            let past = riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len());
             let ends = |s: &demux::Stream| s.packets.iter().map(|p| s.shown_us(p)).max();
             // Not one whose packets are more than are listed.
             let cut = |s: &&demux::Stream| s.truncated && s.packets.len() < MAX_PACKETS;
             match c {
-                Container::Avi if past => tracks().filter_map(ends).max().unwrap_or(0),
+                Container::Avi if riff_cut(data) => tracks().filter_map(ends).max().unwrap_or(0),
                 Container::Avi => return None,
                 Container::Matroska | Container::WebM => {
                     tracks().find(cut)?;
@@ -793,6 +798,25 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
         _ => return None,
     } / 1000;
     (stated >= held.saturating_add(1000)).then_some(held)
+}
+
+/// Whether the AVI file `data` ends before it states: its index is not read,
+/// its first list's size tells.
+fn riff_cut(data: &[u8]) -> bool {
+    let riff = data.get(4..8).and_then(|b| b.try_into().ok());
+    riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len())
+}
+
+/// To where the pictures of `video` are there, in milliseconds, where its
+/// file, `data`, ends before they do.
+fn picture_held_ms(data: &[u8], container: Container, video: &demux::Stream) -> Option<u64> {
+    // Not one whose packets are more than are listed.
+    let cut = match container {
+        Container::Avi => riff_cut(data),
+        _ => video.truncated && video.packets.len() < MAX_PACKETS,
+    };
+    let shown = video.packets.iter().map(|p| video.shown_us(p)).max()?;
+    cut.then_some(shown / 1000)
 }
 
 /// Put what was read in each frame at the frame's time: the elements placed

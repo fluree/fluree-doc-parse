@@ -268,6 +268,11 @@ fn select_within(
         }
     });
     let stopped_ms = full_ms.or(run.stopped_ms);
+    // What comes after a failure is not seen: the last is an instant.
+    let end_ms = match run.error {
+        Some(_) => 0,
+        None => stopped_ms.unwrap_or(end_ms),
+    };
     let ends: Vec<u64> = out.iter().skip(1).map(|f| f.time_ms).collect();
     for (i, f) in out.iter_mut().enumerate() {
         f.end_ms = ends.get(i).copied().unwrap_or(end_ms).max(f.time_ms);
@@ -304,5 +309,34 @@ mod tests {
         assert_eq!(some.len(), 10);
         // Said as any frame left out is.
         assert_eq!(report.stopped_at_ms, Some(all[10].time_ms));
+        // And the last one kept does not last past it.
+        assert_eq!(some[9].end_ms, all[10].time_ms);
+    }
+
+    /// What ffmpeg did not come to is not seen: the last frame it gave is
+    /// not said to last to the end.
+    #[cfg(unix)]
+    #[test]
+    fn the_last_frame_before_a_failure_is_an_instant() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = Ffmpeg::find(None, Default::default()) {
+            assert!(std::env::var_os("FDOC_TEST_FFMPEG").is_none(), "{e}");
+            return eprintln!("SKIPPED, nothing is tested: {e}");
+        }
+        let dir = std::env::temp_dir().join(format!("fdoc-fails-midway-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fails = dir.join("ffmpeg");
+        std::fs::write(&fails, "#!/bin/sh\nffmpeg \"$@\" && [ $# -lt 9 ]\n").unwrap();
+        std::fs::set_permissions(&fails, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ffmpeg = Ffmpeg::find(Some(&fails), Default::default()).unwrap();
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slides.mp4");
+        let input = Input::file(&file, Demuxer::Mov);
+        let o = FrameOptions::for_text(Some(100_000));
+        let (frames, report) = select(&ffmpeg, &input, &o, 100_000);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(report.cut_short && report.error.is_some());
+        let last = frames.last().unwrap();
+        assert_eq!(last.end_ms, last.time_ms);
+        assert!(last.time_ms > 90_000);
     }
 }
