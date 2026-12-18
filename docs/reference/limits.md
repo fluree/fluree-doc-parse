@@ -285,7 +285,7 @@ nothing, and never reads the document short:
   are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
-  `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an e-mail's), by OCR or a model:
+  `.docx`'s, an `.xlsx`'s, a `.ppt`'s, an e-mail's), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
   the pictures before it, left, in the order they are first drawn (a

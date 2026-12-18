@@ -28,21 +28,10 @@
 //! workbook's cells are, through its format code: each cell shows what the
 //! chart shows and keeps what the cache stores (`datums`), and a series
 //! whose cells were deleted since (`#REF!`) is no column.
-//!
-//! **A picture is a figure.** A `p:pic` on a slide is an empty
-//! `doco:Figure` where it sits in the slide's order, its alternative text
-//! (`descr`) its text, and its image listed as [`Media`] by the part the
-//! slide's relationships name ([`parse_package_within`]), so a caller reads
-//! it (OCR, a description) as it reads a DOCX's pictures. A picture filling
-//! a shape or a slide's background is decoration, and not listed.
 
 use fluree_doc_model::budget::{Budget, TooLarge};
-use fluree_doc_model::{Datum, DocumentInfo, Element, Media};
-use fluree_doc_ooxml::{attr, local};
-/// The opened package [`parse_package_within`] reads, and the bytes of an
-/// image part it lists, whole or only its first, as the DOCX and XLSX
-/// readers give them.
-pub use fluree_doc_ooxml::{read_media, read_media_head, Package};
+use fluree_doc_model::{Datum, DocumentInfo, Element};
+use fluree_doc_ooxml::{attr, local, Package};
 use fluree_doc_xlsx::{custom_fmt, NumFmt};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -94,24 +83,12 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, PptxError> {
 /// properties, read from the one opening of the package.
 pub fn parse_with_info(bytes: &[u8]) -> Result<(Vec<Element>, DocumentInfo), PptxError> {
     let mut pkg = Package::open(bytes).map_err(PptxError::Zip)?;
-    parse_package_within(&mut pkg, &mut Budget::default())
-        .map(|(elements, info, _)| (elements, info))
-}
-
-/// [`parse_with_info`] of an opened package, within `budget`, with the
-/// pictures its slides place ([`Media`]): each `p:pic`'s figure
-/// (`figure-<slide>-<n>`, `n` counted through the deck from 1) and the part
-/// its image is, for a caller to read
-/// ([`fluree_doc_ooxml::read_pictures`]).
-pub fn parse_package_within(
-    pkg: &mut Package<'_>,
-    budget: &mut Budget,
-) -> Result<(Vec<Element>, DocumentInfo, Vec<Media>), PptxError> {
     // What the deck makes, slide by slide, is spent from one budget as it
     // is made, and each part it is read from, inflated whole, before: a
     // slide listed a thousand times is read a thousand times, and its
     // relationships once.
-    let (parts, slides) = slide_parts(pkg, budget)?;
+    let mut budget = Budget::default();
+    let (parts, slides) = slide_parts(&mut pkg, &mut budget)?;
     if slides.is_empty() {
         return Err(PptxError::NoSlides);
     }
@@ -129,17 +106,10 @@ pub fn parse_package_within(
     // Each slide's notes part, by the slide's own relationship to it
     // (`notesSlide3` can be slide 4's), found with its charts.
     let mut slide_notes: HashMap<usize, Option<String>> = HashMap::new();
-    // Each slide's image relationships, found with its charts: its
-    // pictures name their images by them. Only those are kept, a slide's
-    // relationships being a few images but possibly a great many charts.
-    let mut slide_rels: HashMap<usize, Vec<fluree_doc_ooxml::Relationship>> = HashMap::new();
     let mut notes = Vec::new();
-    let mut media = Vec::new();
-    let mut pictures = Pictures::default();
-    let names = fluree_doc_ooxml::PartNames::new(pkg);
     for (idx, at) in slides.iter().enumerate() {
         let name = &parts[*at];
-        let Some(xml) = pkg.read_within(name, budget)? else {
+        let Some(xml) = pkg.read_within(name, &mut budget)? else {
             continue;
         };
         if !slide_charts.contains_key(at) {
@@ -147,8 +117,7 @@ pub fn parse_package_within(
             // relationship id, so resolve those before walking it.
             let mut by_id: HashMap<String, String> = HashMap::new();
             let mut notes_part = None;
-            let rels = pkg.relationships(name).map_err(PptxError::Zip)?;
-            for r in rels.iter().cloned() {
+            for r in pkg.relationships(name).map_err(PptxError::Zip)? {
                 if notes_part.is_none() && r.is("notesSlide") && !r.external {
                     notes_part = Some(r.target.clone());
                 }
@@ -156,8 +125,8 @@ pub fn parse_package_within(
                     continue;
                 }
                 if !parsed.contains_key(&r.target) {
-                    let chart = match pkg.read_within(&r.target, budget)? {
-                        Some(cx) => parse_chart(&cx, budget)?,
+                    let chart = match pkg.read_within(&r.target, &mut budget)? {
+                        Some(cx) => parse_chart(&cx, &mut budget)?,
                         None => None,
                     };
                     parsed.insert(r.target.clone(), chart);
@@ -170,46 +139,24 @@ pub fn parse_package_within(
             }
             slide_charts.insert(*at, by_id);
             slide_notes.insert(*at, notes_part);
-            slide_rels.insert(*at, rels.into_iter().filter(|r| r.is("image")).collect());
         }
         // The slide's speaker notes, read within the deck's budget as the
         // slide is, and spent as the slide's text is.
         if let Some(part) = &slide_notes[at] {
-            if let Some(nx) = pkg.read_within(part, budget)? {
-                notes.extend(parse_notes(&nx, idx, budget)?);
+            if let Some(nx) = pkg.read_within(part, &mut budget)? {
+                notes.extend(parse_notes(&nx, idx, &mut budget)?);
             }
         }
         let by_id = &slide_charts[at];
         let chart = |id: &str| parsed.get(by_id.get(id)?)?.as_ref();
-        out.extend(parse_slide(&xml, idx, &chart, &mut pictures, budget)?);
-        // Each picture's image, by the slide's relationship its blip names.
-        let rels = fluree_doc_ooxml::Relations::new(&slide_rels[at]);
-        for (figure, rid) in pictures.placed.drain(..) {
-            media.push(Media {
-                figure,
-                source: names.resolve(&rels, &rid, budget)?,
-                index: 0,
-            });
-        }
+        out.extend(parse_slide(&xml, idx, &chart, &mut budget)?);
     }
     // After the last slide, in slide order: see `Element::notes_for`.
     out.extend(notes);
     for (i, e) in out.iter_mut().enumerate() {
         e.id = format!("elem-{:05}", i + 1);
     }
-    Ok((out, pkg.info(), media))
-}
-
-/// The pictures a deck's slides place, as they are read: counted through
-/// the deck, so each figure's id, and the name its image goes by
-/// ([`Media::tag`]), is the deck's alone.
-#[derive(Default)]
-struct Pictures {
-    /// Figures made so far, in the whole deck.
-    count: usize,
-    /// The figures the slide being read placed, each with the relationship
-    /// id its image is named by, to be resolved against the slide's.
-    placed: Vec<(String, String)>,
+    Ok((out, pkg.info()))
 }
 
 /// The package's part names, and the deck's slides among them, in its
@@ -700,13 +647,7 @@ pub fn parse_slide_with_charts(
     for (id, chart) in &parsed {
         by_id.entry(id.as_str()).or_insert(chart);
     }
-    parse_slide(
-        xml,
-        page,
-        &|id| by_id.get(id).copied(),
-        &mut Pictures::default(),
-        &mut budget,
-    )
+    parse_slide(xml, page, &|id| by_id.get(id).copied(), &mut budget)
 }
 
 /// [`parse_slide_with_charts`], what the slide makes spent from the deck's
@@ -715,14 +656,10 @@ pub fn parse_slide_with_charts(
 /// `chart` finds the chart a frame names by relationship id in one lookup:
 /// a scan of the slide's charts for each frame made the slide's cost their
 /// product.
-/// A picture (`p:pic`) is a `doco:Figure` where it ends, its alternative
-/// text its text, listed in `pictures` with the relationship id of its
-/// image (`a:blip r:embed`).
 fn parse_slide<'c>(
     xml: &str,
     page: usize,
     chart: &dyn Fn(&str) -> Option<&'c Chart>,
-    pictures: &mut Pictures,
     budget: &mut Budget,
 ) -> Result<Vec<Element>, PptxError> {
     let mut r = Reader::from_str(xml);
@@ -748,14 +685,6 @@ fn parse_slide<'c>(
     // `out` at each paragraph of its shape: a subtitle of many paragraphs
     // made that a scan of the slide for each.
     let mut subtitled = false;
-    // The picture being read: its alternative text, and its image's
-    // relationship id once its blip is read.
-    let mut pic: Option<(String, Option<String>)> = None;
-    // Inside an `mc:AlternateContent`: whether in its fallback, and whether
-    // its choice placed a picture. A picture a fallback repeats for readers
-    // that cannot show the choice (a 3D model's, an ink drawing's still) is
-    // the same picture, and is not listed twice.
-    let (mut in_fallback, mut choice_pic) = (false, false);
 
     loop {
         match r.read_event_into(&mut buf) {
@@ -777,21 +706,6 @@ fn parse_slide<'c>(
                 }
                 "pPr" => {
                     para_level = attr(&e, "lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
-                }
-                "AlternateContent" => choice_pic = false,
-                "Fallback" => in_fallback = true,
-                "pic" if !(in_fallback && choice_pic) => pic = Some((String::new(), None)),
-                "cNvPr" => {
-                    if let Some((alt, _)) = pic.as_mut() {
-                        *alt = attr(&e, "descr").unwrap_or_default();
-                    }
-                }
-                "blip" => {
-                    if let Some((_, rid)) = pic.as_mut() {
-                        if rid.is_none() {
-                            *rid = attr(&e, "embed");
-                        }
-                    }
                 }
                 "buChar" | "buAutoNum" => para_bullet = true,
                 "buNone" => para_bullet = false,
@@ -830,20 +744,6 @@ fn parse_slide<'c>(
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 "t" => in_text = false,
-                "Fallback" => in_fallback = false,
-                "pic" => {
-                    if let Some((alt, Some(rid))) = pic.take() {
-                        choice_pic |= !in_fallback;
-                        let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
-                        pictures.count += 1;
-                        let id = format!("figure-{page}-{}", pictures.count);
-                        budget.spend_text(&rid)?;
-                        let mut f = element("doco:Figure", alt, None, page);
-                        f.figure = Some(id.clone());
-                        keep(&mut out, f, budget)?;
-                        pictures.placed.push((id, rid));
-                    }
-                }
                 "p" => {
                     if in_cell {
                         if !cell.text.is_empty() && !cell.text.ends_with(' ') {
@@ -1915,7 +1815,7 @@ mod tests {
             "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{wide}{tall}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
         ));
         let mut small = Budget::new(1 << 30, 0);
-        let err = parse_slide(&x, 0, &|_| None, &mut Pictures::default(), &mut small).unwrap_err();
+        let err = parse_slide(&x, 0, &|_| None, &mut small).unwrap_err();
         assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
     }
 
@@ -1930,8 +1830,7 @@ mod tests {
         ));
         let cell = fluree_doc_model::budget::CELL_BYTES;
         let mut small = Budget::new(10_000 * cell, 0);
-        let err =
-            parse_slide(&open, 0, &|_| None, &mut Pictures::default(), &mut small).unwrap_err();
+        let err = parse_slide(&open, 0, &|_| None, &mut small).unwrap_err();
         assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
         // A table that ends is spent at its grid, what it was spent at as
         // it was read part of it, not on top: 3,000 cells and 1,000 rows
@@ -1947,133 +1846,10 @@ mod tests {
             fluree_doc_model::budget::ELEMENT_BYTES,
         );
         let mut fits = Budget::new(4_100 * cell + element + 3_000 * node, 0);
-        parse_slide(&x, 0, &|_| None, &mut Pictures::default(), &mut fits).unwrap();
+        parse_slide(&x, 0, &|_| None, &mut fits).unwrap();
         // Those nodes are spent: a budget short of them refuses it.
         let mut short = Budget::new(4_100 * cell + element + 2_000 * node, 0);
-        let err = parse_slide(&x, 0, &|_| None, &mut Pictures::default(), &mut short).unwrap_err();
+        let err = parse_slide(&x, 0, &|_| None, &mut short).unwrap_err();
         assert!(matches!(err, PptxError::TooLarge(_)), "{err}");
-    }
-
-    #[test]
-    fn a_picture_on_a_slide_is_a_figure_whose_image_is_listed_by_its_part() {
-        let image = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-        let slide_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
-        let pic = |rid: &str, alt: &str| {
-            format!(
-                "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Picture 3\" descr=\"{alt}\"/></p:nvPicPr>\
-                 <p:blipFill><a:blip r:embed=\"{rid}\"/></p:blipFill></p:pic>"
-            )
-        };
-        // A shape filled with a picture is decoration: not listed.
-        let filled =
-            "<p:sp><p:spPr><a:blipFill><a:blip r:embed=\"rId2\"/></a:blipFill></p:spPr></p:sp>";
-        let parts = vec![
-            (
-                "ppt/presentation.xml".to_string(),
-                format!(
-                    "<p:presentation {NS}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/>\
-                     <p:sldId id=\"257\" r:id=\"rId2\"/></p:sldIdLst></p:presentation>"
-                ),
-            ),
-            (
-                "ppt/_rels/presentation.xml.rels".to_string(),
-                format!(
-                    "<Relationships><Relationship Id=\"rId1\" Type=\"{slide_rel}\" Target=\"slides/slide1.xml\"/>\
-                     <Relationship Id=\"rId2\" Type=\"{slide_rel}\" Target=\"slides/slide2.xml\"/></Relationships>"
-                ),
-            ),
-            (
-                "ppt/slides/slide1.xml".to_string(),
-                slide(&format!(
-                    "{}{}{filled}",
-                    shape(None, &para("Our harbour")),
-                    pic("rId2", "A  harbour\n at dusk")
-                )),
-            ),
-            (
-                "ppt/slides/_rels/slide1.xml.rels".to_string(),
-                format!(
-                    "<Relationships><Relationship Id=\"rId2\" Type=\"{image}\" Target=\"../media/image1.png\"/></Relationships>"
-                ),
-            ),
-            (
-                "ppt/slides/slide2.xml".to_string(),
-                slide(&format!("{}{}", pic("rId5", ""), pic("rId9", "gone"))),
-            ),
-            (
-                "ppt/slides/_rels/slide2.xml.rels".to_string(),
-                format!(
-                    "<Relationships><Relationship Id=\"rId5\" Type=\"{image}\" Target=\"../media/image1.png\"/></Relationships>"
-                ),
-            ),
-            ("ppt/media/image1.png".to_string(), "not really a png".to_string()),
-        ];
-        let bytes = package(&parts);
-        let mut pkg = Package::open(&bytes).unwrap();
-        let (els, _, media) = parse_package_within(&mut pkg, &mut Budget::default()).unwrap();
-        let figures: Vec<(&str, Option<&str>, usize)> = els
-            .iter()
-            .filter(|e| e.kind == "doco:Figure")
-            .map(|e| (e.text.as_str(), e.figure.as_deref(), e.page))
-            .collect();
-        assert_eq!(
-            figures,
-            [
-                ("A harbour at dusk", Some("figure-0-1"), 0),
-                ("", Some("figure-1-2"), 1),
-                ("gone", Some("figure-1-3"), 1),
-            ]
-        );
-        let listed: Vec<(&str, &fluree_doc_model::MediaSource, String)> = media
-            .iter()
-            .map(|m| (m.figure.as_str(), &m.source, m.tag()))
-            .collect();
-        use fluree_doc_model::MediaSource::{Missing, Part};
-        assert_eq!(
-            listed,
-            [
-                (
-                    "figure-0-1",
-                    &Part("ppt/media/image1.png".into()),
-                    "m1".to_string()
-                ),
-                (
-                    "figure-1-2",
-                    &Part("ppt/media/image1.png".into()),
-                    "m2".to_string()
-                ),
-                ("figure-1-3", &Missing("rId9".into()), "m3".to_string()),
-            ]
-        );
-        // The deck's text is as it was: the figure after the slide's text.
-        assert_eq!(els[0].text, "Our harbour");
-        // Read through `parse`, the same figures.
-        let parsed: Vec<(String, Option<String>)> = (parse(&bytes).unwrap().into_iter())
-            .map(|e| (e.text, e.figure))
-            .collect();
-        let read: Vec<(String, Option<String>)> =
-            els.into_iter().map(|e| (e.text, e.figure)).collect();
-        assert_eq!(parsed, read);
-    }
-
-    #[test]
-    fn a_picture_a_fallback_repeats_is_listed_once() {
-        let pic = |rid: &str| {
-            format!("<p:pic><p:blipFill><a:blip r:embed=\"{rid}\"/></p:blipFill></p:pic>")
-        };
-        let xml = slide(&format!(
-            "<mc:AlternateContent><mc:Choice Requires=\"p14\">{}</mc:Choice>\
-             <mc:Fallback>{}</mc:Fallback></mc:AlternateContent>\
-             <mc:AlternateContent><mc:Choice Requires=\"am3d\"><p:graphicFrame/></mc:Choice>\
-             <mc:Fallback>{}</mc:Fallback></mc:AlternateContent>",
-            pic("rId1"),
-            pic("rId2"),
-            pic("rId3")
-        ));
-        let mut pictures = Pictures::default();
-        let els = parse_slide(&xml, 0, &|_| None, &mut pictures, &mut Budget::default()).unwrap();
-        assert_eq!(els.len(), 2);
-        let rids: Vec<&str> = pictures.placed.iter().map(|(_, r)| r.as_str()).collect();
-        assert_eq!(rids, ["rId1", "rId3"]);
     }
 }
