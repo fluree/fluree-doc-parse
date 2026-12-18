@@ -147,9 +147,10 @@ gathers its legend and axis labels as any chart does.
 A recording places its elements in time rather than on a page. `TimeSpan
 {start_ms, end_ms}` is the one notion of time: speech carries it in its
 `Turn` (`{speaker?, start_ms, end_ms}` in the JSON, as it always was), and
-everything else a recording shows carries it as `time` — text on the screen
-(`on_screen: true`), a description of a shot, a still of the video.
-`Element::time_span()` reads either, and every writer writes either as
+everything else a recording places carries it as `time` — a media asset's
+section title, text on the screen (`on_screen: true`), a description of a
+shot, a still of the video.
+`Element::time_span()` reads either, and DoCO writes either as
 `doc:startMs`/`doc:endMs`. A reader sets one or the other; where both are
 set, the turn's is read.
 `start_ms == end_ms` is an instant.

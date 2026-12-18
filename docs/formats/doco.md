@@ -434,8 +434,16 @@ model as the caller that sent the request reports it (the library sends
 nothing itself); `prompt` the name and version of the prompt the library
 supplied; `sent` what it was sent, its media type, its bytes and, for a
 picture, its pixels after any downscaling. `dropped` says why an answer made
-no description (`empty`, `refused`, `invalid`, or `failed`: the call failed, or the reader could not be opened): a figure nobody described and
-one whose description failed are told apart here.
+no description (`empty`, `refused`, `invalid`, or `failed`: the call failed,
+or the reader could not be opened): a figure nobody described and one whose
+description failed are told apart here. A dropped one is also said where
+the pages nothing read are, on stderr and in the Markdown and XHTML
+comment, by what it was to describe (the first five, the rest counted):
+
+```text
+fluree-doc-parse: 1 description asked of a model was dropped (empty), not
+written: figure-2-4.
+```
 
 ## OCR readings
 
