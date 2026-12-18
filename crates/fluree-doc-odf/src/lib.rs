@@ -271,6 +271,7 @@ fn info(meta: &Tree) -> DocumentInfo {
             .collect(),
         created: text("creation-date").and_then(|d| fluree_doc_model::xsd_date_time(&d)),
         modified: text("date").and_then(|d| fluree_doc_model::xsd_date_time(&d)),
+        ..Default::default()
     }
 }
 

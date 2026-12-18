@@ -19,6 +19,7 @@ pub fn read(pdf: &Pdf) -> DocumentInfo {
         creators: text(&m.author).into_iter().collect(),
         created: m.creation_date.as_ref().and_then(iso),
         modified: m.modification_date.as_ref().and_then(iso),
+        ..Default::default()
     }
 }
 
