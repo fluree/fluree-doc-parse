@@ -5633,7 +5633,7 @@ mod tests {
             (r["time"]["start_ms"].clone(), r["time"]["end_ms"].clone()),
             (json!(0), json!(90_000))
         );
-        assert_eq!(r["sent"]["durationMs"], 90_000);
+        assert_eq!(r["sent"]["duration_ms"], 90_000);
         assert!(r["sent"].get("width").is_none());
         assert!(doc.get("doc:descriptionReadings").is_none());
     }

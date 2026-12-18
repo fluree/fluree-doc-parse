@@ -100,7 +100,7 @@ fn a_video_is_written_in_every_format_its_speech_and_text_shown_on_one_timeline(
         "doc:onScreen",
         "doc:speaker",
         "doc:transcriptionReadings",
-        "durationMs",
+        "duration_ms",
         "transcribe-video-v1",
         "video/mp4",
         "NotAsked",

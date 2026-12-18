@@ -452,7 +452,7 @@ written: figure-2-4.
                                  "@value": [
     { "time": { "start_ms": 0, "end_ms": 754000 }, "model": "gemini-2.5-flash",
       "prompt": "transcribe-video-shots-v1",
-      "sent": { "mime": "video/mp4", "bytes": 9381204, "durationMs": 754000 } } ] } }
+      "sent": { "mime": "video/mp4", "bytes": 9381204, "duration_ms": 754000 } } ] } }
 ```
 
 Present for a [recording](../inputs/audio-video.md): the one model reading
