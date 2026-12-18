@@ -156,12 +156,13 @@ fn channels_mixed_to_one_are_no_louder_than_they_were() {
         let input = Input::file(&path, demuxer);
         loudest(&samples(&ffmpeg, &input, Track::Nth(0), 60_000), 500, 1000)
     };
-    for ext in ["m4a", "mp3"] {
+    let [mono, _] = ["m4a", "mp3"].map(|ext| {
         let mono = peak(&format!("loud-1.{ext}"), "mono|c0=c0");
         assert!((0.8..0.95).contains(&mono), "{ext}: {mono}");
         let stereo = peak(&format!("loud-2.{ext}"), "stereo|c0=c0|c1=c0");
         assert!((stereo - mono).abs() < 0.05, "{ext}: {stereo}, mono {mono}");
-    }
+        mono
+    });
     let six = peak("loud-6.m4a", "5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0");
     assert!((0.5..1.0).contains(&six), "{six}");
     // Speech in the centre alone is 7.4 dB quieter, and twice a front channel.
