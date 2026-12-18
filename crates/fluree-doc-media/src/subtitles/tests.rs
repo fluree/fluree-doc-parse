@@ -189,6 +189,30 @@ fn every_text_track_of_the_fixtures_is_read_with_what_its_container_says() {
                 &["<i>Guten Morgen.</i>", "<i>Morgen.</i>\n- Bereit?"],
             )],
         ),
+        (
+            "subs-apple.mov",
+            Some("en-US"),
+            &[
+                (
+                    2,
+                    Format::TimedText,
+                    Some("en-US"),
+                    true,
+                    false,
+                    true,
+                    &["Good morning.", "[door closes] Morning."],
+                ),
+                (
+                    3,
+                    Format::TimedText,
+                    Some("en-US"),
+                    false,
+                    true,
+                    false,
+                    &["EXIT"],
+                ),
+            ],
+        ),
     ];
     for (file, speech, expected) in cases {
         let s = subtitles(&fixture(file));
@@ -948,6 +972,12 @@ fn tracks_as_ffmpeg_fragments_and_mkvmerge_writes_them_are_read_as_ffprobe_reads
         .collect();
     assert_eq!(c, [(328, 1228), (1228, 1928)]);
     assert_eq!(select(&s).chosen, Some(0));
+    // Apple's tagging: `elng` over `mdhd` (the sound's `und`, the
+    // subtitles' `eng`), `tagc` for the hard of hearing, and the forced
+    // track known by the `forc` reference its regular pair makes to it.
+    let s = subtitles(&fixture("subs-apple.mov"));
+    let v = select(&s);
+    assert_eq!((v.chosen, &v.verdicts[1]), (Some(0), &Verdict::Forced));
     // mkvmerge's WebVTT puts each cue's settings, identifier and the
     // comments before it in a BlockAddition (ID 1): presentation and
     // names, no words, so the cue is its block alone.
@@ -982,4 +1012,39 @@ fn tracks_as_ffmpeg_fragments_and_mkvmerge_writes_them_are_read_as_ffprobe_reads
         (c[0].start_ms, c[0].end_ms, c[1].start_ms, c[1].end_ms),
         (200, 1000, 1100, 1900)
     );
+}
+
+#[test]
+fn apple_s_forced_only_track_is_known_by_its_pair_s_reference_or_its_marked_cues() {
+    let apple = fixture("subs-apple.mov");
+    // The four bytes of every box of `kind` renamed, so that it is no
+    // longer read: the file's sizes stand.
+    let without = |data: &[u8], kind: &[u8; 4]| {
+        let mut d = data.to_vec();
+        for i in 0..d.len().saturating_sub(4) {
+            if &d[i..i + 4] == kind {
+                d[i..i + 4].copy_from_slice(b"free");
+            }
+        }
+        d
+    };
+    let forced = |d: &[u8]| {
+        subtitles(d)
+            .tracks
+            .iter()
+            .map(|t| t.forced)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(forced(&apple), [false, true]);
+    assert_eq!(forced(&without(&apple, b"forc")), [false, true], "by frcd");
+    assert_eq!(forced(&without(&apple, b"frcd")), [false, true], "by forc");
+    let neither = without(&without(&apple, b"forc"), b"frcd");
+    assert_eq!(forced(&neither), [false, false]);
+    // Its tags gone, the regular track is no longer for the hard of
+    // hearing; its `elng` gone, `mdhd` says its language.
+    let s = subtitles(&without(&apple, b"tagc"));
+    assert!(!s.tracks[0].hearing_impaired);
+    let s = subtitles(&without(&apple, b"elng"));
+    assert_eq!(s.tracks[0].language.as_deref(), Some("eng"));
+    assert_eq!(s.audio_language, None);
 }

@@ -196,3 +196,9 @@ mkvmerge -o srt.mkv ../av.mkv --language 0:deu italic.srt
 python3 strip.py srt.mkv ../subs-stripped.mkv
 ```
 
+`subs-apple.mov` tags its tracks as Apple's QuickTime File Format
+specification does (`elng` over `mdhd`, `tagc` media characteristics, a
+forced-only track paired by a `forc` reference, its cues marked `frcd`):
+written box by box by `subtitles/apple.py` (`python3 subtitles/apple.py
+subs-apple.mov`), from the specification, not by an Apple tool; `ffprobe`
+reads its three tracks and their cues.

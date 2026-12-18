@@ -27,6 +27,12 @@
   file rewritten). A SubRip cue stored with CRLF line ends, as mkvmerge
   stores them, is read with one break per line.
 
+- Apple's forced-only subtitle track is forced: the track a `forc`
+  reference names (QuickTime File Format's pairing of a regular track with
+  its forced subtitles), or one each of whose cues carries a `frcd`
+  extension. Apple's `elng` and `tagc` are checked on a file written by
+  that specification.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as

@@ -35,6 +35,18 @@ pub(crate) fn tx3g(sample: &[u8]) -> String {
     }
 }
 
+/// Whether a 3GPP timed text sample carries a `frcd` extension after its
+/// text: Apple's mark of a forced subtitle (QuickTime File Format,
+/// subtitle sample extensions). `steps` counts the boxes walked.
+pub(crate) fn tx3g_forced(sample: &[u8], steps: &mut usize) -> bool {
+    let Some(len) = Cursor::new(sample).u16_be() else {
+        return false;
+    };
+    sample
+        .get(2 + usize::from(len)..)
+        .is_some_and(|rest| boxes(rest, steps).iter().any(|b| &b.kind == b"frcd"))
+}
+
 /// The cues of a WebVTT sample in an ISO base media file (`wvtt`, ISO/IEC
 /// 14496-30): a `vttc` box for each cue showing over the sample's span,
 /// its text in a `payl` box, WebVTT cue text with its voice tags; a

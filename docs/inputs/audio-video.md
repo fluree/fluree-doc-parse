@@ -397,8 +397,10 @@ is **in the language of the speech** and is **not partial**:
   **default** track is taken.
 - *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
   `urn:mpeg:dash:role:2011` `forced-subtitle` (as FFmpeg writes a forced
-  disposition) or a `tx3g` all-samples-forced flag; or the track's name
-  holds the word `forced`. Forced subtitles carry
+  disposition), a `tx3g` all-samples-forced flag, a `forc` track reference
+  naming it (Apple's pairing of a regular track with its forced-only one),
+  or every cue of it marked forced (Apple's `frcd` sample extension); or the
+  track's name holds the word `forced`. Forced subtitles carry
   only the lines not in the speech's language: they are not its transcript.
 - *Partial*: its cues together (their union, overlaps counted once) cover
   **less than 2 % of the recording**, or **less than a third of what the
@@ -431,7 +433,7 @@ with a dash is another voice. The cues become turns as a caption file's do
 ([Transcripts](../inputs/transcripts.md#turns)), through the same grouping.
 A track's name, language, and default, forced and hearing-impaired flags
 (Matroska `FlagHearingImpaired`, `D_WEBVTT/CAPTIONS`; MP4 `kind`
-`caption`, or Apple's `tagc`
+`caption`, or Apple's `tagc` media characteristic
 `public.accessibility.describes-music-and-sound`; a name holding `SDH` or
 `CC`) are recorded. Matroska WebVTT's BlockAdditions (each cue's settings,
 identifier and the comments before it, as mkvmerge writes them) hold no
@@ -441,8 +443,9 @@ Checked on files written by FFmpeg 8.0 (MP4 `tx3g`, fragmented or not;
 Matroska SubRip, ASS, `D_WEBVTT`; WebM), by mkvmerge 99.0 (`S_TEXT/SSA`,
 `S_TEXT/WEBVTT` with BlockAdditions, zlib), and, for what no tool here
 writes, on files written box by box from the specifications: MP4 `wvtt`
-(ISO/IEC 14496-30), header stripping (a mkvmerge file rewritten; FFmpeg
-reads it back).
+(ISO/IEC 14496-30), Apple's `elng`, `tagc`, `forc` and `frcd` (QuickTime
+File Format), header stripping (a mkvmerge file rewritten; FFmpeg reads it
+back). No file from an Apple tool was at hand.
 
 **Not read yet**, listed with `-v` and in the error of `--transcript
 subtitles`: bitmap subtitles (Blu-ray PGS `S_HDMV/PGS`, DVD VobSub

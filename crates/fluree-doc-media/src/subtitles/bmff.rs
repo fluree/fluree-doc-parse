@@ -12,8 +12,11 @@
 //! - its name, the `udta` `name` box (where FFmpeg writes a track's title);
 //! - default: `tkhd`'s *track enabled* flag, which FFmpeg and Apple set on
 //!   the track a player shows unasked;
-//! - forced: a `kind` box of `urn:mpeg:dash:role:2011` `forced-subtitle`,
-//!   or the 3GPP sample entry's *all samples forced* display flag;
+//! - forced: a `kind` box of `urn:mpeg:dash:role:2011` `forced-subtitle`;
+//!   the 3GPP sample entry's *all samples forced* display flag; a `forc`
+//!   track reference naming it, by which Apple's QuickTime File Format
+//!   pairs a regular track with the one of its forced subtitles alone; or
+//!   every cue of it carrying a `frcd` (forced) sample extension;
 //! - for the hard of hearing: a `kind` box of role `caption`, or Apple's
 //!   `tagc` `public.accessibility.describes-music-and-sound`.
 
@@ -43,7 +46,8 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
         .filter(|b| &b.kind == b"trak")
         .map(|t| boxes(t.body, &mut steps))
         .collect();
-    let chapters = chapter_tracks(&traks, &mut steps);
+    let chapters = referenced(&traks, b"chap", &mut steps);
+    let forced_only = referenced(&traks, b"forc", &mut steps);
     for parts in &traks {
         if steps >= MAX_STEPS {
             break;
@@ -109,6 +113,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
             .filter(|n| !n.is_empty());
         let kinds = roles(udta);
         let forced = kinds.iter().any(|k| k == "forced-subtitle")
+            || forced_only.contains(&id)
             || (format == Format::TimedText
                 && Cursor::at(entry.body, 8).u32_be().unwrap_or(0) & ALL_FORCED != 0);
         let hearing_impaired = kinds.iter().any(|k| k == "caption")
@@ -145,6 +150,8 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
             .filter(|&t| t > 0)
             .unwrap_or_else(|| stream.end_us());
         let packets = &stream.packets;
+        // Whether every cue read is marked forced (`frcd`), and one was.
+        let mut every_cue_forced = None;
         for (k, p) in packets.iter().enumerate() {
             let start = stream.shown_us(p);
             let next = packets.get(k + 1).map_or(end_us, |n| stream.shown_us(n));
@@ -156,7 +163,14 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
                 super::Sample::Stop => break,
             }
             match format {
-                Format::TimedText => gather.cue(&mut track, start_ms, end_ms, text::tx3g(body)),
+                Format::TimedText => {
+                    let before = track.cues.len();
+                    gather.cue(&mut track, start_ms, end_ms, text::tx3g(body));
+                    if track.cues.len() > before {
+                        let marked = text::tx3g_forced(body, &mut steps);
+                        every_cue_forced = Some(every_cue_forced.unwrap_or(true) && marked);
+                    }
+                }
                 _ => {
                     for cue in text::wvtt(body, &mut steps) {
                         gather.cue(&mut track, start_ms, end_ms, cue);
@@ -164,6 +178,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
                 }
             }
         }
+        track.forced |= every_cue_forced == Some(true);
         found.tracks.push(track);
     }
     found
@@ -184,18 +199,16 @@ fn decoded_until(stts: &[u8]) -> Option<u64> {
     Some(total)
 }
 
-/// The IDs of the tracks another track names as its chapters (a `tref`
-/// box's `chap` reference, as QuickTime and FFmpeg write chapters).
-fn chapter_tracks(traks: &[Vec<Bx>], steps: &mut usize) -> Vec<u32> {
+/// The IDs of the tracks another track names by a `tref` reference of
+/// `kind`: `chap`, its chapters (as QuickTime and FFmpeg write them);
+/// `forc`, its forced subtitles alone (Apple's pairing).
+fn referenced(traks: &[Vec<Bx>], kind: &[u8; 4], steps: &mut usize) -> Vec<u32> {
     let mut ids = Vec::new();
     for parts in traks {
         let Some(tref) = child(parts, b"tref") else {
             continue;
         };
-        for r in boxes(tref.body, steps)
-            .iter()
-            .filter(|b| &b.kind == b"chap")
-        {
+        for r in boxes(tref.body, steps).iter().filter(|b| &b.kind == kind) {
             let mut c = Cursor::at(r.body, 0);
             while let Some(id) = c.u32_be() {
                 if ids.len() >= MAX_STEPS {
