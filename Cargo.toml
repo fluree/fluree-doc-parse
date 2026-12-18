@@ -20,6 +20,7 @@ members = [
     "crates/fluree-doc-transcript",
     "crates/fluree-doc-media",
     "crates/fluree-doc-speech",
+    "crates/fluree-doc-ffmpeg",
     "crates/fluree-doc-record",
     "crates/fluree-doc-email",
     "crates/fluree-doc-vision",
@@ -57,6 +58,7 @@ fluree-doc-ppt = { path = "crates/fluree-doc-ppt" }
 fluree-doc-rtf = { path = "crates/fluree-doc-rtf" }
 fluree-doc-ooxml = { path = "crates/fluree-doc-ooxml" }
 fluree-doc-transcript = { path = "crates/fluree-doc-transcript" }
+fluree-doc-ffmpeg = { path = "crates/fluree-doc-ffmpeg" }
 fluree-doc-media = { path = "crates/fluree-doc-media" }
 fluree-doc-speech = { path = "crates/fluree-doc-speech" }
 fluree-doc-record = { path = "crates/fluree-doc-record" }

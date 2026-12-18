@@ -43,6 +43,7 @@ fluree-doc-read.workspace = true
 fluree-doc-media.workspace = true
 # The speech engine interface and its options; the engine only with `whisper`.
 fluree-doc-speech.workspace = true
+fluree-doc-ffmpeg.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true

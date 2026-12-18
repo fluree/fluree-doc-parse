@@ -169,6 +169,7 @@ pub fn place_heard(
                 height: None,
                 duration_ms: Some(transcript.duration_ms),
             },
+            decoder: None,
         }],
         ..Notes::default()
     };

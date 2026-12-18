@@ -206,6 +206,24 @@ build without the `whisper` feature refuses `--transcribe whisper`, and a
 config that would choose Whisper, saying so. See [Audio and
 video](../inputs/audio-video.md#whisper-on-this-machine).
 
+## Recordings
+
+```toml
+[media]
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+ffmpeg_timeout_seconds = 3600
+ffmpeg_max_memory = 2048
+```
+
+| key | means |
+|---|---|
+| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs: name one you trust |
+| `ffmpeg_timeout_seconds` | the longest one run is waited for (default 3600) |
+| `ffmpeg_max_memory` | the memory one run may take, in MiB (default 2048): enforced by the system on Linux and Windows, looked at ten times a second on macOS |
+
+It decodes a video's frames, and a sound no model takes; a recording that
+needs neither runs none. `fdoc config show` says which is found.
+
 ## Pages that read across their panels
 
 A page laid out as panels side by side under a full-width heading has columns

@@ -4,9 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Audio and video to Fluree document elements: the container read without decoding, the request a multimodal model is sent, and its answer placed on one timeline"
+description = "Audio and video to Fluree document elements: the container read without decoding, the request a multimodal model is sent, its answer placed on one timeline, and a recording cut into parts and frames"
 
 [dependencies]
+# A video's frames, and a sound no model takes, decoded by the user's ffmpeg.
+fluree-doc-ffmpeg.workspace = true
 fluree-doc-model.workspace = true
 # Speech becomes turns as a caption file's cues do.
 fluree-doc-transcript.workspace = true
@@ -15,6 +17,10 @@ fluree-doc-transcript.workspace = true
 fluree-doc-speech.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Matroska text tracks whose blocks are zlib-compressed (MIT or Apache-2.0).
+flate2 = "1"
+# Frames kept are sent as JPEGs (MIT or Apache-2.0). Encoding only.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [features]
 # A recording's sound decoded (symphonia, MPL-2.0) and heard by a caller's

@@ -587,6 +587,7 @@ dependencies = [
  "fluree-doc-doc",
  "fluree-doc-docx",
  "fluree-doc-email",
+ "fluree-doc-ffmpeg",
  "fluree-doc-html",
  "fluree-doc-image",
  "fluree-doc-markdown",
@@ -677,6 +678,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluree-doc-ffmpeg"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fluree-doc-html"
 version = "1.0.0"
 dependencies = [
@@ -709,9 +718,12 @@ dependencies = [
 name = "fluree-doc-media"
 version = "1.0.0"
 dependencies = [
+ "flate2",
+ "fluree-doc-ffmpeg",
  "fluree-doc-model",
  "fluree-doc-speech",
  "fluree-doc-transcript",
+ "image",
  "serde",
  "serde_json",
 ]

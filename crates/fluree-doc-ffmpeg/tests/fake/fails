@@ -1,0 +1,7 @@
+#!/bin/sh
+# Gives one sample, says why it fails, and fails.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+printf "\000\000\000\077"
+echo "[aac @ 0x55d0c8a3f2c0] the first error" >&2
+echo "the second" >&2
+exit 3

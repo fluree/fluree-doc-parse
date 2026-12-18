@@ -35,6 +35,116 @@
   model's reading, in English, French, German and noise, and in a 2 GB,
   one- or two-CPU limit like a function's.
 
+- A recording is decoded by an ffmpeg the user installs, 5.1 or later, run
+  as a bounded subprocess (`fluree-doc-ffmpeg`); it is never shipped, and
+  what needs no decoding needs none installed. It is found at `FDOC_FFMPEG`,
+  `media.ffmpeg` or on `PATH`. A video's frames are now read of every codec,
+  kept where ffmpeg's scene score passes 0.02, which sees a slide replaced on
+  the same ground. A sound no model takes (AC-3, DTS, WMA, an AIFF-C codec,
+  a Theora video's) is decoded to FLAC and read. What decoded is recorded
+  (`decoder`, `doc:frameReadings`). The features `vp8`, `av1` and `h264` of
+  `fluree-doc-media`, and their decoders, are gone
+  ([why](docs/design/ffmpeg.md)).
+
+- Of a recording's several sound tracks, the one its container marks as the
+  default is read, else the first; `--audio-track N` and `--audio-language
+  LANG` choose, and `-v` lists them. It alone is sent: in segments, in parts,
+  and in a copy of a recording that would go whole. Its language, or the one
+  given, picks the subtitles; where neither is known the default ones are
+  read and `SpeechLanguageUnknown` is counted. The tracks of a transport
+  stream that DVB sends as private data (AC-3, E-AC-3, DTS) are listed.
+
+- A video's sound read apart from its frames is cut into parts of a minute:
+  a model's times drift on a long sound, up to two minutes early at the end
+  of twelve, and put words against the wrong frame.
+
+- A recording's speech is read from its subtitles where they say what is
+  spoken, with no model call (`fluree_doc_media::subtitles`): text tracks
+  read without decoding (MP4 `tx3g` and `wvtt`; Matroska and WebM SubRip,
+  ASS, SSA and WebVTT, zlib or header-stripped), their language, name and
+  default, forced and hearing-impaired flags with them; a track is taken
+  when in the speech's language, neither forced nor partial (under 2 % of
+  the recording, or a third of the most covering other track), the default
+  where a language is not declared. ASS speakers and WebVTT voices are
+  kept; the cues become turns through the caption grouping of
+  `fluree-doc-transcript`. `fdoc convert` takes `--transcript
+  auto|subtitles|model`, `--subtitles FILE`, and a `.vtt` or `.srt` named
+  for the recording beside it (read with it, not alone, in a directory);
+  `--on-screen` still asks the model for a video's picture alone (prompts
+  `screen-video-v1`, `screen-video-shots-v1`; `Options::with_speech`).
+  The reading is recorded in `doc:subtitleReadings` (`SubtitleReading`,
+  `Notes::subtitles`), its turns of provenance `subtitles`. Bitmap
+  subtitles, CEA-608/708 captions and TTML are not read yet.
+
+- Subtitle tracks are checked on files real muxers write: FFmpeg's
+  fragmented MP4 (`frag_keyframe+empty_moov`), mkvmerge's `S_TEXT/SSA`,
+  `S_TEXT/WEBVTT` (its BlockAdditions, a cue's settings, identifier and
+  comments, not read as words) and zlib, and header stripping (a mkvmerge
+  file rewritten). A SubRip cue stored with CRLF line ends, as mkvmerge
+  stores them, is read with one break per line.
+
+- Apple's forced-only subtitle track is forced: the track a `forc`
+  reference names (QuickTime File Format's pairing of a regular track with
+  its forced subtitles), or one each of whose cues carries a `frcd`
+  extension. Apple's `elng` and `tagc` are checked on a file written by
+  that specification.
+
+- A recording's subtitle file (`--subtitles`, or a `.srt` or `.vtt` beside
+  it) is read as a text track holding the same cues is, through one
+  grouping (`fluree_doc_transcript::captions`, then
+  `caption_turns_within`): a line opening with a dash is another voice in
+  both, and both give the same turns. The file's reading records its cue
+  count. A transcript converted on its own is read as before.
+
+- `--on-screen` with a video's speech read from its subtitles works in
+  parts too: `--split=frames` cuts no part of its sound (it failed, the
+  sound alone holding nothing asked for) and reads its frames with no
+  model; with no frame decoded, its subtitles are kept and the picture said
+  not read. In segments each is asked for its picture alone, the subtitles'
+  turns placed once among them.
+
+- A recording attached to an e-mail is read from its subtitle track with
+  no model, as one given on its own is: `--parse-attachments` no longer
+  asks for a model before the subtitles are looked at. `--subtitles` is
+  not passed on to the files a message carries.
+
+- A video past one inline request is cut at its keyframes into videos of
+  its own (`fluree_doc_media::segment`), each read whole by one call,
+  picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as
+  the same container (sample tables rebuilt, B-frame composition offsets
+  and edit lists kept), Matroska and WebM as WebM (VP8, VP9, AV1 with Opus
+  or Vorbis) or MP4 (H.264, HEVC, AV1 with AAC, MP3 or Opus), AVI as MP4
+  (H.264) or AVI, FLV as MP4 (H.264), transport streams as transport
+  streams from a keyframe found by the random-access indicator or the
+  picture header. Program streams, ASF, encrypted tracks and keyframes
+  further apart than a segment holds are refused, saying why
+  (`MediaError::NotSegmented`). The answers go on one timeline as parts'
+  do, and a word both sides of a cut heard is said once.
+  `SplitOptions::with_max_part_ms` bounds parts and segments shorter;
+  `Split::cut` says which way a recording was cut.
+
+- `fdoc convert` reads a recording past one inline request, in order:
+  uploaded through the Gemini API's Files API (API-key mode only; 2 GB at
+  most, deleted once read), else in segments, else its sound in parts and
+  its frames. `--split` now takes a value: `segments` (the default) or
+  `frames` (the previous behaviour); `--max-part-seconds N` and
+  `--no-upload` are new.
+
+- A recording past one inline request is read in parts
+  (`fluree_doc_media::split`, `read_split`; `fdoc convert` on its own past
+  the limit, `--split` for one that fits, `--no-split` to refuse instead):
+  a video's sound is copied out of its container without decoding (AAC as
+  ADTS, Opus and Vorbis as Ogg, MP3 and MP2 as their frames, FLAC, PCM as
+  WAV), cut at frame or page boundaries into parts each under the limit
+  with its offset, each part answered by the model or by
+  `<stem>_media_<k>.json` in `--tier-results`, the answers put back on one
+  timeline and a turn a part's end cut joined to the same speaker's going
+  on; a part with no reading is counted (`PartNotRead`) and left out. A
+  video's frames are kept where its picture changes, at least one a minute
+  and at most one every five seconds, 120 at most, each a `doco:Figure` at
+  its time whose text is read as a placed picture's. An AIFF of
+  uncompressed PCM is rewrapped as WAV and sent as `audio/wav` (`sendable`).
+
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
   --api-key-file <file>` names a file holding the key
@@ -63,7 +173,8 @@
   containers read, without decoding and against hostile lengths, for their
   duration (none where it is stated as zero; a chained Ogg file's links
   added up), tracks and codecs. `request` gives the media type Vertex AI
-  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  lists for it (AIFF, which it lists none for, is refused there and
+  rewrapped as WAV by `sendable`), a named prompt
   and a JSON schema within Vertex's structured-output subset, and refuses a
   recording past one inline request (20 MB, base64 included), an hour of
   audio or 45 minutes of video; `place` reads the answer, dropping and

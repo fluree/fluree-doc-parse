@@ -20,6 +20,7 @@ readings](../integration/escalation-tiers.md).
 | `FDOC_WHISPER_MODEL` | `--whisper-model` | the Whisper ggml model, over `whisper.model` |
 | `FDOC_WHISPER_VAD` | `whisper.vad` | the Silero voice activity detector Whisper hears through |
 | `FDOC_WHISPER_LANGUAGE` | `--whisper-language` | the language Whisper hears, or `auto` |
+| `FDOC_FFMPEG` | `media.ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), by its absolute path, over the config's and the one on `PATH` |
 | `FDOC_HOME` | — | where the per-user [config](../cli/config.md) lives, overriding the platform default |
 | `GEMINI_API_KEY` | `escalation.gemini.api_key_file` | a Gemini API key, read only when the config names no credential file of its own (a service account's key or a key file), which always wins — see [Setting up the Gemini API](../cli/config.md#setting-up-the-gemini-api) |
 
