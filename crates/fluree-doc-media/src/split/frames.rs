@@ -32,6 +32,11 @@ pub const THRESHOLD: f64 = 0.02;
 /// they are further apart.
 pub const TEXT_FRAMES: usize = 1_200;
 
+/// The most bytes the frames kept of one video take together, as they are
+/// held: 512 MiB. A square frame of noise at 1280 pixels, as a hostile video
+/// is made of, takes 1.2 MB.
+const MAX_FRAMES_BYTES: usize = 512 << 20;
+
 /// What frames are kept of a video, and the bounds on them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -167,7 +172,8 @@ pub struct FrameReport {
     /// It ended before the video did: the frames kept are the ones before.
     pub cut_short: bool,
     /// Where the video stopped being looked at, past
-    /// [`FrameOptions::max_frames`], in milliseconds.
+    /// [`FrameOptions::max_frames`], or the memory its frames may take, in
+    /// milliseconds.
     pub stopped_at_ms: Option<u64>,
 }
 
@@ -210,8 +216,20 @@ pub(crate) fn select(
     o: &FrameOptions,
     end_ms: u64,
 ) -> (Vec<Frame>, FrameReport) {
+    select_within(ffmpeg, input, o, end_ms, MAX_FRAMES_BYTES)
+}
+
+/// [`select`], the frames kept taking `most_bytes` at most.
+fn select_within(
+    ffmpeg: &Ffmpeg,
+    input: &Input<'_>,
+    o: &FrameOptions,
+    end_ms: u64,
+    most_bytes: usize,
+) -> (Vec<Frame>, FrameReport) {
     let mut out: Vec<Frame> = Vec::new();
     let mut unwritten = None;
+    let (mut held, mut full_ms) = (0, None);
     let options = ffmpeg::FrameOptions {
         threshold: o.threshold,
         min_gap_ms: o.min_gap_ms,
@@ -220,6 +238,9 @@ pub(crate) fn select(
         max_side: o.max_side,
     };
     let run = ffmpeg.frames(input, &options, &mut |p| {
+        if full_ms.is_some() {
+            return;
+        }
         let kept = match out.last() {
             None => Kept::First,
             Some(_) if p.score >= o.threshold => Kept::Cut,
@@ -230,17 +251,23 @@ pub(crate) fn select(
         let written = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, o.quality)
             .encode(&p.rgb, p.width, p.height, image::ExtendedColorType::Rgb8);
         match written {
-            Ok(()) => out.push(Frame {
-                time_ms: p.time_ms,
-                end_ms: 0,
-                width: p.width,
-                height: p.height,
-                jpeg,
-                kept,
-            }),
+            Ok(()) if held + jpeg.len() > most_bytes => full_ms = Some(p.time_ms),
+            Ok(()) => {
+                held += jpeg.len();
+                jpeg.shrink_to_fit();
+                out.push(Frame {
+                    time_ms: p.time_ms,
+                    end_ms: 0,
+                    width: p.width,
+                    height: p.height,
+                    jpeg,
+                    kept,
+                })
+            }
             Err(e) => unwritten = Some(e.to_string()),
         }
     });
+    let stopped_ms = full_ms.or(run.stopped_ms);
     let ends: Vec<u64> = out.iter().skip(1).map(|f| f.time_ms).collect();
     for (i, f) in out.iter_mut().enumerate() {
         f.end_ms = ends.get(i).copied().unwrap_or(end_ms).max(f.time_ms);
@@ -251,7 +278,31 @@ pub(crate) fn select(
         decode_errors,
         cut_short: run.error.is_some(),
         error: run.error.map(|e| e.to_string()).or(unwritten).or(last),
-        stopped_at_ms: run.stopped_ms,
+        stopped_at_ms: stopped_ms,
     };
     (out, report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frames_held_take_bounded_memory() {
+        let ffmpeg = match Ffmpeg::find(None, Default::default()) {
+            Ok(f) => f,
+            Err(e) if std::env::var_os("FDOC_TEST_FFMPEG").is_some() => panic!("{e}"),
+            Err(e) => return eprintln!("SKIPPED, nothing is tested: {e}"),
+        };
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slides.mp4");
+        let input = Input::file(&file, Demuxer::Mov);
+        let o = FrameOptions::for_text(Some(100_000));
+        let (all, report) = select(&ffmpeg, &input, &o, 100_000);
+        assert_eq!((all.len(), report.stopped_at_ms), (51, None));
+        let room = all[..10].iter().map(|f| f.jpeg.len()).sum();
+        let (some, report) = select_within(&ffmpeg, &input, &o, 100_000, room);
+        assert_eq!(some.len(), 10);
+        // Said as any frame left out is.
+        assert_eq!(report.stopped_at_ms, Some(all[10].time_ms));
+    }
 }

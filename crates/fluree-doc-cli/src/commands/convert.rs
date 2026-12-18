@@ -2165,7 +2165,7 @@ pub(super) fn frame_notes(stem: &str, s: &fluree_doc_media::Split, cut_short: bo
     }
     if let Some(at) = r.stopped_at_ms {
         eprintln!(
-            "warning: {stem}: no frame is kept from {} on: past the most frames kept of one video",
+            "warning: {stem}: no frame is kept from {} on: past the most kept of one video",
             media_clock(at)
         );
     }

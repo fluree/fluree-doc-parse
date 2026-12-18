@@ -697,7 +697,8 @@ frames as figures, kept where the [picture changes](#frames).
 between them where the picture changes, up to 1280 pixels on their long side.
 Past twenty minutes they are spread further apart, to stay under **1,200**: one
 every three to six seconds in an hour. A text shown for less than that may be
-missed.
+missed. The frames held take 512 MiB at most, past which the rest of the video
+is not looked at, and stderr says from when.
 
 #### What is taken for text shown
 
