@@ -327,6 +327,44 @@ transcribe. A photograph's PNG is ten times its JPEG; a chart's or a
 diagram's flat colours make the PNG half the JPEG, and sharper, which is
 why the smaller of the two is sent.
 
+### The thinking level, measured
+
+Gemini 3 thinks before it answers, and bills its thinking as output. At
+`thinkingLevel` `LOW`, a transcription's, a description thought several
+times what it wrote; so a description asks for `MINIMAL`, which the
+provider calls near-off, where the model takes it (Gemini 3 Flash; Gemini
+3 Pro takes `LOW` at least, and is sent it; Gemini 2.x is sent a thinking
+budget of none, as before). Measured on Gemini 3 Flash
+(`gemini-3-flash-preview`, the Gemini API, `--verbose`'s
+`usageMetadata`, Dec 2026) on ten images, `fdoc convert --mode ocr
+--describe-images`: two (a page of text, a page in coloured panels) were
+left to OCR, eight sent at `MEDIA_RESOLUTION_LOW`. Cost at the list price
+of $0.50 a million input tokens and $3.00 a million output tokens,
+thinking included:
+
+| Image | Prompt | `LOW`: answer + thinking | `MINIMAL`: answer + thinking |
+|-------|-------:|-------------------------:|-----------------------------:|
+| Pie chart, labels around it | 470 | 64 + 559 | 58 + 0 |
+| Line chart, title, legend, grid | 458 | 63 + 1,155 | 92 + 0 |
+| Layer diagram | 468 | 89 + 660 | 61 + 0 |
+| Generated flowchart | 453 | 57 + 427 | 66 + 0 |
+| Generated line chart, 4 series | 471 | 81 + 469 | 87 + 0 |
+| Map, blank | 470 | 69 + 407 | 60 + 0 |
+| Photograph: an open printed book | 471 | 67 + 497 | 62 + 0 |
+| Photograph: a street of shop signs | 458 | 71 + 777 | 86 + 0 |
+| **All eight** | 3,719 | 561 + 4,951: **$0.0184** | 572 + 0: **$0.0036** |
+
+The descriptions are as good at `MINIMAL`, and often more exact: the layer
+diagram is named as the OSI model's seven layers where `LOW` said
+"network communication layers"; the line chart's rise is placed in time
+("from the late 1970s onward") where `LOW` said "the latter half"; the
+pie's four slices are ranked by colour where `LOW` said "one dominant
+portion". `MINIMAL` keeps less of the prompt's "do not list its values":
+it gave the line chart's axis range (0 to 3,500) and the temperature
+chart's years, which `LOW` did not. No answer was dropped at either level.
+A description costs about a fifth at `MINIMAL`, the image's 280 tokens
+now most of its input and the answer all of its output.
+
 ## The prompt
 
 `describe-image-v1` (`fluree_doc_image::describe::prompt`), recorded in each

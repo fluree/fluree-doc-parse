@@ -436,7 +436,7 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
         // starts reconciling what it reads with what it expects a
         // document to say -- as well as several times slower.
         "thinkingConfig": if model.starts_with("gemini-3") {
-            serde_json::json!({ "thinkingLevel": "LOW" })
+            serde_json::json!({ "thinkingLevel": ask.thinking_level(model) })
         } else {
             serde_json::json!({ "thinkingBudget": 0 })
         },
@@ -479,6 +479,22 @@ pub struct Ask<'a> {
     /// The media resolution asked for, where the model takes one
     /// ([`takes_media_resolution`]); `None` for the model's default.
     pub resolution: Option<&'a str>,
+    /// The Gemini 3 thinking level asked for, where the model takes it
+    /// ([`takes_minimal_thinking`] for `MINIMAL`); `None` for `LOW`, a
+    /// transcription's.
+    pub thinking: Option<&'a str>,
+}
+
+impl Ask<'_> {
+    /// The `thinkingLevel` a Gemini 3 `model` is sent: [`Ask::thinking`]
+    /// where it takes it, else `LOW`.
+    fn thinking_level(&self, model: &str) -> &str {
+        match self.thinking {
+            Some("MINIMAL") if !takes_minimal_thinking(model) => "LOW",
+            Some(level) => level,
+            None => "LOW",
+        }
+    }
 }
 
 impl Default for Ask<'_> {
@@ -493,6 +509,7 @@ impl Default for Ask<'_> {
             max_output_tokens: 8000,
             timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
             resolution: None,
+            thinking: None,
         }
     }
 }
@@ -516,6 +533,23 @@ fn takes_media_resolution(model: &str) -> bool {
     model.starts_with("gemini-3")
 }
 
+/// The thinking level a picture is asked to be described at, on a Gemini 3
+/// model that takes it ([`takes_minimal_thinking`]; `LOW` on one that does
+/// not): the lowest, which the provider calls near-off. At `LOW`, a
+/// description thought 407 to 1,155 tokens for an answer of 57 to 89, and
+/// thinking was 80 to 90 % of its cost; at `MINIMAL` the same eight
+/// pictures thought none, and were described as well, cost about a fifth
+/// (measured on Gemini 3 Flash, `docs/design/image-description.md`). A
+/// transcription keeps `LOW`.
+pub const DESCRIBE_THINKING_LEVEL: &str = "MINIMAL";
+
+/// Whether `model` takes the `MINIMAL` thinking level: Gemini 3 Flash does;
+/// Gemini 3 Pro takes `LOW` and `HIGH` only (the provider's thinking page,
+/// Dec 2026), and is sent `LOW`.
+fn takes_minimal_thinking(model: &str) -> bool {
+    model.starts_with("gemini-3") && model.contains("flash")
+}
+
 /// A description is asked of the model as a transcription is, the same
 /// request with the engine's prompt
 /// ([`fluree_doc_image::describe::prompt`]): at temperature 0, so the same
@@ -536,6 +570,7 @@ impl fluree_doc_image::describe::Describer for Reader {
             mime: image.mime,
             prompt,
             resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+            thinking: Some(DESCRIBE_THINKING_LEVEL),
             ..Ask::default()
         })
     }
@@ -895,12 +930,30 @@ mod tests {
                     mime: "image/jpeg",
                     prompt: "Describe",
                     resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+                    thinking: Some(DESCRIBE_THINKING_LEVEL),
                     ..Ask::default()
                 },
             )
         };
         let described = describe("gemini-3-flash-preview");
-        assert_eq!(config(described)["mediaResolution"], "MEDIA_RESOLUTION_LOW");
+        assert_eq!(
+            config(described.clone())["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW"
+        );
+        // Thought at the lowest level where the model takes it; Gemini 3
+        // Pro takes LOW at least, and Gemini 2.x a budget of none.
+        assert_eq!(
+            config(described)["thinkingConfig"]["thinkingLevel"],
+            "MINIMAL"
+        );
+        assert_eq!(
+            config(describe("gemini-3-pro-preview"))["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        assert_eq!(
+            config(describe("gemini-2.5-flash"))["thinkingConfig"]["thinkingBudget"],
+            0
+        );
         let read = request_body(
             "gemini-3-flash-preview",
             &Ask {
@@ -911,6 +964,10 @@ mod tests {
             },
         );
         assert!(config(read.clone()).get("mediaResolution").is_none());
+        assert_eq!(
+            config(read.clone())["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
         assert_eq!(
             read["contents"][0]["parts"][0]["inlineData"]["data"],
             "eA=="

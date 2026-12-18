@@ -93,6 +93,7 @@ impl fluree_doc_media::Model for MediaReader {
                 max_output_tokens: request.max_output_tokens,
                 timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
                 resolution: None,
+                thinking: None,
             })?
             .ok_or_else(|| "the model answered nothing".into())
     }
