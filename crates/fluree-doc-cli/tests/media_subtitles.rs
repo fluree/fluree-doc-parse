@@ -567,10 +567,10 @@ fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
 }
 
 /// A video with no sound track, which Whisper has nothing to hear of: its
-/// picture is read, and no Whisper model is opened.
+/// picture is read where it is asked for, and no Whisper model is opened.
 #[cfg(feature = "whisper")]
 #[test]
-fn where_whisper_hears_the_picture_is_read_without_being_asked_for() {
+fn where_whisper_hears_the_picture_is_read_only_where_asked_for() {
     if !ffmpeg() {
         return;
     }
@@ -579,14 +579,37 @@ fn where_whisper_hears_the_picture_is_read_without_being_asked_for() {
     let words = dir.join("words");
     let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
     let words = ["--ocr-words", words.to_str().unwrap(), "-f", "doco"];
-    let shots = ["--describe-shots"];
-    let args = [&whisper[..], &words, &shots].concat();
-    let (doco, err) = ok(&convert(&dir, &video, &args));
+    let with = |extra: &[&'static str]| [&whisper[..], &words, extra].concat();
+    let asked = with(&["--on-screen", "--describe-shots"]);
+    let (doco, err) = ok(&convert(&dir, &video, &asked));
     assert_eq!(timed(&doco).0.len(), SLIDES.len() + 1, "{doco}");
     assert!(err.contains("no shot is described"), "{err}");
-    // With nothing to read it, there is only the sound it does not have.
-    let args = [&whisper[..], &["-f", "doco"]].concat();
-    failed(&convert(&dir, &video, &args));
+    let (doco, _) = ok(&convert(&dir, &video, &with(&["--split=frames"])));
+    assert_eq!(timed(&doco), (timed(&doco).0, 6), "{doco}");
+    assert_eq!(timed(&doco).0.len(), SLIDES.len() + 1, "{doco}");
+    // Not asked for, there is only the sound it does not have, though OCR is
+    // set up.
+    let err = failed(&convert(&dir, &video, &with(&[])));
+    assert!(err.contains("no sound track to hear; --on-screen"), "{err}");
+}
+
+/// What `--on-screen` needs is looked for before the Whisper model, here a
+/// file that is not there, is opened.
+#[cfg(feature = "whisper")]
+#[test]
+fn on_screen_that_cannot_be_honoured_is_an_error_before_anything_is_heard() {
+    let dir = workdir("whisper-asked", &[]);
+    let video = fixture("bars.mp4");
+    let video = video.to_str().unwrap();
+    let hear = ["convert", video, "--whisper-model", "none.bin"];
+    let hear = [&hear[..], &["--transcribe", "whisper", "--on-screen"]].concat();
+    let err = failed(&fdoc(&dir, &hear));
+    assert!(err.contains("--on-screen: the text a video shows"), "{err}");
+    assert!(!err.contains("none.bin"), "{err}");
+    let words = [&hear[..], &["--ocr-words", "."]].concat();
+    let err = failed(&fdoc_without_ffmpeg(&dir, &words));
+    assert!(err.contains("frames are decoded by ffmpeg"), "{err}");
+    assert!(!err.contains("none.bin"), "{err}");
 }
 
 /// A message carrying `file` as an attachment named `name`.
@@ -809,8 +832,8 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(out.contains("\"engine\": \"whisper\""), "{out}");
     assert!(out.contains("\"decoder\": \"ffmpeg "), "{out}");
     assert!(out.contains("noon"), "{out}");
-    // The same speech under a picture, which is read beside it where there is
-    // something to read it with, on one timeline.
+    // The same speech under a picture, which is read beside it where it is
+    // asked for, on one timeline.
     let talk = d.join("talk.mkv");
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-i", file.to_str().unwrap(), "-f", "lavfi"])
@@ -826,13 +849,20 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
         out.contains("noon") && out.contains("PictureNotRead"),
         "{out}"
     );
-    assert!(err.contains("--mode ocr"), "{err}");
+    assert_eq!(err.matches("--on-screen reads it").count(), 1, "{err}");
     let word = r#"{"coords": "px", "width": 64, "height": 64, "words":
         [{"text": "Harbour news", "box": [2, 20, 60, 30], "conf": 0.98}]}"#;
     let words = d.join("words");
     std::fs::create_dir_all(&words).unwrap();
     std::fs::write(words.join("talk_m1.json"), word).unwrap();
     let hear = [&hear[..], &["--ocr-words", words.to_str().unwrap()]].concat();
+    let (out, err) = ok(&convert(&d, &talk, &hear));
+    assert!(
+        !out.contains("Harbour news") && out.contains("PictureNotRead"),
+        "{out}"
+    );
+    assert_eq!(err.matches("--on-screen reads it").count(), 1, "{err}");
+    let hear = [&hear[..], &["--on-screen"]].concat();
     let (out, _) = ok(&convert(&d, &talk, &hear));
     let texts = timed(&out).0;
     assert!(texts.iter().any(|t| t.0 == "Harbour news"), "{texts:?}");

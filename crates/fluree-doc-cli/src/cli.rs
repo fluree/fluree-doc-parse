@@ -438,9 +438,8 @@ pub struct ConvertArgs {
     /// Unset, the model hears it where one is configured, and Whisper
     /// where none is (or with --no-escalate) and a Whisper model is set.
     /// Whisper sends nothing anywhere, names no speaker and describes no
-    /// shot; the text a video shows is read beside it by OCR, in mode `ocr`
-    /// or above with its assets. Needs a build with the
-    /// `whisper` feature. Overrides `transcribe` in the config.
+    /// shot; --on-screen has the text a video shows read beside it by OCR.
+    /// Needs a build with the `whisper` feature. Overrides `transcribe` in the config.
     #[arg(long, value_enum, value_name = "ENGINE")]
     pub transcribe: Option<TranscribeEngine>,
 
@@ -480,15 +479,14 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub subtitles: Option<PathBuf>,
 
-    /// With a video's speech read from its subtitles, read the text on its
-    /// screen too: by the model, its speech not asked, else by OCR on this
-    /// machine
+    /// With a video's speech read from its subtitles or heard by Whisper,
+    /// read the text on its screen too: beside subtitles by the model, its
+    /// speech not asked, else by OCR on this machine
     ///
-    /// Without it, a video whose subtitles are read is read from them
-    /// alone, and the text it shows is not. --describe-shots asks the model
-    /// for the picture too. Where Whisper hears the recording, the text is
-    /// read without this flag if OCR is set up; with it, OCR not set up is
-    /// an error.
+    /// Without it (or --split=frames) only the speech is read, and the text
+    /// the video shows is not. Nothing to read it (no OCR set up, and no
+    /// model where one may be asked) is an error. Beside subtitles,
+    /// --describe-shots asks the model for the picture too.
     #[arg(long)]
     pub on_screen: bool,
 

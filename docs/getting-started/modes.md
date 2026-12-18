@@ -60,8 +60,8 @@ to, so they are never ignored. See [sidecar formats](../integration/sidecar-form
 **A recording** (audio or video) is the exception: it is read with the
 configured model in any mode, `--no-escalate` aside (then by
 [Whisper](../inputs/audio-video.md#whisper-on-this-machine) where it is set
-up, and the text a video shows by OCR), and it builds on no OCR: a run of recordings alone with
-`--tier-results` needs no OCR assets. See [Audio and video](../inputs/audio-video.md#without-a-model).
+up, and with `--on-screen` the text a video shows by OCR), and it builds on no
+OCR: a run of recordings alone with `--tier-results` needs no OCR assets. See [Audio and video](../inputs/audio-video.md#without-a-model).
 
 ## The two principles
 

@@ -1305,14 +1305,25 @@ fn convert_media(
         if probe.has_video() && args.on_screen && !frames && !readable {
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
-        // Beside Whisper it takes about as long as the hearing; beside
-        // subtitles, read in no time, it is waited for only where asked.
-        let picture =
-            probe.has_video() && (asked || (whisper.is_some() && subtitles.is_none() && readable));
+        // Whisper hears nothing without it either: its model is not loaded.
+        if let (true, Some(_), None, Err(e)) =
+            (args.on_screen, &whisper, subtitles, ffmpeg.as_ref())
+        {
+            return Err(format!(
+                "--on-screen: a video's frames are decoded by ffmpeg: {e}"
+            ));
+        }
+        // Read only where asked: it takes about as long as the hearing.
+        let picture = probe.has_video() && asked;
         let said = match (&whisper, subtitles) {
             (_, Some(said)) => Some(said.clone()),
             // A silent video.
             (Some(_), None) if picture && !probe.has_audio() => None,
+            (Some(_), None) if probe.has_video() && !probe.has_audio() => {
+                return Err(
+                    "it holds no sound track to hear; --on-screen reads the text it shows".into(),
+                )
+            }
             (Some(w), None) => Some(super::hear::hear(
                 data,
                 stem,
@@ -2207,7 +2218,8 @@ fn media_warning(kind: &str, count: usize) -> String {
         m::REPEATED_KEY => "entries stating a field twice, dropped",
         m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
         PICTURE_NOT_READ => {
-            "its picture is not read: that takes OCR (--mode ocr, with its assets) or a model"
+            "the text its picture shows is not read: --on-screen reads it, with OCR (--mode ocr, \
+             with its assets)"
         }
         m::PART_NOT_READ => "parts of the recording the model gave no reading of, left out",
         _ => "entries noted",

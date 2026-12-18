@@ -10,15 +10,15 @@ fdoc convert talk.mp3 -f md  --transcribe whisper --whisper-model ggml-small-q8_
 fdoc convert film.mkv -f md                     # its English subtitle track: no model call
 fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
 fdoc convert demo.mp4 --on-screen               # speech from subtitles, and the text on the screen
-fdoc convert demo.mp4 --transcribe whisper --mode ocr --no-escalate  # speech and picture, on this machine
+fdoc convert demo.mp4 --transcribe whisper --on-screen --mode ocr  # speech and picture, on this machine
 fdoc convert dubbed.mkv --audio-language fr     # its French sound track, and its French subtitles
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
 speech and sees its pictures, or, past what one call takes inline,
 [uploaded or in parts](#past-one-request); or, in a build with the `whisper`
-feature, its speech is heard **on this machine by Whisper**, and the text a
-video shows read by OCR, with nothing sent anywhere
+feature, its speech is heard **on this machine by Whisper**, and, asked for
+with `--on-screen`, the text a video shows read by OCR, with nothing sent anywhere
 ([below](#whisper-on-this-machine)). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call. What has to be decoded (a video's frames, a sound no model takes, all
@@ -629,10 +629,11 @@ alternative to the model, not its equal:
   cut where the transcript reader's turn builder cuts a long monologue: at
   a pause, or at a sentence's end past its length, not where a voice
   changes.
-- **The picture by OCR.** Whisper hears the sound track; the text a video
-  shows is read beside it, in mode `ocr` or above, with the OCR assets
-  ([below](#the-picture-on-this-machine)). Without them its notes say it is
-  not read (`PictureNotRead` in `doc:parseWarnings`). No shot is described.
+- **The picture only on request.** Whisper hears the sound track; with
+  `--on-screen`, the text a video shows is read beside it by OCR
+  ([below](#the-picture-on-this-machine)). Without it, stderr says once that
+  `--on-screen` reads it, and the output that it is not read
+  (`PictureNotRead` in `doc:parseWarnings`). No shot is described.
 - **Numbers as digits**, punctuation and capitals Whisper's own: "at 9",
   "2030, 2040".
 - Otherwise **the same document**: a turn is a `doco:Paragraph` with
@@ -679,15 +680,15 @@ the same rule.
 
 ### The picture, on this machine
 
-A video heard by Whisper has its picture read too, with no flag, where the run
-reads with OCR: mode `ocr` or above, with the [OCR assets](images.md), or
-`--ocr-words`. `--no-escalate` makes of a configured `vlm` mode `ocr`. ffmpeg
-decodes its frames, the OCR engine reads them as a document's pictures, and no
-frame is sent to a model, even one configured. A video with no sound track is
-read by its picture alone. It takes [about as long as the
-hearing](../design/ffmpeg.md#reading-the-text-of-frames); `--mode
-deterministic` leaves it out, and the notes say so. A recording with no
-picture pays nothing for it: the engine is not even loaded.
+`--on-screen` has the picture of a video heard by Whisper read too, as beside
+subtitles with no model, and so does `--split=frames`, which asks for the
+frames by name. Without either it is not read: it takes [about as long as the
+hearing](../design/ffmpeg.md#reading-the-text-of-frames). The run must read with
+OCR: mode `ocr` or above, with the [OCR assets](images.md), or `--ocr-words`.
+Without OCR, or an ffmpeg, `--on-screen` is an error before anything is heard.
+ffmpeg decodes the frames, the OCR engine reads them as a document's pictures,
+and no frame is sent to a model, even one configured. A video with no sound
+track is then read by its picture alone.
 
 The output is the model's: each text a `doco:Paragraph` marked `doc:onScreen`,
 on the timeline with the speech, and no figure. `--split=frames` adds the
@@ -747,8 +748,8 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | the model | none, `--on-screen`, `--split` | the model | `--on-screen` adds nothing: it is always asked |
 | | `--describe-shots` | the model | and its shots |
 | | `--split=frames` | OCR, or the model for a frame OCR reads nothing in | `--describe-shots`: a note, no shot is described |
-| Whisper | none | OCR | without OCR: not read, a note and `PictureNotRead` |
-| | `--on-screen` | OCR | without OCR: an error, before anything is heard |
+| Whisper | none | not read | a note that `--on-screen` reads it, and `PictureNotRead` |
+| | `--on-screen` | OCR | without OCR or ffmpeg: an error, before anything is heard |
 | | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note |
 | | `--describe-shots` | as without | a note: no shot is described |
 | subtitles | none | not read | `-v` says so |

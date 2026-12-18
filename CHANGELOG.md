@@ -34,10 +34,11 @@
   one- or two-CPU limit like a function's.
 
 - A video is read entirely on the machine, with no model: beside the speech
-  Whisper hears, the text it shows is read by OCR in the frames ffmpeg
-  decodes, in mode `ocr` or above with the OCR assets. Beside subtitles,
-  `--on-screen` or `--split=frames` asks for it. Where nothing can read it,
-  `PictureNotRead` says so, and `--on-screen` is an error. Each text is one
+  Whisper hears, or its subtitles, `--on-screen` (or `--split=frames`) has the
+  text it shows read by OCR in the frames ffmpeg decodes, in mode `ocr` or
+  above with the OCR assets. Without either flag it is not read: beside
+  Whisper, stderr and `PictureNotRead` say so. Where nothing can read it,
+  `--on-screen` is an error. Each text is one
   element, timed from the first frame that shows it to the last, a channel's
   logo included; unsure readings and one- or two-letter ones are dropped
   (`fluree_doc_media::merge_screen_text`, `legible`). The frames
