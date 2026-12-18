@@ -274,7 +274,7 @@ pub struct ConvertArgs {
 
     /// Directory of model-tier readings (`<stem>_<crop>.json`; `<stem>_m<n>.json`
     /// for an image a document places in its flow: DOCX, XLSX, PPTX, .ppt,
-    /// OpenDocument, EPUB, XPS, e-mail) to splice into
+    /// OpenDocument, EPUB, web archive, XPS, e-mail) to splice into
     /// the output [env: FDOC_TIER_RESULTS]
     #[arg(long, value_name = "DIR")]
     pub tier_results: Option<PathBuf>,

@@ -372,8 +372,10 @@ def epub() -> list[tuple[str, bytes]]:
 
 
 def mhtml() -> list[tuple[str, bytes]]:
-    """A page as Chrome saves one, with its image and a frame; and a
-    workbook as Excel saves one, a frameset whose sheets are its frames."""
+    """A page as Chrome saves one, its image drawn twice (by its address and
+    by its id), one it does not hold, and a frame; and a workbook as Excel
+    saves one, a frameset whose sheets are its frames, one drawing a picture
+    beside it whose declared type is not its own."""
 
     def archive(head: list[str], parts: list[tuple[list[str], str]]) -> bytes:
         lines = [*head, "MIME-Version: 1.0",
@@ -387,10 +389,11 @@ def mhtml() -> list[tuple[str, bytes]]:
           "Content-Transfer-Encoding: quoted-printable", "Content-Location: https://example.com/rates"],
          "<!DOCTYPE html><html><head><title>Rates</title></head><body><h1>Caf=C3=A9 rates</h1>"
          '<p>Opens <a href=3D"https://example.com/m=\r\nay">in May</a>.</p><ul><li>One<li>Two</ul>'
-         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
+         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><img src=3D"cid:x@mhtml.blink">'
+         '<img src=3D"/gone.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
          "</iframe></body></html>"),
         (["Content-Type: image/png", "Content-Transfer-Encoding: base64",
-          "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
+          "Content-ID: <x@mhtml.blink>", "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
         (["Content-Type: text/html", "Content-ID: <frame-B@mhtml.blink>"], "<p>An advertisement</p>"),
     ]
     book = [
@@ -401,7 +404,9 @@ def mhtml() -> list[tuple[str, bytes]]:
           "Content-Transfer-Encoding: base64"],
          base64.b64encode("<table><tr><th>Site<th>Coût<tr><td>Leeds<td>12</table>".encode("cp1252")).decode()),
         (["Content-Location: file:///C:/A1/Book1_files/sheet002.htm", "Content-Type: text/html"],
-         "<p>Second sheet</p>"),
+         '<p>Second sheet</p><img src="image001.gif" alt="Chart">'),
+        (["Content-Location: file:///C:/A1/Book1_files/image001.gif", "Content-Type: image/gif",
+          "Content-Transfer-Encoding: base64"], base64.b64encode(png()).decode()),
     ]
     blink = ["From: <Saved by Blink>", "Snapshot-Content-Location: https://example.com/rates",
              "Subject: =?utf-8?Q?Rates?=", "Date: Fri, 17 Jul 2026 18:48:00 -0000"]

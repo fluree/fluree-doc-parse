@@ -175,9 +175,7 @@ pub fn parse_package_within(pkg: &mut Package<'_>, budget: &mut Budget) -> Resul
     }
     let encrypted = encrypted_parts(pkg);
     let names = fluree_doc_ooxml::PartNames::new(pkg);
-    // The images the pages draw, by where each is among the book's
-    // elements and where its image is.
-    let mut drawn = Vec::new();
+    let mut pictures = fluree_doc_html::Pictures::default();
     let dir = opf_path.rsplit_once('/').map_or("", |(d, _)| d);
     let mut elements: Vec<Element> = Vec::new();
     let mut left = LeftOut::default();
@@ -211,45 +209,15 @@ pub fn parse_package_within(pkg: &mut Package<'_>, budget: &mut Budget) -> Resul
         drop(page);
         // XML, whatever its media type says: EPUB has no other HTML.
         let src = fluree_doc_html::xhtml(&src, budget)?;
-        let mut read = fluree_doc_html::parse_with_images_within(&src, budget)?;
+        let read = fluree_doc_html::parse_with_images_within(&src, budget)?;
         // Each image it draws, by the part its source names from the
-        // page's directory, numbered once the book is read (below).
+        // page's directory.
         let page_dir = part.rsplit_once('/').map_or("", |(d, _)| d);
-        for (i, e) in read.iter_mut().enumerate() {
-            let Some(src) =
-                (e.figure.as_deref()).and_then(|f| f.strip_prefix(fluree_doc_html::IMAGE_SOURCE))
-            else {
-                continue;
-            };
-            let source = names.href(page_dir, src, true, budget)?;
-            e.figure = None;
-            drawn.push((elements.len() + i, source));
-        }
-        fluree_doc_html::append_page(&mut elements, read);
+        pictures.append(&mut elements, read, |src| {
+            names.href(page_dir, src, true, budget)
+        })?;
     }
-    // Each image drawn, a figure numbered through the book, past the ids
-    // its pages name themselves (`<figure data-figure>`, as the XHTML
-    // writer sets them): the text read in an image is placed after the
-    // figure of its id, and listed under it when nothing read it, so an id
-    // the book uses twice would put one image's text after another figure.
-    let named: HashSet<String> = (elements.iter()).filter_map(|e| e.figure.clone()).collect();
-    let mut n = 0usize;
-    let mut media = Vec::with_capacity(drawn.len());
-    for (at, source) in drawn {
-        let figure = loop {
-            n += 1;
-            let figure = format!("figure-0-{n}");
-            if !named.contains(&figure) {
-                break figure;
-            }
-        };
-        elements[at].figure = Some(figure.clone());
-        media.push(Media {
-            figure,
-            source,
-            index: 0,
-        });
-    }
+    let media = pictures.name(&mut elements);
     left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
     left.creators_past_the_cap = book.creators_past_the_cap;
     for e in &mut elements {

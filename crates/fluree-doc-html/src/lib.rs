@@ -44,7 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element, Link};
+use fluree_doc_model::{DocumentInfo, Element, Link, Media, MediaSource};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
@@ -288,27 +288,43 @@ pub fn parse(src: &str) -> Result<Vec<Element>, TooLarge> {
 /// HTML versions of an e-mail do; a page refused spends all of it, since
 /// the parser did that much work before it stopped.
 pub fn parse_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    Ok(read_page(src, budget)?.0)
+    Ok(read_page(src, Images::None, budget)?.elements)
 }
 
-/// [`parse_within`], and whether the page is a frameset, told from the
-/// same tree.
-fn read_page(src: &str, budget: &mut Budget) -> Result<(Vec<Element>, bool), TooLarge> {
-    let (mut elements, frameset) = shared(budget, |b| {
+/// What a page is read as ([`read_page`]).
+struct Read {
+    elements: Vec<Element>,
+    /// Whether it is a frameset.
+    frameset: bool,
+    /// Where its `<base>` says it is.
+    base: Option<String>,
+}
+
+/// [`parse_within`], figures made of `images`, and what the same tree says
+/// of the page.
+fn read_page(src: &str, images: Images, budget: &mut Budget) -> Result<Read, TooLarge> {
+    let mut page = shared(budget, |b| {
         let dom = build(src, b)?;
-        let frameset = page_part(&dom, "frameset").is_some();
-        Ok((read_dom(&dom, b, Images::None)?.0, frameset))
+        let head = page_part(&dom, "head");
+        Ok(Read {
+            frameset: page_part(&dom, "frameset").is_some(),
+            base: (head.iter().flat_map(children_of))
+                .filter(|h| tag_of(h).as_deref() == Some("base"))
+                .find_map(|h| attr_of(&h, "href")),
+            elements: read_dom(&dom, b, images)?.0,
+        })
     })?;
-    if fluree_doc_model::outline::infer_headings(&mut elements) {
-        number(&mut elements);
+    if fluree_doc_model::outline::infer_headings(&mut page.elements) {
+        number(&mut page.elements);
     }
-    Ok((elements, frameset))
+    Ok(page)
 }
 
 /// What [`parse_with_images_within`] writes before the source of an image
 /// a page draws, in its figure's `figure`: no page writes it there itself,
 /// so a figure the page names (`<figure data-figure>`, as the XHTML writer
 /// sets it) is told from an image it draws. HTML has no NUL in an attribute.
+/// [`Pictures`] resolves it.
 pub const IMAGE_SOURCE: &str = "\0src:";
 
 /// [`parse_within`], each image the page draws (`<img src>`, an SVG
@@ -317,14 +333,10 @@ pub const IMAGE_SOURCE: &str = "\0src:";
 /// ([`parse_with_quote_depth`]): its text the image's alternative text, on
 /// one line, and its `figure` [`IMAGE_SOURCE`] then the source as the page
 /// writes it, for the caller to resolve (an EPUB's page, against its
-/// package). An image the page does not draw, or one whose bytes its source
-/// holds (`data:`), is none. Each source is spent from `budget` as text.
+/// package: [`Pictures`]). An image the page does not draw, or one whose
+/// bytes its source holds (`data:`), is none. Each source is spent from `budget` as text.
 pub fn parse_with_images_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, Images::Sourced, b))?.0;
-    if fluree_doc_model::outline::infer_headings(&mut elements) {
-        number(&mut elements);
-    }
-    Ok(elements)
+    Ok(read_page(src, Images::Sourced, budget)?.elements)
 }
 
 /// Run `read` on `budget`, which is left with what it leaves; or, where
@@ -348,30 +360,93 @@ fn shared<T>(
 /// Set a page's elements after `elements`, those of the pages read before
 /// it: how a document of several pages (a book's spine, a web archive's
 /// frames) is read as one, its ids numbered on from theirs.
-pub fn append_page(elements: &mut Vec<Element>, mut page: Vec<Element>) {
+fn append_page(elements: &mut Vec<Element>, mut page: Vec<Element>) {
     number_from(elements.len(), &mut page);
     elements.append(&mut page);
 }
 
+/// The images the pages of a document of several pages draw (a book's, a
+/// web archive's), each a figure among its elements: gathered as the pages
+/// are set one after another, and numbered once they all are.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    /// Where each figure is among the elements, and where its image is.
+    drawn: Vec<(usize, MediaSource)>,
+}
+
+impl Pictures {
+    /// Set `page`, read by [`parse_with_images_within`], after `elements`,
+    /// as [`append_page`] does, and find each image it draws with `source`,
+    /// given the source as the page writes it.
+    pub fn append(
+        &mut self,
+        elements: &mut Vec<Element>,
+        mut page: Vec<Element>,
+        mut source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        for (i, e) in page.iter_mut().enumerate() {
+            let src = (e.figure.as_deref()).and_then(|f| f.strip_prefix(IMAGE_SOURCE));
+            if let Some(src) = src {
+                self.drawn.push((elements.len() + i, source(src)?));
+                e.figure = None;
+            }
+        }
+        append_page(elements, page);
+        Ok(())
+    }
+
+    /// Name each image's figure among `elements`, all the document's,
+    /// `figure-0-<n>`, `n` counted through it, and list its [`Media`]. Past
+    /// the ids its pages name themselves (`<figure data-figure>`, as the
+    /// XHTML writer sets them): the text read in an image is placed after
+    /// the figure of its id, and listed under it when nothing read it, so an
+    /// id the document uses twice would put one image's text after another
+    /// figure.
+    pub fn name(self, elements: &mut [Element]) -> Vec<Media> {
+        let named: HashSet<String> = elements.iter().filter_map(|e| e.figure.clone()).collect();
+        let mut n = 0usize;
+        let mut media = Vec::with_capacity(self.drawn.len());
+        for (at, source) in self.drawn {
+            let figure = loop {
+                n += 1;
+                let figure = format!("figure-0-{n}");
+                if !named.contains(&figure) {
+                    break figure;
+                }
+            };
+            elements[at].figure = Some(figure.clone());
+            media.push(Media {
+                figure,
+                source,
+                index: 0,
+            });
+        }
+        media
+    }
+}
+
 /// A page of a document of several pages, parsed once and read as
-/// [`parse_within`] reads it, and not yet set after the pages before it:
-/// for a reader that must know first whether the page is a frameset, whose
+/// [`parse_with_images_within`] reads it, and not yet set after the pages
+/// before it: for a reader that must know first whether the page is a frameset, whose
 /// frames are other pages, to read those in its place (a web archive).
 pub struct Page {
     elements: Vec<Element>,
     frameset: bool,
+    base: Option<String>,
     /// The memory its tree and its elements took of the budget.
     memory: u64,
 }
 
 impl Page {
-    /// Parse and read `src`, spending `budget`, as [`parse_within`] does.
+    /// Parse and read `src`, spending `budget`, as
+    /// [`parse_with_images_within`] does.
     pub fn parse(src: &str, budget: &mut Budget) -> Result<Page, TooLarge> {
         let before = budget.memory_spent();
-        let (elements, frameset) = read_page(src, budget)?;
+        let read = read_page(src, Images::Sourced, budget)?;
         Ok(Page {
-            elements,
-            frameset,
+            elements: read.elements,
+            frameset: read.frameset,
+            base: read.base,
             memory: budget.memory_spent().saturating_sub(before),
         })
     }
@@ -382,10 +457,22 @@ impl Page {
         self.frameset
     }
 
+    /// The address its head's `<base href>` gives, as written: what its own
+    /// relative addresses are from, rather than where it was read.
+    pub fn base(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
     /// Set its elements after `elements`, those of the pages read before
-    /// it, its ids numbered on from theirs ([`append_page`]).
-    pub fn append_to(self, elements: &mut Vec<Element>) {
-        append_page(elements, self.elements);
+    /// it, the images it draws gathered in `pictures`
+    /// ([`Pictures::append`]).
+    pub fn append_to(
+        self,
+        elements: &mut Vec<Element>,
+        pictures: &mut Pictures,
+        source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        pictures.append(elements, self.elements, source)
     }
 
     /// Let it go unread, the memory it took given back to `budget`, the
@@ -5424,7 +5511,9 @@ mod tests {
         let read = Page::parse(page, &mut budget).unwrap();
         assert!(!read.is_frameset());
         let mut elements = parse_within("<p>Before</p>", &mut Budget::default()).unwrap();
-        read.append_to(&mut elements);
+        let outside = |src: &str| Ok(MediaSource::External(src.into()));
+        read.append_to(&mut elements, &mut Pictures::default(), outside)
+            .unwrap();
         let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["elem-00001", "elem-00002"]);
         assert_eq!(elements[1].text, "Text");
