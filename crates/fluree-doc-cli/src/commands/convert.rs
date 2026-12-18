@@ -3577,6 +3577,66 @@ fn convert_pdf(
     Ok(render(a.elements, src, args, sizes, &notes))
 }
 
+/// The pictured pages of an XPS document nothing read (`unread`) that the
+/// configured model is sent, each `(crop, bytes, mime)`, in page order:
+/// at most `max` of them (`escalation.max_crops`, 0 for no limit) and
+/// `most` bytes ([`MOST_BYTES_SENT_TO_MODEL`]), a page past the bytes left
+/// for the next, as a figure's image is. A page's picture is read to be
+/// told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and dropped when it is
+/// not sent: the pages a model is sent are held in memory until it is.
+fn xps_pages_to_send(
+    stem: &str,
+    pictured: &[(usize, &fluree_doc_xps::PageImage)],
+    unread: &std::collections::HashSet<usize>,
+    image: &dyn Fn(&fluree_doc_xps::PageImage) -> Result<Vec<u8>, String>,
+    (max, most): (usize, u64),
+    quiet: bool,
+) -> PagesToSend {
+    let mut out = PagesToSend::default();
+    for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
+        if max != 0 && out.sent.len() >= max {
+            break;
+        }
+        match image(img) {
+            Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
+                Some(f) => {
+                    let size = b.len() as u64;
+                    if out.counted.bytes.saturating_add(size) > most {
+                        out.over_bytes += 1;
+                        continue;
+                    }
+                    out.counted.images += 1;
+                    out.counted.bytes += size;
+                    out.sent.push((format!("p{page}_full"), b, f.mime()));
+                }
+                None => {
+                    if !quiet {
+                        eprintln!("warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image");
+                    }
+                }
+            },
+            Err(e) => {
+                if !quiet {
+                    eprintln!("warning: {stem}_p{page}_full: {e}");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The pictured pages of an XPS document the configured model is sent
+/// ([`xps_pages_to_send`]).
+#[derive(Default)]
+struct PagesToSend {
+    /// Each page's crop name, its picture's bytes and their MIME type.
+    sent: Vec<(String, Vec<u8>, &'static str)>,
+    /// What they count for against the figures' images sent after them.
+    counted: SentToModel,
+    /// The pages past the bytes one document sends.
+    over_bytes: usize,
+}
+
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF
 /// pipeline, as a PDF's are, with their geometry.
 ///
@@ -3711,38 +3771,30 @@ fn convert_xps(
     // it is sent is counted against the figures' images (below).
     let mut to_model = SentToModel::default();
     if cfg.escalate && cfg.tier_results.is_none() {
-        let unread: Vec<usize> = fluree_doc_pdf::unread_pages(&doc, &a.elements)
-            .iter()
-            .map(|u| u.index)
-            .collect();
+        let unread: std::collections::HashSet<usize> =
+            fluree_doc_pdf::unread_pages(&doc, &a.elements)
+                .iter()
+                .map(|u| u.index)
+                .collect();
         let max = cfg.config.escalation.max_crops;
-        let mut sent: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
-        for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
-            if max != 0 && sent.len() >= max {
-                break;
-            }
-            match image(img) {
-                Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
-                    Some(f) => sent.push((format!("p{page}_full"), b, f.mime())),
-                    None => {
-                        if !quiet {
-                            eprintln!(
-                                "warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image"
-                            );
-                        }
-                    }
-                },
-                Err(e) => {
-                    if !quiet {
-                        eprintln!("warning: {stem}_p{page}_full: {e}");
-                    }
-                }
+        let PagesToSend {
+            sent,
+            counted,
+            over_bytes,
+        } = xps_pages_to_send(
+            stem,
+            &pictured,
+            &unread,
+            &image,
+            (max, MOST_BYTES_SENT_TO_MODEL),
+            quiet,
+        );
+        to_model = counted;
+        if !quiet {
+            for note in not_sent_notes(stem, 0, over_bytes, max) {
+                eprintln!("{note}");
             }
         }
-        to_model = SentToModel {
-            images: sent.len(),
-            bytes: sent.iter().map(|(_, b, _)| b.len() as u64).sum(),
-        };
         if !sent.is_empty() {
             let crops: Vec<(&str, &str)> = sent.iter().map(|(c, _, m)| (c.as_str(), *m)).collect();
             match crate::escalate::read_images(
@@ -4839,6 +4891,49 @@ mod tests {
             assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_xps_documents_pages_are_sent_the_model_within_the_bytes_one_document_sends() {
+        // Four pictured pages, a PNG's signature then zeros to the size its
+        // part names: one nothing read is sent, within the bytes left, a
+        // page past them left for the next; page 2 was read already.
+        let page = |page: usize, part: &str| fluree_doc_xps::PageImage {
+            page,
+            part: part.into(),
+            bbox: fluree_doc_pdf::geom::BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 600.0,
+                y1: 800.0,
+            },
+            alt: String::new(),
+        };
+        let images = [page(0, "60"), page(1, "50"), page(2, "10"), page(3, "40")];
+        let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> =
+            images.iter().map(|im| (im.page, im)).collect();
+        let image = |im: &fluree_doc_xps::PageImage| {
+            let size: usize = im.part.parse().unwrap();
+            let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+            b.resize(size, 0);
+            Ok(b)
+        };
+        let unread: std::collections::HashSet<usize> = [0, 1, 3].into();
+        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (0, 100), true);
+        let crops: Vec<&str> = to_send.sent.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(crops, ["p0_full", "p3_full"]);
+        assert_eq!(
+            to_send.counted,
+            SentToModel {
+                images: 2,
+                bytes: 100
+            }
+        );
+        assert_eq!(to_send.over_bytes, 1);
+        // `escalation.max_crops` still stops it, past the bytes too.
+        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (1, 100), true);
+        assert_eq!(to_send.sent.len(), 1);
+        assert_eq!(to_send.counted.images, 1);
     }
 
     #[test]
