@@ -281,26 +281,34 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
 /// The end of the last sample the movie fragments time, of any track, in
 /// milliseconds: each track fragment's base decode time (`tfdt`) and the
 /// durations of its samples (`trun`, else its default from `tfhd` or the
-/// track's `trex`).
+/// track's `trex`). A fragment with no base decode time starts where the
+/// track's fragment before it ended, as the format has it.
 fn fragments(
     top: &[Bx<'_>],
     traks: &[Trak],
     mvex: Option<&[Bx<'_>]>,
     steps: &mut usize,
 ) -> Option<u64> {
-    let trex_default = |id: u32| -> u32 {
-        mvex.into_iter()
-            .flatten()
-            .filter(|b| &b.kind == b"trex")
-            .find_map(|b| {
-                let mut c = Cursor::at(b.body, 4);
-                (c.u32_be()? == id)
-                    .then(|| Cursor::at(b.body, 12).u32_be())
-                    .flatten()
-            })
-            .unwrap_or(0)
-    };
+    // Each listed track's default sample duration, from the first `trex`
+    // naming it: read once, not once a fragment, so a file of many of
+    // both costs their sum, not their product.
+    let mut defaults: Vec<Option<u32>> = vec![None; traks.len()];
+    for b in mvex.into_iter().flatten().filter(|b| &b.kind == b"trex") {
+        let (Some(id), Some(d)) = (
+            Cursor::at(b.body, 4).u32_be(),
+            Cursor::at(b.body, 12).u32_be(),
+        ) else {
+            continue;
+        };
+        if let Some(i) = traks.iter().position(|t| t.id == id) {
+            defaults[i].get_or_insert(d);
+        }
+    }
     let mut end: Option<u64> = None;
+    // Where each track's last fragment ended, in its own units, by the
+    // track's place in `traks`: a fragment of a track the movie does not
+    // list has no timescale to time it by, and is passed over.
+    let mut track_end: Vec<u64> = vec![0; traks.len()];
     for moof in top.iter().filter(|b| &b.kind == b"moof") {
         for traf in boxes(moof.body, steps)
             .iter()
@@ -319,10 +327,13 @@ fn fragments(
             if flags & 0x02 != 0 {
                 c.skip(4);
             }
+            let Some(slot) = traks.iter().position(|t| t.id == id) else {
+                continue;
+            };
             let default = if flags & 0x08 != 0 {
                 c.u32_be().unwrap_or(0)
             } else {
-                trex_default(id)
+                defaults[slot].unwrap_or(0)
             };
             let base = child(&parts, b"tfdt").and_then(|b| {
                 let mut c = Cursor::new(b.body);
@@ -334,12 +345,12 @@ fn fragments(
                     c.u32_be().map(u64::from)
                 }
             });
-            let mut total = base.unwrap_or(0);
+            let mut total = base.unwrap_or(track_end[slot]);
             for trun in parts.iter().filter(|b| &b.kind == b"trun") {
                 total = total.saturating_add(run_duration(trun.body, default));
             }
-            let scale = traks.iter().find(|t| t.id == id).map_or(0, |t| t.scale);
-            end = end.max(ms(total, scale));
+            track_end[slot] = total;
+            end = end.max(ms(total, traks[slot].scale));
         }
     }
     end.filter(|&e| e > 0)
@@ -605,6 +616,53 @@ pub(crate) mod tests {
         // A size of one with no 64-bit size after it ends the walk.
         let cut = [ftyp(b"isom", &[]), vec![0, 0, 0, 1, b'm', b'o', b'o', b'v']].concat();
         assert!(probe(&cut, Container::Mp4).is_err());
+    }
+
+    /// A fragment of track 1: its header with a default duration, an
+    /// optional base decode time, and a run of `count` samples.
+    fn fragment(base: Option<u32>, count: u32, default: u32) -> Vec<u8> {
+        let mut tfhd = vec![0, 0, 0, 0x08];
+        tfhd.extend(1u32.to_be_bytes());
+        tfhd.extend(default.to_be_bytes());
+        let mut traf = bx(b"tfhd", &tfhd);
+        if let Some(b) = base {
+            let mut t = vec![0; 4];
+            t.extend(b.to_be_bytes());
+            traf.extend(bx(b"tfdt", &t));
+        }
+        let mut trun = vec![0; 4];
+        trun.extend(count.to_be_bytes());
+        traf.extend(bx(b"trun", &trun));
+        bx(b"moof", &bx(b"traf", &traf))
+    }
+
+    /// A fragmented movie of one audio track at a timescale of 1000, no
+    /// duration stated anywhere.
+    fn fragmented(fragments: &[Vec<u8>]) -> Vec<u8> {
+        let mut tkhd = vec![0; 12];
+        tkhd.extend(1u32.to_be_bytes());
+        let mut mdhd = vec![0; 12];
+        mdhd.extend(1000u32.to_be_bytes());
+        mdhd.extend(0u32.to_be_bytes());
+        let mut hdlr = vec![0; 8];
+        hdlr.extend(b"soun");
+        let mdia = bx(b"mdia", &[bx(b"mdhd", &mdhd), bx(b"hdlr", &hdlr)].concat());
+        let trak = bx(b"trak", &[bx(b"tkhd", &tkhd), mdia].concat());
+        [
+            ftyp(b"iso6", &[b"iso6"]),
+            bx(b"moov", &trak),
+            fragments.concat(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn fragments_with_no_base_time_follow_one_another() {
+        let f = fragmented(&[fragment(None, 10, 100), fragment(None, 10, 100)]);
+        assert_eq!(probe(&f, Container::Mp4).unwrap().duration_ms, Some(2000));
+        // A base time states where a fragment starts, whatever came before.
+        let f = fragmented(&[fragment(None, 10, 100), fragment(Some(5000), 10, 100)]);
+        assert_eq!(probe(&f, Container::Mp4).unwrap().duration_ms, Some(6000));
     }
 
     #[test]

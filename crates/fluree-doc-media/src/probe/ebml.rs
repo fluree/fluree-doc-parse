@@ -233,15 +233,15 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
         }
         at = e.end;
     }
-    let duration_ms = match declared {
-        Some(d) => {
-            let v = d * scale as f64 / 1_000_000.0;
-            (v < 1e15).then_some(v as u64)
-        }
-        None => {
+    // The duration stated, or, where it states none that is a time, the
+    // end of its last block.
+    let duration_ms = declared
+        .map(|d| d * scale as f64 / 1_000_000.0)
+        .filter(|v| *v > 0.0 && *v < 1e15)
+        .map(|v| v as u64)
+        .or_else(|| {
             last.and_then(|t| u64::try_from(u128::from(t) * u128::from(scale) / 1_000_000).ok())
-        }
-    };
+        });
     if tracks.is_empty() {
         return Err(Unreadable::new(
             "its tracks element is missing or names no audio or video track",
@@ -436,6 +436,34 @@ mod tests {
         ]
         .concat();
         assert_eq!(probe(&f, Container::WebM).unwrap().duration_ms, Some(3500));
+    }
+
+    #[test]
+    fn a_stated_duration_of_zero_or_past_any_clock_gives_way_to_the_blocks() {
+        for stated in [0f64, 1e300] {
+            let c = el(
+                CLUSTER,
+                &[el(TIMESTAMP, &[0x03, 0xE8]), simple_block(500)].concat(),
+            );
+            let f = [
+                head("webm"),
+                el(
+                    SEGMENT,
+                    &[
+                        el(INFO, &el(DURATION, &stated.to_be_bytes())),
+                        el(TRACKS, &track(2, "A_OPUS")),
+                        c,
+                    ]
+                    .concat(),
+                ),
+            ]
+            .concat();
+            assert_eq!(
+                probe(&f, Container::WebM).unwrap().duration_ms,
+                Some(1500),
+                "{stated}"
+            );
+        }
     }
 
     #[test]

@@ -3,8 +3,12 @@
 
 use super::{Container, Probe, Track, TrackKind, Unreadable};
 
+/// `fLaC`, then the header of a STREAMINFO block, which every FLAC file
+/// opens with: a text that opens with the four letters is not taken.
 pub(super) fn sniff(data: &[u8]) -> Option<Container> {
-    data.starts_with(b"fLaC").then_some(Container::Flac)
+    let h = data.get(4..8)?;
+    (data.starts_with(b"fLaC") && h[0] & 0x7F == 0 && h[1..4] == [0, 0, 34])
+        .then_some(Container::Flac)
 }
 
 /// A STREAMINFO block's rate and total of samples, its 34 bytes from
@@ -44,4 +48,18 @@ pub(super) fn probe(data: &[u8], at: usize) -> Result<Probe, Unreadable> {
         duration_ms,
         bytes: data.len() as u64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_stream_information_block_after_the_mark_is_flac() {
+        assert_eq!(sniff(b"fLaC\0\0\0\x22"), Some(Container::Flac));
+        // The last-block flag set: a file of stream information only.
+        assert_eq!(sniff(b"fLaC\x80\0\0\x22"), Some(Container::Flac));
+        assert_eq!(sniff(b"fLaC is how the format spells itself"), None);
+        assert_eq!(sniff(b"fLaC"), None);
+    }
 }

@@ -821,7 +821,10 @@ pub struct Sent {
     pub height: Option<u32>,
     /// Its duration in milliseconds, for audio and video: what a provider
     /// counts the input by (so many tokens a second). Absent for a picture.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Written `duration_ms`, as every count of milliseconds in the output
+    /// is (`start_ms` and `end_ms` of a turn or a time span), not in the
+    /// camel case of the other fields.
+    #[serde(rename = "duration_ms", skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }
 

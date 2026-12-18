@@ -979,6 +979,9 @@ MEDIA_ANSWERS = [
      b'"shots": [{"start": "00:00.000", "end": "01:30.000", "description": "A slide."}]}'),
     ("answer_fenced.json", 1, b'```json\n{"turns": [{"speaker": "", "start": "1:00:00", "end": "x", '
      b'"text": "bad"}, {"speaker": null, "start": 5, "end": 6.5, "text": "seconds"}]}\n```'),
+    ("answer_repeated.json", 1, b'{"turns": [{"speaker": "A", "start": "0:01", "end": "0:02", "text": "one", '
+     b'"text": "two"}, {"speaker": "\xe8\xa9\xb1\xe8\x80\x85\xef\xbc\x9a", "start": 1e20, "end": -1, '
+     b'"text": "\xe8\xa9\xb1\xe8\x80\x85\xef\xbc\x9a hi"}], "on_screen": [], "on_screen": []}'),
 ]
 
 

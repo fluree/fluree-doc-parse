@@ -21,17 +21,17 @@ const WINDOW: usize = 4 << 20;
 
 /// Packets in a row that must open with the sync byte for a file to be
 /// taken for a transport stream: a text that happens to start with `G`
-/// does not carry on at every 188th byte.
+/// does not carry on at every 188th byte. A file shorter than that many
+/// packets is not taken at all: two `G`s 188 bytes apart are one text in
+/// a few thousand, and five packets are a fraction of a second of a
+/// recording.
 const SYNCED: usize = 5;
 
 /// The packet size and the offset of the first sync byte.
 fn layout(data: &[u8]) -> Option<(usize, usize)> {
-    [(188, 0), (192, 4)].into_iter().find(|&(size, off)| {
-        let n = (data.len().saturating_sub(off) / size).min(SYNCED);
-        n >= 2
-            && (0..n).all(|i| data.get(off + i * size) == Some(&0x47))
-            && (n == SYNCED || data.len() < off + SYNCED * size)
-    })
+    [(188, 0), (192, 4)]
+        .into_iter()
+        .find(|&(size, off)| (0..SYNCED).all(|i| data.get(off + i * size) == Some(&0x47)))
 }
 
 pub(super) fn sniff(data: &[u8]) -> Option<Container> {
@@ -373,5 +373,15 @@ mod tests {
         let mut text = "G".repeat(1);
         text.push_str(&"lorem ipsum ".repeat(100));
         assert_eq!(sniff(text.as_bytes()), None);
+        // A short text with a `G` where a second packet would open, as one
+        // in a few thousand has: four packets' worth is not enough.
+        let mut short = vec![b'x'; 4 * 188];
+        for i in 0..4 {
+            short[i * 188] = b'G';
+        }
+        assert_eq!(sniff(&short), None);
+        short.extend(std::iter::repeat_n(b'x', 188));
+        short[4 * 188] = b'G';
+        assert_eq!(sniff(&short), Some(Container::MpegTs));
     }
 }

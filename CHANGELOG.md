@@ -2,27 +2,35 @@
 
 ## Unreleased
 
-- Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3
-  --mode vlm`) by one call to a multimodal model, the library making none:
-  WAV, AIFF, MP3, AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG
-  transport and program streams, FLV and ASF are recognised by their content
-  (`fluree_doc_read::Kind::Media`; not a HEIF, AVIF or WebP image) and their
+- Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3`) by
+  one call to a multimodal model, the library making none: WAV, AIFF, MP3,
+  AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG transport and
+  program streams, FLV and ASF are recognised by their content
+  (`fluree_doc_read::Kind::Media`; not a HEIF, AVIF or WebP image, a short
+  text that happens to open with sync bytes, or a UTF-16 text) and their
   containers read, without decoding and against hostile lengths, for their
-  duration, tracks and codecs. `request` gives the media type the provider
-  takes, a named prompt and a JSON schema, and refuses a recording past one
-  inline request (20 MB, base64 included) or an hour; `place` reads the
-  answer, dropping and counting in `doc:parseWarnings` each entry that does
-  not hold, and puts speech (turns, by the transcript reader's
-  `utterance_turns`), the text on the screen (`doc:onScreen`) and, with
-  `--describe-shots`, each shot (a timed `doc:Description`) on one timeline,
-  the reading recorded as a `TranscriptionReading` in `Notes::transcriptions`
+  duration (none where it is stated as zero; a chained Ogg file's links
+  added up), tracks and codecs. `request` gives the media type Vertex AI
+  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  and a JSON schema within Vertex's structured-output subset, and refuses a
+  recording past one inline request (20 MB, base64 included), an hour of
+  audio or 45 minutes of video; `place` reads the answer, dropping and
+  counting in `doc:parseWarnings` each entry that does not hold (one stating
+  a field twice included; an answer stating a list twice is refused), and
+  puts speech (turns, by the transcript reader's `utterance_turns`), the
+  text on the screen (`doc:onScreen`) and, with `--describe-shots`, each
+  shot (a timed `doc:Description`) on one timeline, the reading recorded as
+  a `TranscriptionReading` in `Notes::transcriptions`
   (`doc:transcriptionReadings`): a record of its own beside
   `DescriptionReading`, as one call makes a whole recording's elements and
-  names no figure. `Sent` gains `duration_ms` (`durationMs`), what audio and
-  video are billed by. `fdoc` sends it to the
-  configured Gemini model, or reads the answer from `--tier-results`
-  (`<stem>_media.json`); without either, a recording is refused saying what
-  to set. A `media` fuzz target reads both halves.
+  names no figure. `Sent` gains `duration_ms`, written `duration_ms` as
+  `start_ms` and `end_ms` are, what audio and video are billed by. `fdoc`
+  sends a recording to the configured Gemini model in any mode, as it has no
+  other reading, or reads the answer from `--tier-results`
+  (`<stem>_media.json`), which for a run of recordings alone needs no OCR
+  assets; without either, or with `--no-escalate`, a recording is refused
+  saying what to set, and an e-mail's recording attachment is listed as not
+  converted, with why. A `media` fuzz target reads both halves.
 
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that

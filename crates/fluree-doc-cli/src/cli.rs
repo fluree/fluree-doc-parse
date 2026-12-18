@@ -395,7 +395,8 @@ pub struct ConvertArgs {
     /// A recording's speech, and a video's text on the screen, are always
     /// asked for: they are its content. A shot's description is the
     /// model's text, not the recording's, so it is asked for only with
-    /// this flag. Needs a model (`--mode vlm`), as every recording does.
+    /// this flag. A recording is read by the configured model, or its
+    /// answer given with --tier-results, in any mode.
     #[arg(long)]
     pub describe_shots: bool,
 
