@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A video past one inline request is cut at its keyframes into videos of
+  its own (`fluree_doc_media::segment`), each read whole by one call,
+  picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as
+  the same container (sample tables rebuilt, B-frame composition offsets
+  and edit lists kept), Matroska and WebM as WebM (VP8, VP9, AV1 with Opus
+  or Vorbis) or MP4 (H.264, HEVC, AV1 with AAC, MP3 or Opus), AVI as MP4
+  (H.264) or AVI, FLV as MP4 (H.264), transport streams as transport
+  streams from a keyframe found by the random-access indicator or the
+  picture header. Program streams, ASF, encrypted tracks and keyframes
+  further apart than a segment holds are refused, saying why
+  (`MediaError::NotSegmented`). The answers go on one timeline as parts'
+  do, and a word both sides of a cut heard is said once.
+  `SplitOptions::with_max_part_ms` bounds parts and segments shorter;
+  `Split::cut` says which way a recording was cut.
+
+- `fdoc convert` reads a recording past one inline request, in order:
+  uploaded through the Gemini API's Files API (API-key mode only; 2 GB at
+  most, deleted once read), else in segments, else its sound in parts and
+  its frames. `--split` now takes a value: `segments` (the default) or
+  `frames` (the previous behaviour); `--max-part-seconds N` and
+  `--no-upload` are new.
+
 - A recording past one inline request is read in parts
   (`fluree_doc_media::split`, `read_split`; `fdoc convert` on its own past
   the limit, `--split` for one that fits, `--no-split` to refuse instead):

@@ -4,12 +4,13 @@
 fdoc convert talk.mp3 -f md                     # Gemini configured: `fdoc config gemini`
 fdoc convert demo.mp4 -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
-fdoc convert lecture.mp4 -f doco --split        # read in parts, frames kept at its cuts
+fdoc convert lecture.mp4 -f doco --split        # cut at its keyframes, each segment sent whole
+fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames read as pictures
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
-speech and sees its pictures, or, past what one call takes, [in
-parts](#read-in-parts). The library reads the file's container to know
+speech and sees its pictures, or, past what one call takes inline,
+[uploaded or in parts](#past-one-request). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call and decodes no sample. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
@@ -140,10 +141,11 @@ what was sent (`mime`, bytes, and the duration, which the provider bills by).
   input of 500 MiB compressed, and its [video page][vx-video] says that
   non-migrated Gemini 2.5 endpoints "enforce legacy file size" limits, which
   it does not state. Base64 makes the file a third larger, so a recording
-  of about **15 MB** is the most that fits. A larger one is [read in
-  parts](#read-in-parts) by `fdoc`, or refused with `--no-split`. A library
-  caller whose endpoint takes more raises the limit
-  (`Options::with_max_request_bytes`). This library uploads nothing.
+  of about **15 MB** is the most that fits. A larger one is [uploaded or
+  read in parts](#past-one-request) by `fdoc`, or refused with
+  `--no-split`. A library caller whose endpoint takes more raises the limit
+  (`Options::with_max_request_bytes`). The library uploads nothing; `fdoc`
+  uploads through the Gemini API's Files API only.
 - **One hour** of audio at most by default (`Options::with_max_duration_ms`):
   the answer is at most 65,536 tokens, about an hour of continuous speech.
 - **45 minutes** of video at most by default
@@ -153,13 +155,97 @@ what was sent (`mime`, bytes, and the duration, which the provider bills by).
 - Read in parts: **four hours** at most (`SplitOptions::with_max_duration_ms`),
   in 64 parts at most; each part is bounded as one recording sent whole is.
 
-## Read in parts
+## Past one request
 
-A recording past one request (its size or its duration) is read in parts by
-`fdoc convert` on its own; `--split` reads one that fits the same way, for a
-video's frames, and `--no-split` refuses it instead. The library's
-`fluree_doc_media::split` does the cutting, with no network call and **no
-decoding of the sound**:
+A recording past what one request takes inline is read, by `fdoc convert`
+on its own, the first of these ways that applies:
+
+1. **Uploaded** through the [Files API](#uploaded), when the provider is
+   the Gemini API (an API key), the file is 2 GB at most, its duration
+   within what one request reads (45 minutes of video, an hour of audio),
+   and `--no-upload` is not given. One call, as if sent inline.
+2. **In segments** (`fluree_doc_media::segment`), a video: cut [at its
+   keyframes](#segments) into videos of its own, each read whole.
+3. **In parts** (`fluree_doc_media::split`): its [sound](#read-in-parts)
+   cut into parts, and its [frames](#frames) where the build decodes them.
+
+A video that cannot be cut into segments (below) is said why on stderr and
+read the next way. `--split` asks for segments even of a recording that
+fits one request, `--split=frames` for its sound and frames;
+`--max-part-seconds N` bounds each part or segment shorter; `--no-split`
+refuses a recording past one request instead. On Vertex AI there is no
+Files API: a file is sent inline or from Cloud Storage, which `fdoc` does
+not write to, so a recording past one request is read in segments or parts.
+
+### Uploaded
+
+With the Gemini API ([Files API][g-files], [file input methods][g-input],
+checked 2026-12-18), `fdoc` uploads the recording by the resumable protocol
+(`POST /upload/v1beta/files`, `X-Goog-Upload-Protocol: resumable`, a start
+then one `upload, finalize`), waits, polling every 5 seconds for at most 15
+minutes, until the file is `ACTIVE` (deleting it if it ends `FAILED`), reads
+it with a `fileData` part (`fileUri`, `mimeType`) in place of the inline
+data, and deletes it (`DELETE /v1beta/files/{name}`) once read, read or not.
+A file is 2 GB at most, a project holds 20 GB, and a file left behind is
+deleted by the provider after 48 hours: a deletion that fails is said on
+stderr. The key is sent in the `x-goog-api-key` header, as for every call,
+never in a URL, and never written out. The upload is said on stderr before
+it starts, with the estimate of what it costs: what is billed is the call's
+tokens, as inline; the storage is free. With `--tier-results DIR`, where
+the configuration would upload, the one answer is `DIR/<stem>_media.json`,
+as for a recording sent inline.
+
+### Segments
+
+A video is cut **at its keyframes** into videos each under the request
+limit and the longest video sent whole, and each segment is read as a
+recording sent whole is: picture and sound together, by one call. Nothing
+is decoded: the packets are copied and the container written anew around
+them, so a segment needs no decoder of its codec, in this crate or any
+other, and the model sees every frame it would see of the whole. Each
+segment starts at a keyframe, the sound cut at the same instant, and
+carries its **offset**: the answers are put back on one timeline as parts'
+are (below), the text on the screen and a turn cut at a segment's start
+joined to the one before when it is the same text or the same speaker's,
+and a word both segments heard at the cut said once. The segments are made
+as even as the keyframes allow.
+
+| container in | codecs | segments written as |
+| --- | --- | --- |
+| MP4, MOV, 3GP (also fragmented) | any | the same container: one `moov` (sample tables rebuilt, `stsd` copied, composition offsets kept for B-frames, an edit list where the first frame shown is not the first decoded), one `mdat` |
+| Matroska, WebM | VP8, VP9, AV1 with Opus, Vorbis or none | WebM, the track entries copied |
+| Matroska | H.264, HEVC, AV1 with AAC, MP3, Opus or none | MP4 (`avcC`, `hvcC`, `av1C`, `esds`, `dOps` from the codec private data) |
+| AVI | H.264 with AAC, MP3 or none | MP4, the H.264 rewritten from Annex B to length-prefixed |
+| AVI | any other | AVI (`strh`/`strf` copied, an `idx1` written, dropped frames kept as empty chunks so the clock holds) |
+| FLV | H.264 with AAC, MP3 or none | MP4 |
+| MPEG transport stream | H.264, HEVC, MPEG-2 video | transport stream (`video/mpeg`): its PAT and PMT, then its packets from a keyframe found by the random-access indicator or the picture's own header |
+
+Not cut, and said why: an MPEG **program stream** and **ASF/WMV** (their
+packets are not read here), a track that is **encrypted**, a codec
+pairing the written container does not carry (VP9 with AAC in Matroska,
+an FLV of Sorenson H.263 or VP6), and keyframes **further apart** than one
+segment holds (its size or its duration): a stretch from one keyframe to
+the next is never cut. Each segment is bounded: 64 segments at most, each
+written within its bound or refused.
+
+Measured on a 12-minute public-domain video (640 × 360 H.264, 73 MB, a
+keyframe every 5 s or so), read by `gemini-3-flash-preview`:
+
+| way | calls | prompt tokens | answer tokens | wall time | words matching a reference transcript | turns timed | on-screen texts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| uploaded, one call | 1 | 66,440 | 14,059 | 85 s | 95 % | within 1 s | 52, of which 8 name captions said again where none was shown |
+| 6 segments of about 2 minutes | 6 | 68,342 | 21,731 | 99 s | 97 % | within 1 s | 48, every name caption checked shown |
+| `--split=frames` (H.264 build) | 1 sound + 9 frames | 31,322 | 6,350 | 36 s | 95 % | up to 104 s early | 48, from OCR and the model on 46 frames |
+
+Speakers in the segments were named from the captions shown with them;
+uploaded whole, the same people were nine unnamed speakers. The sound read
+whole as 12 minutes timed its turns ever earlier toward the end, which
+reading it in shorter parts (`--max-part-seconds`) bounds.
+
+### Read in parts
+
+A recording's sound is cut into parts by `fluree_doc_media::split`, with no
+network call and **no decoding of the sound**:
 
 | codec of the sound | separated as | how |
 | --- | --- | --- |
@@ -189,7 +275,9 @@ in `doc:parseWarnings` and left out; turns are not joined across it, as its
 speech is missing. With no part read, the conversion fails. Each part read
 is one `doc:transcriptionReadings` record, timed over its span. Unnamed
 speakers (`Speaker 2`) are each part's own: a model hears one part at a
-time, and the same label in two parts need not be the same person.
+time, and the same label in two parts need not be the same person. A
+segment's names are those the recording shows or says, so a speaker
+introduced by a caption is named in every segment that shows it.
 
 With `--tier-results DIR`, part `k` (from 1) is answered by
 `DIR/<stem>_media_<k>.json`, and the frames by `DIR/<stem>_m<n>.json` as a
@@ -334,4 +422,6 @@ let (reading, cut) = read_split(&bytes, &SplitOptions::default(), &MyModel)?;
 [vx-audio]: https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/audio-understanding
 [vx-video]: https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/video-understanding
 [vx-flash]: https://cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/2-5-flash
+[g-files]: https://ai.google.dev/gemini-api/docs/files
+[g-input]: https://ai.google.dev/gemini-api/docs/file-input-methods
 [vx-schema]: https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/control-generated-output
