@@ -647,7 +647,9 @@ alternative to the model, not its equal:
 
 **Which model.** `small-q8_0`, small with its weights in 8 bits: 264 MB, some
 710 MiB of memory, and small's words in French, German and English, clear or
-noisy. Base is three times faster and as good on clear English only. That is
+noisy. Base is two to three times faster and as good on clear English only;
+medium and large-v3-turbo are better in French, for three to five times the
+time and 2 GiB or more. That is
 measured on one three-minute extract a language, against a model's reading
 and not a person's transcript: try it on your own recordings. What each model
 costs and gets right is in [speech
@@ -833,7 +835,7 @@ chord `en` and pink noise `nn`.
   limit with 348 MiB of the process's own. (A file made shorter by another
   program while it is mapped ends `fdoc` by a signal; a recording from
   standard input or an e-mail is held, and written to a private temporary
-  file for ffmpeg.) Medium takes 2.3 GiB and large-v3-turbo 2.1
+  file for ffmpeg.) Medium takes 2.2 GiB and large-v3-turbo 2.0
   GiB for a few minutes of sound.
 - **Time grows with the sound heard**, so it is bounded by
   `whisper.max_minutes` (four hours by default): a recording whose
@@ -851,8 +853,8 @@ chord `en` and pink noise `nn`.
 **On AWS Lambda** (900 seconds, up to 10 GB of memory, but 2 GB is common):
 tiny, base and small fit in 2 GB, medium and large-v3-turbo do not. In a
 cgroup of 2 GB standing in for a function (not run on Lambda), 15 minutes
-of speech took tiny 52 s and base 113 s on one CPU, and base 58 s and small
-155 s on two, small-q8_0 as long as small in 782 MiB ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
+of speech took tiny 52 s and base 113 s on one CPU, and base 50 s, small 152 s
+and small-q8_0 145 s (in 783 MiB) on two ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
 Lambda
 gives a 2 GB function about one vCPU, and a 10 GB one six, so a function
 should set `whisper.threads` to the vCPUs it has and `whisper.max_minutes`

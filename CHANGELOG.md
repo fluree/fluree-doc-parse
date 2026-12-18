@@ -29,7 +29,7 @@
   `language` (unset for a model's reading, whose output does not change).
   `fluree-doc-media` hears a recording through any engine (`hear::hear`)
   and places its transcript (`hear::place_heard`).
-  `docs/design/speech-engines.md` measures the five models against the
+  `docs/design/speech-engines.md` measures seven models against the
   model's reading, in English, French, German and noise, and in a 2 GB,
   one- or two-CPU limit like a function's.
 

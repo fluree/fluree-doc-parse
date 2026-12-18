@@ -45,9 +45,10 @@ see.
 otherwise: the smallest that kept small's words on the measurements in
 [speech engines](../../docs/design/speech-engines.md#small-quantized), in
 710 MiB of memory against 920. `small-q5_1` is smaller, and lost words in
-German and in noise, and time. `base` is three times faster and as good on
-clear English only; `tiny` is for tests; `medium` and `large-v3-turbo` are
-for a deployment with 2 GiB and the time. `.en` models hear English only; the
+German and in noise, and time. `base` is two to three times faster and as good
+on clear English only; `tiny` is for tests; `medium` and `large-v3-turbo` are
+better in French, for a deployment with 2 GiB or more and three to five times
+the time. `.en` models hear English only; the
 others hear 99 languages and detect which. The measurements are one extract
 of three minutes a language, against a model's reading and not a person's
 transcript. `fdoc` takes no model by default: `whisper.model` names it.

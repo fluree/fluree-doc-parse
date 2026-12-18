@@ -50,11 +50,11 @@ pub const MIN_WINDOW_MS: u64 = 60 * 1000;
 /// The default of [`Options::max_duration_ms`]: four hours.
 ///
 /// What bounds the time a transcription takes, which grows with the sound
-/// heard (memory does not: see [`DEFAULT_WINDOW_MS`]). Measured on a
-/// twelve-core machine shared with other work, Whisper base heard speech
-/// 13 to 29 times faster than it was spoken and small 3 to 10 times
-/// (`docs/design/speech-engines.md`): four hours is some 8 to 18 minutes
-/// of base, 24 to 80 of small.
+/// heard (memory does not: see [`DEFAULT_WINDOW_MS`]). Measured with four
+/// threads on a twelve-core machine, Whisper base heard speech 19 to 28
+/// times faster than it was spoken and small 6 to 10 times
+/// (`docs/design/speech-engines.md`): four hours is some 9 to 13 minutes
+/// of base, 24 to 40 of small.
 pub const DEFAULT_MAX_DURATION_MS: u64 = 4 * 60 * 60 * 1000;
 
 /// The shortest sound handed to an engine: whisper.cpp hears nothing in
