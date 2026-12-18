@@ -31,15 +31,16 @@
 //! uncompressed and all parts read at most [`MAX_TOTAL_BYTES`], checked as
 //! they inflate; at most [`MAX_PAGES`] pages read (those past it listed
 //! unread) of at most [`MAX_LISTED_PAGES`] listed, [`MAX_PAGE_GLYPHS`] glyphs on
-//! a page and [`MAX_GLYPHS`] in all (counted before a run is laid out, so a
+//! a page and [`MAX_GLYPHS`] in all, [`MAX_NAME_BYTES`] of the names of
+//! the parts they name (counted before a run is laid out, so a
 //! run past the bound is refused before its glyphs are made) and [`MAX_DEPTH`] nested elements on a page. A page is
 //! at most [`MAX_PAGE_SIZE`] units across; a run drawn larger than its page
 //! is not text anyone reads and is left out, as is a glyph drawn wholly off
 //! its page, so no coordinate reaching the layout pipeline is beyond a
 //! page's reach.
 
-use fluree_doc_model::budget::{scaled, Limit, TooLarge};
-use fluree_doc_model::DocumentInfo;
+use fluree_doc_model::budget::{scaled, Limit, Meter, TooLarge};
+use fluree_doc_model::{DocumentInfo, Media};
 use fluree_doc_ooxml::{attr, local, Package};
 use fluree_doc_pdf::geom::BBox;
 use fluree_doc_pdf::{Document, Glyph, ImagePlacement, Page};
@@ -82,6 +83,12 @@ pub const MAX_GLYPHS: usize = scaled(4_000_000) as usize;
 /// glyphs' number, a little: a page of 250,000 glyphs was measured to take
 /// 0.3 s, one of two million 4.4 s.
 pub const MAX_PAGE_GLYPHS: usize = scaled(250_000) as usize;
+/// The most bytes the names of the parts a document's references and
+/// pictures name may come to: 256 MiB, the four million pictures read at 64
+/// bytes a name. Each is kept with the directory it is resolved against, up
+/// to 64 KB of it, which a reference of 31 bytes does not write: 200,000 of
+/// them, a 146 KB package, aborted at 8 GB.
+pub const MAX_NAME_BYTES: u64 = scaled(256 << 20);
 /// The deepest nesting of a page's elements followed.
 pub const MAX_DEPTH: usize = 256;
 /// The most parts a package may hold.
@@ -136,6 +143,11 @@ pub struct PageImage {
     pub part: String,
     /// Where it is drawn, in PDF units, y down.
     pub bbox: BBox,
+    /// What its path says it shows, in words: its accessible name
+    /// (`AutomationProperties.Name`), else its help text
+    /// (`AutomationProperties.HelpText`), on one line; empty where it says
+    /// neither.
+    pub alt: String,
 }
 
 /// An XPS document read: its pages as the PDF engine's document, the
@@ -170,6 +182,129 @@ impl Xps {
 
 fn area(b: &BBox) -> f64 {
     b.width().max(0.0) * b.height().max(0.0)
+}
+
+/// Each of `pictures` a `doco:Figure` among a page's `elements`, as a
+/// DOCX's pictures are, with the [`Media`] it draws, for a caller to read
+/// ([`fluree_doc_model::read_pictures`]) and place after it
+/// (`fluree_doc_image::place_after_figures`).
+///
+/// A figure's text is the picture's [`PageImage::alt`], its box where it
+/// is drawn, its id `figure-<page>-<n>`, `n` counted through `pictures`
+/// from 1, so its crop and its words go by `m<n>` (an XPS page is read for
+/// no drawn figure of the PDF layout's, which would be named by page in
+/// the same form). It is placed on its page after the last element
+/// set above it (whose top is no lower than its own), or before the page's
+/// first element where none is; a picture on a page of no elements comes
+/// after the pages before it. Elements are renumbered, and a reference to
+/// one (`continues`, `resumes`) follows it. Each figure, its image and its
+/// text are spent from `budget` before it is made.
+pub fn place_figures(
+    elements: &mut Vec<fluree_doc_model::Element>,
+    pictures: &[&PageImage],
+    budget: &mut fluree_doc_model::budget::Budget,
+) -> Result<Vec<Media>, TooLarge> {
+    use fluree_doc_model::{Element, MediaSource};
+    if pictures.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Where each picture goes: after the element at the slot's index, or,
+    // `None`, before the first. Found for each page from its elements
+    // sorted by their tops, the last in reading order among those above
+    // it, so a page of many elements and many pictures is not walked once
+    // a picture.
+    let mut by_page: std::collections::HashMap<usize, Vec<(f64, usize)>> =
+        std::collections::HashMap::new();
+    for (i, e) in elements.iter().enumerate() {
+        if let Some(b) = &e.bbox {
+            by_page.entry(e.page).or_default().push((b.y0, i));
+        }
+    }
+    // Each page's tops sorted, with the last element in reading order
+    // among those up to each.
+    let mut last_above: std::collections::HashMap<usize, (Vec<f64>, Vec<usize>)> =
+        std::collections::HashMap::new();
+    for (page, mut tops) in by_page {
+        tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut furthest = 0;
+        let (ys, last): (Vec<f64>, Vec<usize>) = tops
+            .iter()
+            .map(|&(y, i)| {
+                furthest = furthest.max(i);
+                (y, furthest)
+            })
+            .unzip();
+        last_above.insert(page, (ys, last));
+    }
+    let mut placed: Vec<(Option<usize>, usize, usize)> = Vec::with_capacity(pictures.len());
+    for (n, pic) in pictures.iter().enumerate() {
+        let above = last_above.get(&pic.page).and_then(|(ys, last)| {
+            let k = ys.partition_point(|&y| y <= pic.bbox.y0);
+            k.checked_sub(1).map(|k| last[k])
+        });
+        // Else before the page's first element: after the last of the
+        // pages before it.
+        let slot = above.or_else(|| {
+            elements
+                .partition_point(|e| e.page < pic.page)
+                .checked_sub(1)
+        });
+        placed.push((slot, pic.page, n));
+    }
+    // In the document's order, then on a page from its top, as listed.
+    placed.sort_by(|a, b| {
+        let (pa, pb) = (pictures[a.2], pictures[b.2]);
+        a.0.cmp(&b.0)
+            .then(pa.page.cmp(&pb.page))
+            .then(pa.bbox.y0.total_cmp(&pb.bbox.y0))
+            .then(a.2.cmp(&b.2))
+    });
+    let mut media = Vec::with_capacity(pictures.len());
+    let mut figures: Vec<(Option<usize>, Element)> = Vec::with_capacity(pictures.len());
+    for &(slot, page, n) in &placed {
+        let pic = pictures[n];
+        let id = format!("figure-{page}-{}", n + 1);
+        budget.spend_elements(1)?;
+        budget.spend_media(&id)?;
+        budget.spend_text(&pic.part)?;
+        budget.spend_text(&pic.alt)?;
+        let mut e = Element::new("doco:Figure", pic.alt.clone(), "rust", "layout");
+        e.page = page;
+        e.bbox = Some(pic.bbox);
+        e.figure = Some(id.clone());
+        media.push(Media {
+            figure: id,
+            source: MediaSource::Part(pic.part.clone()),
+            index: 0,
+        });
+        figures.push((slot, e));
+    }
+    let mut out = Vec::with_capacity(elements.len() + figures.len());
+    let mut figures = figures.into_iter().peekable();
+    while let Some((_, f)) = figures.next_if(|(slot, _)| slot.is_none()) {
+        out.push(f);
+    }
+    for (i, e) in std::mem::take(elements).into_iter().enumerate() {
+        out.push(e);
+        while let Some((_, f)) = figures.next_if(|(slot, _)| *slot == Some(i)) {
+            out.push(f);
+        }
+    }
+    let mut renamed = std::collections::HashMap::new();
+    for (i, e) in out.iter_mut().enumerate() {
+        let id = format!("elem-{:05}", i + 1);
+        let old = std::mem::replace(&mut e.id, id.clone());
+        if !old.is_empty() {
+            renamed.insert(old, id);
+        }
+    }
+    for e in &mut out {
+        for to in [&mut e.resumes, &mut e.continues] {
+            *to = to.take().and_then(|id| renamed.get(&id).cloned());
+        }
+    }
+    *elements = out;
+    Ok(media)
 }
 
 /// An OCR engine's reading of a picture, or of part of one, in its pixels,
@@ -249,9 +384,10 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
     let mut page_parts = Vec::new();
     let (limit, mut past_limit) = (fluree_doc_model::budget::limits().pages, 0);
     let most = MAX_LISTED_PAGES.max(limit);
+    let mut names = Meter::new(MAX_NAME_BYTES, "bytes of part names");
     let mut docs = Vec::new();
     sources(&seq_xml, "DocumentReference", |src| {
-        docs.push(resolved(&seq, src));
+        docs.push(resolved(&seq, src, &mut names)?);
         Ok(())
     })?;
     for doc in docs {
@@ -262,7 +398,7 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
         // most a document may list.
         sources(&doc_xml, "PageContent", |src| {
             if page_parts.len() < limit {
-                page_parts.push(resolved(&doc, src));
+                page_parts.push(resolved(&doc, src, &mut names)?);
             } else {
                 past_limit += 1;
             }
@@ -284,7 +420,13 @@ fn parse_within(bytes: &[u8], max_glyphs: usize) -> Result<Xps, XpsError> {
         // ([`MISSING_PAGE`]): read as blank, it would pass for one.
         let xml = read(&mut pkg, &part)?;
         let room = MAX_PAGE_GLYPHS.min(max_glyphs - glyphs);
-        let (mut page, imgs) = page(xml.as_deref().unwrap_or_default(), &part, index, room)?;
+        let (mut page, imgs) = page(
+            xml.as_deref().unwrap_or_default(),
+            &part,
+            index,
+            room,
+            &mut names,
+        )?;
         if xml.is_none() {
             page.warnings.push(MISSING_PAGE);
         }
@@ -341,10 +483,13 @@ fn sources(
     Ok(())
 }
 
-/// The part `src` names, resolved against the directory of `part`.
-fn resolved(part: &str, src: &str) -> String {
+/// The part `src` names, resolved against the directory of `part`, its name
+/// spent from `names` ([`MAX_NAME_BYTES`]).
+fn resolved(part: &str, src: &str, names: &mut Meter) -> Result<String, XpsError> {
     let dir = part.rsplit_once('/').map_or("", |(d, _)| d);
-    fluree_doc_ooxml::resolve_part(dir, src)
+    let name = fluree_doc_ooxml::resolve_part(dir, src);
+    names.spend_len(name.len()).map_err(XpsError::TooLarge)?;
+    Ok(name)
 }
 
 /// An affine transform as XAML writes one, `m11,m12,m21,m22,dx,dy`: a point
@@ -421,17 +566,19 @@ struct PathFill {
     data_box: Option<(f64, f64, f64, f64)>,
     image: Option<String>,
     viewport: Option<(f64, f64, f64, f64)>,
+    alt: String,
 }
 
 /// Read one `FixedPage`: its glyphs and image placements, and the pictures
-/// it places by part; at most `room` glyphs, refused past them.
+/// it places by part, their names spent from `names`; at most `room`
+/// glyphs, refused past them.
 fn page(
     xml: &str,
     part: &str,
     index: usize,
     room: usize,
+    names: &mut Meter,
 ) -> Result<(Page, Vec<PageImage>), XpsError> {
-    let dir = part.rsplit_once('/').map_or("", |(d, _)| d);
     let base = Matrix([UNIT, 0.0, 0.0, UNIT, 0.0, 0.0]);
     let mut r = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -496,11 +643,19 @@ fn page(
             }
             "Glyphs" => frame.pending = Some(Pending::Glyphs(glyphs_run(&e))),
             "Path" => {
-                let mut fill = PathFill {
+                let said = |k| attr(&e, k).unwrap_or_default();
+                let alt = fluree_doc_ooxml::alt_text(
+                    &said("AutomationProperties.Name"),
+                    &said("AutomationProperties.HelpText"),
+                );
+                // Kept with the part names it is read beside, within their
+                // bound: a page's attributes are the package's to size.
+                names.spend_len(alt.len()).map_err(XpsError::TooLarge)?;
+                let fill = PathFill {
                     data_box: attr(&e, "Data").and_then(|d| bounds(&d)),
+                    alt,
                     ..Default::default()
                 };
-                fill.image = None;
                 frame.pending = Some(Pending::Path(fill));
             }
             // A property element's transform is its owner's: the owner is
@@ -524,7 +679,7 @@ fn page(
                     .rev()
                     .find_map(|f| f.pending.as_mut().filter(|p| matches!(p, Pending::Path(_))))
                 {
-                    fill.image = source.map(|s| fluree_doc_ooxml::resolve_part(dir, &s));
+                    fill.image = source.map(|s| resolved(part, &s, names)).transpose()?;
                     fill.viewport = viewport;
                 }
             }
@@ -675,7 +830,12 @@ fn finish(
                 grid: (u32::MAX, u32::MAX),
                 key: None,
             });
-            images.push(PageImage { page, part, bbox });
+            images.push(PageImage {
+                page,
+                part,
+                bbox,
+                alt: fill.alt,
+            });
         }
         None => {}
     }

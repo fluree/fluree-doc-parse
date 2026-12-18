@@ -297,12 +297,34 @@ fn read_page(src: &str, budget: &mut Budget) -> Result<(Vec<Element>, bool), Too
     let (mut elements, frameset) = shared(budget, |b| {
         let dom = build(src, b)?;
         let frameset = page_part(&dom, "frameset").is_some();
-        Ok((read_dom(&dom, b, false)?.0, frameset))
+        Ok((read_dom(&dom, b, Images::None)?.0, frameset))
     })?;
     if fluree_doc_model::outline::infer_headings(&mut elements) {
         number(&mut elements);
     }
     Ok((elements, frameset))
+}
+
+/// What [`parse_with_images_within`] writes before the source of an image
+/// a page draws, in its figure's `figure`: no page writes it there itself,
+/// so a figure the page names (`<figure data-figure>`, as the XHTML writer
+/// sets it) is told from an image it draws. HTML has no NUL in an attribute.
+pub const IMAGE_SOURCE: &str = "\0src:";
+
+/// [`parse_within`], each image the page draws (`<img src>`, an SVG
+/// `<image href>`) a `doco:Figure` where it is drawn, after the paragraph,
+/// list item or table holding it, as a message's own images are
+/// ([`parse_with_quote_depth`]): its text the image's alternative text, on
+/// one line, and its `figure` [`IMAGE_SOURCE`] then the source as the page
+/// writes it, for the caller to resolve (an EPUB's page, against its
+/// package). An image the page does not draw, or one whose bytes its source
+/// holds (`data:`), is none. Each source is spent from `budget` as text.
+pub fn parse_with_images_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
+    let mut elements = shared(budget, |b| read_within(src, Images::Sourced, b))?.0;
+    if fluree_doc_model::outline::infer_headings(&mut elements) {
+        number(&mut elements);
+    }
+    Ok(elements)
 }
 
 /// Run `read` on `budget`, which is left with what it leaves; or, where
@@ -323,16 +345,12 @@ fn shared<T>(
     })
 }
 
-/// [`parse_within`], the page's elements set after `elements`, those of the
-/// pages read before it: how a document of several pages (a book's spine, a
-/// web archive's frames) is read as one, its ids numbered on from theirs.
-pub fn parse_after(
-    elements: &mut Vec<Element>,
-    src: &str,
-    budget: &mut Budget,
-) -> Result<(), TooLarge> {
-    Page::parse(src, budget)?.append_to(elements);
-    Ok(())
+/// Set a page's elements after `elements`, those of the pages read before
+/// it: how a document of several pages (a book's spine, a web archive's
+/// frames) is read as one, its ids numbered on from theirs.
+pub fn append_page(elements: &mut Vec<Element>, mut page: Vec<Element>) {
+    number_from(elements.len(), &mut page);
+    elements.append(&mut page);
 }
 
 /// A page of a document of several pages, parsed once and read as
@@ -365,10 +383,9 @@ impl Page {
     }
 
     /// Set its elements after `elements`, those of the pages read before
-    /// it, its ids numbered on from theirs ([`parse_after`]).
-    pub fn append_to(mut self, elements: &mut Vec<Element>) {
-        number_from(elements.len(), &mut self.elements);
-        elements.append(&mut self.elements);
+    /// it, its ids numbered on from theirs ([`append_page`]).
+    pub fn append_to(self, elements: &mut Vec<Element>) {
+        append_page(elements, self.elements);
     }
 
     /// Let it go unread, the memory it took given back to `budget`, the
@@ -741,7 +758,7 @@ fn processing_instruction_end(src: &str, from: usize) -> Option<usize> {
 /// it, for the e-mail reader to resolve to the part. An image on the web is
 /// not in the message, and is left out as [`parse`] leaves every image out.
 pub fn parse_with_quote_depth(src: &str) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
-    read(src, true)
+    read(src, Images::Cid)
 }
 
 /// The content ids of the images a message's HTML shows from its own parts
@@ -789,7 +806,7 @@ pub fn parse_message(src: &str) -> Result<MessageBody, TooLarge> {
 pub fn parse_message_within(src: &str, budget: &mut Budget) -> Result<MessageBody, TooLarge> {
     shared(budget, |b| {
         let dom = build(src, b)?;
-        let (elements, depths) = read_dom(&dom, b, true)?;
+        let (elements, depths) = read_dom(&dom, b, Images::Cid)?;
         Ok((elements, depths, ids_in(&dom)))
     })
 }
@@ -834,19 +851,31 @@ fn read_roots(dom: &RcDom, facts: &Facts) -> Vec<Handle> {
     }
 }
 
-/// The walk, with or without a message's own images.
-fn read(src: &str, cid_images: bool) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
-    read_within(src, cid_images, &mut Budget::default())
+/// Which of the images a page draws its walk reads as figures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Images {
+    /// None: a web page's images are not in it.
+    #[default]
+    None,
+    /// A message's own (`<img src="cid:…">`).
+    Cid,
+    /// Each, by its source ([`parse_with_images_within`]).
+    Sourced,
+}
+
+/// The walk, figures made of `images`.
+fn read(src: &str, images: Images) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
+    read_within(src, images, &mut Budget::default())
 }
 
 /// [`read`], against `budget`, which is left with what the page leaves.
 fn read_within(
     src: &str,
-    cid_images: bool,
+    images: Images,
     budget: &mut Budget,
 ) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
     let dom = build(src, budget)?;
-    read_dom(&dom, budget, cid_images)
+    read_dom(&dom, budget, images)
 }
 
 /// The walk of a page's tree, spending `budget`, which is left with what
@@ -856,11 +885,11 @@ fn read_within(
 fn read_dom(
     dom: &RcDom,
     budget: &mut Budget,
-    cid_images: bool,
+    images: Images,
 ) -> Result<(Vec<Element>, Vec<usize>), TooLarge> {
     let facts = Facts::of(&dom.document);
     let mut out = Out {
-        cid_images,
+        images,
         budget: std::mem::take(budget),
         facts,
         ..Out::default()
@@ -1512,8 +1541,8 @@ struct Out {
     elements: Vec<Element>,
     depths: Vec<usize>,
     depth: usize,
-    /// Read a message's own images (`<img src="cid:…">`) as figures.
-    cid_images: bool,
+    /// Which images the page draws are read as figures.
+    images: Images,
     /// What the page may still make.
     budget: Budget,
     /// Why the page is refused, once its budget is spent: nothing more is
@@ -1632,20 +1661,36 @@ impl Out {
         }
     }
 
-    /// A figure for each of a message's own images drawn under `nodes`
-    /// (each node included), in order, where they are read as such.
+    /// A figure for each image drawn under `nodes` (each node included)
+    /// that the walk reads as one ([`Images`]), in order.
     fn figures<'a>(&mut self, nodes: impl IntoIterator<Item = &'a Handle>) {
-        if !self.cid_images {
-            return;
-        }
         let mut found = Vec::new();
-        for n in nodes {
-            cid_images(n, &self.facts, &mut found);
-        }
-        for (cid, alt) in found {
-            let mut f = element("doco:Figure", alt, None);
-            f.figure = Some(format!("cid:{cid}"));
-            self.push(f);
+        match self.images {
+            Images::None => {}
+            Images::Cid => {
+                for n in nodes {
+                    cid_images(n, &self.facts, &mut found);
+                }
+                for (cid, alt) in found {
+                    let mut f = element("doco:Figure", alt, None);
+                    f.figure = Some(format!("cid:{cid}"));
+                    self.push(f);
+                }
+            }
+            Images::Sourced => {
+                for n in nodes {
+                    sourced_images(n, &self.facts, &mut found);
+                }
+                for (src, alt) in found {
+                    // Its source is a copy, as long as the page wrote it.
+                    if !self.spend(|b| b.spend_text(&src)) {
+                        return;
+                    }
+                    let mut f = element("doco:Figure", alt, None);
+                    f.figure = Some(format!("{IMAGE_SOURCE}{src}"));
+                    self.push(f);
+                }
+            }
         }
     }
 }
@@ -1677,6 +1722,48 @@ fn cid_images(h: &Handle, facts: &Facts, out: &mut Vec<(String, String)>) {
     }
     for c in h.children.borrow().iter() {
         cid_images(c, facts, out);
+    }
+}
+
+/// The images under a node, the node included, that the page draws, by
+/// their source as written (`<img src>`, an SVG `<image href>` or
+/// `xlink:href`), with their alternative text: an image the page does not
+/// draw is not shown, and one whose source holds its bytes (`data:`) or
+/// names none is not listed.
+fn sourced_images(h: &Handle, facts: &Facts, out: &mut Vec<(String, String)>) {
+    sourced_images_in(h, facts, false, out);
+}
+
+/// [`sourced_images`], `in_svg` where `h` is in an SVG drawing, which the
+/// walk leaves out as no text ([`SKIP`]): what it draws is drawn unless its
+/// own style or class hides it.
+fn sourced_images_in(h: &Handle, facts: &Facts, in_svg: bool, out: &mut Vec<(String, String)>) {
+    let Some(tag) = tag_of(h) else { return };
+    let svg = in_svg || tag == "svg";
+    let hidden = if svg { undrawn(h) } else { facts.skipped(h) };
+    if hidden {
+        return;
+    }
+    let src = match tag.as_str() {
+        "img" if !svg => Some(attr_of(h, "src").unwrap_or_default()),
+        "image" if svg => Some(attr_of(h, "href").unwrap_or_default()),
+        _ => None,
+    };
+    if let Some(src) = src {
+        let src = src.trim();
+        // By bytes, as a `cid:` is told.
+        let inline = src
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if !src.is_empty() && !inline {
+            let alt = attr_of(h, "alt").unwrap_or_default();
+            let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push((src.to_string(), alt));
+        }
+        return;
+    }
+    for c in h.children.borrow().iter() {
+        sourced_images_in(c, facts, svg, out);
     }
 }
 
@@ -2457,6 +2544,10 @@ fn walk_node(h: &Handle, out: &mut Out) {
     if let Some(tag) = tag_of(h) {
         let t = tag.as_str();
         if out.facts.skipped(h) {
+            // An SVG drawing is no text, but an image it draws is a picture.
+            if t == "svg" {
+                out.figures([h]);
+            }
             return;
         }
         if t == "table" {
@@ -4107,6 +4198,46 @@ mod tests {
     }
 
     #[test]
+    fn a_books_page_draws_its_images_as_figures_by_their_source() {
+        let src = "<p>Before <img src=\"../img/a.png\" alt=\" A \n photo \"> after.</p>\
+                   <ul><li>Item <img src=\"b.png\"></li></ul>\
+                   <table><tr><td><img src=\"c.png\"></td><td>x</td></tr></table>\
+                   <p><img src=\"data:image/png;base64,AAAA\"><img src=\" \"></p>\
+                   <p style=\"display:none\"><img src=\"hidden.png\"></p>\
+                   <svg><image href=\"d.png\"/></svg>\
+                   <svg style=\"display:none\"><image href=\"e.png\"/></svg>\
+                   <figure data-figure=\"figure-2-0\"><div class=\"doco-figure-text\">Drawn</div></figure>";
+        let els = parse_with_images_within(src, &mut Budget::default()).unwrap();
+        let got: Vec<(&str, &str, Option<&str>)> = els
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_str(), e.figure.as_deref()))
+            .collect();
+        let s = |src: &str| format!("{IMAGE_SOURCE}{src}");
+        let (a, b, c, d) = (s("../img/a.png"), s("b.png"), s("c.png"), s("d.png"));
+        assert_eq!(
+            got,
+            [
+                ("doco:Paragraph", "Before after.", None),
+                ("doco:Figure", "A photo", Some(a.as_str())),
+                ("doc:ListItem", "Item", None),
+                ("doco:Figure", "", Some(b.as_str())),
+                // A table of one row lays a page out: its cells are read
+                // in turn.
+                ("doco:Figure", "", Some(c.as_str())),
+                ("doco:Paragraph", "x", None),
+                ("doco:Figure", "", Some(d.as_str())),
+                // A figure the page names is not an image it draws.
+                ("doco:Figure", "Drawn", Some("figure-2-0")),
+            ]
+        );
+        // A web page's images are not in it.
+        let els = parse_within(src, &mut Budget::default()).unwrap();
+        assert!(els
+            .iter()
+            .all(|e| e.kind != "doco:Figure" || e.text == "Drawn"));
+    }
+
+    #[test]
     fn a_messages_own_image_is_a_figure_where_it_is_drawn() {
         let src = "<p>See below.</p><p><img src=\"cid:shot1%40example.org\" alt=\"  Record \n screen \"></p>\
                    <table><tr><td>Name</td><td>Logo <img src=\"CID:logo@x\"></td></tr>\
@@ -5470,7 +5601,7 @@ mod tests {
     /// costs of the output converted to.
     fn within(src: &str, memory: u64) -> Result<Vec<Element>, TooLarge> {
         let mut budget = Budget::new(memory, u64::MAX).for_output(output());
-        read_within(src, false, &mut budget).map(|(e, _)| e)
+        read_within(src, Images::None, &mut budget).map(|(e, _)| e)
     }
 
     #[test]
@@ -5553,7 +5684,7 @@ mod tests {
         // unoptimized: 5,000 deep is past them, as 23,000 are past all.
         let steps = |page: &str| {
             let mut budget = Budget::new(MAX_MEMORY, MAX_WORK >> 6);
-            read_within(page, false, &mut budget).map(|(e, _)| e)
+            read_within(page, Images::None, &mut budget).map(|(e, _)| e)
         };
         let nested = format!("{}x{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
         let misnested: String = (0..5_000)
@@ -5600,7 +5731,7 @@ mod tests {
 
     /// [`read_within`] `work` steps, as [`nesting_the_parser_walks_is_spent_as_steps`].
     fn within_steps(page: &str, work: u64) -> Result<Vec<Element>, TooLarge> {
-        read_within(page, false, &mut Budget::new(MAX_MEMORY, work)).map(|(e, _)| e)
+        read_within(page, Images::None, &mut Budget::new(MAX_MEMORY, work)).map(|(e, _)| e)
     }
 
     /// The fewest steps `page` is read within.

@@ -87,12 +87,13 @@ pub struct Email {
     /// and its pictures are bounded together.
     pub budget: Budget,
     /// What the file holds that is not read, in words: an Outlook message's
-    /// body whose RTF does not read, or an attachment it names and does not
-    /// hold (a file kept online). For a caller to say, rather than have it
-    /// lost without a word. Of an Outlook message, with what the messages
-    /// attached whole in it leave out, the first 20 are said and the rest
-    /// counted (`and 12 more`); a message attached whole is named by the
-    /// first 100 characters of its subject.
+    /// body, attachment or recipient whose data does not read, or an
+    /// attachment it names and does not hold (a file kept online). For a
+    /// caller to say, rather than have it lost without a word. Of an Outlook
+    /// message, with what the messages attached whole in it leave out, the
+    /// first 20 are said and the rest counted (`and 12 more`); a file, a
+    /// recipient and a message are named by the first 100 characters of
+    /// their name or subject.
     pub left_out: Vec<String>,
 }
 
@@ -216,7 +217,8 @@ pub enum EmailError {
     /// A compound file that is not an Outlook message, or one, or a
     /// `winmail.dat`, that could not be read.
     Msg(String),
-    /// A body that makes more than one document may.
+    /// A body that makes more than one document may, or an Outlook message
+    /// whose streams come to more than twice its file.
     TooLarge(TooLarge),
 }
 
@@ -225,7 +227,7 @@ impl std::fmt::Display for EmailError {
         match self {
             Self::NotAnEmail => write!(f, "not an email: no message headers"),
             Self::Msg(e) => write!(f, "not a readable Outlook message: {e}"),
-            Self::TooLarge(e) => write!(f, "email too large: its body, {e}"),
+            Self::TooLarge(e) => write!(f, "email too large: {e}"),
         }
     }
 }
@@ -269,8 +271,9 @@ pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
 /// The files a message carries, whatever its format: what
 /// [`parse`] would list, without making its body into elements. An HTML
 /// body is read for the images it shows, and those are inline, as
-/// [`parse`] marks them: a logo the body draws is not a file to read.
-pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailError> {
+/// [`parse`] marks them: a logo the body draws is not a file to read. With
+/// them, [`Email::left_out`].
+pub(crate) fn attachments_of(bytes: &[u8]) -> Result<(Vec<AttachedFile>, Vec<String>), EmailError> {
     let mut read = read(bytes)?;
     if let Body::Html(html) = &read.body {
         match fluree_doc_html::cid_ids_within(html, &mut read.budget) {
@@ -280,7 +283,7 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailErr
     }
     read_set_aside(&mut read);
     mark_shown(&mut read);
-    Ok(read.attachments)
+    Ok((read.attachments, read.left_out.into_vec()))
 }
 
 /// Read the HTML versions the body is not for the images they show: shown
@@ -378,7 +381,7 @@ fn formatted(body: Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), 
     match body {
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
-                .map_err(EmailError::TooLarge)?;
+                .map_err(|e| EmailError::TooLarge(e.within("its HTML body,")))?;
             read.shown.extend(ids.shown);
             read.around.extend(ids.around);
             Ok((els, depths))
@@ -386,7 +389,9 @@ fn formatted(body: Body, read: &mut Read) -> Result<(Vec<Element>, Vec<usize>), 
         Body::Rtf(rtf) => {
             let mut els = match fluree_doc_rtf::parse_within(&rtf, &mut read.budget) {
                 Ok((els, _)) => els,
-                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => return Err(EmailError::TooLarge(e)),
+                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => {
+                    return Err(EmailError::TooLarge(e.within("its rich text body,")))
+                }
                 Err(e) => {
                     // Read once the files are listed, the body is said
                     // first all the same: it is what matters most.
@@ -551,6 +556,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
             creators: own.from.iter().map(|m| m.display()).collect(),
             created: own.date.clone(),
             modified: None,
+            ..Default::default()
         },
         attachments: read.attachments,
         media,

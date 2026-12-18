@@ -46,8 +46,8 @@ HTML reader's.
 - **Other HTML parts**, which no frame names, are not read and not said:
   Word saves a document's page header and footer so (`header.htm`), drawn in
   through the page's style sheet.
-- **Images** are not read, by OCR or otherwise: an `<img>` is a figure, as on
-  a web page. The message's own header (who saved the page, when, from which
+- **Images** are not read, by OCR or otherwise, nor listed: an `<img>` leaves
+  nothing in the output, as on a web page. The message's own header (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
   a web page is. `x-user-defined`, which Internet Explorer writes of a page
