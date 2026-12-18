@@ -335,8 +335,7 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
     let frames = ["--on-screen", "--split=frames", "-f", "doco"];
     let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
     assert!(!err.contains("warning"), "{err}");
-    assert!(err.contains("its sound is not sent"), "{err}");
-    assert!(!err.contains("warning: bars: its sound"), "{err}");
+    assert!(err.contains("frame(s) were not read: the text"), "{err}");
     for needle in [
         "First line.",
         "Third.",
@@ -348,6 +347,168 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
         assert!(doco.contains(needle), "{needle}: {doco}");
     }
     assert!(!doco.contains("doc:transcriptionReadings"), "{doco}");
+}
+
+/// `slides.mp4` in `dir` (four slides, replaced at 10, 20, 30 and 33 s, no
+/// sound), and in `dir/words` what an engine reads in each frame looked at,
+/// one every two seconds and one at 33 s: its slide's title with a channel's
+/// logo, missed here and there, and the texture a film reads as.
+fn slides(dir: &Path) -> PathBuf {
+    let video = dir.join("slides.mp4");
+    std::fs::copy(fixture("slides.mp4"), &video).unwrap();
+    std::fs::create_dir_all(dir.join("words")).unwrap();
+    let mut times: Vec<u64> = (0..=32).step_by(2).collect();
+    times.extend((33..100).step_by(2));
+    for (i, t) in times.iter().enumerate() {
+        let title = match t {
+            0..=9 => "Quarterly results",
+            10..=19 => "Outlook for next year",
+            20..=29 => "Hiring plan",
+            30..=32 => "Risks",
+            _ => "Questions",
+        };
+        let word = |text: &str, y: u32, conf: f64| serde_json::json!({"text": text, "box": [20, y, 200, y + 20], "conf": conf});
+        let mut words = vec![word(title, 20, 0.97), word("Ilxx vv", 90, 0.55)];
+        if i % 7 != 3 {
+            words.push(word("Harbour TV", 150, 0.96));
+        }
+        let read = serde_json::json!({
+            "coords": "px", "width": 320, "height": 180, "engine": "test", "words": words
+        });
+        let name = format!("words/slides_m{}.json", i + 1);
+        std::fs::write(dir.join(name), read.to_string()).unwrap();
+    }
+    video
+}
+
+/// The texts of a DoCO document with their times, and how many figures it
+/// holds.
+fn timed(doco: &str) -> (Vec<(String, u64, u64)>, usize) {
+    let doc: serde_json::Value = serde_json::from_str(doco).unwrap();
+    let mut texts = Vec::new();
+    let mut figures = 0;
+    fn walk(v: &serde_json::Value, each: &mut dyn FnMut(&serde_json::Value)) {
+        match v {
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, each)),
+            serde_json::Value::Object(o) => {
+                each(v);
+                o.values().for_each(|v| walk(v, each));
+            }
+            _ => {}
+        }
+    }
+    walk(&doc, &mut |v| {
+        figures += usize::from(v["@type"] == "doco:Figure");
+        if let (Some(s), Some(e)) = (v["doc:startMs"].as_u64(), v["doc:endMs"].as_u64()) {
+            if v["@type"] == "doco:Paragraph" {
+                texts.push((v["nif:isString"].as_str().unwrap_or("?").into(), s, e));
+            }
+        }
+    });
+    (texts, figures)
+}
+
+/// What `slides.mp4` shows, beside the logo.
+const SLIDES: [(&str, u64, u64); 5] = [
+    ("Quarterly results", 0, 8_000),
+    ("Outlook for next year", 10_000, 18_000),
+    ("Hiring plan", 20_000, 28_000),
+    ("Risks", 30_000, 32_000),
+    ("Questions", 33_000, 100_000),
+];
+
+#[test]
+fn the_text_a_video_shows_is_read_on_this_machine_once_for_the_time_it_is_shown() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("on-screen-here", &[]);
+    let video = slides(&dir);
+    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    let read = |extra: &[&str]| {
+        let words = dir.join("words");
+        let mut args = vec!["--ocr-words", words.to_str().unwrap(), "-f", "doco"];
+        args.extend(extra);
+        ok(&convert(&dir, &video, &args))
+    };
+    let said = ["First line.", "Second.", "Third."];
+    // Not asked for, beside subtitles it is not read, nor decoded.
+    let (doco, _) = read(&[]);
+    assert!(!doco.contains("Quarterly"), "{doco}");
+    let (doco, err) = read(&["--on-screen"]);
+    let (texts, figures) = timed(&doco);
+    let shown: Vec<_> = (texts.iter())
+        .filter(|(t, ..)| !said.contains(&t.as_str()) && t != "Harbour TV")
+        .map(|(t, s, e)| (t.as_str(), *s, *e))
+        .collect();
+    assert_eq!(shown, SLIDES, "{err}");
+    let logo: Vec<_> = texts.iter().filter(|(t, ..)| t == "Harbour TV").collect();
+    assert_eq!(logo.len(), 1, "{logo:?}");
+    assert_eq!(texts.len(), SLIDES.len() + 1 + said.len(), "{texts:?}");
+    assert_eq!(figures, 0);
+    assert!(doco.contains("\"doc:onScreen\": true"), "{doco}");
+    assert!(doco.contains("doc:frameReadings"), "{doco}");
+    assert_eq!(doco.matches("\"image\": \"frames\"").count(), 1, "{doco}");
+    assert!(!doco.contains("PictureNotRead"), "{doco}");
+    assert!(!err.contains("warning"), "{err}");
+    // With its frames as figures, where the picture changes.
+    let (doco, _) = read(&["--split=frames"]);
+    let (texts, figures) = timed(&doco);
+    assert_eq!(texts.len(), SLIDES.len() + 1 + said.len(), "{texts:?}");
+    // At 0, 10, 20, 30 and 35 s (33 is too soon after 30), and 95.
+    assert_eq!(figures, 6, "{doco}");
+}
+
+#[test]
+fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
+    let dir = workdir("flags", &[]);
+    let video = slides(&dir);
+    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    let run = |extra: &[&str]| convert(&dir, &video, &[extra, &["-f", "text"]].concat());
+    let err = failed(&run(&["--on-screen"]));
+    assert!(err.contains("--mode ocr"), "{err}");
+    // Only a model describes a shot.
+    let err = failed(&run(&["--describe-shots"]));
+    assert!(err.contains("multimodal model"), "{err}");
+    let (_, err) = ok(&run(&["--split"]));
+    assert!(
+        err.contains("--split=segments cuts a recording for a model"),
+        "{err}"
+    );
+    let (_, err) = ok(&run(&["--max-part-seconds", "30"]));
+    assert!(err.contains("--max-part-seconds cuts"), "{err}");
+    let (_, err) = ok(&run(&[]));
+    assert!(!err.contains("cuts a recording"), "{err}");
+    // Sound alone shows nothing.
+    std::fs::copy(fixture("tone.mp3"), dir.join("tone.mp3")).unwrap();
+    std::fs::write(dir.join("tone.srt"), SEG_SRT).unwrap();
+    let args = ["--on-screen", "--split=frames", "-f", "text"];
+    let (_, err) = ok(&convert(&dir, &dir.join("tone.mp3"), &args));
+    assert!(err.contains("no picture shows no text"), "{err}");
+    assert!(err.contains("--split=frames cuts a recording"), "{err}");
+}
+
+/// A video with no sound track, which Whisper has nothing to hear of: its
+/// picture is read, and no Whisper model is opened.
+#[cfg(feature = "whisper")]
+#[test]
+fn where_whisper_hears_the_picture_is_read_without_being_asked_for() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("whisper-silent", &[]);
+    let video = slides(&dir);
+    let words = dir.join("words");
+    let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
+    let words = ["--ocr-words", words.to_str().unwrap(), "-f", "doco"];
+    let shots = ["--describe-shots"];
+    let args = [&whisper[..], &words, &shots].concat();
+    let (doco, err) = ok(&convert(&dir, &video, &args));
+    assert_eq!(timed(&doco).0.len(), SLIDES.len() + 1, "{doco}");
+    assert!(err.contains("no shot is described"), "{err}");
+    // With nothing to read it, there is only the sound it does not have.
+    let args = [&whisper[..], &["-f", "doco"]].concat();
+    failed(&convert(&dir, &video, &args));
 }
 
 /// A message carrying `file` as an attachment named `name`.
@@ -570,6 +731,36 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(out.contains("\"engine\": \"whisper\""), "{out}");
     assert!(out.contains("\"decoder\": \"ffmpeg "), "{out}");
     assert!(out.contains("noon"), "{out}");
+    // The same speech under a picture, which is read beside it where there is
+    // something to read it with, on one timeline.
+    let talk = d.join("talk.mkv");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-i", file.to_str().unwrap(), "-f", "lavfi"])
+        .args(["-i", "color=c=white:s=64x64:r=2:d=4.5", "-map", "1:v"])
+        .args(["-map", "0:a", "-c:v", "mpeg4", "-c:a", "copy"])
+        .arg(&talk)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let hear = ["--whisper-model", &model, "-f", "doco"];
+    let (out, err) = ok(&convert(&d, &talk, &hear));
+    assert!(
+        out.contains("noon") && out.contains("PictureNotRead"),
+        "{out}"
+    );
+    assert!(err.contains("--mode ocr"), "{err}");
+    let word = r#"{"coords": "px", "width": 64, "height": 64, "words":
+        [{"text": "Harbour news", "box": [2, 20, 60, 30], "conf": 0.98}]}"#;
+    let words = d.join("words");
+    std::fs::create_dir_all(&words).unwrap();
+    std::fs::write(words.join("talk_m1.json"), word).unwrap();
+    let hear = [&hear[..], &["--ocr-words", words.to_str().unwrap()]].concat();
+    let (out, _) = ok(&convert(&d, &talk, &hear));
+    let texts = timed(&out).0;
+    assert!(texts.iter().any(|t| t.0 == "Harbour news"), "{texts:?}");
+    assert!(out.contains("noon"), "{out}");
+    assert!(out.contains("\"engine\": \"whisper\""), "{out}");
+    assert!(!out.contains("PictureNotRead"), "{out}");
     // Without ffmpeg the language is not told, and the default is taken.
     let (out, err) = ok(&fdoc_without_ffmpeg(
         &d,

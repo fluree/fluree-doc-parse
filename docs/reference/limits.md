@@ -610,6 +610,7 @@ be followed, and more for a `.msg` whose messages nest
 | one request | 20 MB, an hour of sound or 45 minutes of video | past it, uploaded or read in parts ([Past one request](../inputs/audio-video.md#past-one-request)) |
 | in parts | four hours, 64 parts | refused past them |
 | frames kept | 120, one every 5 s at most | the rest of the video is not looked at, and stderr says from when |
+| frames read for their text on this machine | 1,200, one a second at most | further apart over a longer video ([The picture, on this machine](../inputs/audio-video.md#the-picture-on-this-machine)) |
 | a picture decoded | 36 million pixels | not decoded |
 | a sound decoded for a model | 512 MiB of FLAC | refused |
 | heard by Whisper | four hours (`whisper.max_minutes`) | refused past it. Ten minutes of sound are held at a time, and the file is not |

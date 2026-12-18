@@ -13,7 +13,7 @@ deployment can choose.
 | speech, word for word | yes | yes |
 | who speaks | `Speaker 1`, `Speaker 2`, or the name the recording says | **no**: Whisper does not tell voices apart; turns name nobody |
 | where a turn ends | where the voice changes | at a pause, or at a sentence past the turn builder's length |
-| text on the screen, shots | yes, and shots when asked | **no**: the picture is not read (`PictureNotRead`) |
+| text on the screen, shots | yes, and shots when asked | not by Whisper: the text by [OCR of the frames](ffmpeg.md#reading-the-text-of-frames) beside it; no shot |
 | hesitations ("uh", "is is") | written, as asked | mostly left out |
 | numbers | as words or digits, the model's choice | digits ("at 9", "2030, 2040") |
 | times | `MM:SS.mmm` the model writes, checked against the duration | the decoder's, to 10 ms; with the detector, where the speech starts |

@@ -136,6 +136,54 @@ frames kept of one video. A line added to a slide is under it, and is seen by
 the 60 seconds. Every picture is compared: at five a second, two neighbours
 differ more, and the same threshold kept 140 frames.
 
+## Reading the text of frames
+
+Where [the machine reads a video's
+picture](../inputs/audio-video.md#the-picture-on-this-machine), the frames are
+looked at for their text: a caption is shown for a few seconds, and five
+seconds between frames land in its fades. They are one a second at most, at a
+change, and one every two seconds at least. They are larger than a model is
+sent, 1280 pixels against 768: of three lines 12 to 16 pixels high in a 1080p
+picture, two had a letter misread at 768 and none at 1280 (one drawn frame).
+
+The rules that tell text from texture were set on two films, 640 × 360, read a
+frame a second: the documentary above and a minute of a news channel's. A line
+is text where it is read again, a character in five changed at most, within
+three seconds; lines of three letters or more:
+
+| confidence | under 0.6 | 0.6 to 0.8 | 0.8 to 0.9 | 0.9 to 0.95 | 0.95 and more |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| read again | 4 | 36 | 52 | 80 | 664 |
+| read once | 61 | 31 | 13 | 7 | 17 |
+
+**0.9** keeps 89 % of what is read again and 19 % of what is not, most of it
+real: titles shown for a second, words on a suit or a hull. What the cut loses
+of a caption is mostly its fades, its other frames being read surely.
+
+Against the multimodal model's reading of the same pictures, whole for the
+news and in segments for the documentary:
+
+| | news, 0:57 | documentary, 12:06 |
+| --- | ---: | ---: |
+| frames read | 35 | 450 |
+| texts the model lists | 4 | 48 |
+| read here, whole or in part | 4 | 32 |
+| words of them read here | all | 237 of 312 |
+| elements here | 12 | 100 |
+
+Both lists are readings, not a truth. The sixteen not read here are mostly a
+logo or a word painted on a hull, a suit or a crate. The other elements here
+are text the model left out (a timeline's dates, instrument labels, a
+channel's logo) and some ten misread: words set in a circle on a mission
+patch (`HURMLAEGYNUS`), or caught in a transition (`Hatocone`). A card of
+eight lines is up to eight elements here, and one from the model.
+
+Reading the documentary's 450 frames took 54 and 62 s in two runs, decoding
+included, and 182 and 168 s of CPU (four images at once, on a machine under a
+load of 13 to 15): with the speech heard by Whisper small-q8_0 too, 234 s and
+1,381 s of CPU. The process peaked at 1.4 GiB
+with both, 1.1 GiB with the picture alone.
+
 ## Keeping times near the frames
 
 The model gives the times of what it hears, and on a long sound they drift.

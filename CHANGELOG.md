@@ -23,8 +23,7 @@
   weights, MIT) and the Silero voice activity detector (`whisper.vad`), with
   their licence. The document is the model's shape, less what only a model
   gives: turns with their times and no speaker (Whisper does not tell
-  voices apart), no text on the screen and no shots (a video's picture is
-  not read, and its notes say so: `PictureNotRead`), provenance `asr`,
+  voices apart) and no shots, provenance `asr`,
   evidence `speech`; `doc:transcriptionReadings` records `engine`, the model
   file, the language heard and the sound given, and gains `engine` and
   `language` (unset for a model's reading, whose output does not change).
@@ -33,6 +32,21 @@
   `docs/design/speech-engines.md` measures the five models against the
   model's reading, in English, French, German and noise, and in a 2 GB,
   one- or two-CPU limit like a function's.
+
+- A video is read entirely on the machine, with no model: beside the speech
+  Whisper hears, the text it shows is read by OCR in the frames ffmpeg
+  decodes, in mode `ocr` or above with the OCR assets. Beside subtitles,
+  `--on-screen` or `--split=frames` asks for it. Where nothing can read it,
+  `PictureNotRead` says so, and `--on-screen` is an error. Each text is one
+  element, timed from the first frame that shows it to the last, a channel's
+  logo included; unsure readings and one- or two-letter ones are dropped
+  (`fluree_doc_media::merge_screen_text`, `legible`). The frames
+  `--split=frames` keeps for a model's reading are read by the same rules.
+- A recording's flag that can do nothing says so: `--split` and
+  `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
+  `--describe-shots` with `--split=frames`. `--split=frames` asks for the
+  picture with subtitles too, where it was ignored without `--on-screen`
+  ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
 
 - Whisper's small model is pinned in two quantized forms, `small-q8_0` and
   `small-q5_1`. `small-q8_0` is the one recommended, and what

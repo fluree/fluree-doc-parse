@@ -479,7 +479,9 @@ the conversion; the entries it drops are counted in `doc:parseWarnings`).
 Present for a video whose [frames](../inputs/audio-video.md#frames) were
 read: `time` the stretch looked at, `decoder` the ffmpeg that decoded it,
 the scene score a frame is kept at and the shortest and longest time between
-two, and how many were kept. Another version of ffmpeg may keep others.
+two, and how many were kept. Another version of ffmpeg may keep others. A
+video whose text is [read on the machine](../inputs/audio-video.md#the-picture-on-this-machine)
+has more of them, and no figure for them unless asked.
 
 ## Subtitle readings
 
@@ -535,7 +537,8 @@ regions first, numbered as a model's crops are, then the small ones no model
 is sent (`Small`), which only an OCR engine reads. A picture placed in a
 document's flow (a DOCX's, an XLSX sheet's, an image an e-mail shows in its
 body) has no `pageIndex`; it goes by `image`, the name its words go by (`m1`,
-`m3_1`). `engine` is the engine the reading names, `words` the words taken,
+`m3_1`). The frames of a video read on the machine, up to 1,200, are one entry,
+`image` `frames`. `engine` is the engine the reading names, `words` the words taken,
 or the lines for an engine that boxes lines rather than words (the built-in
 one does), so the count is not comparable across engines. `meanConfidence`
 and `minConfidence` are over the words (or lines) taken, to four decimals,

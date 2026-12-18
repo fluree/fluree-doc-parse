@@ -8,6 +8,7 @@ pub mod forms;
 pub(crate) mod hear;
 pub mod ocr;
 pub mod render;
+pub(crate) mod screen;
 pub mod triage;
 
 use crate::cli::{Cli, Commands, ConvertArgs, DevCommands, Format, MdLinks};

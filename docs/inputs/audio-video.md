@@ -9,15 +9,17 @@ fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames
 fdoc convert talk.mp3 -f md  --transcribe whisper --whisper-model ggml-small-q8_0.bin  # on this machine
 fdoc convert film.mkv -f md                     # its English subtitle track: no model call
 fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
-fdoc convert demo.mp4 --on-screen               # speech from subtitles, the screen's text from the model
+fdoc convert demo.mp4 --on-screen               # speech from subtitles, and the text on the screen
+fdoc convert demo.mp4 --transcribe whisper --mode ocr --no-escalate  # speech and picture, on this machine
 fdoc convert dubbed.mkv --audio-language fr     # its French sound track, and its French subtitles
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
 speech and sees its pictures, or, past what one call takes inline,
 [uploaded or in parts](#past-one-request); or, in a build with the `whisper`
-feature, its speech is heard **on this machine by Whisper**, with nothing
-sent anywhere ([below](#whisper-on-this-machine)). The library reads the file's container to know
+feature, its speech is heard **on this machine by Whisper**, and the text a
+video shows read by OCR, with nothing sent anywhere
+([below](#whisper-on-this-machine)). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call. What has to be decoded (a video's frames, a sound no model takes, all
 that Whisper hears) is decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
@@ -331,8 +333,9 @@ Each frame kept is a `doco:Figure` (`figure-0-<n>`) with `doc:startMs` and
 `doc:endMs` (until the next frame kept, or the video's end), placed on the
 timeline with the text on the screen. It is read as a document's placed
 pictures are: OCR, or the model under the rules of [images](images.md);
-what it shows follows its figure, at its time, marked `doc:onScreen`. A
-frame's description is not asked for on this path yet.
+what it shows follows its figure, marked `doc:onScreen`, each text
+[once, for the time it is seen](#what-is-taken-for-text-shown). A frame's
+description is not asked for on this path: `--describe-shots` says so.
 
 ### ffmpeg
 
@@ -524,8 +527,12 @@ shape is that of a transcription: the same turns, in DoCO, Markdown, text
 and JSON.
 
 **The picture.** A video's speech read from its subtitles is read from
-them alone: the text it shows is not read, and `-v` says so. `--on-screen`
-(or `--describe-shots`) still asks the model for the **picture alone**: the
+them alone: the text it shows is not read, and `-v` says so: reading it would turn
+a conversion of milliseconds into one of minutes, or a call. `--on-screen`
+asks for it: with no model configured (or with `--no-escalate`, or
+`--transcribe whisper`), the picture is read [on this
+machine](#the-picture-on-this-machine). With one, `--on-screen` (or
+`--describe-shots`) asks the model for the **picture alone**: the
 request (`screen-video-v1`, `screen-video-shots-v1`) asks for the text on
 the screen, and the shots where asked, not for the speech, and turns the
 model gives all the same are dropped and counted `NotAsked`. The subtitles'
@@ -535,8 +542,8 @@ with `--split`), the video is uploaded or cut into segments as when the
 speech is asked, each segment asked for its picture alone: a segment is the
 video's packets copied, so its sound goes with it, but no turn is taken
 from the answer. Read in parts (`--split=frames`), its sound is not cut or
-sent and no model is called: its frames are read by OCR alone. Where none
-of its frames can be decoded (no ffmpeg is installed), the
+sent: its frames are read as [pictures](#frames), with no `--on-screen`
+needed. Where none of its frames can be decoded (no ffmpeg is installed), the
 subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
@@ -599,16 +606,17 @@ process: the recording's sound is decoded by [ffmpeg](#ffmpeg), resampled to 16 
 heard on the machine's CPU. Nothing leaves the machine, nothing is billed,
 and the same file gives the same text on the same build, model and
 settings. It is an
-alternative to the model, not its equal: it hears **speech only**.
+alternative to the model, not its equal:
 
 - **No speaker.** Whisper does not tell voices apart. A turn names nobody
   (no `doc:speaker`, no `Speaker 1:` in the Markdown or text), and turns are
   cut where the transcript reader's turn builder cuts a long monologue: at
   a pause, or at a sentence's end past its length, not where a voice
   changes.
-- **No picture.** A video is heard from its sound track; its text on the
-  screen and its shots are not read, `--describe-shots` does nothing, and
-  its notes say so (`PictureNotRead` in `doc:parseWarnings`).
+- **The picture by OCR.** Whisper hears the sound track; the text a video
+  shows is read beside it, in mode `ocr` or above, with the OCR assets
+  ([below](#the-picture-on-this-machine)). Without them its notes say it is
+  not read (`PictureNotRead` in `doc:parseWarnings`). No shot is described.
 - **Numbers as digits**, punctuation and capitals Whisper's own: "at 9",
   "2030, 2040".
 - Otherwise **the same document**: a turn is a `doco:Paragraph` with
@@ -652,6 +660,90 @@ the same rule.
 | `whisper.threads` | the threads whisper.cpp uses (default the cores, at most 8). On a machine shared with other work, fewer: whisper.cpp's threads wait on each other spinning, so a busy machine slows it far more than its share |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240) |
+
+### The picture, on this machine
+
+A video heard by Whisper has its picture read too, with no flag, where the run
+reads with OCR: mode `ocr` or above, with the [OCR assets](images.md), or
+`--ocr-words`. `--no-escalate` makes of a configured `vlm` mode `ocr`. ffmpeg
+decodes its frames, the OCR engine reads them as a document's pictures, and no
+frame is sent to a model, even one configured. A video with no sound track is
+read by its picture alone. A recording with no picture pays nothing for it:
+the engine is not even loaded.
+
+The output is the model's: each text a `doco:Paragraph` marked `doc:onScreen`,
+on the timeline with the speech, and no figure. `--split=frames` adds the
+frames as figures, kept where the [picture changes](#frames).
+
+**Which frames.** One a second at most and one every two seconds at least,
+between them where the picture changes, up to 1280 pixels on their long side.
+Past twenty minutes they are spread further apart, to stay under **1,200**: one
+every three to six seconds in an hour. A text shown for less than that may be
+missed.
+
+#### What is taken for text shown
+
+An OCR engine reads a film's texture as words, misses a frame here and there,
+and reads a caption once in each frame. The rules below were set on [two
+films](../design/ffmpeg.md#reading-the-text-of-frames):
+
+- a line read with **less than 0.9** confidence is dropped, and one of one or
+  two letters unless as many longer ones are beside it, as in a table;
+- a text of under six letters read in one frame, and not in the frames within
+  four seconds of it, is dropped;
+- the same text in one frame after another is **one element**, a character in
+  five misread at most, its numbers the same (`Step 1` is not `Step 2`), in
+  the words read most often; up to four seconds without it do not end it;
+- its **time** runs from the first frame that shows it to the last: not until
+  the next frame, which shows it gone. One frame alone is an instant;
+- a text that comes back is an element again, but a channel's logo, seen in a
+  quarter of the frames and three times or more, is one, from its first frame
+  to its last.
+
+They hold for the frames `--split=frames` keeps for a model's reading too.
+What OCR cannot do stays: a map's labels and a scoreboard are text on the
+screen like a title, and a caption in letters it does not know is not read.
+
+In `doc:ocrReadings` the frames are one reading, `"image": "frames"`.
+
+### What reads what
+
+`text` is the text on the screen. "OCR" is mode `ocr` or above with its
+assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
+`--tier-results`.
+
+| a video's speech from | flags | text | |
+| --- | --- | --- | --- |
+| the model | none, `--on-screen`, `--split` | the model | `--on-screen` adds nothing: it is always asked |
+| | `--describe-shots` | the model | and its shots |
+| | `--split=frames` | OCR, or the model for a frame OCR reads nothing in | `--describe-shots`: a note, no shot is described |
+| Whisper | none | OCR | without OCR: not read, a note and `PictureNotRead` |
+| | `--on-screen` | OCR | without OCR: an error, before anything is heard |
+| | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note |
+| | `--describe-shots` | as without | a note: no shot is described |
+| subtitles | none | not read | `-v` says so |
+| | `--on-screen`, a model | the model | with `--describe-shots`, its shots |
+| | `--on-screen`, no model | OCR | without OCR: an error |
+| | `--split=frames` | OCR, the frames as figures | `--describe-shots`: a note |
+| | `--describe-shots`, a model | the model | and its shots |
+| | `--describe-shots`, no model | | an error: only a model describes shots; with `--transcribe whisper`, a note |
+
+- `--transcribe whisper` says that nothing of a recording goes to a model:
+  with subtitles and `--on-screen`, the picture is read by OCR though a model
+  is configured.
+- `--transcript` says where the words come from before what hears them:
+  `auto` takes subtitles first, with either engine; `model` passes over them
+  and has the engine chosen, Whisper included, hear the speech; `subtitles`
+  takes a track or is an error. With `--subtitles`, `model` is an error.
+- `--no-escalate` with no subtitles and no Whisper model is an error, as
+  `--transcribe model` with `--no-escalate` is.
+- `--split`, `--split=segments` and `--max-part-seconds` cut a recording for a
+  model: where none reads it, a note says they do nothing. So does
+  `--split=frames` for a recording with no picture.
+- `--on-screen` and `--describe-shots` for a recording with no picture: a
+  note.
+- ffmpeg missing or failing on the picture: the speech is kept, with a warning
+  and `PictureNotRead`. With no speech, an error.
 
 ### What it decodes
 

@@ -1,0 +1,291 @@
+//! A video's picture read on this machine: its frames decoded by ffmpeg,
+//! read by the run's OCR reader as a document's pictures are, and the texts
+//! they show made elements of the timeline
+//! (`fluree_doc_media::merge_screen_text`). No frame is sent to a model.
+//!
+//! Read where Whisper hears the recording and the run reads with OCR: what
+//! it costs is less than the hearing. Where subtitles give the speech, which
+//! takes milliseconds, only where it is asked for (`--on-screen`,
+//! `--split=frames`).
+
+use crate::cli::{ConvertArgs, SplitHow};
+use crate::commands::common::TierConfig;
+use crate::commands::convert::{heard, read_media, split_options, Recording, Rendered, Source};
+use fluree_doc_media::hear::PICTURE_NOT_READ;
+use fluree_doc_media::{legible, merge_screen_text, time_frame_readings, FrameOptions, Split};
+use fluree_doc_model::{budget, Element, Notes, OcrReading, ParseWarning};
+use fluree_doc_read::ImagesRead;
+use fluree_doc_vision::{OcrEngine, Pixels, WordReading};
+use std::sync::Mutex;
+
+/// What reads the text a video shows, where nothing in the run does.
+pub(super) const NO_READER: &str =
+    "the text a video shows is read by OCR (--mode ocr, its assets named by --models DIR, \
+     FDOC_OCR_MODELS or ocr.models in the config) or by a model";
+
+/// Frames one worker reads before it takes more.
+const BATCH: usize = 32;
+
+/// Whether this run reads pictures with OCR.
+pub(super) fn readable(cfg: &TierConfig) -> bool {
+    cfg.ocr.is_some() || cfg.ocr_words.is_some()
+}
+
+/// `reading`, of a video's frame, with the words that are text shown
+/// ([`legible`]).
+pub(super) fn legible_words(mut reading: WordReading) -> WordReading {
+    // Scores on another scale say nothing here.
+    let scored = reading.scores_out_of_range() == 0;
+    let words: Vec<(&str, Option<f64>)> = (reading.words.iter())
+        .map(|w| (w.text.as_str(), w.conf.filter(|_| scored)))
+        .collect();
+    let mut keep = legible(&words).into_iter();
+    reading.words.retain(|_| keep.next().unwrap_or(false));
+    reading
+}
+
+/// An OCR engine as it reads a video's frames ([`legible_words`]).
+pub(super) struct Legible<'a>(pub &'a dyn OcrEngine);
+
+impl OcrEngine for Legible<'_> {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn read(&self, image: &Pixels) -> Result<WordReading, String> {
+        self.0.read(image).map(legible_words)
+    }
+
+    fn most_memory(&self) -> u64 {
+        self.0.most_memory()
+    }
+}
+
+/// The picture of the video `r` read on this machine, beside `said`, its
+/// speech as subtitles or Whisper gave it. A picture that cannot be decoded
+/// leaves the speech, and says so; with no speech, it is the error.
+pub(super) fn read(
+    r: &Recording<'_>,
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    said: Option<&fluree_doc_media::Reading>,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    let stem = src.stem;
+    let frames = match readable(cfg) {
+        true => FrameOptions::for_text(r.probe.duration_ms),
+        false => FrameOptions::default(),
+    };
+    let request = fluree_doc_media::Options::default().with_speech(false);
+    let options = split_options(r, args, request).with_frames(frames);
+    let ffmpeg = cfg.config.media.ffmpeg();
+    let decoder = fluree_doc_media::Decoder {
+        ffmpeg: ffmpeg.as_ref(),
+        path: r.file,
+    };
+    let split = fluree_doc_media::split_with(r.data, &options, &decoder)
+        .map_err(|e| e.to_string())
+        .and_then(|s| match &s.frames_left_out {
+            Some(why) => Err(why.clone()),
+            None => Ok(s),
+        });
+    let mut said = said.cloned();
+    let split = match (split, &mut said) {
+        (Ok(s), _) => s,
+        (Err(e), None) => return Err(format!("its picture is not read: {e}")),
+        (Err(e), Some(said)) => {
+            if !quiet {
+                eprintln!("warning: {stem}: its picture is not read ({e}); its speech is kept");
+            }
+            said.notes.warnings.retain(|w| w.kind != PICTURE_NOT_READ);
+            said.notes.warnings.push(not_read());
+            return Ok(heard(
+                Vec::new(),
+                Notes::default(),
+                Some(said),
+                src,
+                args,
+                quiet,
+            ));
+        }
+    };
+    let shown = split.place(&[], &[], None).map_err(|e| e.to_string())?;
+    let (mut elements, mut notes) = (shown.elements, shown.notes);
+    let figures = args.split == Some(SplitHow::Frames);
+    let unread = read_frames(stem, &split, &mut elements, &mut notes, cfg, figures);
+    if !quiet {
+        eprintln!(
+            "note: {stem}: {} frame(s) of its picture looked at ({}), and read on this machine",
+            split.frames.len() - unread,
+            split.frame_report.decoder.as_deref().unwrap_or("ffmpeg"),
+        );
+        super::convert::frame_notes(stem, &split);
+        if unread > 0 {
+            let hint = match readable(cfg) {
+                true => String::new(),
+                false => format!(": {NO_READER}"),
+            };
+            eprintln!("note: {stem}: {unread} frame(s) were not read{hint}");
+        }
+    }
+    if unread < split.frames.len() {
+        if let Some(said) = &mut said {
+            said.notes.warnings.retain(|w| w.kind != PICTURE_NOT_READ);
+        }
+    } else if !said.iter().any(|s| s.notes.warnings.contains(&not_read())) {
+        notes.warnings.push(not_read());
+    }
+    Ok(heard(elements, notes, said.as_ref(), src, args, quiet))
+}
+
+fn not_read() -> ParseWarning {
+    ParseWarning {
+        page: 0,
+        kind: PICTURE_NOT_READ.into(),
+        count: 1,
+    }
+}
+
+/// The frames of `split`, whose figures `elements` are, read by OCR, as many
+/// at once as the engine reads, and what they show placed in `elements`;
+/// with the frames' figures where asked. How many frames were not read.
+fn read_frames(
+    stem: &str,
+    split: &Split,
+    elements: &mut Vec<Element>,
+    notes: &mut Notes,
+    cfg: &TierConfig,
+    figures: bool,
+) -> usize {
+    let cfg = TierConfig {
+        frames: true,
+        escalate: false,
+        ..cfg.clone()
+    };
+    let media = split.media();
+    let batches: Vec<_> = media.chunks(BATCH).enumerate().collect();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = match cfg.ocr {
+        Some(_) => cores.min(4).min(batches.len()).max(1),
+        None => 1,
+    };
+    // What one document may take, shared between them.
+    let memory = budget::limits().memory / workers as u64;
+    let done: Mutex<Vec<(usize, ImagesRead)>> = Mutex::default();
+    super::ocr::in_workers(workers, &batches, |(n, batch)| {
+        let read = budget::within(memory, || {
+            read_media(
+                stem,
+                batch.to_vec(),
+                &|part| {
+                    split
+                        .frame_bytes(part)
+                        .ok_or_else(|| format!("{part}: no such frame"))
+                },
+                &mut budget::Budget::default(),
+                &cfg,
+                true,
+            )
+        });
+        done.lock().expect("no reader panicked").push((*n, read));
+    });
+    let mut done = done.into_inner().expect("no reader panicked");
+    done.sort_by_key(|(n, _)| *n);
+    let mut all = ImagesRead::default();
+    for (_, mut batch) in done {
+        all.read.append(&mut batch.read);
+        all.unread.append(&mut batch.unread);
+        all.ocr.append(&mut batch.ocr);
+    }
+    fluree_doc_image::place_after_figures(elements, all.read);
+    time_frame_readings(elements);
+    *elements = merge_screen_text(std::mem::take(elements), &split.frames, figures);
+    notes.ocr.extend(one_reading(&all.ocr));
+    // A frame whose reading is noise was read, and holds no text.
+    all.unread.retain(|u| u.reason != "NotTexty");
+    let unread = all.unread.len();
+    let kept: std::collections::HashSet<&str> = elements
+        .iter()
+        .filter_map(|e| e.figure.as_deref())
+        .collect();
+    all.unread.retain(|u| kept.contains(u.figure.as_str()));
+    notes.unread_images = all.unread;
+    unread
+}
+
+/// The readings of a video's frames as one, under the name `frames`: there
+/// may be a thousand.
+fn one_reading(frames: &[OcrReading]) -> Option<OcrReading> {
+    let taken: Vec<&OcrReading> = frames.iter().filter(|r| r.set_aside.is_none()).collect();
+    let first = taken.first()?;
+    let words: usize = taken.iter().map(|r| r.words).sum();
+    let scored = |r: &&&OcrReading| r.mean_confidence.is_some();
+    let of: usize = taken.iter().filter(scored).map(|r| r.words).sum();
+    let sum: f64 = (taken.iter())
+        .filter_map(|r| Some(r.mean_confidence? * r.words as f64))
+        .sum();
+    Some(OcrReading {
+        page: None,
+        image: Some("frames".into()),
+        words,
+        mean_confidence: (of > 0).then(|| (sum / of as f64 * 1e4).round() / 1e4),
+        min_confidence: taken
+            .iter()
+            .filter_map(|r| r.min_confidence)
+            .reduce(f64::min),
+        ..(*first).clone()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(words: &[(&str, f64)]) -> WordReading {
+        let words: Vec<_> = (words.iter())
+            .map(|(t, c)| serde_json::json!({"text": t, "box": [0, 0, 10, 10], "conf": c}))
+            .collect();
+        let json = serde_json::json!({"coords": "px", "width": 100, "height": 100, "words": words});
+        WordReading::from_json(&json.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_frame_s_words_are_the_ones_read_surely() {
+        let texts = |r: WordReading| -> Vec<String> {
+            let kept = legible_words(r).words;
+            kept.into_iter().map(|w| w.text).collect()
+        };
+        assert_eq!(
+            texts(words(&[("Agenda", 0.97), ("Cxadg", 0.4)])),
+            ["Agenda"]
+        );
+        // Scored out of a hundred: no word is judged by its score.
+        assert_eq!(texts(words(&[("Agenda", 97.0), ("Cxadg", 0.4)])).len(), 2);
+    }
+
+    #[test]
+    fn the_readings_of_frames_are_counted_as_one() {
+        let of = |words, mean: Option<f64>, set_aside: Option<&str>| OcrReading {
+            page: None,
+            image: Some("m1".into()),
+            crop: "full".into(),
+            engine: Some("e".into()),
+            words,
+            mean_confidence: mean,
+            min_confidence: mean.map(|m| m - 0.1),
+            set_aside: set_aside.map(Into::into),
+        };
+        let got = one_reading(&[
+            of(1, Some(0.9), None),
+            of(3, Some(1.0), None),
+            of(0, None, None),
+            of(9, Some(0.2), Some("noise")),
+        ])
+        .unwrap();
+        assert_eq!((got.words, got.mean_confidence), (4, Some(0.975)));
+        assert_eq!(got.min_confidence, Some(0.8));
+        assert_eq!(got.image.as_deref(), Some("frames"));
+        assert_eq!(one_reading(&[]), None);
+    }
+}

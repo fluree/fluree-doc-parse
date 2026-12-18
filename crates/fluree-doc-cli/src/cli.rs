@@ -437,8 +437,9 @@ pub struct ConvertArgs {
     ///
     /// Unset, the model hears it where one is configured, and Whisper
     /// where none is (or with --no-escalate) and a Whisper model is set.
-    /// Whisper sends nothing anywhere, and hears the speech only: no
-    /// speaker, no text on the screen, no shot. Needs a build with the
+    /// Whisper sends nothing anywhere, names no speaker and describes no
+    /// shot; the text a video shows is read beside it by OCR, in mode `ocr`
+    /// or above with its assets. Needs a build with the
     /// `whisper` feature. Overrides `transcribe` in the config.
     #[arg(long, value_enum, value_name = "ENGINE")]
     pub transcribe: Option<TranscribeEngine>,
@@ -467,8 +468,9 @@ pub struct ConvertArgs {
     /// `wvtt`; Matroska or WebM SubRip, ASS, SSA or WebVTT) in the
     /// language of its sound, neither forced nor partial; else the model
     /// is called, as without subtitles. Subtitles read make no model
-    /// call, unless the picture is asked for too (--on-screen,
-    /// --describe-shots). `-v` names the track chosen and says why each
+    /// call, unless the picture is asked of it too (--on-screen,
+    /// --describe-shots). `model` has the speech heard whatever subtitles
+    /// there are, by what --transcribe names. `-v` names the track chosen and says why each
     /// other was not.
     #[arg(long, value_enum, default_value_t = TranscriptFrom::Auto, value_name = "FROM")]
     pub transcript: TranscriptFrom,
@@ -478,13 +480,15 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub subtitles: Option<PathBuf>,
 
-    /// With a video's speech read from its subtitles, still ask the model
-    /// for the text on its screen (and its shots, with --describe-shots),
-    /// its speech not asked
+    /// With a video's speech read from its subtitles, read the text on its
+    /// screen too: by the model, its speech not asked, else by OCR on this
+    /// machine
     ///
     /// Without it, a video whose subtitles are read is read from them
-    /// alone, and the text it shows is not. --describe-shots asks for the
-    /// picture too.
+    /// alone, and the text it shows is not. --describe-shots asks the model
+    /// for the picture too. Where Whisper hears the recording, the text is
+    /// read without this flag if OCR is set up; with it, OCR not set up is
+    /// an error.
     #[arg(long)]
     pub on_screen: bool,
 
@@ -526,6 +530,10 @@ pub struct ConvertArgs {
     /// frames kept (at most one every five seconds, at least one a minute)
     /// as pictures; it sends less of the picture, and needs ffmpeg, which you
     /// install (`media.ffmpeg`): without it the sound alone is read.
+    ///
+    /// Where no model reads the recording (--transcribe whisper, subtitles),
+    /// `frames` reads its picture on this machine and keeps its frames as
+    /// figures, and `segments` does nothing but say so.
     #[arg(
         long,
         value_enum,

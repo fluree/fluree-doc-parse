@@ -83,6 +83,7 @@ jobs:
         env:
           FDOC_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin
           FDOC_WHISPER_VAD: ${{ runner.temp }}/whisper/ggml-silero-v6.2.0.bin
+      - run: cargo test -p fluree-doc-cli --features whisper --test media_subtitles
       - run: cargo test -p fluree-doc-cli --features whisper --test media_subtitles -- --ignored
         env:
           FDOC_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin

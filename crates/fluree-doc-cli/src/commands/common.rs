@@ -506,6 +506,9 @@ pub(crate) struct TierConfig {
     pub ocr_words: Option<PathBuf>,
     /// An OCR engine reading routed pixels in this run, opened once.
     pub ocr: Option<OcrHandle>,
+    /// The pictures read are a video's frames: of their words, those that
+    /// are text shown are taken (`fluree_doc_media::legible`).
+    pub frames: bool,
     pub emit_anchors: bool,
     /// Call the configured reader during this run.
     pub escalate: bool,
@@ -535,6 +538,7 @@ impl TierConfig {
             structure_results: std::env::var_os("FDOC_STRUCTURE_RESULTS").map(PathBuf::from),
             ocr_words: std::env::var_os("FDOC_OCR_WORDS").map(PathBuf::from),
             ocr: None,
+            frames: false,
             emit_anchors: std::env::var_os("FDOC_VLM_ANCHORS").is_some(),
             escalate: false,
             mode: crate::mode::Mode::Deterministic,

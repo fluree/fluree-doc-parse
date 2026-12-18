@@ -179,41 +179,28 @@ fn engine(
         .map_err(|e| format!("Whisper: {e}"))
 }
 
-/// What a kind of note on a local hearing means, `count` times.
-#[cfg(feature = "whisper")]
-fn warning(kind: &str, count: usize) -> Option<String> {
-    use fluree_doc_media::hear as h;
-    let what = match kind {
-        h::PICTURE_NOT_READ => "its picture was not read: Whisper hears the sound only".to_string(),
-        h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
-        h::SOUND_DAMAGED => format!("{count} errors decoding its sound, read past"),
-        h::CUT_SHORT => "the file ends before its sound does: heard to there".to_string(),
-        h::SOUND_SHORTER => "its sound ends before the duration it states: the file may be cut \
-                             short, and is heard to there"
-            .to_string(),
-        _ => return None,
-    };
-    Some(format!("{kind}: {what}"))
-}
+/// What is noted of a local hearing that is no loss to warn of, or that the
+/// file's own state explains.
+pub(super) const NOTED: &[&str] = &[
+    fluree_doc_media::hear::PICTURE_NOT_READ,
+    fluree_doc_media::hear::NON_SPEECH,
+    fluree_doc_media::hear::SOUND_DAMAGED,
+    fluree_doc_media::hear::CUT_SHORT,
+    fluree_doc_media::hear::SOUND_SHORTER,
+];
 
 /// Hear the recording `data` named `stem` with Whisper, as `settings`
-/// say; what it noted said on stderr unless `quiet`.
+/// say. What it noted is said with the rest of the reading's (`heard`).
 #[cfg(feature = "whisper")]
 pub(crate) fn hear(
     data: &[u8],
     stem: &str,
     hearing: &fluree_doc_media::hear::Hearing<'_>,
-    args: &ConvertArgs,
     settings: &WhisperSettings,
     verbose: bool,
     quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
     use fluree_doc_speech::SpeechEngine;
-    if args.describe_shots && !quiet {
-        eprintln!(
-            "note: {stem}: --describe-shots: Whisper reads no pictures, so no shot is described"
-        );
-    }
     let engine = engine(settings)?;
     let options = fluree_doc_speech::Options::default()
         .with_language(settings.language.as_deref())
@@ -222,15 +209,8 @@ pub(crate) fn hear(
     let started = std::time::Instant::now();
     let reading =
         fluree_doc_media::hear::hear(data, hearing, &options, engine).map_err(|e| e.to_string())?;
-    if !quiet {
-        for w in &reading.notes.warnings {
-            if let Some(w) = warning(&w.kind, w.count) {
-                eprintln!("note: {stem}: {w}");
-            }
-        }
-        if reading.elements.is_empty() {
-            eprintln!("note: {stem}: Whisper heard no speech, so the output is empty");
-        }
+    if !quiet && reading.elements.is_empty() {
+        eprintln!("note: {stem}: Whisper heard no speech");
     }
     if verbose {
         let r = &reading.notes.transcriptions[0];
@@ -251,7 +231,6 @@ pub(crate) fn hear(
     _data: &[u8],
     _stem: &str,
     _hearing: &fluree_doc_media::hear::Hearing<'_>,
-    _args: &ConvertArgs,
     _settings: &WhisperSettings,
     _verbose: bool,
     _quiet: bool,
