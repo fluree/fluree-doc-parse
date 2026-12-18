@@ -2,7 +2,7 @@
 
 use crate::detect::{detect, refusal, Hint, Kind};
 use fluree_doc_model::budget::{Budget, TooLarge};
-use fluree_doc_model::{Element, Media, Notes, OcrReading, UnreadImage};
+use fluree_doc_model::{DescriptionReading, Element, Media, Notes, OcrReading, UnreadImage};
 
 /// How a file is read.
 ///
@@ -37,8 +37,9 @@ pub struct Reading {
     pub elements: Vec<Element>,
     /// The file's title, author and dates as it declares them
     /// (`Notes::info`); a DOCX's header and footer lines (`running_text`);
-    /// the images it places that nothing read (`unread_images`) and the OCR
-    /// readings taken into the elements (`ocr`).
+    /// the images it places that nothing read (`unread_images`), the OCR
+    /// readings taken into the elements (`ocr`) and the descriptions asked
+    /// of a model (`descriptions`).
     pub notes: Notes,
     /// What the file holds and its reader leaves out, named (a Word
     /// 97-2003 document's headers and footers or text boxes, where their
@@ -61,6 +62,11 @@ pub struct ImagesRead {
     pub unread: Vec<UnreadImage>,
     /// The OCR readings whose words are in the output, by image.
     pub ocr: Vec<OcrReading>,
+    /// The model readings asked for a description of an image, taken or
+    /// dropped (`Notes::descriptions`): a description taken is in `read`,
+    /// after the image's text, as a `doc:Description` element
+    /// (`fluree_doc_image::describe`).
+    pub descriptions: Vec<DescriptionReading>,
 }
 
 /// What reads the images a DOCX, an XLSX or a PowerPoint 97-2003 deck
@@ -400,6 +406,7 @@ fn read_docx(
             running_text,
             unread_images: media.unread,
             ocr: media.ocr,
+            descriptions: media.descriptions,
             info,
             ..Default::default()
         },
@@ -429,6 +436,7 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
         notes: Notes {
             unread_images: media.unread,
             ocr: media.ocr,
+            descriptions: media.descriptions,
             info,
             ..Default::default()
         },
@@ -464,6 +472,7 @@ fn read_ppt(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
         notes: Notes {
             unread_images: media.unread,
             ocr: media.ocr,
+            descriptions: media.descriptions,
             ..Default::default()
         },
         left_out: Vec::new(),

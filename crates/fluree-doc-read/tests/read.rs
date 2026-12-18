@@ -260,3 +260,150 @@ fn read_with_places_what_its_images_reader_read_after_each_figure() {
     assert_eq!(reading.notes.ocr.len(), 1);
     assert_eq!(reading.notes.ocr[0].engine.as_deref(), Some("test"));
 }
+
+/// A DOCX of a paragraph, a picture drawn twice (`word/media/photo.jpg`,
+/// `jpeg`) and a paragraph.
+fn docx_with_photo(jpeg: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let picture = "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"1\" name=\"Picture 1\"/><a:graphic><a:graphicData>\
+         <pic:pic><pic:blipFill><a:blip r:embed=\"rId7\"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>\
+         </wp:inline></w:drawing></w:r></w:p>";
+    let body = format!(
+        "<w:document xmlns:w=\"w\" xmlns:a=\"a\" xmlns:r=\"r\" xmlns:wp=\"wp\" xmlns:pic=\"pic\"><w:body>\
+         <w:p><w:r><w:t>Our harbour.</w:t></w:r></w:p>{picture}\
+         <w:p><w:r><w:t>Seen again.</w:t></w:r></w:p>{picture}\
+         <w:p><w:r><w:t>That is all.</w:t></w:r></w:p></w:body></w:document>"
+    );
+    let rels = format!(
+        "<Relationships><Relationship Id=\"rId7\" Type=\"{rel}/image\" \
+         Target=\"media/photo.jpg\"/></Relationships>"
+    );
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut buf);
+    let opts = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in [
+        ("word/document.xml", body.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/media/photo.jpg", jpeg),
+    ] {
+        z.start_file(name, opts).unwrap();
+        z.write_all(bytes).unwrap();
+    }
+    z.finish().unwrap();
+    buf.into_inner()
+}
+
+/// A JPEG of a photograph, as far as the probe can tell: gradients under
+/// noise, 768 × 576.
+fn photo_jpeg() -> Vec<u8> {
+    use fluree_doc_vision::{Layout, Pixels};
+    let (w, h) = (1600u32, 1200u32);
+    let mut seed = 0x2545_f491_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 48) as u8
+    };
+    let mut data = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            data.push((x * 200 / w) as u8 + noise());
+            data.push((y * 200 / h) as u8 + noise());
+            data.push(((x + y) * 200 / (w + h)) as u8 + noise());
+        }
+    }
+    let image =
+        fluree_doc_image::describe::encode(Pixels::new(w, h, Layout::Rgb8, data).unwrap()).unwrap();
+    assert_eq!(image.mime, "image/jpeg");
+    image.bytes
+}
+
+/// A model that describes every picture alike.
+struct Describes;
+
+impl fluree_doc_image::describe::Describer for Describes {
+    fn model(&self) -> Option<String> {
+        Some("a-model".into())
+    }
+    fn describe(
+        &self,
+        _: &fluree_doc_image::describe::Image,
+        _: &str,
+    ) -> fluree_doc_image::describe::Answer {
+        Ok(Some("A photograph of a harbour at dusk.".into()))
+    }
+}
+
+/// An [`ImagesReader`] that reads no text and describes each picture, as
+/// `fdoc convert --describe-images` does with its configured model.
+struct Describing;
+
+impl fluree_doc_read::ImagesReader for Describing {
+    fn read(
+        &mut self,
+        media: Vec<fluree_doc_model::Media>,
+        _: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+        _: &mut fluree_doc_model::budget::Budget,
+    ) -> fluree_doc_read::ImagesRead {
+        use fluree_doc_image::describe;
+        let asked = describe::picture_requests(media, bytes, &describe::Options::default());
+        assert!(asked.declined.is_empty(), "{:?}", asked.declined);
+        let described = describe::describe_with(asked.requests, &Describes);
+        let mut out = fluree_doc_read::ImagesRead::default();
+        out.read.extend(
+            (described.elements.into_iter()).filter_map(|e| Some((e.describes.clone()?, vec![e]))),
+        );
+        out.descriptions = described.readings;
+        out
+    }
+}
+
+#[test]
+fn a_picture_described_is_described_after_each_figure_drawing_it() {
+    let reading = fluree_doc_read::read_with(
+        docx_with_photo(&photo_jpeg()),
+        Kind::Docx,
+        &Hint::default(),
+        &Options::default(),
+        &mut Describing,
+    )
+    .unwrap();
+    let els = &reading.elements;
+    let shape: Vec<(&str, &str)> = els
+        .iter()
+        .map(|e| (e.kind.as_str(), e.text.as_str()))
+        .collect();
+    let d = (
+        fluree_doc_model::DESCRIPTION,
+        "A photograph of a harbour at dusk.",
+    );
+    assert_eq!(
+        shape,
+        [
+            ("doco:Paragraph", "Our harbour."),
+            ("doco:Figure", ""),
+            d,
+            ("doco:Paragraph", "Seen again."),
+            ("doco:Figure", ""),
+            d,
+            ("doco:Paragraph", "That is all."),
+        ]
+    );
+    assert_eq!(els[2].describes, els[1].figure);
+    assert_eq!(els[5].describes, els[4].figure);
+    // Read once: one reading, of what was sent.
+    let r = &reading.notes.descriptions;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].image.as_deref(), Some("m1"));
+    assert_eq!(r[0].sent.mime, "image/jpeg");
+    assert_eq!((r[0].sent.width, r[0].sent.height), (Some(768), Some(576)));
+    // In the text, the description is its own block, after its figure.
+    let text = fluree_doc_model::to_text(els);
+    assert!(
+        text.contains("Our harbour.\n\nA photograph of a harbour at dusk.\n\nSeen again."),
+        "{text}"
+    );
+}
