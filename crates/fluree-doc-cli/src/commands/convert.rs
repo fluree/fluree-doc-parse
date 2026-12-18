@@ -2173,6 +2173,9 @@ fn convert_attachments(
         source_name: None,
         attachments: None,
         parse_attachments: false,
+        // The file named is the speech of the input given, not of a
+        // recording it carries.
+        subtitles: None,
         ..args.clone()
     };
     // A conversion that cannot be written stops the run, as the message's
@@ -2290,13 +2293,10 @@ pub(crate) fn convert_carried(
     match common::input_kind(path, &f.bytes) {
         Kind::Unsupported => return None,
         Kind::Image if f.info.inline || !readable_images => return None,
-        // A recording is read only by a model, called or read from a file:
-        // with neither, it is said as one left out, with why.
-        Kind::Media => {
-            if let Err(why) = media_answer(cfg, args) {
-                return Some(Err(why));
-            }
-        }
+        // A recording is read from its subtitle track where it has one the
+        // rule takes, else by a model, called or read from a file: with
+        // neither, its conversion says why (`convert_media`), and it is
+        // said as one left out.
         _ => {}
     }
     let child = Source {

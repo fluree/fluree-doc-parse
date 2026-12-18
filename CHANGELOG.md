@@ -47,6 +47,11 @@
   not read. In segments each is asked for its picture alone, the subtitles'
   turns placed once among them.
 
+- A recording attached to an e-mail is read from its subtitle track with
+  no model, as one given on its own is: `--parse-attachments` no longer
+  asks for a model before the subtitles are looked at. `--subtitles` is
+  not passed on to the files a message carries.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as

@@ -527,8 +527,13 @@ needs. Where the assets are set up (`--models`, `FDOC_OCR_MODELS` or
 `ocr` or `vlm`, and opened only if one is read.
 
 An e-mail's recording attachment is converted with `--parse-attachments`
-by the same rules; where no model reads it, the message is converted and
-the recording listed as not converted, with why.
+by the same rules: one with a subtitle track the rule takes is read from it
+with no model; where neither subtitles nor a model read it, the message is
+converted and the recording listed as not converted, with why. An
+attachment has no directory, so no subtitle file is paired with it: a
+`.srt` attached beside a video is converted on its own, as a transcript,
+and `--subtitles` names the speech of the input given, never of a file it
+carries.
 
 ## As a library
 

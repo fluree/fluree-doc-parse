@@ -310,3 +310,59 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
     assert!(err.contains("its picture is not read"), "{err}");
     assert_eq!(text.trim(), "First line.\n\nSecond.\n\nThird.");
 }
+
+/// A message carrying `file` as an attachment named `name`.
+fn eml_with(name: &str, file: &[u8]) -> Vec<u8> {
+    let mut m = b"From: a@example.org\r\nTo: b@example.org\r\nSubject: Recording\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"mix-7\"\r\n\r\n\
+--mix-7\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe recording.\r\n--mix-7\r\n"
+        .to_vec();
+    m.extend(
+        format!(
+            "Content-Type: video/x-matroska; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\
+             Content-Transfer-Encoding: binary\r\n\r\n"
+        )
+        .bytes(),
+    );
+    m.extend(file);
+    m.extend(b"\r\n--mix-7--\r\n");
+    m
+}
+
+#[test]
+fn a_subtitled_recording_attached_to_an_email_is_read_with_no_model() {
+    let dir = workdir("email", &[]);
+    let mkv = std::fs::read(fixture("subs.mkv")).unwrap();
+    std::fs::write(dir.join("mail.eml"), eml_with("talk.mkv", &mkv)).unwrap();
+    let srt = fixture("subtitles/speech.srt");
+    let run = |out: &str, extra: &[&str]| {
+        let mut a = vec!["convert", "mail.eml", "-f", "text", "--attachments", out];
+        a.push("--parse-attachments");
+        a.extend(extra);
+        fdoc(&dir, &a)
+    };
+    let (text, err) = ok(&run("saved", &[]));
+    assert!(text.contains("The recording."), "{text}");
+    assert!(err.contains("1 of 1 attached file(s) converted"), "{err}");
+    let heard: Vec<String> = std::fs::read_dir(dir.join("saved/mail"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].trim(), "Good morning.\n\nMorning.\n\nReady?");
+    // The model asked for: left out, none being configured.
+    let (_, err) = ok(&run("model", &["--transcript", "model"]));
+    assert!(
+        err.contains("0 of 1 attached file(s) converted") && err.contains("multimodal model"),
+        "{err}"
+    );
+    // A file --subtitles names is the speech of the input given, not of
+    // the recordings it carries: the track is read, not the file.
+    let (_, err) = ok(&run("named", &["--subtitles", srt.to_str().unwrap()]));
+    assert!(err.contains("its subtitle track 3"), "{err}");
+    assert!(!err.contains("given with --subtitles"), "{err}");
+}
