@@ -313,3 +313,34 @@ fn a_fixture_whose_every_size_lies_is_refused_or_read_never_a_panic() {
         }
     }
 }
+
+/// Each fixture seeds the two fuzz targets that read recordings, as
+/// `fuzz/make_seeds.py` writes them: `media` behind a zero byte (which
+/// picks a recording over a model's answer), `media_split` as it is. A
+/// fixture added without its seeds leaves the fuzzer to find its features
+/// alone. Skipped where the repository's `fuzz/` is not there (a packaged
+/// crate).
+#[test]
+fn every_fixture_seeds_the_media_fuzz_targets() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let seeds = root.join("../../fuzz/seeds");
+    if !seeds.is_dir() {
+        return;
+    }
+    let mut missing = Vec::new();
+    for f in std::fs::read_dir(root.join("tests/fixtures")).unwrap() {
+        let path = f.unwrap().path();
+        if !path.is_file() || path.extension().is_some_and(|e| e == "md") {
+            continue;
+        }
+        let name = path.file_name().unwrap();
+        let data = std::fs::read(&path).unwrap();
+        let media = [&[0u8][..], &data].concat();
+        for (target, want) in [("media", &media), ("media_split", &data)] {
+            if std::fs::read(seeds.join(target).join(name)).ok().as_ref() != Some(want) {
+                missing.push(format!("{target}/{}", name.to_string_lossy()));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "run fuzz/make_seeds.py: {missing:?}");
+}
