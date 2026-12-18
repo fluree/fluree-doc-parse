@@ -1476,7 +1476,21 @@ fn spoken(
     args: &ConvertArgs,
     quiet: bool,
 ) -> Option<String> {
+    // Said for this recording, it is not listened for.
+    let said = args.whisper_language.as_deref().map(str::trim);
+    if let Some(l) = said.filter(|l| !matches!(*l, "" | "auto")) {
+        return Some(l.to_string());
+    }
     let whisper = super::hear::teller(cfg, args)?;
+    if whisper.vad.is_none() {
+        if !quiet {
+            eprintln!(
+                "note: {stem}: the language it is in is not told: Whisper needs its voice \
+                 activity detector for it (whisper.vad or FDOC_WHISPER_VAD)"
+            );
+        }
+        return None;
+    }
     let told = super::hear::language(data, hearing, &whisper);
     if !quiet {
         match &told {
@@ -1486,6 +1500,30 @@ fn spoken(
         }
     }
     told.ok().flatten()
+}
+
+/// Whether knowing the language spoken could change the track of `found`
+/// that is read, its own language unset: one would be read for the language
+/// it declares, which none is that is forced or too partial to be the speech;
+/// or, where `any` track with cues will do, another than is read without it.
+fn language_decides(found: &mut fluree_doc_media::subtitles::Subtitles, any: bool) -> bool {
+    use fluree_doc_media::subtitles as subs;
+    let declared: std::collections::BTreeSet<String> = found
+        .tracks
+        .iter()
+        .filter_map(|t| t.language.clone())
+        .collect();
+    let unknown = subs::select_any(found);
+    let decides = declared.into_iter().any(|l| {
+        found.audio_language = Some(l);
+        if any {
+            return subs::select_any(found) != unknown;
+        }
+        let chosen = subs::select(found).chosen;
+        chosen.is_some_and(|i| found.tracks[i].language.is_some())
+    });
+    found.audio_language = None;
+    decides
 }
 
 /// A recording's speech read from its subtitles, where `--transcript` and
@@ -1554,8 +1592,9 @@ fn subtitled(
             .unwrap_or_default();
         (dir, files)
     });
-    // Heard only where it decides something: subtitles that say their
-    // language, and none named for the recording alone.
+    // Heard only where it decides something: a file beside it that says its
+    // language, or a track that does and would be read for it, and no file
+    // named for the recording alone.
     if found.audio_language.is_none() && found.has_audio {
         let named: Vec<_> = beside
             .iter()
@@ -1564,12 +1603,8 @@ fn subtitled(
             .filter(|n| !n.forced)
             .collect();
         let settled = named.iter().any(|n| n.language.is_none());
-        let declared = !named.is_empty()
-            || found
-                .tracks
-                .iter()
-                .any(|t| t.language.is_some() && !t.forced && !t.cues.is_empty());
-        if declared && !settled {
+        let any = args.transcript == TranscriptFrom::Subtitles;
+        if !settled && (!named.is_empty() || language_decides(&mut found, any)) {
             found.audio_language = tell();
         }
     }
@@ -5117,6 +5152,43 @@ fn parse_page(s: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_is_listened_for_only_where_a_track_would_be_read_for_it() {
+        use fluree_doc_media::subtitles as subs;
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fluree-doc-media/tests/fixtures/subs.mkv");
+        let all = subs::subtitles(&std::fs::read(file).unwrap());
+        // A track of `language`, whole unless `partial`.
+        let track = |language: Option<&str>, default: bool, partial: bool| {
+            let mut t = all.tracks[0].clone();
+            t.language = language.map(String::from);
+            (t.default, t.forced, t.hearing_impaired) = (default, false, false);
+            t.cues.truncate(1);
+            (t.cues[0].start_ms, t.cues[0].end_ms) = (0, if partial { 10 } else { 60_000 });
+            t
+        };
+        let decides = |tracks: Vec<subs::TextTrack>, any: bool| {
+            let mut s = all.clone();
+            (s.tracks, s.audio_language, s.duration_ms) = (tracks, None, Some(60_000));
+            let decides = language_decides(&mut s, any);
+            assert_eq!(s.audio_language, None);
+            decides
+        };
+        let (fr, en) = (
+            track(Some("fr"), true, false),
+            track(Some("en"), false, false),
+        );
+        assert!(decides(vec![fr.clone(), en.clone()], false));
+        assert!(decides(vec![fr.clone(), en.clone()], true));
+        // One alone: the speech's, or a translation not to be read.
+        assert!(decides(vec![en.clone()], false));
+        assert!(!decides(vec![en], true), "read whatever is spoken");
+        // Signs alone, or no language to choose by: nothing changes.
+        assert!(!decides(vec![track(Some("en"), true, true)], false));
+        assert!(!decides(vec![track(None, true, false)], false));
+        assert!(!decides(vec![], false));
+    }
 
     // The bytes the PDF reader refuses are handed back as they were given,
     // not copied: with no plan, a record the size of the memory limit is

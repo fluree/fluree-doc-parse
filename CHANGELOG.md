@@ -40,9 +40,10 @@
   small's words in 710 MiB of memory against 920
   ([measured](docs/design/speech-engines.md#small-quantized)).
 
-- With a Whisper model named, the language of a recording whose container
-  declares none is told from its first thirty seconds of speech, and the
-  subtitles in that language are read, where the default ones were taken
+- With a Whisper model and its voice activity detector named, the language of
+  a recording whose container declares none is told from its first thirty
+  seconds of speech, and the subtitles in that language are read, where the
+  default ones were taken
   (`fluree_doc_media::hear::language`).
 
 - A recording is decoded by an ffmpeg the user installs, 5.1 or later, run

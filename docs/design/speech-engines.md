@@ -195,7 +195,12 @@ kept. Detector on, four threads, load 3 to 13.
 | English, noisy | 10.5 % | 5.4 % | 5.4 % | 4.9 % | 20.7 s (5.8) |
 
 - **Language detection** heard `fr` and `de` from the first 30 seconds
-  with every model tried. `--whisper-language fr` (or `de`) gave the same text,
+  with every model tried. With the detector, tiny, base and `small-q8_0` told
+  `fr`, `de` and `en` of these recordings, also behind a minute of a chord or
+  of pink noise, and told nothing of the chord or the noise alone. Without it,
+  base took the chord for `en` and the noise for `nn`, and `small-q8_0` for
+  `la` and `nn`, each over half sure: so the language that chooses subtitles is
+  told only with the detector. `--whisper-language fr` (or `de`) gave the same text,
   word for word, as detection.
 - **A wrong `--whisper-language`** is obeyed and recorded: the French
   heard as `en` by small came out in French all the same (22.8 % of the

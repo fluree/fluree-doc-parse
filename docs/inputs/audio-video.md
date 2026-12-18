@@ -437,7 +437,7 @@ is **in the language of the speech** and is **not partial**:
   not, that track may be a translation, which stderr and
   `doc:parseWarnings` say (`SpeechLanguageUnknown`). A language neither
   states is [heard by Whisper](#the-language-of-the-speech) where its model
-  is set.
+  and detector are set.
 - *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
   `urn:mpeg:dash:role:2011` `forced-subtitle` (as FFmpeg writes a forced
   disposition), a `tx3g` all-samples-forced flag, a `forc` track reference
@@ -637,7 +637,7 @@ the same rule.
 | --- | --- |
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
-| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
+| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it: an opening of music can then have the whole recording heard in another language. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
 | `whisper.threads` | the threads whisper.cpp uses (default the cores, at most 8). On a machine shared with other work, fewer: whisper.cpp's threads wait on each other spinning, so a busy machine slows it far more than its share |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240) |
@@ -665,16 +665,20 @@ conversion fails and says how to install it.
 A recording whose container declares no language, with
 [subtitles](#subtitles) that declare theirs, leaves a question: is the
 default track what is spoken, or a translation? In a build with the
-`whisper` feature and a Whisper model named (`whisper.model`,
-`FDOC_WHISPER_MODEL` or `--whisper-model`), Whisper answers it from the
+`whisper` feature, with a Whisper model named (`whisper.model`,
+`FDOC_WHISPER_MODEL` or `--whisper-model`) and its voice activity detector
+(`whisper.vad` or `FDOC_WHISPER_VAD`), Whisper answers it from the
 **first thirty seconds of speech**, looked for in the first ten minutes, and
 the subtitles in that language are read. stderr says so (`note: talk: its
 speech is in en, as Whisper hears it`). It is done whatever transcribes the
 recording, and only where it decides something: not where
-`--audio-language` or the container says the language, nor where a file
-beside the recording is named for it alone. Where Whisper gives no language
-half its confidence or more, or the model is a `.en` one, none is told, and
-the default track is read with the warning as before.
+`--audio-language`, `--whisper-language` or the container says the language,
+nor where a file beside the recording is named for it alone, nor where every
+track that declares a language is forced or partial. Where Whisper gives no language
+half its confidence or more, the model is a `.en` one, or there is no detector,
+none is told, and the default track is read with the warning as before. The
+detector is needed because Whisper is as sure of music and noise: base gave a
+chord `en` and pink noise `nn`.
 
 ### Memory and time
 

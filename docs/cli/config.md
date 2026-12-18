@@ -202,8 +202,8 @@ max_minutes = 240
 | `max_minutes` | the longest recording heard (default 240) |
 
 Whisper runs on the machine and calls nothing outside it, like OCR. Its
-sound is decoded by the ffmpeg of [`[media]`](#recordings). With `model` set,
-it also tells the [language of a
+sound is decoded by the ffmpeg of [`[media]`](#recordings). With `model` and
+`vad` set, it also tells the [language of a
 recording](../inputs/audio-video.md#the-language-of-the-speech) that declares
 none, to choose its subtitles, whatever transcribes it. A
 build without the `whisper` feature refuses `--transcribe whisper`, and a

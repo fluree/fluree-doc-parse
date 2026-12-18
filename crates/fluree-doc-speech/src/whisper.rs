@@ -464,9 +464,11 @@ impl SpeechEngine for WhisperEngine {
     }
 
     /// Whisper's own guess, where it gives it [`LANGUAGE_SURE`] or more. A
-    /// `.en` model knows one language, and tells none.
+    /// `.en` model knows one language, and tells none; nor is any told without
+    /// a detector, since Whisper is as sure of the language of music and of
+    /// noise (base and small gave a chord `en` and `la`, and pink noise `nn`).
     fn language_of(&self, speech: &[f32]) -> Result<Option<String>, String> {
-        if !self.multilingual() {
+        if !self.multilingual() || self.detector.is_none() {
             return Ok(None);
         }
         let _turn = self.turn();
@@ -496,7 +498,7 @@ impl SpeechEngine for WhisperEngine {
 }
 
 /// The share of Whisper's guesses a language must have to be told. Under
-/// it, the sound is music, noise or too short: a subtitle track chosen by a
+/// it, the speech is too short or unclear: a subtitle track chosen by a
 /// wrong guess is worse than one chosen by none.
 const LANGUAGE_SURE: f32 = 0.5;
 

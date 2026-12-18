@@ -508,10 +508,24 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(ffmpeg(), "the sound is decoded by ffmpeg");
     let d = workdir("whisper", &[]);
     let model = std::env::var("FDOC_WHISPER_MODEL").expect("set FDOC_WHISPER_MODEL");
+    let vad = std::env::var("FDOC_WHISPER_VAD").expect("set FDOC_WHISPER_VAD");
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fluree-doc-speech/tests/fixtures/speech-subtitled.mkv");
-    // Its sound says no language, its default track is French: heard, it is
-    // English, and that track is read.
+    // Its sound says no language, its default track is French. With no
+    // detector to tell speech from music, none is told, and why is said.
+    let (out, err) = ok(&convert(
+        &d,
+        &file,
+        &["--whisper-model", &model, "-f", "md"],
+    ));
+    assert!(out.contains("Le port ouvre"), "{out}");
+    assert!(err.contains("voice activity detector"), "{err}");
+    std::fs::write(
+        d.join("home/config.toml"),
+        format!("[whisper]\nvad = {vad:?}\n"),
+    )
+    .unwrap();
+    // Heard, it is English, and that track is read.
     let (out, err) = ok(&convert(
         &d,
         &file,
@@ -532,6 +546,12 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
             "fr",
         ],
     ));
+    assert!(out.contains("Le port ouvre"), "{out}");
+    assert!(!err.contains("as Whisper hears it"), "{err}");
+    // As Whisper is told it for this run.
+    let asked = ["--whisper-model", &model, "-f", "md"];
+    let asked = [&asked[..], &["--whisper-language", "fr"]].concat();
+    let (out, err) = ok(&convert(&d, &file, &asked));
     assert!(out.contains("Le port ouvre"), "{out}");
     assert!(!err.contains("as Whisper hears it"), "{err}");
     // No model is configured, so the speech itself is Whisper's to hear.

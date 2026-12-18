@@ -188,14 +188,27 @@ fn speech_in_a_long_silence_is_heard_across_windows_at_its_time() {
 
 #[test]
 #[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
-fn the_language_spoken_is_told_past_a_silence_and_silence_has_none() {
+fn the_language_spoken_is_told_past_silence_and_music_which_have_none() {
     let mut pcm = vec![0.0f32; 70 * SAMPLE_RATE as usize];
     pcm.extend(sound("speech.mp3"));
-    for vad in [false, true] {
-        let l = detect_language(&mut Samples::new(&pcm), engine(vad)).unwrap();
-        assert_eq!(l.as_deref(), Some("en"), "vad {vad}");
-    }
+    let told = |pcm: &[f32], vad| detect_language(&mut Samples::new(pcm), engine(vad)).unwrap();
     let silence = vec![0.0f32; 30 * SAMPLE_RATE as usize];
-    let l = detect_language(&mut Samples::new(&silence), engine(false)).unwrap();
-    assert_eq!(l, None);
+    // A minute of a chord: Whisper gives it a language, so without a detector
+    // to say it is no speech none is told.
+    let chord: Vec<f32> = (0..60 * SAMPLE_RATE)
+        .map(|i| i as f32 / SAMPLE_RATE as f32 * std::f32::consts::TAU)
+        .map(|t| 0.2 * ((262.0 * t).sin() + (330.0 * t).sin() + (392.0 * t).sin()))
+        .collect();
+    let opening = [&chord[..], &sound("speech.mp3")].concat();
+    for pcm in [&pcm, &silence, &chord, &opening] {
+        assert_eq!(told(pcm, false), None);
+    }
+    if engine(true).vad().is_none() {
+        eprintln!("SKIPPED, no language is told without a detector: set FDOC_WHISPER_VAD");
+        return;
+    }
+    assert_eq!(told(&pcm, true).as_deref(), Some("en"));
+    assert_eq!(told(&opening, true).as_deref(), Some("en"));
+    assert_eq!(told(&silence, true), None);
+    assert_eq!(told(&chord, true), None);
 }
