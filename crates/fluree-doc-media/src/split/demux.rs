@@ -126,6 +126,16 @@ pub(crate) struct Stream {
     /// The time its presentation starts at, an edit list's media time: the
     /// first frames before it are not shown (an encoder's B-frame delay).
     pub(crate) shift_us: u64,
+    /// How long after the recording starts the track does: the empty edits
+    /// its edit list opens with.
+    pub(crate) delay_us: u64,
+    /// Some of its samples are described by another sample entry than the
+    /// first, the one kept: what reads them all as the first one's reads
+    /// some of them wrong.
+    pub(crate) mixed: bool,
+    /// How long each of its packets lasts, where the track states it
+    /// (Matroska's `DefaultDuration`); else 0.
+    pub(crate) frame_us: u64,
     /// Its packets' times are when they are shown, not decoded (Matroska,
     /// which states no decoding time): in decoding order, not time order.
     pub(crate) presented: bool,
@@ -133,6 +143,8 @@ pub(crate) struct Stream {
     /// track whose every packet is kept as more than its place (a text
     /// track's cues, [`crate::subtitles`]).
     pub(crate) max_packets: usize,
+    /// The bytes its packets hold in all, as they are read.
+    bytes: u64,
 }
 
 impl Stream {
@@ -156,15 +168,27 @@ impl Stream {
             entry: Vec::new(),
             timescale: 0,
             shift_us: 0,
+            delay_us: 0,
+            mixed: false,
+            frame_us: 0,
             presented: false,
             max_packets: MAX_PACKETS,
+            bytes: 0,
         }
     }
 
     /// When packet `p` is shown, on the recording's clock: its decoding time
-    /// and composition offset, less the edit list's start.
+    /// and composition offset, less the edit list's start, after its delay;
+    /// 0 for one before it.
     pub(crate) fn shown_us(&self, p: &Packet) -> u64 {
-        p.pts_us().saturating_sub(self.shift_us)
+        self.placed_us(p).max(0) as u64
+    }
+
+    /// [`Stream::shown_us`], below 0 for a packet that is decoded and not
+    /// shown: what comes before an edit list's start.
+    pub(crate) fn placed_us(&self, p: &Packet) -> i64 {
+        let at = i128::from(p.pts_us()) + i128::from(self.delay_us) - i128::from(self.shift_us);
+        at.clamp(i128::from(i64::MIN / 4), i128::from(i64::MAX / 4)) as i64
     }
 
     /// The bytes of `p`, as the codec reads them.
@@ -222,6 +246,14 @@ impl Stream {
             return false;
         }
         if len32 > 0 {
+            // Packets do not overlap: a track whose packets hold more than
+            // twice the file lists the same bytes again and again, and would
+            // be written out at any size.
+            self.bytes += len + self.strip.len() as u64;
+            if self.bytes / 2 > data_len as u64 {
+                self.truncated = true;
+                return false;
+            }
             self.packets.push(Packet {
                 at,
                 len: len32,
@@ -259,6 +291,21 @@ impl Stream {
 pub(crate) struct Demuxed {
     pub(crate) audio: Option<Stream>,
     pub(crate) video: Option<Stream>,
+}
+
+impl Demuxed {
+    /// When the first thing it holds is shown or heard, on its container's
+    /// clock, which may start later than 0: a Matroska file cut out of a
+    /// longer one keeps the times it had there. ffmpeg counts from here.
+    pub(crate) fn start_us(&self) -> u64 {
+        // The first picture shown is among the first few decoded.
+        [&self.audio, &self.video]
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.packets.iter().take(64).map(|p| s.shown_us(p)).min())
+            .min()
+            .unwrap_or(0)
+    }
 }
 
 /// Why a recording's packets could not be listed.

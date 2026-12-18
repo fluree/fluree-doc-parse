@@ -18,6 +18,8 @@ struct Head {
     /// Bytes a sample for audio of constant size (PCM); 0 where each chunk
     /// is one unit of `scale / rate` seconds.
     sample_size: u64,
+    /// When it starts, in units of `scale / rate` seconds.
+    start: u64,
     stream: Stream,
 }
 
@@ -139,6 +141,12 @@ fn head(parts: &[crate::probe::riff::Chunk<'_>]) -> Option<Head> {
     let scale = u64::from(Cursor::at(strh.data, 20).u32_le().unwrap_or(0));
     let rate = u64::from(Cursor::at(strh.data, 24).u32_le().unwrap_or(0));
     let sample_size = u64::from(Cursor::at(strh.data, 44).u32_le().unwrap_or(0));
+    // A start past an hour is no real one: ffmpeg takes it for none too.
+    let start = Cursor::at(strh.data, 28)
+        .u32_le()
+        .map(u64::from)
+        .filter(|s| s.saturating_mul(scale) <= rate.saturating_mul(3600))
+        .unwrap_or(0);
     let (kind, stream) = match &kind {
         b"vids" => {
             let code = Cursor::at(strf, 16).fourcc().unwrap_or(handler);
@@ -207,6 +215,7 @@ fn head(parts: &[crate::probe::riff::Chunk<'_>]) -> Option<Head> {
         scale,
         rate,
         sample_size,
+        start,
         stream,
     })
 }
@@ -261,7 +270,10 @@ fn walk(
         };
         let (count, bytes) = counts[n];
         let units = bytes.checked_div(h.sample_size).unwrap_or(count);
-        let time_us = super::demux::us(units.saturating_mul(h.scale), h.rate);
+        let time_us = super::demux::us(
+            h.start.saturating_add(units).saturating_mul(h.scale),
+            h.rate,
+        );
         let key = match h.kind {
             TrackKind::Audio => true,
             TrackKind::Video => keys[n]

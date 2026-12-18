@@ -103,6 +103,26 @@ ffmpeg $V $A -ac 1 -c:v libx264 -preset ultrafast -crf 40 -g 10 -bf 0 -pix_fmt y
   -c:a libmp3lame -b:a 8k -shortest seg-h264.avi
 ```
 
+`late.*` are four seconds of a test card whose tone starts after the first;
+`trimmed.mp4` is cut 1.4 s in, between two keyframes, by its edit list; and
+`from-ten.mkv` keeps the times it had ten seconds into a longer recording:
+
+```sh
+V="-f lavfi -i testsrc=size=64x48:rate=5:duration=4"
+A="-itsoffset 1 -f lavfi -i sine=frequency=440:duration=3:sample_rate=8000"
+X="-c:v libx264 -preset ultrafast -crf 40 -g 5 -ac 1 -c:a aac -b:a 8k"
+ffmpeg $V $A $X late.mp4
+ffmpeg $V $A $X late.mkv
+ffmpeg $V $A $X late.ts
+ffmpeg $V $A $X -ar 11025 late.flv
+ffmpeg $V $A -c:v mpeg2video -r 25 -q:v 31 -g 5 -ac 1 -c:a mp2 -b:a 32k -f vob late.mpg
+ffmpeg -f lavfi -i testsrc=size=64x48:rate=5:duration=6 \
+  -f lavfi -i sine=frequency=440:duration=6:sample_rate=8000 \
+  -c:v libx264 -preset ultrafast -crf 40 -g 10 -ac 1 -c:a aac -b:a 8k whole.mp4
+ffmpeg -ss 1.4 -i whole.mp4 -c copy trimmed.mp4
+ffmpeg -itsoffset 10 -i whole.mp4 -c copy -avoid_negative_ts disabled from-ten.mkv
+```
+
 `subs*` are two seconds of a test card and a tone with text subtitle
 tracks, read without decoding (`src/subtitles/`); `subtitles/` holds the
 cue files they are muxed from (`speech.srt`, its second cue two voices

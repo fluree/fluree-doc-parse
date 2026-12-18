@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- What is said is timed where it is heard in a recording whose sound starts
+  late, stops for a while, or is trimmed: MP4 edit lists (delays and trims),
+  Matroska's codec delay, an AVI stream's start and a transport or program
+  stream's stamps are followed, in parts and in segments, which keep such a
+  sound beside its picture. It was timed as if it ran on from 0. A recording
+  timed from later than 0 is placed on its own clock, frames included.
+  Frames of sound laced in one Matroska block follow each other. A file cut
+  short claims the time it holds, not the time it states; one whose track
+  changes its sample description, or whose transport packets are scrambled,
+  is not cut; tables listing the same bytes over and over are cut short.
+
 - A recording's sound is cut into parts to its end in files where it was
   not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
   AAC file holding a tag with its cover art between two pieces joined, or

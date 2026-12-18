@@ -81,6 +81,8 @@ pub(crate) struct El {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) sized: bool,
+    /// Its size goes past what holds it: the file was cut short.
+    pub(crate) cut: bool,
 }
 
 pub(crate) fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
@@ -88,17 +90,14 @@ pub(crate) fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
     if start > limit {
         return None;
     }
-    let end = match size {
-        Some(n) => start
-            .saturating_add(usize::try_from(n).unwrap_or(usize::MAX))
-            .min(limit),
-        None => limit,
-    };
+    let stated = size.map(|n| start.saturating_add(usize::try_from(n).unwrap_or(usize::MAX)));
+    let end = stated.map_or(limit, |end| end.min(limit));
     Some(El {
         id,
         start,
         end,
         sized: size.is_some(),
+        cut: stated.is_some_and(|end| end > limit),
     })
 }
 

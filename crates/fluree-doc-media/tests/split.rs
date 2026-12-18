@@ -191,6 +191,58 @@ fn a_sound_in_a_file_that_is_not_cut_as_it_is_is_decoded() {
 }
 
 #[test]
+fn sound_is_put_where_it_is_heard_in_the_recording() {
+    // Starting a second in, less what the encoder primes it with.
+    for (name, at) in [
+        ("late.mp4", 872),
+        ("late.mkv", 872),
+        ("late.flv", 907),
+        ("late.ts", 872),
+        ("late.mpg", 970),
+    ] {
+        let s = split(&fixture(name), &SplitOptions::default()).unwrap();
+        let got = s.parts[0].offset_ms;
+        assert!(got.abs_diff(at) <= 2, "{name}: {got}");
+    }
+    // 1.4 s cut off its start by its edit list.
+    let s = split(&fixture("trimmed.mp4"), &SplitOptions::default()).unwrap();
+    assert_eq!(s.parts[0].offset_ms, 0);
+    let lasts = s.parts[0].duration_ms;
+    assert!(lasts.abs_diff(4_600) <= 200, "{lasts}");
+    // Of it alone no file says when it starts.
+    let o = SplitOptions::default().with_audio_track(Some(0));
+    assert_eq!(
+        one_sound_track(&fixture("late.mp4"), &o)
+            .unwrap()
+            .1
+            .duration_ms,
+        Some(4_000)
+    );
+}
+
+#[test]
+fn frames_and_decoded_sound_are_on_the_clock_of_the_recording() {
+    let Some(f) = ffmpeg() else { return };
+    for (name, first, sound) in [
+        ("late.ts", 0, 872),
+        ("late.mpg", 0, 970),
+        ("late.flv", 0, 907),
+        ("trimmed.mp4", 0, 0),
+        ("from-ten.mkv", 10_000, 9_872),
+    ] {
+        let s = cut_with(&f, name, &SplitOptions::default()).unwrap();
+        let at = s.frames[0].time_ms;
+        assert!(at.abs_diff(first) <= 2, "{name}: first frame at {at}");
+        assert!(s.frames.last().unwrap().end_ms >= at);
+        assert!(
+            s.parts[0].offset_ms.abs_diff(sound) <= 2,
+            "{name}: {:?}",
+            s.parts
+        );
+    }
+}
+
+#[test]
 fn long_sound_is_cut_into_parts_at_its_frames_each_a_recording_with_its_offset() {
     for name in [
         "tone.wav",

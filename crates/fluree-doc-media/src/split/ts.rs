@@ -52,44 +52,79 @@ fn pes(b: &[u8]) -> Option<(u8, usize, Option<u64>)> {
     Some((id, at + skip, pts))
 }
 
-/// The time of a 90 kHz stamp from the first one, in microseconds, the
-/// 33-bit clock's wrap taken into account.
-fn since(first: u64, pts: u64) -> u64 {
-    let ticks = if pts >= first {
-        pts - first
-    } else {
-        pts + (1 << 33) - first
-    };
-    ticks * 100 / 9
+/// The furthest two stamps that follow each other in a stream are taken to
+/// be apart, in 90 kHz ticks: ten seconds. Past it, the clock was set anew
+/// (a broadcast's splice), and goes on from where it was; ffmpeg does so.
+const LEAP: i64 = 10 * 90_000;
+
+/// The 33-bit clock of a transport or program stream, its wrap and its
+/// leaps taken out.
+#[derive(Default)]
+struct Clock {
+    last: Option<u64>,
+    /// Ticks from the first stamp read to the last.
+    now: i64,
+    /// The least of them: a stamp of the sound can be a little before the
+    /// first picture's, though read after it.
+    least: i64,
 }
+
+impl Clock {
+    /// The ticks from the first stamp read to `pts`, the next one read.
+    fn read(&mut self, pts: u64) -> i64 {
+        let d = pts.wrapping_sub(self.last.unwrap_or(pts)) & ((1 << 33) - 1);
+        let d = if d >= 1 << 32 {
+            d as i64 - (1 << 33)
+        } else {
+            d as i64
+        };
+        if d.abs() <= LEAP {
+            self.now += d;
+        }
+        self.last = Some(pts);
+        self.least = self.least.min(self.now);
+        self.now
+    }
+
+    /// `ticks` in microseconds from the least of those read.
+    fn us(&self, ticks: i64) -> u64 {
+        ((ticks - self.least).max(0) as u64).saturating_mul(100) / 9
+    }
+}
+
+/// Time the packets of `s`, each by its `ticks`, now that the recording's
+/// start is known.
+fn time(s: &mut Stream, clock: &Clock, ticks: &[i64]) {
+    for (p, &t) in s.packets.iter_mut().zip(ticks) {
+        p.time_us = clock.us(t);
+    }
+}
+
+/// Why a stream whose packets are scrambled is not read.
+const SCRAMBLED: &str = "it is encrypted: its packets are scrambled";
 
 pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDemuxed> {
     let (size, off) =
         layout(data).ok_or_else(|| NotDemuxed("its packets are not in sync".into()))?;
     let mut pmt: Option<u16> = None;
     let mut audio: Option<(u16, Stream)> = None;
-    let mut video_named = false;
+    let mut video: Option<u16> = None;
     let mut out = Demuxed::default();
     let mut pending: Vec<u8> = Vec::new();
-    let mut first_pts: Option<u64> = None;
-    let mut pending_pts: Option<u64> = None;
-    let flush = |s: &mut Stream,
-                 pending: &mut Vec<u8>,
-                 pts: Option<u64>,
-                 first: &mut Option<u64>|
-     -> bool {
+    // The recording starts with the first thing it shows or plays: the
+    // pictures' stamps are read too.
+    let mut clock = Clock::default();
+    let mut ticks: Vec<i64> = Vec::new();
+    // The ticks of the packet being gathered.
+    let mut at_ticks = 0i64;
+    let flush = |s: &mut Stream, pending: &mut Vec<u8>, t: i64, ticks: &mut Vec<i64>| -> bool {
         let ok = match pes(pending) {
-            Some((_, at, p)) if at < pending.len() => {
-                let p = p.or(pts);
-                let t = match (p, *first) {
-                    (Some(p), None) => {
-                        *first = Some(p);
-                        0
-                    }
-                    (Some(p), Some(f)) => since(f, p),
-                    (None, _) => s.packets.last().map_or(0, |l| l.time_us),
-                };
-                s.push_owned(&pending[at..], t, true)
+            Some((_, at, _)) if at < pending.len() => {
+                let ok = s.push_owned(&pending[at..], 0, true);
+                if ok {
+                    ticks.push(t);
+                }
+                ok
             }
             _ => true,
         };
@@ -132,7 +167,7 @@ pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDe
                                 Stream::new(TrackKind::Audio, codec_of(name), name.into()),
                             ));
                         }
-                        Some((TrackKind::Video, _)) => video_named = true,
+                        Some((TrackKind::Video, _)) => video = video.or(Some(es_pid)),
                         _ => {}
                     }
                     at += 5 + es;
@@ -140,13 +175,24 @@ pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDe
             }
             continue;
         }
+        if start && Some(pid) == video {
+            if let Some((_, _, Some(pts))) = pes(payload) {
+                clock.read(pts);
+            }
+        }
         if let Some((apid, s)) = audio.as_mut() {
             if pid == *apid {
+                if data[at + 3] & 0xC0 != 0 {
+                    return Err(NotDemuxed(SCRAMBLED.into()));
+                }
                 if start {
-                    if !flush(s, &mut pending, pending_pts, &mut first_pts) {
+                    if !flush(s, &mut pending, at_ticks, &mut ticks) {
                         break;
                     }
-                    pending_pts = None;
+                    // One without a stamp goes on from the one before.
+                    if let Some((_, _, Some(pts))) = pes(payload) {
+                        at_ticks = clock.read(pts);
+                    }
                 }
                 if pending.len() + payload.len() <= 1 << 20 {
                     pending.extend_from_slice(payload);
@@ -156,11 +202,12 @@ pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDe
     }
     if let Some((_, mut s)) = audio {
         s.framed = true;
-        flush(&mut s, &mut pending, pending_pts, &mut first_pts);
+        flush(&mut s, &mut pending, at_ticks, &mut ticks);
+        time(&mut s, &clock, &ticks);
         out.audio = Some(s);
     }
     if out.audio.is_none() {
-        return Err(NotDemuxed(if video_named {
+        return Err(NotDemuxed(if video.is_some() {
             "its program names no audio stream".into()
         } else {
             "its program tables are missing".into()
@@ -173,7 +220,8 @@ pub(crate) fn demux_ps(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
     pack(data, 0).ok_or_else(|| NotDemuxed("its first pack header is cut short".into()))?;
     let mut s = Stream::new(TrackKind::Audio, codec_of("MP2"), "MPEG audio".into());
     let mut id: Option<u8> = None;
-    let mut first: Option<u64> = None;
+    let mut clock = Clock::default();
+    let (mut ticks, mut last) = (Vec::new(), 0i64);
     let (mut at, mut steps) = (0usize, 0usize);
     while at + 6 <= data.len() && steps < MAX_STEPS {
         steps += 1;
@@ -194,26 +242,28 @@ pub(crate) fn demux_ps(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         }
         let len = usize::from(u16::from_be_bytes([b[4], b[5]]));
         let end = (at + 6 + len).min(data.len());
+        if (0xE0..=0xEF).contains(&b[3]) {
+            if let Some((_, _, Some(pts))) = pes(&data[at..end]) {
+                clock.read(pts);
+            }
+        }
         if (0xC0..=0xDF).contains(&b[3]) && id.is_none_or(|i| i == b[3]) {
             id = Some(b[3]);
             if let Some((_, header, pts)) = pes(&data[at..end]) {
-                let t = match (pts, first) {
-                    (Some(p), None) => {
-                        first = Some(p);
-                        0
+                if let Some(pts) = pts {
+                    last = clock.read(pts);
+                }
+                if at + header < end {
+                    if !s.push(data.len(), at + header, (end - at - header) as u64, 0, true) {
+                        break;
                     }
-                    (Some(p), Some(f)) => since(f, p),
-                    (None, _) => s.packets.last().map_or(0, |l| l.time_us),
-                };
-                if at + header < end
-                    && !s.push(data.len(), at + header, (end - at - header) as u64, t, true)
-                {
-                    break;
+                    ticks.push(last);
                 }
             }
         }
         at = end;
     }
+    time(&mut s, &clock, &ticks);
     s.framed = true;
     if id.is_none() {
         return Err(NotDemuxed(
@@ -361,7 +411,7 @@ pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
     let mut clock: Option<u16> = None;
     let mut openings = Vec::new();
     let mut ticks: Vec<i64> = Vec::new();
-    let mut first: Option<u64> = None;
+    let mut stamps = Clock::default();
     let mut end = 0;
     for (steps, at) in (off..data.len()).step_by(size).enumerate() {
         if steps >= MAX_STEPS {
@@ -425,18 +475,13 @@ pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
         if !is_video && audio != Some(pid) {
             continue;
         }
+        if p[3] & 0xC0 != 0 {
+            return Err(SCRAMBLED.into());
+        }
         let Some((_, header, Some(pts))) = pes(payload) else {
             continue;
         };
-        // Ticks from the first stamp, signed: a stamp of the sound can be
-        // a little before the first picture's, and the clock wraps.
-        let f = *first.get_or_insert(pts);
-        let d = (pts.wrapping_sub(f)) & ((1 << 33) - 1);
-        let t = if d >= 1 << 32 {
-            d as i64 - (1 << 33)
-        } else {
-            d as i64
-        };
+        let t = stamps.read(pts);
         // The random access indicator: an adaptation field (control bit
         // 2) of some length whose flags set 0x40.
         let rai = p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0;
@@ -454,9 +499,8 @@ pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
             key,
         });
     }
-    let base = ticks.iter().copied().min().unwrap_or(0);
-    for (o, t) in openings.iter_mut().zip(&ticks) {
-        o.time_us = ((t - base) as u64).saturating_mul(100) / 9;
+    for (o, &t) in openings.iter_mut().zip(&ticks) {
+        o.time_us = stamps.us(t);
     }
     let (Some(pat), Some(pmt_p), Some((_, codec))) = (pat_packet, pmt_packet, video) else {
         return Err(if video.is_none() && pmt_packet.is_some() {
@@ -486,4 +530,55 @@ pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
         end,
         left_out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_s_wrap_and_leaps_are_taken_out() {
+        let mut c = Clock::default();
+        let top = (1u64 << 33) - 90_000;
+        let ticks: Vec<i64> = [
+            top,
+            // The sound, half a second before the picture read first.
+            top - 45_000,
+            // Past the wrap, two seconds after the first.
+            90_000,
+            // The clock set anew, hours on, then a second more.
+            3_000_000_000,
+            3_000_090_000,
+        ]
+        .map(|p| c.read(p))
+        .to_vec();
+        assert_eq!(
+            ticks.iter().map(|&t| c.us(t)).collect::<Vec<_>>(),
+            [500_000, 0, 2_500_000, 2_500_000, 3_500_000]
+        );
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        std::fs::read(format!("{dir}{name}")).unwrap()
+    }
+
+    #[test]
+    fn a_scrambled_stream_is_refused_with_why() {
+        let mut data = fixture("seg.ts");
+        data.chunks_mut(188).for_each(|p| {
+            if u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) >= 0x100 {
+                p[3] |= 0x80;
+            }
+        });
+        // The program map, sent in the clear, is past the streams' numbers.
+        let pmt = fixture("seg.ts");
+        for (p, clear) in data.chunks_mut(188).zip(pmt.chunks(188)) {
+            if packet(clear).is_some_and(|(pid, ..)| pid == 0x1000) {
+                p.copy_from_slice(clear);
+            }
+        }
+        assert_eq!(index(&data, None).unwrap_err(), SCRAMBLED);
+        assert_eq!(demux_ts(&data, None).unwrap_err().0, SCRAMBLED);
+    }
 }

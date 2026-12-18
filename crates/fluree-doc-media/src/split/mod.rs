@@ -53,6 +53,7 @@ use crate::answer::{place_parts, PartAnswer, Reading};
 use crate::probe::{probe_as, Container, Probe};
 use crate::request::{request, Options, Request};
 use crate::{probe, MediaError, Model};
+pub(crate) use chunk::Holes;
 use fluree_doc_ffmpeg::{Ffmpeg, Track as FfmpegTrack};
 use fluree_doc_model::{Element, FrameReading, Media, MediaSource, TimeSpan, DESCRIPTION};
 use std::path::Path;
@@ -168,6 +169,8 @@ pub struct Part {
     /// What the part is, read with [`probe()`](crate::probe()) as any recording is, its
     /// duration the one its frames count.
     pub probe: Probe,
+    /// Where its sound was joined over a hole in the recording's.
+    pub(crate) holes: Holes,
 }
 
 impl std::fmt::Debug for Part {
@@ -422,6 +425,16 @@ fn cut(
     // is what ffmpeg knows it by; else by its place.
     let decoded = track.map_or(FfmpegTrack::Nth(0), |(n, t)| ffmpeg_track(&probe, n, t));
     let told = told_by(&probe, options.audio_track);
+    let demuxed = (!alone)
+        .then(|| demux::demux(data, probe.container, told.as_ref().ok().copied().flatten()));
+    // What ffmpeg gives is timed from the first thing the recording holds,
+    // which its container may time later than 0.
+    let start_us = match (&demuxed, probe.container) {
+        // Timed from it already.
+        (_, Container::MpegTs | Container::MpegPs) => 0,
+        (Some(Ok(d)), _) => d.start_us(),
+        _ => 0,
+    };
     let sound = if alone && probe.has_video() {
         Some(Err(format!(
             "its sound is not separated from its pictures, in {}",
@@ -434,16 +447,18 @@ fn cut(
             container: probe.container,
             bytes: Vec::new(),
             decoded: false,
+            heard: audio::Heard::default(),
         }))
     } else {
-        match demux::demux(data, probe.container, told.unwrap_or_default()) {
-            Ok(d) => match d.audio {
-                Some(s) => Some(audio::extract(data, &s)),
+        match &demuxed {
+            Some(Ok(d)) => match &d.audio {
+                Some(s) => Some(audio::extract(data, s)),
                 None => track.map(|_| Err("its sound's packets are not listed".into())),
             },
-            Err(e) => probe
+            Some(Err(e)) => probe
                 .has_audio()
                 .then(|| Err(format!("its packets could not be read: {}", e.0))),
+            None => None,
         }
     };
     let flac = || -> Result<audio::Extracted, String> {
@@ -455,6 +470,7 @@ fn cut(
             container: Container::Flac,
             bytes,
             decoded: true,
+            heard: audio::Heard(vec![(0, start_us as i64)]),
         })
     };
     // Its speech not asked for (read from its subtitles), its sound holds
@@ -475,19 +491,26 @@ fn cut(
                 .max_duration_ms
                 .min(part_ms(options, &probe, duration))
                 .saturating_mul(1000);
-            let pieces = |container: Container, bytes: &[u8]| -> Result<_, MediaError> {
-                let max = part_budget(&options.request, container, false)?;
-                Ok(chunk::cut(bytes, container, max, max_us, MAX_PARTS))
+            let pieces = |e: &audio::Extracted, bytes: &[u8]| -> Result<_, MediaError> {
+                let max = part_budget(&options.request, e.container, false)?;
+                Ok(chunk::cut(
+                    bytes,
+                    e.container,
+                    max,
+                    max_us,
+                    MAX_PARTS,
+                    &e.heard,
+                ))
             };
             let mut e = e;
             let whole = alone && !e.decoded;
-            let mut cut = pieces(e.container, if whole { data } else { &e.bytes })?;
+            let mut cut = pieces(&e, if whole { data } else { &e.bytes })?;
             // A sound a model takes, in a file that is not cut as it is:
             // decoded too.
             if let (Err(chunk::NotCut::Why(why)), Some(_), false) = (&cut, decoder, e.decoded) {
                 match flac() {
                     Ok(d) => {
-                        cut = pieces(d.container, &d.bytes)?;
+                        cut = pieces(&d, &d.bytes)?;
                         e = d;
                     }
                     Err(e) => cut = Err(chunk::NotCut::Why(format!("{why}; {e}"))),
@@ -528,6 +551,7 @@ fn cut(
                             duration_ms,
                             probe: p,
                             bytes: piece.bytes,
+                            holes: piece.holes,
                         });
                     }
                 }
@@ -549,7 +573,15 @@ fn cut(
         } else {
             match decode("its picture") {
                 Ok((ffmpeg, input)) => {
-                    let (frames, report) = frames::select(ffmpeg, input, &options.frames, duration);
+                    let start_ms = start_us / 1000;
+                    let lasts = duration.saturating_sub(start_ms);
+                    let (mut frames, mut report) =
+                        frames::select(ffmpeg, input, &options.frames, lasts);
+                    for f in &mut frames {
+                        f.time_ms += start_ms;
+                        f.end_ms += start_ms;
+                    }
+                    report.stopped_at_ms = report.stopped_at_ms.map(|t| t + start_ms);
                     if frames.is_empty() {
                         out.frames_left_out = Some(match &report.error {
                             Some(e) => format!("no frame could be decoded: {e}"),
@@ -645,6 +677,7 @@ impl Split {
             .zip(answers)
             .map(|((p, r), a)| PartAnswer {
                 offset_ms: p.offset_ms,
+                holes: &p.holes,
                 request: r,
                 bytes: p.bytes.len() as u64,
                 decoder: self.sound_decoder.as_deref(),

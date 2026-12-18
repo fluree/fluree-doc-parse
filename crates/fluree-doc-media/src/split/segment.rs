@@ -112,6 +112,9 @@ fn target(
     if encrypted(v) || a.is_some_and(encrypted) {
         return Err("a track is encrypted".into());
     }
+    if v.mixed || a.is_some_and(|a| a.mixed) {
+        return Err("a track changes its format on the way".into());
+    }
     let audio_named = a.map_or("no sound".to_string(), |a| a.name.clone());
     match container {
         Container::Mp4 | Container::QuickTime | Container::ThreeGpp => {
@@ -260,14 +263,27 @@ fn ticks(us: u64, scale: u32) -> u64 {
     u64::try_from((u128::from(us) * u128::from(scale)).div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
+/// [`ticks`] of a time that may be below 0.
+fn signed_ticks(us: i64, scale: u32) -> i64 {
+    let n = ticks(us.unsigned_abs(), scale) as i64;
+    if us < 0 {
+        -n
+    } else {
+        n
+    }
+}
+
 /// When each video packet of `packets` is decoded and shown, in
 /// microseconds on the recording's clock. A Matroska track states only
 /// when each is shown: its decoding times are those times in order, moved
 /// back as far as the deepest reordering, so that none is decoded after
-/// it is shown.
-fn decode_and_show(s: &Stream, packets: &[Packet]) -> Vec<(u64, u64)> {
+/// it is shown. One shown below 0 is before its edit list's start.
+fn decode_and_show(s: &Stream, packets: &[Packet]) -> Vec<(u64, i64)> {
     if !s.presented {
-        return packets.iter().map(|p| (p.time_us, s.shown_us(p))).collect();
+        return packets
+            .iter()
+            .map(|p| (p.time_us, s.placed_us(p)))
+            .collect();
     }
     let mut sorted: Vec<u64> = packets.iter().map(|p| p.time_us).collect();
     sorted.sort_unstable();
@@ -280,7 +296,7 @@ fn decode_and_show(s: &Stream, packets: &[Packet]) -> Vec<(u64, u64)> {
     sorted
         .iter()
         .zip(packets)
-        .map(|(d, p)| (d.saturating_sub(delay), p.time_us))
+        .map(|(d, p)| (d.saturating_sub(delay), s.placed_us(p)))
         .collect()
 }
 
@@ -357,6 +373,9 @@ fn audio_entry(a: &Stream) -> Option<Vec<u8>> {
 struct Span<'p> {
     video: &'p [Packet],
     audio: &'p [Packet],
+    /// How long before the segment's start its first sound packet is heard,
+    /// by the decoder alone: an encoder's priming, in the first segment.
+    lead_us: u64,
     start_us: u64,
     end_us: u64,
 }
@@ -450,7 +469,7 @@ fn write(
                 .map(|&(d, p)| {
                     (
                         ticks(d, vscale) as i64 - base,
-                        ticks(p, vscale) as i64 - start,
+                        signed_ticks(p, vscale) - start,
                     )
                 })
                 .collect();
@@ -483,6 +502,7 @@ fn write(
                     .collect(),
                 end: ticks(duration_us, vscale).saturating_add(edit as u64),
                 start: edit,
+                delay: 0,
                 width: v.width,
                 height: v.height,
             };
@@ -495,6 +515,11 @@ fn write(
                 } else {
                     VIDEO_SCALE
                 };
+                // From its first packet on: the segment starts `lead` into
+                // it, or it starts `late` into the segment.
+                let first = span.audio.first().map_or(0, |p| p.time_us);
+                let lead = ticks(span.lead_us, ascale);
+                let late = ticks(first.saturating_sub(span.start_us), ascale);
                 tracks.push(mp4::Track {
                     kind: TrackKind::Audio,
                     entry: aentry,
@@ -503,15 +528,22 @@ fn write(
                         .audio
                         .iter()
                         .zip(&audio_bytes)
-                        .map(|(p, b)| mp4::Sample {
+                        .enumerate()
+                        .map(|(i, (p, b))| mp4::Sample {
                             bytes: b,
-                            dts: ticks(p.time_us.saturating_sub(span.start_us), ascale),
+                            dts: match i {
+                                0 => 0,
+                                _ => (ticks(p.time_us.saturating_sub(span.start_us), ascale)
+                                    + lead)
+                                    .saturating_sub(late),
+                            },
                             cts: 0,
                             key: true,
                         })
                         .collect(),
-                    end: ticks(duration_us, ascale),
-                    start: 0,
+                    end: (ticks(duration_us, ascale) + lead).saturating_sub(late),
+                    start: lead as i64,
+                    delay: late,
                     width: 0,
                     height: 0,
                 });
@@ -550,7 +582,14 @@ fn write(
                     let p = &span.audio[j];
                     blocks.push(webm::Block {
                         track: an.unwrap_or(0),
-                        time_ms: ms(p.time_us),
+                        // The track's entry, copied, states its codec's
+                        // delay, which a reader takes off.
+                        time_ms: ms(p.time_us + a.map_or(0, |a| a.shift_us))
+                            - if j == 0 {
+                                (span.lead_us / 1000) as i64
+                            } else {
+                                0
+                            },
                         key: true,
                         bytes: raw(p),
                         opens: false,
@@ -573,10 +612,17 @@ fn write(
             let (scale, rate) =
                 avi_write::clock(&v.entry).ok_or("its stream header is cut short")?;
             let first = span.video.first().map_or(0, |p| p.time_us);
-            let frame = |t: u64| {
-                let n = u128::from(t - first) * u128::from(rate);
+            let units = |us: u64, (scale, rate): (u32, u32)| {
+                let n = u128::from(us) * u128::from(rate);
                 let d = u128::from(scale.max(1)) * 1_000_000;
                 u64::try_from((n + d / 2) / d).unwrap_or(u64::MAX)
+            };
+            let frame = |t: u64| units(t - first, (scale, rate));
+            // A stream whose first packet is later than the segment's start
+            // starts there.
+            let late = |first: Option<&Packet>, clock: (u32, u32)| {
+                let us = first.map_or(0, |p| p.time_us.saturating_sub(span.start_us));
+                u32::try_from(units(us, clock)).unwrap_or(0)
             };
             let mut streams = vec![avi_write::Stream {
                 entry: &v.entry,
@@ -586,12 +632,17 @@ fn write(
                     .map(|p| (raw(p), p.key, frame(p.time_us.max(first))))
                     .collect(),
                 video: true,
+                start: late(span.video.first(), (scale, rate)),
             }];
             if let Some(a) = a {
                 streams.push(avi_write::Stream {
                     entry: &a.entry,
                     chunks: span.audio.iter().map(|p| (raw(p), true, 0)).collect(),
                     video: false,
+                    start: late(
+                        span.audio.first(),
+                        avi_write::clock(&a.entry).ok_or("its stream header is cut short")?,
+                    ),
                 });
             }
             let mut order = Vec::with_capacity(span.video.len() + span.audio.len());
@@ -676,13 +727,19 @@ pub fn one_sound_track(
     };
     let p = probe(data)?;
     let cut = if p.has_video() {
-        segment(data, &unbounded)?
+        segments(data, &unbounded, true)?
     } else {
         super::split(data, &unbounded)?
     };
     let mut parts = cut.parts;
     match (parts.pop(), parts.is_empty()) {
-        (Some(whole), true) if whole.offset_ms == 0 => Ok((whole.bytes, whole.probe)),
+        // Sound that starts well after the recording does would be heard,
+        // and timed, from 0.
+        (Some(whole), true) if whole.offset_ms >= 100 || !whole.holes.0.is_empty() => Err(refused(
+            p.container,
+            "its sound starts late, or stops for a while, which a file of it alone would not say",
+        )),
+        (Some(whole), true) => Ok((whole.bytes, whole.probe)),
         _ => Err(refused(
             p.container,
             cut.audio_left_out
@@ -695,6 +752,12 @@ pub fn one_sound_track(
 /// See the module's documentation. The parts of the [`Split`] returned are
 /// the segments, its frames none; [`Split::cut`] says so.
 pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
+    segments(data, options, false)
+}
+
+/// [`segment`], the first segment `from_zero` on its container's clock, or
+/// from the first thing the recording shows.
+fn segments(data: &[u8], options: &SplitOptions, from_zero: bool) -> Result<Split, MediaError> {
     let probe = probe(data)?;
     let duration = probe.duration_ms.ok_or(MediaError::NoDuration {
         container: probe.container,
@@ -718,7 +781,7 @@ pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError>
         | Container::Matroska
         | Container::WebM
         | Container::Avi
-        | Container::Flv => packet_segments(data, &probe, options, longest)?,
+        | Container::Flv => packet_segments(data, &probe, options, longest, from_zero)?,
         Container::MpegPs => {
             return Err(refused(
                 c,
@@ -734,16 +797,6 @@ pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError>
         }
         _ => return Err(refused(c, "its pictures are not cut here")),
     };
-    if pieces.len() > MAX_PARTS {
-        return Err(refused(
-            c,
-            format!(
-                "it would be cut into {} segments, past the {MAX_PARTS} one recording is read in \
-                 (each is one model call)",
-                pieces.len()
-            ),
-        ));
-    }
     let mut parts = Vec::with_capacity(pieces.len());
     for (bytes, out, start_us, end_us) in pieces {
         let mut p = probe_as(&bytes, out).map_err(|u| MediaError::Unreadable {
@@ -758,6 +811,7 @@ pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError>
             duration_ms,
             probe: p,
             bytes,
+            holes: super::Holes::default(),
         });
     }
     Ok(Split {
@@ -775,15 +829,36 @@ pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError>
 
 type Piece = (Vec<u8>, Container, u64, u64);
 
+/// `n` segments, refused where they are too many, before one is written.
+fn few_enough(c: Container, n: usize) -> Result<(), MediaError> {
+    if n <= MAX_PARTS {
+        return Ok(());
+    }
+    Err(refused(
+        c,
+        format!(
+            "it would be cut into {n} segments, past the {MAX_PARTS} one recording is read in \
+             (each is one model call)"
+        ),
+    ))
+}
+
 fn packet_segments(
     data: &[u8],
     probe: &Probe,
     options: &SplitOptions,
     longest: u64,
+    from_zero: bool,
 ) -> Result<Vec<Piece>, MediaError> {
     let c = probe.container;
     let track = super::told_by(probe, options.audio_track).map_err(|w| refused(c, w))?;
     let d = super::demux::demux(data, c, track).map_err(|e| refused(c, e.0))?;
+    // Timed well past 0 from its start on, a recording cut out of a longer
+    // one: its first segment starts where it does, not at a 0 it has not.
+    let start_us = match d.start_us() {
+        us if from_zero || us < 1_000_000 => 0,
+        us => us,
+    };
     let v = d
         .video
         .ok_or_else(|| refused(c, "its video track's packets are not listed"))?;
@@ -798,32 +873,40 @@ fn packet_segments(
             format!("its video track lists more than {MAX_PACKETS} packets"),
         ));
     }
-    // The sound in time order: a table that lists it out of order is read
-    // in order, not trusted.
-    let audio: Cow<'_, [Packet]> = match &a {
-        Some(a) if a.packets.windows(2).all(|w| w[0].time_us <= w[1].time_us) => {
-            Cow::Borrowed(&a.packets)
-        }
-        Some(a) => {
-            let mut p = a.packets.clone();
-            p.sort_by_key(|p| p.time_us);
-            Cow::Owned(p)
-        }
-        None => Cow::Borrowed(&[]),
+    // The sound as it is heard, its times on the recording's clock, in
+    // order: a table that lists it out of order is read in order, not
+    // trusted.
+    let mut audio: Vec<Packet> = Vec::new();
+    let mut lead_us = 0;
+    if let Some(a) = &a {
+        lead_us = a
+            .packets
+            .first()
+            .map_or(0, |p| a.placed_us(p).min(0).unsigned_abs());
+        audio.extend(a.packets.iter().map(|p| Packet {
+            time_us: a.shown_us(p),
+            cts_us: 0,
+            ..*p
+        }));
+        audio.sort_by_key(|p| p.time_us);
+    }
+    let shown = |p: &Packet| v.shown_us(p);
+    let held_us = v
+        .packets
+        .iter()
+        .map(shown)
+        .chain(audio.last().map(|p| p.time_us))
+        .max()
+        .unwrap_or(0);
+    // A file cut short states the length it had: its last segment lasts as
+    // long as what is there of it.
+    let cut_short = v.truncated && a.as_ref().is_none_or(|a| a.truncated);
+    let end_us = if cut_short {
+        held_us + 1
+    } else {
+        let stated = probe.duration_ms.unwrap_or(0).saturating_mul(1000);
+        stated.max(v.end_us()).max(held_us)
     };
-    let shown = |p: &Packet| {
-        if v.presented {
-            p.time_us
-        } else {
-            v.shown_us(p)
-        }
-    };
-    let end_us = probe
-        .duration_ms
-        .unwrap_or(0)
-        .saturating_mul(1000)
-        .max(v.end_us())
-        .max(audio.last().map_or(0, |p| p.time_us));
     // Prefix sums of the bytes, and the cut candidates: keyframes shown
     // after the one before, so that segments follow one another.
     let mut vsum = Vec::with_capacity(v.packets.len() + 1);
@@ -839,10 +922,10 @@ fn packet_segments(
     let cost = |k: usize, t: u64| vsum[k] + asum[audio.partition_point(|p| p.time_us < t)];
     let mut cuts = vec![0usize];
     let mut points = vec![Point {
-        time_us: 0,
+        time_us: start_us,
         cost: 0,
     }];
-    let mut last = 0u64;
+    let mut last = start_us;
     for (k, p) in v.packets.iter().enumerate().skip(1) {
         let t = shown(p);
         if p.key && t > last && t < end_us {
@@ -864,6 +947,7 @@ fn packet_segments(
         + a.as_ref().map_or(0, |a| a.entry.len() + a.config.len())) as u64;
     let room = budget(options, c)?.saturating_sub(FIXED + entries);
     let groups = plan_even(&points, room, longest).map_err(|g| gap_error(c, g, room, longest))?;
+    few_enough(c, groups.len())?;
     let mut out = Vec::with_capacity(groups.len());
     for (x, y) in groups {
         let (start, end) = (points[x].time_us, points[y].time_us);
@@ -880,6 +964,7 @@ fn packet_segments(
         let span = Span {
             video: &v.packets[cuts[x]..cuts[y]],
             audio: &audio[from..to],
+            lead_us: if x == 0 { lead_us } else { 0 },
             start_us: start,
             end_us: end,
         };
@@ -952,6 +1037,7 @@ fn ts_segments(
     at.push(ix.end.max(first));
     let room = budget(options, c)?.saturating_sub(ix.tables.len() as u64 + FIXED);
     let groups = plan_even(&points, room, longest).map_err(|g| gap_error(c, g, room, longest))?;
+    few_enough(c, groups.len())?;
     let mut out = Vec::with_capacity(groups.len());
     for (x, y) in groups {
         let mut bytes = ix.tables.clone();
@@ -1019,7 +1105,7 @@ mod tests {
         // I P B B as stored, shown I B B P.
         let packets = [p(0), p(120), p(40), p(80)];
         let t = decode_and_show(&s, &packets);
-        assert!(t.iter().all(|(d, p)| d <= p), "{t:?}");
+        assert!(t.iter().all(|&(d, p)| d as i64 <= p), "{t:?}");
         assert_eq!(
             t.iter().map(|x| x.1).collect::<Vec<_>>(),
             vec![0, 120, 40, 80]
@@ -1040,6 +1126,116 @@ mod tests {
         assert_eq!(ranges, vec![0..bytes.len()]);
         assert_eq!(&record[..6], &[1, 0x42, 0xC0, 0x1E, 0xFF, 0xE1]);
         assert!(avcc(&[&[0, 0, 1, 0x65, 1][..]]).is_none());
+    }
+
+    /// When the first packet of each track of `bytes` is shown, the picture's
+    /// then the sound's, in milliseconds.
+    fn starts(bytes: &[u8]) -> (i64, i64) {
+        let c = probe(bytes).unwrap().container;
+        let d = super::super::demux::demux(bytes, c, None).unwrap();
+        let at = |s: &Stream| s.packets.iter().map(|p| s.placed_us(p)).min().unwrap() / 1000;
+        (at(d.video.as_ref().unwrap()), at(d.audio.as_ref().unwrap()))
+    }
+
+    #[test]
+    fn sound_that_starts_late_or_is_trimmed_keeps_its_place_by_the_picture() {
+        let options = SplitOptions::default().with_max_part_ms(Some(2_500));
+        for (name, sound) in [("late.mp4", 872), ("late.mkv", 872), ("late.flv", 907)] {
+            let s = segment(&fixture(name), &options).unwrap();
+            assert_eq!(s.parts[0].offset_ms, 0, "{name}");
+            let (v, a) = starts(&s.parts[0].bytes);
+            assert!((0..=200).contains(&v), "{name}: {v}");
+            assert!((a - sound).abs() <= 2, "{name}: {a}");
+            let (_, a) = starts(&s.parts[1].bytes);
+            assert!((0..=130).contains(&a), "{name}: {a}");
+        }
+        // Cut 1.4 s in, between two keyframes: the second is shown 0.6 s in.
+        let options = options.with_max_part_ms(Some(4_000));
+        let s = segment(&fixture("trimmed.mp4"), &options).unwrap();
+        assert_eq!(s.parts[1].offset_ms, 2_600);
+        for p in &s.parts[1..] {
+            let (v, a) = starts(&p.bytes);
+            assert!(v == 0 && (0..=130).contains(&a), "{p:?}: {v} {a}");
+        }
+        let (v, a) = starts(&s.parts[0].bytes);
+        // The pictures before the cut are decoded and not shown; of the
+        // sound before it, only the packet heard across it is kept.
+        assert!((v + 1_400).abs() <= 2 && (-128..=0).contains(&a), "{v} {a}");
+    }
+
+    #[test]
+    fn a_recording_timed_from_later_than_0_is_cut_from_its_start() {
+        let data = fixture("from-ten.mkv");
+        let options = SplitOptions::default().with_max_part_ms(Some(3_000));
+        let s = segment(&data, &options).unwrap();
+        assert_eq!(s.parts[0].offset_ms, 9_872);
+        assert_eq!(s.parts[1].offset_ms, 12_000);
+        assert!(starts(&s.parts[1].bytes).0 == 0);
+    }
+
+    #[test]
+    fn an_avi_stream_s_start_is_read_and_written() {
+        let data = fixture("seg.avi");
+        let at = data.windows(4).position(|w| w == b"auds").unwrap() - 8 + 8 + 28;
+        let clock = |k: usize| u32::from_le_bytes(data[at - k..at - k + 4].try_into().unwrap());
+        let (scale, rate) = (clock(8), clock(4));
+        let mut late = data.clone();
+        // A second and a half.
+        late[at..at + 4].copy_from_slice(&(rate * 3 / 2 / scale).to_le_bytes());
+        assert!((starts(&late).1 - 1_500).abs() <= 100);
+        let options = SplitOptions::default().with_max_part_ms(Some(2_500));
+        let s = segment(&late, &options).unwrap();
+        assert!((starts(&s.parts[0].bytes).1 - 1_500).abs() <= 100);
+        // A start past an hour is none.
+        late[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(starts(&late).1, 0);
+    }
+
+    #[test]
+    fn a_file_cut_short_claims_no_more_than_what_is_there() {
+        // Its index first, half of its samples gone.
+        let one = one_sound_track(&fixture("seg.mp4"), &SplitOptions::default()).unwrap();
+        let half = &one.0[..one.0.len() * 6 / 10];
+        for data in [half, &fixture("seg-h264.mkv")[..6_000]] {
+            let s = segment(data, &SplitOptions::default()).unwrap();
+            let lasts: u64 = s.parts.iter().map(|p| p.duration_ms).sum();
+            assert!((500..3_500).contains(&lasts), "{lasts}");
+        }
+    }
+
+    #[test]
+    fn a_table_listing_the_same_bytes_again_and_again_is_cut_short() {
+        let mut data = fixture("seg.mp4");
+        // Every picture the size of most of the file, each chunk at its start.
+        let n = data.len() as u32;
+        let boxes = |data: &[u8], kind: &[u8]| -> Vec<usize> {
+            (0..data.len() - 4)
+                .filter(|&i| &data[i..i + 4] == kind)
+                .collect()
+        };
+        for at in boxes(&data, b"stsz") {
+            data[at + 8..at + 12].copy_from_slice(&(n - 100).to_be_bytes());
+        }
+        for at in boxes(&data, b"stco") {
+            let chunks = u32::from_be_bytes(data[at + 8..at + 12].try_into().unwrap()) as usize;
+            for k in 0..chunks {
+                data[at + 12 + 4 * k..at + 16 + 4 * k].copy_from_slice(&50u32.to_be_bytes());
+            }
+        }
+        let d = super::super::demux::demux(&data, Container::Mp4, None).unwrap();
+        for s in [d.audio.unwrap(), d.video.unwrap()] {
+            assert!(s.packets.len() <= 3 && s.truncated, "{}", s.packets.len());
+        }
+    }
+
+    #[test]
+    fn a_track_described_by_several_sample_entries_is_not_cut() {
+        let mut data = fixture("seg.mp4");
+        let at = data.windows(4).position(|w| w == b"stsc").unwrap();
+        // Its first run of chunks is of the second entry.
+        data[at + 20..at + 24].copy_from_slice(&2u32.to_be_bytes());
+        let e = segment(&data, &SplitOptions::default()).unwrap_err();
+        assert!(e.to_string().contains("changes its format"), "{e}");
     }
 
     fn fixture(name: &str) -> Vec<u8> {
