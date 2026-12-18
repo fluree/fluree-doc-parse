@@ -102,7 +102,8 @@ screen, a form) is not (OCR reads those), and a picture drawn several times
 is sent once. A chart or a photograph with some text in it is described,
 and OCR, where it is asked for, reads its text as before.
 One document sends at most 64 pictures, each shrunk to 768 pixels on its
-long side and sent as a JPEG or a PNG, whichever is smaller.
+long side, sent as a JPEG or a PNG, whichever is smaller, at Gemini 3's
+lowest media resolution (at most 280 tokens an image).
 
 ```bash
 fdoc convert report.docx -f doco --describe-images

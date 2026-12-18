@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `fdoc convert --describe-images` asks Gemini 3 for a description at its
+  lowest media resolution (`generationConfig.mediaResolution`
+  `MEDIA_RESOLUTION_LOW`): at most 280 tokens an image, where the default
+  bills 1,120 whatever the image's size. A transcription keeps the
+  default, and Gemini 2.x, which bills the 768-pixel image as one tile, is
+  sent no resolution.
 - A picture whose short side would be under 48 pixels once shrunk to be
   described (a 3,000 × 150 ribbon, sent 768 × 38) is not sent
   (`Declined::Thin`), judged from its header; a 48 × 100,000 strip was sent

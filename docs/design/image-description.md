@@ -145,8 +145,10 @@ No model call could be made where this was measured (no credentials), so
 the token counts below are the providers' documented rule, not
 `usageMetadata`. Gemini 2.x bills an image whose sides both fit in 384
 pixels as 258 tokens, and a larger one as 258 per 768 × 768 tile. Gemini 3
-(the CLI's default model) bills an image at most 1,120 tokens at its default
-media resolution, whatever its size. Bytes are measured with
+(the CLI's default model) bills an image by the media resolution asked for,
+whatever its size: at most 280 tokens at `low`, 560 at `medium`, 1,120 at
+`high` and by default, 2,240 at `ultra_high` (Google's Gemini 3 and media
+resolution documentation, Dec 2026). Bytes are measured with
 `cargo run -p fluree-doc-image --example describe_cost`:
 
 | Image | Cap | Sent | JPEG bytes | PNG bytes | Gemini 2.x tokens |
@@ -170,7 +172,28 @@ media resolution, whatever its size. Bytes are measured with
 At 768 every shape is one tile; 1024 is two to four, 1536 four. Under
 Gemini 3 the cap does not change the token cost; it bounds the bytes sent
 (a JPEG photograph at 768 is a quarter of one at 1536) and the time to
-upload them. A short paragraph needs no more pixels: what a larger image
+upload them.
+
+### The media resolution
+
+So the CLI sets Gemini 3's cost itself: a description request asks for
+`generationConfig.mediaResolution` `MEDIA_RESOLUTION_LOW`, **280 tokens an
+image** where the default is 1,120 (one image a request, so the request's
+setting is the image's). The provider calls `low` "sufficient for most
+tasks" and keeps `high` for "image analysis tasks to ensure maximum quality"
+and `ultra_high` for fine detail. A description says what kind of picture it
+is, what it shows and a chart's trend, and is told not to transcribe its
+labels: what a higher resolution adds is the small text it must not read.
+At 64 pictures a document, that is about 18,000 input tokens for the
+images, against 72,000 at the default. A transcription (escalation) keeps
+the default. Gemini 2.x is sent no resolution: it bills the 768-pixel image
+as one tile, 258 tokens, and reads `LOW` as 64 tokens, too few to tell a
+chart's trend.
+
+That `low` keeps a description good was not measured here (no model call
+could be made); the cost is the documented one. A check with credentials:
+describe the charts and photographs of the table above at `low` and at the
+default, and compare. A short paragraph needs no more pixels: what a larger image
 would make legible is the labels the description is told not to
 transcribe. A photograph's PNG is ten times its JPEG; a chart's or a
 diagram's flat colours make the PNG half the JPEG, and sharper, which is

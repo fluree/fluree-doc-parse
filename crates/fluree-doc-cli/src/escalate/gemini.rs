@@ -168,36 +168,16 @@ impl Reader {
         mime: &str,
         prompt: &str,
     ) -> Result<Option<String>, String> {
+        self.generate(&request_body(&self.model, bytes, mime, prompt, None))
+    }
+
+    /// Send `body` to the model and give back what it wrote.
+    fn generate(&self, body: &serde_json::Value) -> Result<Option<String>, String> {
         let url = format!(
             "https://aiplatform.googleapis.com/v1/projects/{}/locations/global\
              /publishers/google/models/{}:generateContent",
             self.project, self.model
         );
-        let body = serde_json::json!({
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    { "inlineData": { "mimeType": mime,
-                                      "data": base64::engine::general_purpose::STANDARD.encode(bytes) } },
-                    { "text": prompt },
-                ],
-            }],
-            "generationConfig": {
-                // Transcription, not composition: the same pixels should give
-                // the same reading every time.
-                "temperature": 0,
-                "maxOutputTokens": 8000,
-                // Thinking is capped deliberately. Measured across reasoning
-                // levels, more of it makes transcription *worse* -- the model
-                // starts reconciling what it reads with what it expects a
-                // document to say -- as well as several times slower.
-                "thinkingConfig": if self.model.starts_with("gemini-3") {
-                    serde_json::json!({ "thinkingLevel": "LOW" })
-                } else {
-                    serde_json::json!({ "thinkingBudget": 0 })
-                },
-            },
-        });
         let v = with_retries(
             || {
                 let token = self.token()?;
@@ -205,7 +185,7 @@ impl Reader {
                     .post(&url)
                     .header("Authorization", &format!("Bearer {token}"))
                     .content_type("application/json")
-                    .send_json(&body)
+                    .send_json(body)
                     .and_then(|mut resp| resp.body_mut().read_json::<serde_json::Value>())
                     .map_err(|e| Failure::Request("read", e))
             },
@@ -223,10 +203,72 @@ impl Reader {
     }
 }
 
+/// The media resolution a picture is sent to be described at, on a model
+/// that takes one per image (Gemini 3): the lowest, at most 280 tokens an
+/// image where the default is 1,120 (the provider's documentation, Dec
+/// 2026, which calls it "sufficient for most tasks" and keeps `high` for
+/// reading fine detail). A description says what kind of picture it is,
+/// what it shows and a chart's trend, and is told not to transcribe its
+/// labels: what a higher resolution adds is the small text it must not
+/// read. A transcription (escalation) keeps the model's default.
+pub const DESCRIBE_MEDIA_RESOLUTION: &str = "MEDIA_RESOLUTION_LOW";
+
+/// Whether `model` bills an image by the media resolution asked for
+/// (`generationConfig.mediaResolution`): Gemini 3, as for its thinking
+/// level. Gemini 2.x bills an image by its tiles, 258 tokens for one of the
+/// 768 pixels a description sends, and reads its `LOW` as 64 tokens, too
+/// few to tell a chart's trend; it is sent nothing.
+fn takes_media_resolution(model: &str) -> bool {
+    model.starts_with("gemini-3")
+}
+
+/// The body of a `generateContent` request for one image of `mime` and a
+/// prompt, at `resolution` where one is given and the model takes it
+/// ([`takes_media_resolution`]). One image a request: the global setting is
+/// that image's.
+fn request_body(
+    model: &str,
+    bytes: &[u8],
+    mime: &str,
+    prompt: &str,
+    resolution: Option<&str>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "inlineData": { "mimeType": mime,
+                                  "data": base64::engine::general_purpose::STANDARD.encode(bytes) } },
+                { "text": prompt },
+            ],
+        }],
+        "generationConfig": {
+            // Transcription, not composition: the same pixels should give
+            // the same reading every time.
+            "temperature": 0,
+            "maxOutputTokens": 8000,
+            // Thinking is capped deliberately. Measured across reasoning
+            // levels, more of it makes transcription *worse* -- the model
+            // starts reconciling what it reads with what it expects a
+            // document to say -- as well as several times slower.
+            "thinkingConfig": if model.starts_with("gemini-3") {
+                serde_json::json!({ "thinkingLevel": "LOW" })
+            } else {
+                serde_json::json!({ "thinkingBudget": 0 })
+            },
+        },
+    });
+    if let Some(r) = resolution.filter(|_| takes_media_resolution(model)) {
+        body["generationConfig"]["mediaResolution"] = serde_json::Value::from(r);
+    }
+    body
+}
+
 /// A description is asked of the model as a transcription is, the same
 /// request with the engine's prompt
 /// ([`fluree_doc_image::describe::prompt`]): at temperature 0, so the same
-/// pixels are described alike in every run.
+/// pixels are described alike in every run, and at the lowest media
+/// resolution where the model takes one ([`DESCRIBE_MEDIA_RESOLUTION`]).
 impl fluree_doc_image::describe::Describer for Reader {
     fn model(&self) -> Option<String> {
         Some(self.model.clone())
@@ -237,7 +279,13 @@ impl fluree_doc_image::describe::Describer for Reader {
         image: &fluree_doc_image::describe::Image,
         prompt: &str,
     ) -> fluree_doc_image::describe::Answer {
-        self.read_typed(&image.bytes, image.mime, prompt)
+        self.generate(&request_body(
+            &self.model,
+            &image.bytes,
+            image.mime,
+            prompt,
+            Some(DESCRIBE_MEDIA_RESOLUTION),
+        ))
     }
 }
 
@@ -513,5 +561,33 @@ mod tests {
         });
         assert_eq!(text_of(&v), None);
         assert_eq!(text_of(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn a_description_is_asked_at_the_lowest_media_resolution_a_transcription_at_the_default() {
+        let config = |b: serde_json::Value| b["generationConfig"].clone();
+        let described = request_body(
+            "gemini-3-flash-preview",
+            b"x",
+            "image/jpeg",
+            "Describe",
+            Some(DESCRIBE_MEDIA_RESOLUTION),
+        );
+        assert_eq!(config(described)["mediaResolution"], "MEDIA_RESOLUTION_LOW");
+        let read = request_body("gemini-3-flash-preview", b"x", "image/png", "Read", None);
+        assert!(config(read.clone()).get("mediaResolution").is_none());
+        assert_eq!(
+            read["contents"][0]["parts"][0]["inlineData"]["data"],
+            "eA=="
+        );
+        // Gemini 2.x bills by tiles, and reads LOW as too few tokens.
+        let older = request_body(
+            "gemini-2.5-flash",
+            b"x",
+            "image/jpeg",
+            "Describe",
+            Some(DESCRIBE_MEDIA_RESOLUTION),
+        );
+        assert!(config(older).get("mediaResolution").is_none());
     }
 }
