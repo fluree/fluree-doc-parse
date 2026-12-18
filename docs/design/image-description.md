@@ -284,8 +284,9 @@ PNG, whichever is smaller; an image with transparency is sent as a PNG.
 The token counts below are the providers' documented rule, not
 `usageMetadata`: no model was called to choose the cap. Descriptions have
 been run since, at the cap chosen ([The thinking level,
-measured](#the-thinking-level-measured)). Gemini 2.x bills an image whose sides both fit in 384
-pixels as 258 tokens, and a larger one as 258 per 768 × 768 tile. Gemini 3
+measured](#the-thinking-level-measured)). Gemini 2.x bills an image whose
+sides both fit in 384 pixels as 258 tokens, and a larger one as 258 per
+768 × 768 tile. Gemini 3
 (the CLI's default model) bills an image by the media resolution asked for,
 whatever its size: at most 280 tokens at `low`, 560 at `medium`, 1,120 at
 `high` and by default, 2,240 at `ultra_high` (Google's Gemini 3 and media
@@ -335,13 +336,15 @@ chart's trend.
 
 **`low` has not been compared with the default resolution.** Descriptions
 have been run with Gemini 3 Flash on eight images, all of them at `low`
-([The thinking level, measured](#the-thinking-level-measured)); none was
-run at the default, so what `low` loses, if anything, is not known. The
-check is to describe the same images at both and compare. The reason to
-expect little is the one above: what a higher resolution makes legible is
-the labels the description is told not to transcribe. A photograph's PNG is ten times its JPEG; a chart's or a
-diagram's flat colours make the PNG half the JPEG, and sharper, which is
-why the smaller of the two is sent.
+([The thinking level, measured](#the-thinking-level-measured)), so what it
+loses, if anything, is not known. The check is to describe the same images
+at both and compare. The reason to expect little is the one above: what a
+higher resolution makes legible is the labels the description is told not
+to transcribe.
+
+A photograph's PNG is ten times its JPEG; a chart's or a diagram's flat
+colours make the PNG half the JPEG, and sharper, which is why the smaller
+of the two is sent.
 
 ### The thinking level, measured
 
