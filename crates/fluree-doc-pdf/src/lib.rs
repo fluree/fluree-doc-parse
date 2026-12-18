@@ -117,11 +117,13 @@ pub fn unread_pages(
     let by_page = on_pages(elements);
     for p in &doc.pages {
         let on_page = by_page.get(&p.index).map_or(&[][..], Vec::as_slice);
-        // A running header kept once, or a note left on the page, says
-        // nothing about whether the page under it was read.
+        // A running header kept once, a note left on the page, or a model's
+        // description of a picture on it, says nothing about whether the
+        // page under it was read.
         let text: usize = on_page
             .iter()
             .filter(|e| !matches!(e.evidence, "header" | "footer" | "annotation"))
+            .filter(|e| e.kind != fluree_doc_model::DESCRIPTION)
             .map(|e| e.text.trim().chars().count())
             .sum();
         // A page a model's page reading read whole was read, however little
@@ -1065,6 +1067,10 @@ mod tests {
         // Short text of another kind does not.
         let layout = Element::new("doco:Paragraph", "Short note", "rust", "layout");
         assert_eq!(unread_pages(&doc, &[layout]).len(), 1);
+        // Nor does a description of a picture on it, however long: a
+        // model's sentence about the picture, not the page's text.
+        let described = Element::description("A photograph of a harbour. ".repeat(4), None, "vlm");
+        assert_eq!(unread_pages(&doc, &[described]).len(), 1);
     }
 }
 
