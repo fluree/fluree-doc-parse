@@ -1,0 +1,29 @@
+[package]
+name = "fluree-doc-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Hearing speech: the interface of a local speech-to-text engine, a recording's sound decoded to what it hears, and Whisper behind a feature"
+
+[dependencies]
+# Decoding (`decode`): symphonia (MPL-2.0), used as published, unmodified,
+# only behind this feature; the codecs and containers it reads in pure Rust.
+# No `opt-simd`: it is safe Rust either way, and the default build needs no
+# CPU detection. Opus is not among them: symphonia has no Opus decoder.
+symphonia = { version = "=0.6.1", default-features = false, features = ["aac", "adpcm", "alac", "flac", "mp1", "mp2", "mp3", "pcm", "vorbis", "caf", "isomp4", "mkv", "ogg", "aiff", "wav"], optional = true }
+# The rate converted to 16 kHz (MIT OR Apache-2.0); its FFT resampler is its
+# default feature.
+rubato = { version = "=5.1.1", optional = true }
+# The built-in engine (`whisper`): whisper.cpp (MIT), compiled from the copy
+# whisper-rs-sys vendors (whisper.cpp 1.8.3), through whisper-rs
+# (Unlicense). The models are not built in: they are loaded from a path.
+whisper-rs = { version = "=0.16.0", default-features = false, optional = true }
+sha2 = { workspace = true, optional = true }
+
+[features]
+# A recording's sound decoded to 16 kHz mono samples.
+decode = ["dep:symphonia", "dep:rubato"]
+# Whisper through whisper.cpp, its models loaded at run time. Needs CMake, a
+# C++ compiler and libclang to build.
+whisper = ["decode", "dep:whisper-rs", "dep:sha2"]
