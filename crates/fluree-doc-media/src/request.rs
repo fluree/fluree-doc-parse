@@ -6,11 +6,20 @@
 use crate::probe::{Container, Probe};
 use crate::MediaError;
 
-/// The most a whole request may be, its media inline: 20 MB, per the
-/// provider's documentation (Gemini, December 2026: "Maximum request size
-/// is 20 MB total (including prompts and all files)"). Counted in decimal
-/// megabytes, the smaller reading. The media is sent base64-encoded, four
-/// bytes for three, so a file of about 15 MB is the most that fits.
+/// The most a whole request may be by default, its media inline: 20 MB.
+///
+/// The provider's pages disagree, and this takes the one limit every
+/// endpoint documents (checked 2026-12-18): the Gemini API's audio page
+/// says "Maximum request size is 20 MB total (including prompts and all
+/// files)", its video page "under 20MB total request size", beside a table
+/// that gives inline data "< 100MB"; Vertex AI's model pages give a
+/// "Maximum inline part size" of 256 MB and an input of 500 MiB
+/// compressed, and say that non-migrated Gemini 2.5 endpoints "enforce
+/// legacy file size" limits, which they do not state. A caller that knows
+/// its endpoint takes more raises it ([`Options::with_max_request_bytes`]).
+/// Counted in decimal megabytes, the smaller reading. The media is sent
+/// base64-encoded, four bytes for three, so a file of about 15 MB is the
+/// most that fits.
 pub const MAX_REQUEST_BYTES: u64 = 20_000_000;
 
 /// What a request holds besides the media and the prompt and schema: the
@@ -29,17 +38,29 @@ pub const ENVELOPE_BYTES: u64 = 2048;
 /// cut short, which the reader refuses rather than takes.
 pub const DEFAULT_MAX_DURATION_MS: u64 = 60 * 60 * 1000;
 
+/// The longest video sent by default: 45 minutes, the "maximum video
+/// length (with audio)" Vertex AI gives Gemini 2.5 (checked 2026-12-18).
+/// A video is sampled a frame a second, some 300 tokens a second with its
+/// sound ([`VIDEO_TOKENS_PER_SECOND`]): 45 minutes is some 810,000, near a
+/// context of a million.
+pub const DEFAULT_MAX_VIDEO_DURATION_MS: u64 = 45 * 60 * 1000;
+
 /// The most tokens the model is asked to write: Gemini 2.5's output limit.
 pub const MAX_OUTPUT_TOKENS: u32 = 65_536;
 
 /// Input tokens a second of audio costs, per the provider's documentation
-/// (Gemini, December 2026: 32 a second).
+/// (checked 2026-12-18: the Gemini API's audio page, 32 a second; Vertex AI
+/// gives its newest models 25).
 pub const AUDIO_TOKENS_PER_SECOND: u64 = 32;
 
 /// Input tokens a second of video costs, its sound included, at the
-/// provider's default sampling of one frame a second: some 100 at low
-/// media resolution, 300 at high, per its documentation (December 2026).
-/// The higher is counted, so the estimate is a bound.
+/// provider's default sampling of one frame a second (checked 2026-12-18):
+/// Vertex AI tokenises a frame at 258 tokens at the default resolution for
+/// models before Gemini 3 (66 at low; 70 for Gemini 3 and later, 280 at
+/// high), and the sound at 32 a second, so some 290 a second; the Gemini
+/// API's video page says "approximately 300 tokens per second" at high
+/// resolution, 100 at low. The higher is counted, so the estimate is a
+/// bound.
 pub const VIDEO_TOKENS_PER_SECOND: u64 = 300;
 
 /// What a reading of a recording is asked for, and the bounds on what it
@@ -58,6 +79,10 @@ pub struct Options {
     pub describe_shots: bool,
     /// The longest recording sent ([`DEFAULT_MAX_DURATION_MS`]).
     pub max_duration_ms: u64,
+    /// The longest video sent, a recording with pictures
+    /// ([`DEFAULT_MAX_VIDEO_DURATION_MS`]); [`Options::max_duration_ms`]
+    /// bounds it too.
+    pub max_video_duration_ms: u64,
     /// The largest request sent ([`MAX_REQUEST_BYTES`]).
     pub max_request_bytes: u64,
 }
@@ -67,6 +92,7 @@ impl Default for Options {
         Options {
             describe_shots: false,
             max_duration_ms: DEFAULT_MAX_DURATION_MS,
+            max_video_duration_ms: DEFAULT_MAX_VIDEO_DURATION_MS,
             max_request_bytes: MAX_REQUEST_BYTES,
         }
     }
@@ -85,6 +111,14 @@ impl Options {
     pub fn with_max_duration_ms(self, max_duration_ms: u64) -> Self {
         Options {
             max_duration_ms,
+            ..self
+        }
+    }
+
+    /// The same, videos up to `max_video_duration_ms` sent.
+    pub fn with_max_video_duration_ms(self, max_video_duration_ms: u64) -> Self {
+        Options {
+            max_video_duration_ms,
             ..self
         }
     }
@@ -129,19 +163,27 @@ pub struct Request {
     pub shots: bool,
 }
 
-/// The media type a recording is declared as, among those the provider
-/// lists (Gemini, December 2026: audio `wav`, `mp3`, `aiff`, `aac`, `ogg`,
-/// `flac`, `mpeg`, `m4a`, `opus`, `webm`; video `mp4`, `mpeg`, `mov`,
-/// `avi`, `x-flv`, `mpg`, `webm`, `wmv`, `3gpp`). A container the provider
-/// lists only as video is declared as video when it holds sound alone.
+/// The media type a recording is declared as, among those Vertex AI lists
+/// for Gemini 2.5 (checked 2026-12-18): audio `x-aac`, `flac`, `mp3`,
+/// `m4a`, `mpeg`, `mpga`, `mp4`, `ogg`, `pcm`, `wav`, `webm`; video
+/// `x-flv`, `quicktime`, `mpeg`, `mpegs`, `mpg`, `mp4`, `webm`, `wmv`,
+/// `3gpp`, and, in its request reference, `avi`. The Gemini API lists
+/// `aac`, `aiff` and `opus` besides, which Vertex does not: AIFF is refused,
+/// as no type of Vertex's names it. A container listed only as video is
+/// declared as video when it holds sound alone.
 pub fn mime(probe: &Probe) -> Result<&'static str, String> {
     let video = probe.has_video();
     Ok(match probe.container {
         Container::Wav => "audio/wav",
-        Container::Aiff => "audio/aiff",
+        Container::Aiff => {
+            return Err(
+                "Vertex AI lists no media type for AIFF; convert it to WAV or FLAC, which it takes"
+                    .into(),
+            )
+        }
         Container::MpegAudio if probe.tracks.iter().any(|t| t.codec == "MP3") => "audio/mp3",
         Container::MpegAudio => "audio/mpeg",
-        Container::Adts => "audio/aac",
+        Container::Adts => "audio/x-aac",
         Container::Flac => "audio/flac",
         Container::Ogg if video => {
             return Err(
@@ -152,7 +194,7 @@ pub fn mime(probe: &Probe) -> Result<&'static str, String> {
         Container::Ogg => "audio/ogg",
         Container::Mp4 if video => "video/mp4",
         Container::Mp4 => "audio/m4a",
-        Container::QuickTime => "video/mov",
+        Container::QuickTime => "video/quicktime",
         Container::ThreeGpp => "video/3gpp",
         Container::Matroska | Container::WebM if video => "video/webm",
         Container::Matroska | Container::WebM => "audio/webm",
@@ -257,13 +299,18 @@ pub fn request(probe: &Probe, options: &Options) -> Result<Request, MediaError> 
     let duration_ms = probe.duration_ms.ok_or(MediaError::NoDuration {
         container: probe.container,
     })?;
-    if duration_ms > options.max_duration_ms {
+    let on_screen = probe.has_video();
+    let limit_ms = if on_screen {
+        options.max_video_duration_ms.min(options.max_duration_ms)
+    } else {
+        options.max_duration_ms
+    };
+    if duration_ms > limit_ms {
         return Err(MediaError::TooLong {
             duration_ms,
-            limit_ms: options.max_duration_ms,
+            limit_ms,
         });
     }
-    let on_screen = probe.has_video();
     let shots = on_screen && options.describe_shots;
     let (prompt_name, what) = match (on_screen, shots) {
         (false, _) => ("transcribe-audio-v1", "recording"),
@@ -409,6 +456,41 @@ mod tests {
     }
 
     #[test]
+    fn a_video_is_held_to_the_length_the_provider_reads_a_video_to() {
+        let talk = probe(Container::Mp4, true, 50 * 60, 1000);
+        assert!(matches!(
+            request(&talk, &Options::default()),
+            Err(MediaError::TooLong { limit_ms, .. }) if limit_ms == DEFAULT_MAX_VIDEO_DURATION_MS
+        ));
+        assert!(request(
+            &talk,
+            &Options::default().with_max_video_duration_ms(3_600_000)
+        )
+        .is_ok());
+        // The same length of sound alone is sent.
+        assert!(request(
+            &probe(Container::Mp4, false, 50 * 60, 1000),
+            &Options::default()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn each_container_is_declared_by_a_type_vertex_lists() {
+        let declared =
+            |c, video| request(&probe(c, video, 1, 100), &Options::default()).map(|r| r.mime);
+        assert_eq!(declared(Container::Adts, false).unwrap(), "audio/x-aac");
+        assert_eq!(
+            declared(Container::QuickTime, true).unwrap(),
+            "video/quicktime"
+        );
+        assert!(matches!(
+            declared(Container::Aiff, false),
+            Err(MediaError::NotSendable { .. })
+        ));
+    }
+
+    #[test]
     fn ogg_video_has_no_type_the_provider_takes() {
         let mut p = probe(Container::Ogg, true, 1, 100);
         p.tracks = vec![Track::new(TrackKind::Video, "Theora".into())];
@@ -416,6 +498,53 @@ mod tests {
             request(&p, &Options::default()),
             Err(MediaError::NotSendable { .. })
         ));
+    }
+
+    /// Every key and type of `schema` is one of the OpenAPI subset Vertex
+    /// AI's structured output documents (checked 2026-12-18), and each
+    /// object's `propertyOrdering` and `required` name its properties.
+    fn within_the_documented_subset(schema: &serde_json::Value) {
+        const KEYS: &[&str] = &[
+            "type",
+            "properties",
+            "items",
+            "required",
+            "propertyOrdering",
+            "description",
+        ];
+        let o = schema.as_object().expect("an object");
+        for k in o.keys() {
+            assert!(KEYS.contains(&k.as_str()), "{k}");
+        }
+        let t = o["type"].as_str().unwrap();
+        assert!(["OBJECT", "ARRAY", "STRING"].contains(&t), "{t}");
+        if t == "OBJECT" {
+            let props = o["properties"].as_object().unwrap();
+            let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+            let mut order: Vec<&str> = o["propertyOrdering"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            for v in o["required"].as_array().unwrap() {
+                assert!(props.contains_key(v.as_str().unwrap()));
+            }
+            names.sort_unstable();
+            order.sort_unstable();
+            assert_eq!(names, order);
+            props.values().for_each(within_the_documented_subset);
+        }
+        if t == "ARRAY" {
+            within_the_documented_subset(&o["items"]);
+        }
+    }
+
+    #[test]
+    fn every_schema_asked_is_within_what_vertex_takes() {
+        for (on_screen, shots) in [(false, false), (true, false), (true, true)] {
+            within_the_documented_subset(&schema(on_screen, shots));
+        }
     }
 
     #[test]

@@ -25,7 +25,8 @@ const EXPECTED: &[(&str, Container, &[&str], u64, u64, &str)] = &[
         &["PCM"],
         2000,
         0,
-        "audio/aiff",
+        // Vertex lists no type for AIFF: read, and not sent.
+        "-",
     ),
     (
         "tone.mp3",
@@ -41,7 +42,7 @@ const EXPECTED: &[(&str, Container, &[&str], u64, u64, &str)] = &[
         &["AAC"],
         2175,
         130,
-        "audio/aac",
+        "audio/x-aac",
     ),
     ("tone.m4a", Container::Mp4, &["AAC"], 2000, 0, "audio/m4a"),
     (
@@ -106,7 +107,7 @@ const EXPECTED: &[(&str, Container, &[&str], u64, u64, &str)] = &[
         &["H.264", "AAC"],
         2000,
         0,
-        "video/mov",
+        "video/quicktime",
     ),
     (
         "bars.3gp",
@@ -203,6 +204,7 @@ fn every_fixture_is_read_as_ffprobe_reads_it() {
         assert_eq!(p.bytes, data.len() as u64);
         match request(&p, &Options::default()) {
             Ok(r) if r.mime == mime && r.on_screen == p.has_video() => {}
+            Err(fluree_doc_media::MediaError::NotSendable { .. }) if mime == "-" => {}
             Ok(r) => wrong.push(format!("{name}: declared {}", r.mime)),
             Err(e) => wrong.push(format!("{name}: {e}")),
         }
@@ -210,17 +212,47 @@ fn every_fixture_is_read_as_ffprobe_reads_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Sniff and, where taken, probe `data`: never a panic, and a probe never
+/// counts more bytes than it was given.
+fn read_any(data: &[u8]) {
+    if let Some(c) = sniff(data) {
+        if let Ok(p) = fluree_doc_media::probe_as(data, c) {
+            assert_eq!(p.bytes, data.len() as u64);
+            assert!(p.tracks.len() <= fluree_doc_media::MAX_TRACKS);
+            assert_ne!(p.duration_ms, Some(0));
+        }
+    }
+}
+
 #[test]
-fn a_fixture_cut_anywhere_is_refused_or_read_never_a_panic() {
+fn a_fixture_cut_at_every_byte_is_refused_or_read_never_a_panic() {
     for &(name, ..) in EXPECTED {
         let data = fixture(name);
-        for cut in (0..data.len())
-            .step_by(97)
-            .chain([data.len() / 2, data.len() - 1])
-        {
-            if let Some(c) = sniff(&data[..cut]) {
-                let _ = fluree_doc_media::probe_as(&data[..cut], c);
+        for cut in 0..=data.len() {
+            read_any(&data[..cut]);
+        }
+    }
+}
+
+#[test]
+fn a_fixture_whose_every_size_lies_is_refused_or_read_never_a_panic() {
+    // Each of the first kilobyte's four-byte words, where the sizes and
+    // counts of the headers are, set to the largest and to the smallest a
+    // field holds, and one byte at a time to all ones: a size past the
+    // file, a size of zero (a box to the end, an element that never ends),
+    // a 64-bit size, a count of billions.
+    for &(name, ..) in EXPECTED {
+        let data = fixture(name);
+        for at in 0..data.len().min(1024) {
+            for word in [[0xFF; 4], [0; 4], [0, 0, 0, 1]] {
+                let mut lie = data.clone();
+                let end = (at + 4).min(lie.len());
+                lie[at..end].copy_from_slice(&word[..end - at]);
+                read_any(&lie);
             }
+            let mut one = data.clone();
+            one[at] = 0xFF;
+            read_any(&one);
         }
     }
 }

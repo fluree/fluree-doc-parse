@@ -9,14 +9,17 @@
 //! why in the reading's notes (`doc:parseWarnings`, one kind each). An end
 //! past the recording's end is set to it. Speech that overlaps is kept, as
 //! people do talk over each other, and counted. An answer that is no JSON
-//! object holding a list of turns is no reading at all: refused whole.
+//! object holding a list of turns is no reading at all: refused whole, as
+//! is one that states a list twice, since which of the two the model meant
+//! cannot be told. An entry stating one of its fields twice is dropped.
 
 use crate::request::Request;
 use crate::{probe::Probe, MediaError};
 use fluree_doc_model::{Element, Notes, ParseWarning, Sent, TimeSpan, TranscriptionReading, Turn};
 use fluree_doc_transcript::{utterance_turns, Utterance};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// The largest answer read: 8 MiB, far past the [`MAX_OUTPUT_TOKENS`]
 /// (some four bytes each) a model is asked to write at most.
@@ -36,8 +39,8 @@ pub const MAX_ENTRY_CHARS: usize = 10_000;
 pub const MAX_SPEAKER_CHARS: usize = 80;
 
 /// How far past the recording's end an entry may start and still be kept,
-/// at its end: a model rounds, and a last word said as it ends is timed
-/// after it.
+/// at its end, and end without being counted as cut: a model rounds, and a
+/// last word said as it ends is timed after it.
 pub const END_TOLERANCE_MS: u64 = 2_000;
 
 /// What a recording read: its elements on one timeline, and what the
@@ -68,8 +71,12 @@ pub const INVALID_TIME: &str = "InvalidTime";
 pub const END_BEFORE_START: &str = "EndBeforeStart";
 /// A start past the recording's end, [`END_TOLERANCE_MS`] past it.
 pub const PAST_DURATION: &str = "PastDuration";
-/// An end past the recording's end, set to it: kept.
+/// An end more than [`END_TOLERANCE_MS`] past the recording's end, set to
+/// it: kept.
 pub const CLAMPED_TO_DURATION: &str = "ClampedToDuration";
+/// An entry stating one of its fields twice: dropped, as which of the two
+/// the model meant cannot be told.
+pub const REPEATED_KEY: &str = "RepeatedKey";
 pub const EMPTY_TEXT: &str = "EmptyText";
 pub const ENTRY_TOO_LONG: &str = "EntryTooLong";
 pub const PAST_ENTRY_LIMIT: &str = "PastEntryLimit";
@@ -149,15 +156,127 @@ fn clean(s: &str) -> String {
         .join(" ")
 }
 
-/// The answer's JSON: its text, past a code fence a model may wrap it in.
-fn json_of(answer: &str) -> Result<Value, MediaError> {
+/// The answer's JSON: its text, past a code fence a model may wrap it in;
+/// and the keys it states twice ([`Repeats`]), which a JSON value keeps
+/// only the last of.
+fn json_of(answer: &str) -> Result<(Value, Repeats), MediaError> {
     let t = answer.trim();
     let t = t
         .strip_prefix("```json")
         .or_else(|| t.strip_prefix("```"))
         .and_then(|r| r.trim_end().strip_suffix("```"))
         .unwrap_or(t);
-    serde_json::from_str(t).map_err(|e| MediaError::Answer(format!("not JSON: {e}")))
+    let v = serde_json::from_str(t).map_err(|e| MediaError::Answer(format!("not JSON: {e}")))?;
+    let mut repeats = Repeats::default();
+    // The text parsed as a value just now: walked again, it parses again.
+    let mut de = serde_json::Deserializer::from_str(t);
+    Seek {
+        at: At::Top,
+        found: &mut repeats,
+    }
+    .deserialize(&mut de)
+    .map_err(|e| MediaError::Answer(format!("not JSON: {e}")))?;
+    Ok((v, repeats))
+}
+
+/// The keys an answer states twice where it matters: in the answer itself
+/// (a list stated twice), and in an entry of one of its lists, by the
+/// list's key and the entry's index.
+#[derive(Default)]
+struct Repeats {
+    top: Option<String>,
+    entries: HashSet<(String, usize)>,
+}
+
+/// Where a value is in the answer.
+enum At {
+    Top,
+    List(String),
+    Entry(String, usize),
+    Deeper,
+}
+
+/// A walk of the answer's JSON that keeps nothing but [`Repeats`].
+struct Seek<'r> {
+    at: At,
+    found: &'r mut Repeats,
+}
+
+impl<'de> DeserializeSeed<'de> for Seek<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Seek<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let found = self.found;
+        let mut i = 0;
+        loop {
+            let at = match &self.at {
+                At::List(key) => At::Entry(key.clone(), i),
+                _ => At::Deeper,
+            };
+            if seq
+                .next_element_seed(Seek {
+                    at,
+                    found: &mut *found,
+                })?
+                .is_none()
+            {
+                return Ok(());
+            }
+            i += 1;
+        }
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let found = self.found;
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if seen.contains(&key) {
+                match &self.at {
+                    At::Top if found.top.is_none() => found.top = Some(key.clone()),
+                    At::Entry(list, i) => {
+                        found.entries.insert((list.clone(), *i));
+                    }
+                    _ => {}
+                }
+            }
+            let at = match self.at {
+                At::Top => At::List(key.clone()),
+                _ => At::Deeper,
+            };
+            seen.insert(key);
+            map.next_value_seed(Seek {
+                at,
+                found: &mut *found,
+            })?;
+        }
+        Ok(())
+    }
 }
 
 /// The entries of `list` that are valid, the others counted in `tally`.
@@ -168,11 +287,12 @@ fn entries(
     text: &str,
     speaker: bool,
     duration: u64,
+    repeated: impl Fn(usize) -> bool,
     budget: &mut usize,
     tally: &mut Tally,
 ) -> Vec<Entry> {
     let mut out = Vec::new();
-    for v in list {
+    for (i, v) in list.iter().enumerate() {
         if *budget == 0 {
             tally.add(PAST_ENTRY_LIMIT);
             continue;
@@ -182,6 +302,10 @@ fn entries(
             tally.add(INVALID_ENTRY);
             continue;
         };
+        if repeated(i) {
+            tally.add(REPEATED_KEY);
+            continue;
+        }
         let (Some(start), Some(end)) = (o.get("start"), o.get("end")) else {
             tally.add(INVALID_ENTRY);
             continue;
@@ -224,7 +348,7 @@ fn entries(
         if let Some(rest) = who
             .as_deref()
             .and_then(|w| words.strip_prefix(w))
-            .and_then(|r| r.strip_prefix(':'))
+            .and_then(|r| r.strip_prefix([':', '：']))
         {
             words = rest.trim_start().to_string();
         }
@@ -236,7 +360,7 @@ fn entries(
             tally.add(ENTRY_TOO_LONG);
             continue;
         }
-        if end > duration {
+        if end > duration.saturating_add(END_TOLERANCE_MS) {
             tally.add(CLAMPED_TO_DURATION);
         }
         out.push(Entry {
@@ -265,10 +389,19 @@ pub fn place(
             answer.len()
         )));
     }
-    let v = json_of(answer)?;
+    let (v, repeats) = json_of(answer)?;
     let o = v
         .as_object()
         .ok_or_else(|| MediaError::Answer("not a JSON object".into()))?;
+    if let Some(key) = &repeats.top {
+        return Err(MediaError::Answer(format!(
+            "it states `{key}` twice, and which the model meant cannot be told"
+        )));
+    }
+    let repeated = |list: &'static str| {
+        let r = &repeats;
+        move |i: usize| r.entries.contains(&(list.to_string(), i))
+    };
     let turns = o
         .get("turns")
         .and_then(Value::as_array)
@@ -276,11 +409,21 @@ pub fn place(
     let duration = request.duration_ms;
     let mut tally = Tally::default();
     let mut budget = MAX_ENTRIES;
-    let said = entries(turns, "text", true, duration, &mut budget, &mut tally);
-    let mut list = |key: &str, text: &str, asked: bool, tally: &mut Tally| -> Vec<Entry> {
+    let said = entries(
+        turns,
+        "text",
+        true,
+        duration,
+        repeated("turns"),
+        &mut budget,
+        &mut tally,
+    );
+    let mut list = |key: &'static str, text: &str, asked: bool, tally: &mut Tally| -> Vec<Entry> {
         match o.get(key) {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(a)) if asked => entries(a, text, false, duration, &mut budget, tally),
+            Some(Value::Array(a)) if asked => {
+                entries(a, text, false, duration, repeated(key), &mut budget, tally)
+            }
             Some(Value::Array(a)) => {
                 a.iter().for_each(|_| tally.add(NOT_ASKED));
                 Vec::new()
@@ -631,6 +774,96 @@ mod tests {
             "a".repeat(MAX_ANSWER_BYTES)
         );
         assert!(place(&p, &r, &huge, None).is_err());
+    }
+
+    #[test]
+    fn an_end_a_rounding_past_the_recording_is_cut_and_not_counted() {
+        let r = read(
+            &json!({"turns": [
+                {"speaker": "A", "start": "00:58.000", "end": "01:01.500", "text": "rounded"},
+                {"speaker": "A", "start": "00:59.000", "end": "01:05.000", "text": "past"},
+            ], "on_screen": []}),
+            false,
+        );
+        assert_eq!(r.elements.len(), 1, "joined into one turn");
+        assert_eq!(
+            r.elements[0].turn.as_ref().unwrap().span,
+            TimeSpan::new(58_000, 60_000)
+        );
+        assert_eq!(warned(&r, CLAMPED_TO_DURATION), 1);
+    }
+
+    #[test]
+    fn a_key_stated_twice_drops_its_entry_or_refuses_the_answer() {
+        let p = video(60);
+        let r = request(&p, &Options::default()).unwrap();
+        // In an entry: which text was meant cannot be told.
+        let answer = r#"{"turns": [
+            {"speaker": "A", "start": "0:01", "end": "0:02", "text": "kept"},
+            {"speaker": "A", "start": "0:03", "end": "0:04", "text": "one", "text": "two"}
+        ], "on_screen": [{"start": "0:01", "start": "0:09", "end": "0:10", "text": "x"}]}"#;
+        let got = place(&p, &r, answer, None).unwrap();
+        let texts: Vec<&str> = got.elements.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["A: kept"]);
+        assert_eq!(warned(&got, REPEATED_KEY), 2);
+        // In the answer itself: a list stated twice, the first one lost.
+        let twice = r#"{"turns": [{"speaker": "A", "start": "0:01", "end": "0:02", "text": "hi"}], "turns": []}"#;
+        let e = place(&p, &r, twice, None).unwrap_err();
+        assert!(e.to_string().contains("`turns` twice"), "{e}");
+        // A repeat deeper down, where nothing is read, is no matter.
+        let deep = r#"{"turns": [], "on_screen": [], "extra": {"a": 1, "a": 2}}"#;
+        assert!(place(&p, &r, deep, None).is_ok());
+    }
+
+    #[test]
+    fn huge_negative_and_odd_numbers_are_no_times() {
+        let r = read(
+            &json!({"turns": [
+                {"speaker": "A", "start": 1e20, "end": 1e21, "text": "huge"},
+                {"speaker": "A", "start": -5, "end": 3, "text": "negative"},
+                {"speaker": "A", "start": "1e3", "end": "2e3", "text": "exponent"},
+                {"speaker": "A", "start": "٠١:٠٢", "end": "٠١:٠٣", "text": "other digits"},
+                {"speaker": "A", "start": u64::MAX, "end": u64::MAX, "text": "max"},
+                {"speaker": "A", "start": 1e9, "end": 1e9, "text": "a time, far past the end"},
+                {"speaker": "A", "start": 1.5, "end": 2.25, "text": "seconds"},
+            ], "on_screen": []}),
+            false,
+        );
+        let texts: Vec<&str> = r.elements.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["A: seconds"]);
+        assert_eq!(warned(&r, INVALID_TIME), 5);
+        assert_eq!(warned(&r, PAST_DURATION), 1);
+        // A number past what a float holds is no JSON at all: refused
+        // whole, loudly, never a panic.
+        let p = video(60);
+        let req = request(&p, &Options::default()).unwrap();
+        for bad in [
+            r#"{"turns": [{"start": 1e400, "end": 2, "text": "x"}]}"#,
+            r#"{"turns": [{"start": NaN, "end": 2, "text": "x"}]}"#,
+        ] {
+            assert!(matches!(
+                place(&p, &req, bad, None),
+                Err(MediaError::Answer(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn unicode_is_counted_by_character_and_a_wide_colon_is_a_label_s() {
+        let long = "語".repeat(MAX_ENTRY_CHARS);
+        let r = read(
+            &json!({"turns": [
+                {"speaker": "話者1：", "start": "0:01", "end": "0:02", "text": "話者1： こんにちは"},
+                {"speaker": "B", "start": "0:10", "end": "0:20", "text": long},
+                {"speaker": "C", "start": "0:30", "end": "0:31", "text": format!("{long}語")},
+                {"speaker": "D", "start": "0:40", "end": "0:41", "text": "\u{0}\u{7}\n\t"},
+            ], "on_screen": []}),
+            false,
+        );
+        assert_eq!(r.elements[0].text, "話者1: こんにちは");
+        assert_eq!(r.elements.len(), 2);
+        assert_eq!(warned(&r, ENTRY_TOO_LONG), 1);
+        assert_eq!(warned(&r, EMPTY_TEXT), 1);
     }
 
     #[test]
