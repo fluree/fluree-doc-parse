@@ -131,7 +131,8 @@ pub struct Track {
 }
 
 impl Track {
-    pub(crate) fn new(kind: TrackKind, codec: String) -> Self {
+    /// A track of which its container tells nothing but its codec.
+    pub fn new(kind: TrackKind, codec: String) -> Self {
         Track {
             kind,
             codec,
