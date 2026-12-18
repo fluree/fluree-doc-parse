@@ -118,6 +118,77 @@ fn every_text_track_of_the_fixtures_is_read_with_what_its_container_says() {
                 &["<v Ada Park>Good morning.", "<v Ben Ode>Morning.", "Ready?"],
             )],
         ),
+        (
+            "subs-fragmented.mp4",
+            Some("eng"),
+            &[(
+                3,
+                Format::TimedText,
+                Some("eng"),
+                true,
+                false,
+                false,
+                &["Good morning.", "- Morning.\n- Ready?"],
+            )],
+        ),
+        (
+            "subs-mkvmerge.mkv",
+            Some("en"),
+            &[
+                (
+                    3,
+                    Format::Ssa,
+                    Some("fr"),
+                    true,
+                    false,
+                    false,
+                    &["<v Ada Park>Bonjour\nà tous.", "<v Ben Ode>Prêts ?"],
+                ),
+                (
+                    4,
+                    Format::WebVtt,
+                    Some("en"),
+                    true,
+                    false,
+                    false,
+                    &[
+                        "<v Ada Park>Good morning.",
+                        "<v Ben Ode>Morning, <i>ready</i>?",
+                    ],
+                ),
+                (
+                    5,
+                    Format::SubRip,
+                    Some("de"),
+                    false,
+                    false,
+                    false,
+                    &["<i>Guten Morgen.</i>", "<i>Morgen.</i>\n- Bereit?"],
+                ),
+                (
+                    6,
+                    Format::Ass,
+                    Some("en"),
+                    false,
+                    false,
+                    false,
+                    &["<v Ada Park>Good morning,\nall.", "<v Ben Ode>Morning."],
+                ),
+            ],
+        ),
+        (
+            "subs-stripped.mkv",
+            Some("en"),
+            &[(
+                3,
+                Format::SubRip,
+                Some("de"),
+                true,
+                false,
+                false,
+                &["<i>Guten Morgen.</i>", "<i>Morgen.</i>\n- Bereit?"],
+            )],
+        ),
     ];
     for (file, speech, expected) in cases {
         let s = subtitles(&fixture(file));
@@ -860,4 +931,55 @@ fn a_sample_table_that_lies_is_read_to_what_the_file_holds() {
     let t = only(&timed_text(back, &body));
     assert!(t.cues.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
     assert!(t.cues.iter().all(|c| c.start_ms <= c.end_ms));
+}
+
+#[test]
+fn tracks_as_ffmpeg_fragments_and_mkvmerge_writes_them_are_read_as_ffprobe_reads_them() {
+    // FFmpeg's fragmented MP4 (`frag_keyframe+empty_moov`): the cues in
+    // the fragments' runs, timed as the file states them, which is as
+    // `ffprobe -show_packets` reads them (FFmpeg's muxer moves them by the
+    // sound's 128 ms of priming and drops the gap between them); the last
+    // cut at the recording's end.
+    let s = subtitles(&fixture("subs-fragmented.mp4"));
+    let c: Vec<(u64, u64)> = s.tracks[0]
+        .cues
+        .iter()
+        .map(|c| (c.start_ms, c.end_ms))
+        .collect();
+    assert_eq!(c, [(328, 1228), (1228, 1928)]);
+    assert_eq!(select(&s).chosen, Some(0));
+    // mkvmerge's WebVTT puts each cue's settings, identifier and the
+    // comments before it in a BlockAddition (ID 1): presentation and
+    // names, no words, so the cue is its block alone.
+    let s = subtitles(&fixture("subs-mkvmerge.mkv"));
+    let words = |r: Reading| r.elements.into_iter().map(|e| e.text).collect::<Vec<_>>();
+    assert_eq!(select(&s).chosen, Some(1));
+    assert_eq!(
+        words(read_track(&s, 1).unwrap()),
+        ["Ada Park: Good morning.", "Ben Ode: Morning, ready?"]
+    );
+    for (i, c) in s.tracks.iter().flat_map(|t| &t.cues).enumerate() {
+        assert!(
+            !c.text.contains("align:") && !c.text.contains("intro") && !c.text.contains("NOTE"),
+            "{i}: {c:?}"
+        );
+    }
+    // SSA's `Marked` field, written empty by mkvmerge, is not the speaker;
+    // its `Name` is. mkvmerge's SubRip lines end CRLF, read as one break,
+    // so its dash still opens a voice; zlib undone.
+    assert_eq!(
+        words(read_track(&s, 0).unwrap()),
+        ["Ada Park: Bonjour à tous.", "Ben Ode: Prêts ?"]
+    );
+    assert_eq!(
+        words(read_track(&s, 2).unwrap()),
+        ["Guten Morgen. Morgen.", "Bereit?"]
+    );
+    // Header stripping undone: each block lost the `<i>` it opens with.
+    let s = subtitles(&fixture("subs-stripped.mkv"));
+    let c = &s.tracks[0].cues;
+    assert_eq!(
+        (c[0].start_ms, c[0].end_ms, c[1].start_ms, c[1].end_ms),
+        (200, 1000, 1100, 1900)
+    );
 }

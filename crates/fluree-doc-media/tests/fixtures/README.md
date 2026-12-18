@@ -114,9 +114,8 @@ SubRip (English, titled, not default), ASS (`en-GB`, default, for the hard
 of hearing), WebVTT (German, forced) and SSA (French; FFmpeg writes it as
 `S_TEXT/ASS`); its WebVTT track is `D_WEBVTT/SUBTITLES`, as FFmpeg writes
 it in Matroska too. `subs.webm` holds one WebVTT track, its sound's
-language not declared. Matroska's `S_TEXT/SSA` and `S_TEXT/WEBVTT` codec
-IDs, compressed blocks and hostile tracks are built byte by byte in the
-unit tests instead.
+language not declared. Hostile tracks, and each codec ID and compression
+again, are built byte by byte in the unit tests.
 
 ```sh
 V="-f lavfi -i testsrc=size=64x48:rate=5:duration=2"
@@ -158,3 +157,42 @@ ffmpeg $V $A -i subtitles/chapters.txt -map 0 -map 1 -map_chapters 2 -ac 1 \
 python3 -c "d = bytearray(open('chapters.mp4', 'rb').read()); i = d.index(b'\0\0\0Otext'); \
 d[i + 4:i + 8] = b'tx3g'; open('subs-chapters.mp4', 'wb').write(d)"
 ```
+
+`subs-fragmented.mp4` is `speech.srt` as a `tx3g` track in a fragmented
+MP4, its samples in movie fragments only. FFmpeg's fragmenting muxer moves
+the cues by the sound's 128 ms of priming and drops the gap between them;
+`ffprobe -show_packets` reads the same times.
+
+```sh
+ffmpeg $V $A -i subtitles/speech.srt -map 0 -map 1 -map 2 -ac 1 \
+  -c:v libx264 -preset ultrafast -crf 40 -g 5 -c:a aac -b:a 8k -c:s mov_text \
+  -metadata:s:a:0 language=eng -metadata:s:s:0 language=eng -disposition:s:0 default \
+  -movflags frag_keyframe+empty_moov -shortest subs-fragmented.mp4
+```
+
+`subs-mkvmerge.mkv` is the codec IDs and compression FFmpeg does not write,
+as mkvmerge (MKVToolNix 99.0, its AppImage) writes them: `S_TEXT/SSA`
+(`speech.ssa`, a v4.00 script; French), `S_TEXT/WEBVTT` (`speech-ids.vtt`,
+its cues with identifiers, settings and a `NOTE` between them, which
+mkvmerge puts in each block's BlockAddition; English, default), SubRip
+compressed by zlib (`italic.srt`, its lines stored CRLF; German) and ASS
+compressed by zlib (`speech.ass`; English, not default), beside the
+picture and a tone in Matroska. `subs-stripped.mkv` is `italic.srt` muxed
+the same way and rewritten by `subtitles/strip.py` to store its blocks by
+header stripping, which no muxer writes for text: each block's opening
+`<i>` taken off and written once as the track's `ContentCompSettings`;
+FFmpeg reads its cues back whole.
+
+```sh
+ffmpeg $V $A -ac 1 -c:v mpeg4 -q:v 31 -c:a libmp3lame -b:a 8k \
+  -metadata:s:a:0 language=eng -shortest av.mkv
+cd subtitles
+mkvmerge -o ../subs-mkvmerge.mkv ../av.mkv \
+  --language 0:fre --track-name 0:Français speech.ssa \
+  --language 0:eng --default-track-flag 0:yes speech-ids.vtt \
+  --language 0:deu --compression 0:zlib --default-track-flag 0:no italic.srt \
+  --language 0:en --compression 0:zlib --default-track-flag 0:no speech.ass
+mkvmerge -o srt.mkv ../av.mkv --language 0:deu italic.srt
+python3 strip.py srt.mkv ../subs-stripped.mkv
+```
+

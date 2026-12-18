@@ -297,6 +297,13 @@ impl Gather {
         if text.trim().is_empty() {
             return;
         }
+        // mkvmerge stores a SubRip cue's lines as the file had them, CRLF
+        // on most: one line break, as a caption file's reader reads it.
+        let text = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         if text.len() > MAX_CUE_BYTES {
             track.drop(CUE_TOO_LONG);
             return;

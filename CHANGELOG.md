@@ -20,6 +20,13 @@
   `Notes::subtitles`), its turns of provenance `subtitles`. Bitmap
   subtitles, CEA-608/708 captions and TTML are not read yet.
 
+- Subtitle tracks are checked on files real muxers write: FFmpeg's
+  fragmented MP4 (`frag_keyframe+empty_moov`), mkvmerge's `S_TEXT/SSA`,
+  `S_TEXT/WEBVTT` (its BlockAdditions, a cue's settings, identifier and
+  comments, not read as words) and zlib, and header stripping (a mkvmerge
+  file rewritten). A SubRip cue stored with CRLF line ends, as mkvmerge
+  stores them, is read with one break per line.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as
