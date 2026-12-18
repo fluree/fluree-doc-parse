@@ -490,7 +490,9 @@ pub struct ConvertArgs {
     ///
     /// A video's segments are cut at its keyframes, so a part lasts up to
     /// this, as far as the keyframes before it allow. Without it, a part is
-    /// as long as one request takes.
+    /// as long as one request takes; a video's sound, read apart from its
+    /// frames, is cut into parts of a minute, so that the times a model
+    /// gives in it stay near its frames'.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
     pub max_part_seconds: Option<u64>,
 

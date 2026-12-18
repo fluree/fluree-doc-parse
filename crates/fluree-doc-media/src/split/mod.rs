@@ -66,6 +66,18 @@ pub const DEFAULT_MAX_SPLIT_DURATION_MS: u64 = 4 * 60 * 60 * 1000;
 /// refused, as one too costly to read.
 pub const MAX_PARTS: usize = 64;
 
+/// How long a part of a video's sound lasts, in milliseconds, unless
+/// [`SplitOptions::max_part_ms`] says: a minute.
+///
+/// A model's times drift over a long sound: over twelve minutes sent at
+/// once, its turns came out up to two minutes early, whatever the file they
+/// were sent in, where the same sound as a video was timed within a second.
+/// They are then put beside the wrong frames. Cut into parts, each part's
+/// times start again at its offset: the error stayed within 1 s in parts of
+/// a minute, 4 s in parts of two, 13 s in parts of four
+/// (`docs/design/ffmpeg.md`).
+pub const VIDEO_SOUND_PART_MS: u64 = 60_000;
+
 /// What [`split`] cuts, and the bounds on it.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -80,7 +92,8 @@ pub struct SplitOptions {
     /// Look for frames in a video. On by default.
     pub pictures: bool,
     /// The longest a part lasts, in milliseconds, under what one request
-    /// may hold: `None` for no bound but the request's.
+    /// may hold. `None`, the request's bound alone, but for a video's sound:
+    /// parts of [`VIDEO_SOUND_PART_MS`], longer where they would be too many.
     pub max_part_ms: Option<u64>,
 }
 
@@ -272,6 +285,24 @@ pub struct Decoder<'a> {
     pub path: Option<&'a Path>,
 }
 
+/// The longest a part of a recording's sound lasts, under what one request
+/// may hold. A video's is cut into even parts, so that the last is no stub,
+/// and into few enough of them for [`MAX_PARTS`], with room for the parts
+/// its size makes shorter.
+fn part_ms(options: &SplitOptions, probe: &Probe, duration_ms: u64) -> u64 {
+    match options.max_part_ms {
+        Some(ms) => ms,
+        None if probe.has_video() => {
+            let parts = duration_ms
+                .div_ceil(VIDEO_SOUND_PART_MS)
+                .clamp(1, MAX_PARTS as u64 - 4);
+            // A second more: a page of Ogg, the longest unit a part ends at.
+            duration_ms / parts + 1000
+        }
+        None => u64::MAX,
+    }
+}
+
 /// Cut the recording `data`, decoding nothing: its sound into parts. A
 /// video's frames are left out ([`Split::frames_left_out`]): they are read
 /// by [`split_with`].
@@ -383,7 +414,7 @@ fn cut(
             let max_us = options
                 .request
                 .max_duration_ms
-                .min(options.max_part_ms.unwrap_or(u64::MAX))
+                .min(part_ms(options, &probe, duration))
                 .saturating_mul(1000);
             match chunk::cut(bytes, e.container, max, max_us) {
                 Ok(pieces) if pieces.len() > MAX_PARTS => {
@@ -665,6 +696,27 @@ mod tests {
         out.extend((body.len() as u32).to_be_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn a_video_s_sound_is_cut_into_even_parts_of_a_minute_or_so() {
+        let probe = |kind| Probe {
+            container: Container::Mp4,
+            tracks: vec![crate::probe::Track::new(kind, "any".into())],
+            duration_ms: None,
+            bytes: 0,
+        };
+        let video = probe(crate::probe::TrackKind::Video);
+        let o = SplitOptions::default();
+        assert_eq!(part_ms(&o, &video, 726_000), 726_000 / 13 + 1000);
+        assert_eq!(part_ms(&o, &video, 2_000), 3_000);
+        // Four hours: no more than the most parts.
+        let four_hours = 4 * 3_600_000;
+        assert_eq!(part_ms(&o, &video, four_hours), four_hours / 60 + 1000);
+        assert_eq!(part_ms(&o.with_max_part_ms(Some(9)), &video, 726_000), 9);
+        // Sound alone is not cut but by what a request holds.
+        let sound = probe(crate::probe::TrackKind::Audio);
+        assert_eq!(part_ms(&o, &sound, 726_000), u64::MAX);
     }
 
     #[test]
