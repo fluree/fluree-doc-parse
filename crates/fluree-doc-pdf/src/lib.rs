@@ -64,6 +64,7 @@ pub mod block;
 pub(crate) mod cells;
 pub mod column;
 pub mod dedup;
+pub mod describe;
 pub mod doco;
 pub mod document;
 #[cfg(feature = "render")]
