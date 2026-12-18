@@ -31,6 +31,7 @@ fluree-doc-xps.workspace = true
 fluree-doc-ooxml.workspace = true
 fluree-doc-doc.workspace = true
 fluree-doc-odf.workspace = true
+fluree-doc-epub.workspace = true
 fluree-doc-ppt.workspace = true
 fluree-doc-rtf.workspace = true
 fluree-doc-transcript.workspace = true

@@ -107,6 +107,7 @@ fn the_spine_is_read_in_order_by_the_html_reader() {
         elements: els,
         info,
         left_out,
+        ..
     } = parse(&sample()).unwrap();
     let text = fluree_doc_model::to_text(&els);
     // In the spine's order, not the manifest's; the page marked
@@ -580,4 +581,104 @@ fn a_page_in_another_format_is_said_to_be_one() {
         assert_eq!(left_out(other), ["pages in a format not read"], "{other}");
     }
     assert_eq!(left_out("image/png"), ["pages that are images or SVG"]);
+}
+
+/// A book of one page, `body` the page's body, holding `files` beside it.
+fn book_of(body: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let opf = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/>
+      <manifest><item id="p" href="text/page.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="p"/></spine></package>"#;
+    let page = format!(
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">\
+         <body>{body}</body></html>"
+    );
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", opf.as_bytes()),
+        ("OEBPS/text/page.xhtml", page.as_bytes()),
+    ];
+    all.extend_from_slice(files);
+    epub(&all)
+}
+
+#[test]
+fn an_image_a_page_draws_is_a_figure_listed_by_its_part() {
+    use fluree_doc_model::MediaSource::{External, Part};
+    let body = "<p>Harbour <img src=\"../images/a%20b.png\" alt=\" A  harbour \"/> at dusk.</p>\
+        <div><img src=\"/OEBPS/images/a b.png\"/></div>\
+        <p><img src=\"../../../../etc/passwd\"/><img src=\"..%2F..%2F..%2Fetc%2Fpasswd\"/>\
+        <img src=\"https://example.org/remote.png\"/><img src=\"file:///etc/passwd\"/>\
+        <img src=\"data:image/png;base64,iVBORw0KGgo=\"/><img src=\"\"/>\
+        <img src=\"../images/gone.png\"/><img src=\"../IMAGES/A B.PNG\"/></p>\
+        <div style=\"display:none\"><img src=\"../images/hidden.png\"/></div>\
+        <div><svg xmlns=\"http://www.w3.org/2000/svg\"><image xlink:href=\"../images/cover.jpg\"/></svg></div>";
+    let book = book_of(
+        body,
+        &[
+            ("OEBPS/images/a b.png", b"png"),
+            ("OEBPS/images/cover.jpg", b"jpg"),
+            ("etc/passwd", b"root"),
+        ],
+    );
+    let read = parse(&book).unwrap();
+    let figures: Vec<(&str, Option<&str>)> = read
+        .elements
+        .iter()
+        .filter(|e| e.kind == "doco:Figure")
+        .map(|e| (e.text.as_str(), e.figure.as_deref()))
+        .collect();
+    assert_eq!(figures.len(), 9, "{figures:?}");
+    assert_eq!(figures[0], ("A harbour", Some("figure-0-1")));
+    assert!(read.elements.iter().all(|e| e.provenance == "epub"));
+    // The paragraph, then the figure it draws.
+    assert_eq!(read.elements[0].text, "Harbour at dusk.");
+    let listed: Vec<&fluree_doc_model::MediaSource> =
+        read.media.iter().map(|m| &m.source).collect();
+    assert_eq!(
+        listed,
+        [
+            &Part("OEBPS/images/a b.png".into()),
+            &Part("OEBPS/images/a b.png".into()),
+            // Never a part outside the package, even one the archive holds
+            // at the root it would climb to.
+            &External("../../../../etc/passwd".into()),
+            &External("..%2F..%2F..%2Fetc%2Fpasswd".into()),
+            &External("https://example.org/remote.png".into()),
+            &External("file:///etc/passwd".into()),
+            &Part("OEBPS/images/gone.png".into()),
+            &Part("OEBPS/images/a b.png".into()),
+            &Part("OEBPS/images/cover.jpg".into()),
+        ]
+    );
+    let ids: Vec<&str> = read.media.iter().map(|m| m.figure.as_str()).collect();
+    assert_eq!(ids[8], "figure-0-9");
+    // One image drawn three times is one picture to read.
+    assert_eq!(fluree_doc_model::pictures(read.media).len(), 7);
+}
+
+#[test]
+fn a_book_of_thousands_of_images_spends_each_figure() {
+    let body = "<p><img src=\"../images/one.png\"/></p>".repeat(5_000);
+    let book = book_of(&body, &[("OEBPS/images/one.png", b"png")]);
+    let read = parse(&book).unwrap();
+    assert_eq!(read.media.len(), 5_000);
+    assert_eq!(fluree_doc_model::pictures(read.media).len(), 1);
+    // Each figure and its image are spent: the same book drawing images
+    // its sources hold (`data:`, no figure), sources as long, spends less
+    // by at least an image a figure.
+    let inline = "data:image/x;b,AA";
+    assert_eq!(inline.len(), "../images/one.png".len());
+    let plain = book_of(&body.replace("../images/one.png", inline), &[]);
+    let spent = |book: &[u8]| {
+        let mut b = Budget::default();
+        let left = b.memory_left();
+        let read = parse_within(book, &mut b).unwrap();
+        (left - b.memory_left(), read.media.len())
+    };
+    let ((with, n), (without, none)) = (spent(&book), spent(&plain));
+    assert_eq!((n, none), (5_000, 0));
+    assert!(
+        with >= without + 5_000 * fluree_doc_model::budget::MEDIA_BYTES,
+        "{with} {without}"
+    );
 }

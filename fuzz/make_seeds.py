@@ -307,7 +307,10 @@ def xps() -> list[tuple[str, bytes]]:
 def epub() -> list[tuple[str, bytes]]:
     """A book of two chapters read in the spine's order, not the manifest's,
     one under an escaped name, a page the spine skips (`linear="no"`), a
-    cover that is no page, and the package's title, creators and dates."""
+    cover that is no page, and the package's title, creators and dates.
+    Its pages draw a picture twice, by a source relative to the page and
+    one from the package's root, and name images it does not hold: one
+    past its root, one on the web."""
     container = (
         '<?xml version="1.0"?><container version="1.0" '
         'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
@@ -338,12 +341,15 @@ def epub() -> list[tuple[str, bytes]]:
     one = page.format(
         "One",
         "<h1>Chapter One</h1><p>The pilot starts in <em>May</em>.</p>"
-        "<ul><li>sign the order</li><li>book the kickoff</li></ul>",
+        "<ul><li>sign the order</li><li>book the kickoff</li></ul>"
+        '<p>The site <img src="../images/site%20plan.png" alt="Site plan"/></p>'
+        '<p><img src="../../../etc/passwd"/><img src="https://example.org/a.png"/></p>',
     )
     two = page.format(
         "Two",
         "<h1>Chapter Two</h1><p>It runs to June.</p><table><tr><th>Region</th>"
-        "<th>Amount</th></tr><tr><td>North</td><td>12</td></tr></table>",
+        "<th>Amount</th></tr><tr><td>North</td><td>12</td></tr></table>"
+        '<div><img src="/OEBPS/images/site plan.png"/></div>',
     )
     parts = [
         ("mimetype", b"application/epub+zip"),
@@ -353,6 +359,7 @@ def epub() -> list[tuple[str, bytes]]:
         ("OEBPS/text/chapter two.xhtml", two.encode()),
         ("OEBPS/text/note.xhtml", page.format("Note", "<p>A footnote page.</p>").encode()),
         ("OEBPS/images/cover.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        ("OEBPS/images/site plan.png", png(8, 6)),
     ]
     return [("seed.epub", zipped(parts, stored_first=True))]
 

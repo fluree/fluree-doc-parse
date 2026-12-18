@@ -311,14 +311,7 @@ pub fn read_with(
         Kind::Ppt => read_ppt(&data, images)?,
         // A book: its spine's pages in reading order, each read as a web
         // page is.
-        Kind::Epub => {
-            let read = fluree_doc_epub::parse(&data).map_err(reader)?;
-            Reading {
-                elements: read.elements,
-                notes: declared(read.info),
-                left_out: read.left_out,
-            }
-        }
+        Kind::Epub => read_epub(&data, images)?,
         // A Word 97-2003 document's text, through its piece table, and
         // what its summary information declares.
         Kind::Doc => {
@@ -488,6 +481,35 @@ fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
             ..Default::default()
         },
         left_out: Vec::new(),
+    })
+}
+
+/// A book: its spine's pages in reading order, each read as a web page is.
+/// An image a page draws is read as a DOCX's picture is, its text placed
+/// after its figure, from the package opened once.
+fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadError> {
+    let mut pkg = fluree_doc_epub::Package::open(data)
+        .map_err(|e| reader(fluree_doc_epub::EpubError::Zip(e)))?;
+    let mut budget = Budget::default();
+    let book = fluree_doc_epub::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
+    let mut elements = book.elements;
+    let pkg = std::cell::RefCell::new(pkg);
+    let media = images.read(
+        book.media,
+        &mut |part| fluree_doc_epub::read_media_head(&mut pkg.borrow_mut(), part),
+        &mut |part| fluree_doc_epub::read_media(&mut pkg.borrow_mut(), part),
+        &mut budget,
+    );
+    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    Ok(Reading {
+        elements,
+        notes: Notes {
+            unread_images: media.unread,
+            ocr: media.ocr,
+            info: book.info,
+            ..Default::default()
+        },
+        left_out: book.left_out,
     })
 }
 

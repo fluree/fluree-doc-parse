@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Output changes (EPUB):** an image a book's page draws (`<img src>`, an
+  SVG `<image>`) is a `doco:Figure` after the paragraph, list item or table
+  holding it, its text its `alt`, its id `figure-0-<n>`, `n` counted through
+  the book; its image is listed as media, by the part its source names
+  relative to the page, and read as a DOCX picture's is (OCR,
+  `--ocr-words`, `--tier-results`, a model), the text read after the figure,
+  or listed in `doc:unreadImages`. A book's images were left out before. A
+  source naming anything outside the package (a URL, `file:`, a path
+  climbing above its root) is a figure whose image is not in the file, never
+  read; a `data:` image, or one the page hides, is no figure.
+  `fluree_doc_epub::Epub` gains `media`, and `parse_package_within` reads an
+  opened package; `fluree_doc_html::parse_with_images_within` reads a page
+  with the images it draws.
 - **Output changes (OpenDocument):** a picture in an `.odt`, `.ods` or
   `.odp` is a `doco:Figure` where it is read (after the paragraph it is
   anchored to, after the table whose cell holds it, in a slide's order, on a

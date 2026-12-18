@@ -196,7 +196,10 @@ impl fluree_doc_read::ImagesReader for Reads {
     ) -> fluree_doc_read::ImagesRead {
         let mut out = fluree_doc_read::ImagesRead::default();
         for picture in fluree_doc_model::pictures(media) {
-            let part = picture.source.part().expect("a part of the package");
+            // Nothing outside the file is read.
+            let Some(part) = picture.source.part() else {
+                continue;
+            };
             self.heads.push(head(part).unwrap());
             self.lengths.push(bytes(part).unwrap().len());
             let text = format!("seen {part}");
@@ -324,4 +327,52 @@ fn each_formats_picture_is_read_after_its_figure() {
         assert!(reading.notes.unread_images.is_empty(), "{path}");
         assert_eq!(reading.notes.ocr.len(), 1, "{path}");
     }
+}
+
+#[test]
+fn a_books_picture_is_read_after_each_figure_and_nothing_outside_it_is() {
+    let book = seed("epub/seed.epub");
+    let reading = read(
+        book.clone(),
+        Kind::Epub,
+        &Hint::default(),
+        &Options::default(),
+    )
+    .unwrap();
+    let unread: Vec<(&str, &str)> = reading
+        .notes
+        .unread_images
+        .iter()
+        .map(|u| (u.reason.as_str(), u.part.as_str()))
+        .collect();
+    let part = "OEBPS/images/site plan.png";
+    // Each figure, by the picture it draws: the one the book holds, then
+    // what its pages name outside it, by the name they give.
+    assert_eq!(
+        unread,
+        [
+            ("NotRead", part),
+            ("NotRead", part),
+            ("NotRead", "../../../etc/passwd"),
+            ("NotRead", "https://example.org/a.png"),
+        ]
+    );
+    // The one picture the book holds read once, its text after both figures.
+    let mut images = Reads::default();
+    let reading = fluree_doc_read::read_with(
+        book,
+        Kind::Epub,
+        &Hint::default(),
+        &Options::default(),
+        &mut images,
+    )
+    .unwrap();
+    assert_eq!(images.heads.len(), 1);
+    assert!(images.heads[0].starts_with(b"\x89PNG"));
+    let els = &reading.elements;
+    let seen = format!("seen {part}");
+    let after: Vec<usize> = (1..els.len()).filter(|&i| els[i].text == seen).collect();
+    assert_eq!(after.len(), 2, "{els:#?}");
+    assert!(after.iter().all(|&i| els[i - 1].kind == "doco:Figure"));
+    assert_eq!(els[after[0] - 1].text, "Site plan");
 }

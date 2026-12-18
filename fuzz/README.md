@@ -19,13 +19,13 @@ not.
 | `xlsb` | Excel binary workbook | `fluree_doc_xls::parse_xlsb` |
 | `doc` | Word 97-2003 | `fluree_doc_doc::parse` |
 | `ppt` | PowerPoint 97-2003, and its pictures | `fluree_doc_ppt::parse_with_media`, `read_media` |
-| `odf` | `.odt`, `.ods`, `.odp` | `fluree_doc_odf::parse_with_info` |
+| `odf` | `.odt`, `.ods`, `.odp`, and their pictures | `fluree_doc_odf::parse_package_within`, `read_media` |
 | `rtf` | RTF | `fluree_doc_rtf::parse_with_info` |
-| `epub` | EPUB | `fluree_doc_epub::parse` |
+| `epub` | EPUB, and the pictures its pages draw | `fluree_doc_epub::parse`, `read_media` |
 | `xps` | XPS and OpenXPS, their pictures, the page analysis | `fluree_doc_xps::parse`, `read_image`, `fluree_doc_pdf::document::analyze` |
 | `docx` | Word, with notes and comments, and its pictures | `fluree_doc_docx::parse_with_media`, `read_media` |
 | `xlsx` | Excel, and its pictures | `fluree_doc_xlsx::parse_with_media`, `read_media` |
-| `pptx` | PowerPoint | `fluree_doc_pptx::parse_with_info` |
+| `pptx` | PowerPoint, and its pictures | `fluree_doc_pptx::parse_package_within`, `read_media` |
 | `pdf` | PDF: outline, metadata, notes, embedded files, links; the extraction and analysis of a document of at most four pages | `convert`'s pipeline without OCR or a model |
 | `html` | a web page, and an e-mail's HTML body | `fluree_doc_html::decode`, `parse`, `info`, `parse_with_quote_depth` |
 | `markdown` | Markdown, as UTF-8 | `fluree_doc_markdown::parse` |

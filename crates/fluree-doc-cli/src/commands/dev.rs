@@ -1203,6 +1203,7 @@ pub(crate) fn render_routed(
             Kind::Ppt => Some(ppt_crops),
             Kind::Pptx => Some(pptx_crops),
             Kind::Odf => Some(odf_crops),
+            Kind::Epub => Some(epub_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1584,6 +1585,24 @@ fn odf_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
     media_crops(
         odf.media,
         &mut |part| fluree_doc_odf::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// An EPUB's crops ([`media_crops`]): each image its pages draw,
+/// `<stem>_m<n>.png` for the figure `figure-0-<n>`, with its package part,
+/// read from its package, opened once; one outside the package is never
+/// read.
+fn epub_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_epub::Package::open(bytes)
+        .map_err(|e| fluree_doc_epub::EpubError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let book =
+        fluree_doc_epub::parse_package_within(&mut pkg, &mut budget).map_err(|e| e.to_string())?;
+    media_crops(
+        book.media,
+        &mut |part| fluree_doc_epub::read_media(&mut pkg, part),
         stem,
         outdir,
     )
