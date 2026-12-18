@@ -2,24 +2,25 @@
 //! separated and cut into parts each a model takes inline, and, for a
 //! video, its frames at its shot changes, each a picture placed at its time.
 //!
-//! [`split`] does the cutting, without a network call and without decoding
-//! the sound:
+//! [`split`] does the cutting without a network call and without decoding
+//! anything; [`split_with`] is given an ffmpeg to decode with, which the
+//! frames need, and the sound only where no model takes its codec:
 //!
 //! - **The sound** of a video is copied out of its container into a file
 //!   of its own codec ([`audio`]): AAC as ADTS, Opus and Vorbis as Ogg, MP3
 //!   as its frames, FLAC as FLAC, PCM as WAV. A codec no provider takes
-//!   (AC-3, DTS, WMA…) is not separated, and [`Split::audio_left_out`] says
-//!   why. The sound, or a recording that is sound alone, is then cut into
+//!   (AC-3, DTS, WMA…) is decoded by ffmpeg into FLAC, 16 kHz and mono,
+//!   what a model hears; without one, [`Split::audio_left_out`] says why it
+//!   is missing. The sound, or a recording that is sound alone, is then cut into
 //!   [`Part`]s at its frames' boundaries, each under the inline request limit
 //!   ([`Options::max_request_bytes`]) and [`Options::max_duration_ms`], each
 //!   with its offset: what the model times in a part is put back on the
 //!   whole's timeline ([`Split::place`]), and a turn a part's end cut goes
 //!   on in the next part's first turn when the same speaker goes on.
-//! - **The frames** of a video are chosen among its keyframes
-//!   ([`frames`](self::frames)): one at each shot change, at least one a
-//!   minute, at most one every five seconds, decoded one at a time with
-//!   the decoder its codec has in this build ([`decode`]), each kept frame
-//!   a JPEG at most 768 pixels on its long side. Each is placed as a
+//! - **The frames** of a video are chosen as ffmpeg decodes it
+//!   ([`frames`](self::frames)): one at each change of picture, at least one
+//!   a minute, at most one every five seconds, each kept frame a JPEG at
+//!   most 768 pixels on its long side. Each is placed as a
 //!   `doco:Figure` at its time; the text it shows and its description are
 //!   read as any document's placed pictures are ([`Split::media`],
 //!   [`Split::frame_bytes`]), and [`time_frame_readings`] puts what was read
@@ -34,14 +35,12 @@ mod avi;
 mod avi_write;
 pub(crate) mod bmff;
 mod chunk;
-pub(crate) mod decode;
 pub(crate) mod demux;
 mod flv;
 mod frames;
 pub(crate) mod mkv;
 mod mp4_write;
 mod ogg;
-mod picture;
 mod segment;
 mod ts;
 mod webm;
@@ -54,7 +53,9 @@ use crate::answer::{place_parts, PartAnswer, Reading};
 use crate::probe::{probe_as, Container, Probe};
 use crate::request::{request, Options, Request};
 use crate::{probe, MediaError, Model};
-use fluree_doc_model::{Element, Media, MediaSource, TimeSpan, DESCRIPTION};
+use fluree_doc_ffmpeg::{Ffmpeg, Track as FfmpegTrack};
+use fluree_doc_model::{Element, FrameReading, Media, MediaSource, TimeSpan, DESCRIPTION};
+use std::path::Path;
 
 /// The longest recording split by default: four hours, sixteen parts of
 /// fifteen minutes or more. A part's answer is bounded as one call's is;
@@ -166,7 +167,7 @@ impl Part {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cut {
     /// Its sound separated and cut into parts ([`split()`]), a video's
-    /// frames chosen among its keyframes.
+    /// frames chosen apart.
     Sound,
     /// A video cut at its keyframes into segments, each a video of its own,
     /// picture and sound ([`segment()`]).
@@ -184,11 +185,17 @@ pub struct Split {
     pub parts: Vec<Part>,
     /// Why its sound was not separated, when it has sound.
     pub audio_left_out: Option<String>,
+    /// What decoded its sound, with its version, where it is not cut as the
+    /// recording holds it.
+    pub sound_decoder: Option<String>,
     /// Its frames kept, in time order. Each is figure `figure-0-<n>`, `n`
     /// from 1 ([`Split::media`]).
     pub frames: Vec<Frame>,
     /// Why no frame was looked for, when it has pictures.
     pub frames_left_out: Option<String>,
+    /// How its frames were chosen, as a reading records it; `None` where
+    /// none were looked for.
+    pub frame_reading: Option<FrameReading>,
     /// What looking for frames came to.
     pub frame_report: FrameReport,
     /// How it was cut: what its parts are.
@@ -250,9 +257,43 @@ fn part_budget(options: &Options, container: Container, video: bool) -> Result<u
     Ok(room)
 }
 
+/// The most bytes of FLAC taken of a sound ffmpeg decodes: 512 MiB, past
+/// four hours of it.
+const MAX_DECODED: u64 = 512 << 20;
+
+/// What decodes for [`split_with`].
+#[derive(Debug, Clone, Copy)]
+pub struct Decoder<'a> {
+    /// The ffmpeg that decodes, or why there is none, which is said of
+    /// whatever is then left out.
+    pub ffmpeg: Result<&'a Ffmpeg, &'a fluree_doc_ffmpeg::Error>,
+    /// The file the recording is, which ffmpeg then reads itself; `None`
+    /// for one in memory alone, of which it is given a private copy.
+    pub path: Option<&'a Path>,
+}
+
+/// Cut the recording `data`, decoding nothing: its sound into parts. A
+/// video's frames are left out ([`Split::frames_left_out`]): they are read
+/// by [`split_with`].
+pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
+    cut(data, options, None)
+}
+
 /// Cut the recording `data`: its sound into parts, its frames chosen. See
 /// the module's documentation.
-pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
+pub fn split_with(
+    data: &[u8],
+    options: &SplitOptions,
+    decoder: &Decoder<'_>,
+) -> Result<Split, MediaError> {
+    cut(data, options, Some(decoder))
+}
+
+fn cut(
+    data: &[u8],
+    options: &SplitOptions,
+    decoder: Option<&Decoder<'_>>,
+) -> Result<Split, MediaError> {
     let probe = probe(data)?;
     let duration = probe.duration_ms.ok_or(MediaError::NoDuration {
         container: probe.container,
@@ -267,8 +308,10 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
         probe: probe.clone(),
         parts: Vec::new(),
         audio_left_out: None,
+        sound_decoder: None,
         frames: Vec::new(),
         frames_left_out: None,
+        frame_reading: None,
         frame_report: FrameReport::default(),
         cut: Cut::Sound,
     };
@@ -276,28 +319,35 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
         probe.container,
         Container::Wav | Container::MpegAudio | Container::Adts | Container::Flac | Container::Ogg
     );
-    let (sound, video) = if alone {
-        if probe.has_video() {
-            out.frames_left_out = Some(format!("pictures in {} are not read", probe.container));
-        }
-        (
-            Some(Ok(audio::Extracted {
-                container: probe.container,
-                bytes: Vec::new(),
-            })),
-            None,
-        )
+    // What ffmpeg is given, made once, and only where it is needed: a copy
+    // of a recording in memory is a file written.
+    let held = std::cell::OnceCell::new();
+    let decode = |what: &str| -> Result<(&Ffmpeg, &fluree_doc_ffmpeg::Input<'_>), String> {
+        let d = decoder.ok_or_else(|| format!("{what} is decoded by ffmpeg, and none is given"))?;
+        let ffmpeg = d
+            .ffmpeg
+            .map_err(|e| format!("{what} is decoded by ffmpeg: {e}"))?;
+        held.get_or_init(|| frames::input(data, d.path, probe.container))
+            .as_ref()
+            .map(|input| (ffmpeg, input))
+            .map_err(|e| e.to_string())
+    };
+    let sound = if alone && probe.has_video() {
+        Some(Err(format!(
+            "its sound is not separated from its pictures, in {}",
+            probe.container
+        )))
+    } else if alone {
+        Some(Ok(audio::Extracted {
+            container: probe.container,
+            bytes: Vec::new(),
+        }))
     } else {
         match demux::demux(data, probe.container) {
-            Ok(d) => {
-                let sound = d.audio.map(|s| audio::extract(data, &s));
-                (sound, d.video)
-            }
-            Err(e) => {
-                let why = format!("its packets could not be read: {}", e.0);
-                out.frames_left_out = probe.has_video().then(|| why.clone());
-                (probe.has_audio().then_some(Err(why)), None)
-            }
+            Ok(d) => d.audio.map(|s| audio::extract(data, &s)),
+            Err(e) => probe
+                .has_audio()
+                .then(|| Err(format!("its packets could not be read: {}", e.0))),
         }
     };
     // Its speech not asked for (read from its subtitles), its sound holds
@@ -307,6 +357,23 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
             out.audio_left_out = Some("its speech is not asked for".into());
             None
         }
+        // Not a sound a model takes as it is: decoded, as one it does.
+        Some(Err(why)) if decoder.is_some() => Some(
+            decode("it")
+                .and_then(|(ffmpeg, input)| {
+                    ffmpeg
+                        .flac(input, FfmpegTrack::Nth(0), MAX_DECODED)
+                        .map_err(|e| e.to_string())
+                })
+                .map(|bytes| {
+                    out.sound_decoder = decoder.and_then(|d| d.ffmpeg.ok()).map(Ffmpeg::label);
+                    audio::Extracted {
+                        container: Container::Flac,
+                        bytes,
+                    }
+                })
+                .map_err(|e| format!("{why}; {e}")),
+        ),
         s => s,
     };
     match sound {
@@ -365,29 +432,38 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
         Some(Err(why)) => out.audio_left_out = Some(why),
         None => {}
     }
-    if let Some(v) = video {
+    if probe.has_video() {
         if !options.pictures {
             out.frames_left_out = Some("frames were not asked for".into());
         } else {
-            match decode::for_stream(&v, options.frames.max_side) {
-                Ok(mut dec) => {
-                    let end_us = v.end_us().max(duration.saturating_mul(1000));
-                    let (frames, report) =
-                        frames::select(data, &v, dec.as_mut(), &options.frames, end_us);
+            match decode("its picture") {
+                Ok((ffmpeg, input)) => {
+                    let (frames, report) = frames::select(ffmpeg, input, &options.frames, duration);
                     if frames.is_empty() {
-                        out.frames_left_out = Some(match &report.first_error {
+                        out.frames_left_out = Some(match &report.error {
                             Some(e) => format!("no frame could be decoded: {e}"),
-                            None => "no keyframe could be found".into(),
+                            None => "it shows no frame".into(),
                         });
                     }
+                    let end = if report.cut_short {
+                        frames.last().map_or(0, |f| f.time_ms)
+                    } else {
+                        report.stopped_at_ms.unwrap_or(duration)
+                    };
+                    out.frame_reading = Some(FrameReading {
+                        time: TimeSpan::new(0, end),
+                        decoder: ffmpeg.label(),
+                        threshold: options.frames.threshold,
+                        min_gap_ms: options.frames.min_gap_ms,
+                        max_gap_ms: options.frames.max_gap_ms,
+                        frames: frames.len(),
+                    });
                     out.frames = frames;
                     out.frame_report = report;
                 }
                 Err(why) => out.frames_left_out = Some(why),
             }
         }
-    } else if probe.has_video() && out.frames_left_out.is_none() {
-        out.frames_left_out = Some(format!("pictures in {} are not read", probe.container));
     }
     if out.parts.is_empty() && out.frames.is_empty() {
         let mut whys: Vec<&str> = [
@@ -460,6 +536,7 @@ impl Split {
                 offset_ms: p.offset_ms,
                 request: r,
                 bytes: p.bytes.len() as u64,
+                decoder: self.sound_decoder.as_deref(),
                 answer: a.as_deref().map_err(String::clone),
             })
             .collect();
@@ -471,15 +548,14 @@ impl Split {
                 let figure = Element {
                     figure: Some(frame_figure(i + 1)),
                     time: Some(TimeSpan::new(f.time_ms, f.end_ms)),
-                    ..Element::new("doco:Figure", "", "rust", "keyframe")
+                    ..Element::new("doco:Figure", "", "rust", "frame")
                 };
                 (f.time_ms, 1, f.end_ms, figure)
             })
             .collect();
-        if parts.is_empty() {
-            return place_parts(&[], figures, model);
-        }
-        place_parts(&parts, figures, model)
+        let mut reading = place_parts(&parts, figures, model)?;
+        reading.notes.frames.extend(self.frame_reading.clone());
+        Ok(reading)
     }
 }
 
@@ -542,15 +618,16 @@ pub fn time_frame_readings(elements: &mut [Element]) {
     }
 }
 
-/// Split `data` ([`split`]) and read its parts with `model`, one call
+/// Split `data` ([`split_with`]) and read its parts with `model`, one call
 /// each: the reading, its frames placed as figures, and the split, whose
 /// frames the caller reads as pictures ([`Split::media`]).
 pub fn read_split(
     data: &[u8],
     options: &SplitOptions,
+    decoder: &Decoder<'_>,
     model: &dyn Model,
 ) -> Result<(Reading, Split), MediaError> {
-    let s = split(data, options)?;
+    let s = split_with(data, options, decoder)?;
     let requests = s.requests(&options.request)?;
     let answers: Vec<Result<String, String>> = s
         .parts

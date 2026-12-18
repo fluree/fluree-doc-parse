@@ -284,7 +284,7 @@ pub(crate) fn sniff_key(codec: Codec, frame: &[u8]) -> bool {
     match codec {
         Codec::Vp8 => frame.first().is_some_and(|b| b & 1 == 0),
         Codec::H264 => {
-            super::decode::annexb_nals(frame).any(|n| n.first().is_some_and(|b| b & 0x1F == 5))
+            super::demux::annexb_nals(frame).any(|n| n.first().is_some_and(|b| b & 0x1F == 5))
         }
         _ => false,
     }

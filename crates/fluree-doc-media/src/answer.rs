@@ -674,6 +674,7 @@ pub fn place(
                 height: None,
                 duration_ms: Some(duration),
             },
+            decoder: None,
         }],
         ..Notes::default()
     };
@@ -691,6 +692,8 @@ pub(crate) struct PartAnswer<'a> {
     pub(crate) offset_ms: u64,
     pub(crate) request: &'a Request,
     pub(crate) bytes: u64,
+    /// What decoded the sound it was sent as, where it was decoded.
+    pub(crate) decoder: Option<&'a str>,
     pub(crate) answer: Result<&'a str, String>,
 }
 
@@ -732,6 +735,7 @@ pub(crate) fn place_parts(
                         height: None,
                         duration_ms: Some(p.request.duration_ms),
                     },
+                    decoder: p.decoder.map(String::from),
                 });
             }
             Err(e) => {
@@ -853,6 +857,7 @@ mod tests {
                 offset_ms: k as u64 * 15_000,
                 request: &r,
                 bytes: 1,
+                decoder: None,
                 answer: Ok(a.as_str()),
             })
             .collect();

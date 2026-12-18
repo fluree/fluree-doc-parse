@@ -5,9 +5,9 @@
 //! and the file is no larger than the track.
 //!
 //! Other codecs (AC-3, E-AC-3, DTS, Windows Media Audio, AMR, ALAC) are
-//! not separated: no provider takes them, and turning them into what one
-//! takes means decoding them, which this crate does not do (the one pure
-//! Rust decoder of most of them, `symphonia`, is under the MPL).
+//! not separated so: no provider takes them, and turning them into what one
+//! takes means decoding them, which ffmpeg does where it is installed
+//! ([`super::split_with`]).
 
 use super::demux::{Codec, Pcm, Stream};
 use super::ogg;
@@ -76,8 +76,7 @@ pub(crate) fn not_separated(codec: &str) -> String {
     }
     format!(
         "its {codec} sound is not separated: no provider takes {codec}, and making it a format \
-         one takes means decoding it, which this crate does not do (no decoder of it under a \
-         permissive licence is written in pure Rust)"
+         one takes means decoding it"
     )
 }
 

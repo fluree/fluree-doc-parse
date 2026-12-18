@@ -6,8 +6,8 @@
 //! media file's sample tables, an AVI file's `idx1`), or by walking its
 //! packets (Matroska's blocks, Ogg's pages, a transport stream's packets),
 //! no packet's payload read. Only the first audio track and the first video
-//! track are kept: one is what is separated, the other where frames come
-//! from.
+//! track are kept: one is what is separated, the other what a video is cut
+//! into segments by.
 //!
 //! Every packet lies within the file, and is not empty: a table pointing
 //! past the end, a size that overflows, is cut where the file stops being
@@ -74,7 +74,6 @@ pub(crate) enum Codec {
     Vorbis,
     Flac,
     Pcm(Pcm),
-    Av1,
     Vp8,
     H264,
     Other,
@@ -89,8 +88,7 @@ pub(crate) struct Stream {
     pub(crate) name: String,
     /// The codec's configuration: AAC's AudioSpecificConfig, the Opus
     /// identification header (`OpusHead`), FLAC's metadata blocks
-    /// (STREAMINFO first, no `fLaC`), H.264's `avcC` record, AV1's
-    /// configuration OBUs. Empty where there is none.
+    /// (STREAMINFO first, no `fLaC`), H.264's `avcC` record. Empty where there is none.
     pub(crate) config: Vec<u8>,
     /// Vorbis' three header packets.
     pub(crate) headers: Vec<Vec<u8>>,
@@ -420,16 +418,57 @@ pub(crate) fn codec_of(name: &str) -> Codec {
         "Opus" => Codec::Opus,
         "Vorbis" => Codec::Vorbis,
         "FLAC" => Codec::Flac,
-        "AV1" => Codec::Av1,
         "VP8" => Codec::Vp8,
         "H.264" => Codec::H264,
         _ => Codec::Other,
     }
 }
 
+/// The NAL units of an H.264 Annex B stream (start codes `00 00 01` or
+/// `00 00 00 01` before each), their start codes left out.
+pub(crate) fn annexb_nals(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= b.len() && starts.len() < 4096 {
+        if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let ends: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .map(|&s| {
+            let mut e = s - 3;
+            while e > 0 && b[e - 1] == 0 {
+                e -= 1;
+            }
+            e
+        })
+        .chain(std::iter::once(b.len()))
+        .collect();
+    starts
+        .into_iter()
+        .zip(ends)
+        .filter(|(s, e)| s < e)
+        .map(move |(s, e)| &b[s..e])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annex_b_nal_units_are_split_at_their_start_codes() {
+        let b = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 4, 5,
+        ];
+        let nals: Vec<&[u8]> = annexb_nals(&b).collect();
+        assert_eq!(nals, vec![&[0x67, 1, 2][..], &[0x68, 3], &[0x65, 4, 5]]);
+        assert_eq!(annexb_nals(&[1, 2, 3]).count(), 0);
+    }
 
     #[test]
     fn a_packet_past_the_file_or_empty_is_not_listed() {

@@ -213,7 +213,6 @@ fn track(data: &[u8], t: &El, steps: &mut usize) -> Option<(u64, Stream)> {
         Codec::Vorbis => s.headers = xiph_headers(private).unwrap_or_default(),
         // FLAC's private data is the file's opening: `fLaC`, its blocks.
         Codec::Flac => s.config = private.strip_prefix(b"fLaC").unwrap_or(private).to_vec(),
-        Codec::Av1 => s.config = private.get(4..).unwrap_or_default().to_vec(),
         _ => s.config = private.to_vec(),
     }
     // A track whose frames are compressed or encrypted: header stripping

@@ -61,26 +61,25 @@ ffmpeg -f lavfi -i sine=frequency=440:duration=2:sample_rate=8000 -ac 1 -c:a lib
 ffmpeg -f lavfi -i sine=frequency=440:duration=1:sample_rate=32000 -ac 1 -c:a ac3 -b:a 32k ac3.mkv
 ```
 
-`cuts*` are four shots of ten seconds, one frame a second, 128 × 72: a
-moving test card (`testsrc2`), colour bars (`smptebars`), a fractal zoom
-(`mandelbrot`) and a colour test card (`rgbtestsrc`), so the cuts are at 10,
-20 and 30 s; a keyframe every four seconds and one at each cut. `sparse-*`
-are 130 seconds of one moving test card with a single keyframe, at the
-start, so the frames at each minute are decoded from it.
+`slides.mp4` is a hundred seconds of slides, 320 × 180 at two frames a
+second: a title and a line of black text on one white ground, replaced at
+10, 20, 30 and 33 s, the last left to the end. It is the change of picture
+hardest to see, since most of the picture stays as it was. `sparse-h264.mp4` is 130
+seconds of one moving test card with a single keyframe, at the start: no
+place to cut it, and the frames at each minute are decoded from there.
 
 ```sh
-S="size=128x72:rate=1"
-CUTS="-f lavfi -i testsrc2=$S:duration=10 -f lavfi -i smptebars=$S:duration=10 \
-  -t 10 -f lavfi -i mandelbrot=$S -f lavfi -i rgbtestsrc=$S:duration=10 \
-  -filter_complex [0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v] -map [v]"
-K="-g 4 -force_key_frames 0,10,20,30"
-ffmpeg $CUTS -c:v libvpx -b:v 10k -crf 50 -qmax 63 $K cuts.webm
-ffmpeg $CUTS -c:v libaom-av1 -cpu-used 8 -crf 60 $K cuts-av1.mp4
-ffmpeg $CUTS -c:v libx264 -preset ultrafast -crf 45 $K -pix_fmt yuv420p cuts-h264.mp4
-T="-f lavfi -i testsrc2=size=64x36:rate=1:duration=130"
-ffmpeg $T -c:v libx264 -preset ultrafast -crf 51 -pix_fmt yuv420p \
-  -x264-params keyint=1000:min-keyint=1000:scenecut=0 sparse-h264.mp4
-ffmpeg $T -c:v libaom-av1 -cpu-used 8 -crf 63 -g 1000 -keyint_min 1000 sparse-av1.mkv
+T() { echo "drawtext=font=DejaVu Sans:fontsize=$4:x=20:y=$3:text='$1':enable='$2'"; }
+L() { echo "$(T "$1" "$3" 20 22),$(T "$2" "$3" 70 12)"; }
+ffmpeg -f lavfi -i "color=c=white:s=320x180:r=2:d=100,\
+$(L 'Quarterly results' 'Revenue grew in every region' 'lt(t,10)'),\
+$(L 'Outlook for next year' 'Two products are planned' 'between(t,10,19.9)'),\
+$(L 'Hiring plan' 'Ten engineers and a designer' 'between(t,20,29.9)'),\
+$(L Risks 'Supply and currency' 'between(t,30,32.9)'),\
+$(L Questions 'Thank you for listening' 'gte(t,33)')" \
+  -c:v libx264 -preset veryslow -crf 36 -g 20 -pix_fmt yuv420p slides.mp4
+ffmpeg -f lavfi -i testsrc2=size=64x36:rate=1:duration=130 -c:v libx264 -preset ultrafast \
+  -crf 51 -pix_fmt yuv420p -x264-params keyint=1000:min-keyint=1000:scenecut=0 sparse-h264.mp4
 ```
 
 `seg*` are four seconds of a moving test card, 64 × 48 at ten frames a

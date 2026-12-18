@@ -368,6 +368,12 @@ fn said(line: &str) -> Option<Said> {
     };
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     let text = text.trim();
+    // Said of sound Matroska holds while the file is opened, whatever is
+    // read of it, and of nothing wrong: a packet the decoder refuses is
+    // said in other words.
+    if text == "opus: Error parsing Opus packet header." {
+        return None;
+    }
     (!text.is_empty()).then(|| Said::Error(text.to_string()))
 }
 
@@ -540,5 +546,6 @@ mod tests {
         assert_eq!(all[0], "aac: bad[0m frame");
         assert_eq!(all[1].len(), LINE);
         assert_eq!(all[2], "last");
+        assert!(said("[opus @ 0x55d0] Error parsing Opus packet header.").is_none());
     }
 }

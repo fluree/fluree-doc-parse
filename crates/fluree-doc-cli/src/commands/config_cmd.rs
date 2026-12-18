@@ -98,6 +98,10 @@ fn show() -> i32 {
         };
         println!("         calls {}{from}", auth.service());
     }
+    match l.config.media.ffmpeg() {
+        Ok(f) => println!("ffmpeg   {}   ({})", f.path().display(), f.version()),
+        Err(e) => println!("ffmpeg   {e}"),
+    }
     // What a document may take, the environment over the file; what of
     // the file's `[limits]` is not taken, said as every command says it.
     for w in l.config.limits.warnings() {

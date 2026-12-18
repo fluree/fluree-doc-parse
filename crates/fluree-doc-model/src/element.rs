@@ -895,6 +895,31 @@ pub struct TranscriptionReading {
     pub prompt: String,
     /// What was sent, with its duration.
     pub sent: Sent,
+    /// What decoded the sound first, with its version (`ffmpeg 8.0.1`),
+    /// where it was not sent as the recording holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoder: Option<String>,
+}
+
+/// A video's pictures looked through for the frames worth reading: what
+/// decoded them, by which rule frames were kept, and how many were. The
+/// frames themselves are `doco:Figure` elements placed in time.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameReading {
+    /// The stretch of the recording looked through: all of it, unless the
+    /// most frames were kept, or the decoder failed, before its end.
+    pub time: TimeSpan,
+    /// What decoded them, with its version: `ffmpeg 8.0.1`.
+    pub decoder: String,
+    /// The scene score a change of picture is told by, from 0 to 1.
+    pub threshold: f64,
+    /// The least time between two frames kept, in milliseconds.
+    pub min_gap_ms: u64,
+    /// The most time between two frames kept, in milliseconds.
+    pub max_gap_ms: u64,
+    /// How many were kept.
+    pub frames: usize,
 }
 
 /// A recording's speech read from its subtitles rather than heard by a
@@ -1113,6 +1138,8 @@ pub struct Notes {
     /// A recording's speech read from its subtitles, in place of a
     /// transcription.
     pub subtitles: Vec<SubtitleReading>,
+    /// The readings of a video's frames: how they were chosen.
+    pub frames: Vec<FrameReading>,
     /// Running header and footer text, kept once because it identifies the
     /// document even though it is noise inside the body.
     pub running_text: Vec<String>,
@@ -1130,6 +1157,7 @@ impl Notes {
             && self.descriptions.is_empty()
             && self.transcriptions.is_empty()
             && self.subtitles.is_empty()
+            && self.frames.is_empty()
             && self.running_text.is_empty()
             && self.info.is_empty()
             && self.attachments.is_empty()

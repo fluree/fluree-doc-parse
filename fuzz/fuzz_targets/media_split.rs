@@ -1,8 +1,7 @@
 //! A recording cut into parts and frames (`fluree_doc_media::split`): its
 //! packets listed from a container that may lie about them, its sound
-//! copied out and cut, its keyframes decoded. Whatever the input, each part
-//! cut reads back as a recording of its own, the parts follow one another,
-//! the frames kept are in time order and as far apart as asked; an AIFF
+//! copied out and cut. Whatever the input, each part cut reads back as a
+//! recording of its own, and the parts follow one another; an AIFF
 //! rewrapped as WAV reads back as WAV. A video cut at its keyframes
 //! (`fluree_doc_media::segment`): each segment written reads back as a
 //! recording, within its bounds, the segments in order. Its text tracks
@@ -12,7 +11,7 @@
 //! the recording.
 #![no_main]
 use fluree_doc_media::{
-    probe, probe_as, segment, sendable, split, Container, FrameOptions, Options, SplitOptions,
+    probe, probe_as, segment, sendable, split, Container, Options, SplitOptions,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -23,16 +22,10 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(probe(&sent).map(|q| q.container).ok(), Some(Container::Wav));
         }
     }
-    // Small parts, so that a small input is cut into several; few frames
-    // decoded, as a frame stating thousands of pixels a side is a second's
-    // work to decode.
-    let frames = FrameOptions::default()
-        .with_gaps(1_000, 4_000)
-        .with_max_frames(8)
-        .with_decode_limits(16, 16);
-    let options = SplitOptions::default()
-        .with_request(Options::default().with_max_duration_ms(2_000))
-        .with_frames(frames);
+    // Small parts, so that a small input is cut into several. No ffmpeg: a
+    // video's frames are its work, not this crate's.
+    let options =
+        SplitOptions::default().with_request(Options::default().with_max_duration_ms(2_000));
     segments(data);
     text_tracks(data);
     let Ok(s) = split(data, &options) else {
@@ -59,18 +52,7 @@ fuzz_target!(|data: &[u8]| {
             "a part cannot be sent: {part:?}"
         );
     }
-    assert!(s.frames.len() <= 8);
-    for w in s.frames.windows(2) {
-        assert!(
-            w[1].time_ms >= w[0].time_ms + 1_000 - 1,
-            "frames too close: {:?}",
-            s.frames
-        );
-    }
-    for f in &s.frames {
-        assert!(f.width <= 768 && f.height <= 768 && f.end_ms >= f.time_ms);
-        assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8]);
-    }
+    assert!(s.frames.is_empty());
 });
 
 /// Segments of two seconds and 64 KB at most: a small video is cut into

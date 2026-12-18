@@ -1112,8 +1112,15 @@ fn convert_media(
 ) -> Result<Rendered, String> {
     use fluree_doc_media::Model;
     let stem = src.stem;
-    // An AIFF of PCM is sent rewrapped as WAV, which the provider lists.
-    let (data, probe) = fluree_doc_media::sendable(data).map_err(|e| e.to_string())?;
+    // An AIFF of PCM is sent rewrapped as WAV, which the provider lists;
+    // one of another codec is read in parts, decoded.
+    let (data, probe) = match fluree_doc_media::sendable(data) {
+        Err(fluree_doc_media::MediaError::NotSendable { .. }) if !args.no_split => {
+            let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
+            (std::borrow::Cow::Borrowed(data), probe)
+        }
+        r => r.map_err(|e| e.to_string())?,
+    };
     let data = &*data;
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
@@ -1163,6 +1170,11 @@ fn convert_media(
                 );
             }
             return convert_segments(data, &probe, src, cfg, args, options, subtitles, quiet);
+        }
+        // Of no type the provider takes: its sound decoded into one it does,
+        // a video's frames read apart.
+        Err(fluree_doc_media::MediaError::NotSendable { .. }) if !args.no_split => {
+            return convert_split(data, &probe, src, cfg, args, options, subtitles, quiet)
         }
         Err(fluree_doc_media::MediaError::TooLong { .. }) if !args.no_split => {
             return convert_segments(data, &probe, src, cfg, args, options, subtitles, quiet)
@@ -1514,7 +1526,7 @@ fn convert_segments(
                     if upload {
                         "uploaded whole instead"
                     } else {
-                        "its sound is read in parts instead, its frames where this build decodes them"
+                        "its sound and its frames are read apart instead"
                     }
                 );
             }
@@ -1530,7 +1542,7 @@ fn convert_segments(
 
 /// A recording read in parts (`fluree_doc_media::split`): its sound cut
 /// into parts each one request takes inline, and a video's frames, kept at
-/// its shot changes, read as a document's pictures are (OCR, or
+/// its changes of picture, read as a document's pictures are (OCR, or
 /// `<stem>_m<n>.json` in `--tier-results`), what they show placed after
 /// each frame's figure at its time.
 ///
@@ -1553,7 +1565,14 @@ fn convert_split(
     if probe.has_audio() && options.speech {
         media_answer(cfg, args)?;
     }
-    let split = match fluree_doc_media::split(data, &split_options(args, options)) {
+    let ffmpeg = cfg.config.media.ffmpeg();
+    let decoder = fluree_doc_media::Decoder {
+        ffmpeg: ffmpeg.as_ref(),
+        // A file ffmpeg reads itself; a pipe given as one is read already,
+        // and an AIFF is not the WAV it was rewrapped as.
+        path: src.path.filter(|p| p.is_file()),
+    };
+    let split = match fluree_doc_media::split_with(data, &split_options(args, options), &decoder) {
         Ok(split) => split,
         // Its speech read from its subtitles and none of its frames
         // decoded: what it says is kept, and the picture said not read.
@@ -1697,11 +1716,16 @@ fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool) {
     }
     let r = &s.frame_report;
     eprintln!(
-        "note: {stem}: read in parts: {} part(s) of sound, {} frame(s) kept of {} keyframe(s)",
+        "note: {stem}: read in parts: {} part(s) of sound, {} frame(s) kept{}",
         s.parts.len(),
         s.frames.len(),
-        r.candidates
+        r.decoder
+            .as_deref()
+            .map_or(String::new(), |d| format!(" ({d})"))
     );
+    if let Some(d) = &s.sound_decoder {
+        eprintln!("note: {stem}: its sound is decoded by {d}, and sent as FLAC");
+    }
     match &s.audio_left_out {
         // Its speech read from its subtitles: its sound is left out on
         // purpose.
@@ -1714,23 +1738,24 @@ fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool) {
     if let Some(why) = &s.frames_left_out {
         eprintln!("warning: {stem}: its pictures are not read: {why}");
     }
-    if r.decode_errors > 0 {
-        eprintln!(
-            "warning: {stem}: {} frame(s) could not be decoded, skipped: {}",
-            r.decode_errors,
-            r.first_error.as_deref().unwrap_or("")
-        );
-    }
-    if r.gaps_left > 0 {
-        eprintln!(
-            "note: {stem}: {} stretch(es) of over a minute with no frame: its keyframes are \
-             further apart than that, and this codec's frames are decoded from keyframes alone",
-            r.gaps_left
-        );
+    if !s.frames.is_empty() {
+        let why = r.error.as_deref().unwrap_or("");
+        if r.cut_short {
+            eprintln!(
+                "warning: {stem}: no frame is kept past {}: {why}",
+                media_clock(s.frames.last().map_or(0, |f| f.time_ms))
+            );
+        } else if r.decode_errors > 0 {
+            eprintln!(
+                "warning: {stem}: its pictures are damaged: {} error(s) decoding them, the last: \
+                 {why}",
+                r.decode_errors
+            );
+        }
     }
     if let Some(at) = r.stopped_at_ms {
         eprintln!(
-            "warning: {stem}: no frame is kept from {} on: past the most frames kept or decoded",
+            "warning: {stem}: no frame is kept from {} on: past the most frames kept of one video",
             media_clock(at)
         );
     }
@@ -3825,6 +3850,7 @@ fn render(
                 description_readings: notes.descriptions.clone(),
                 transcription_readings: notes.transcriptions.clone(),
                 subtitle_readings: notes.subtitles.clone(),
+                frame_readings: notes.frames.clone(),
                 running_text: notes.running_text.clone(),
                 info: notes.info.clone(),
                 attachments: notes.attachments.clone(),

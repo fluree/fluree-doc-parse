@@ -463,15 +463,13 @@ pub struct ConvertArgs {
     /// API key; not with --no-upload); else, a video, cut at its keyframes
     /// into segments, each a video of its own sent whole, picture and
     /// sound, copied without decoding; else its sound alone separated and
-    /// cut into parts, a video's frames kept at its shot changes where this
-    /// build decodes its codec. Each part is one call, the answers put back
+    /// cut into parts, a video's frames kept at its changes of picture. Each part is one call, the answers put back
     /// on one timeline.
     ///
-    /// `segments` is the default whatever the build: the model sees every
-    /// second of the picture. `frames` sends the sound alone and reads the
+    /// `segments` is the default: the model sees every second of the picture. `frames` sends the sound alone and reads the
     /// frames kept (at most one every five seconds, at least one a minute)
-    /// as pictures; it sends less of the picture, and needs a decoder of
-    /// the video's codec (VP8 by default; `av1`, `h264` features).
+    /// as pictures; it sends less of the picture, and needs ffmpeg, which you
+    /// install (`media.ffmpeg`): without it the sound alone is read.
     #[arg(
         long,
         value_enum,

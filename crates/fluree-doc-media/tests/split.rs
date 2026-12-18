@@ -3,15 +3,36 @@
 //! as a recording, long sound cut into parts that put their answers back on
 //! one timeline, and frames kept where the shots change.
 
+use fluree_doc_ffmpeg::{Ffmpeg, Limits};
 use fluree_doc_media::{
-    probe, request, sendable, split, Container, MediaError, Options, Split, SplitOptions,
-    TrackKind, PART_NOT_READ,
+    probe, request, sendable, split, split_with, time_frame_readings, Container, Decoder,
+    FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind, PART_NOT_READ,
+    THRESHOLD,
 };
-#[cfg(feature = "vp8")]
-use fluree_doc_media::{time_frame_readings, FrameOptions, Kept};
-#[cfg(feature = "vp8")]
 use fluree_doc_model::{Element, TimeSpan};
 use serde_json::json;
+
+/// The ffmpeg that is installed. Without one a test that needs it says it
+/// skips; `FDOC_TEST_FFMPEG=required`, which CI sets, has it fail instead.
+fn ffmpeg() -> Option<Ffmpeg> {
+    match Ffmpeg::find(None, Limits::default()) {
+        Ok(f) => Some(f),
+        Err(e) if std::env::var_os("FDOC_TEST_FFMPEG").is_some() => panic!("{e}"),
+        Err(e) => {
+            eprintln!("SKIPPED, nothing is tested: {e}");
+            None
+        }
+    }
+}
+
+/// A fixture cut with `ffmpeg` decoding, from its bytes alone.
+fn cut_with(ffmpeg: &Ffmpeg, name: &str, options: &SplitOptions) -> Result<Split, MediaError> {
+    let decoder = Decoder {
+        ffmpeg: Ok(ffmpeg),
+        path: None,
+    };
+    split_with(&fixture(name), options, &decoder)
+}
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
@@ -109,28 +130,49 @@ fn a_codec_no_provider_takes_is_not_separated_and_the_reading_says_why() {
 }
 
 #[test]
-fn a_video_whose_frames_are_not_decoded_still_has_its_sound_separated() {
+fn a_video_without_an_ffmpeg_still_has_its_sound_separated_and_says_what_is_missing() {
     let s = cut("bars.3gp");
     assert!(s.frames.is_empty());
-    assert!(
-        s.frames_left_out
-            .as_deref()
-            .unwrap()
-            .contains("MPEG-4 Part 2"),
-        "{s:?}"
-    );
     assert_eq!(s.parts.len(), 1);
-    #[cfg(not(feature = "h264"))]
-    {
-        let s = cut("bars.mp4");
-        assert!(
-            s.frames_left_out
-                .as_deref()
-                .unwrap()
-                .contains("`h264` feature"),
-            "{s:?}"
-        );
-        assert_eq!(s.parts.len(), 1);
+    // One looked for and not found: how to install it is said.
+    let missing = fluree_doc_ffmpeg::Error::NotFound("not on PATH".into());
+    let decoder = Decoder {
+        ffmpeg: Err(&missing),
+        path: None,
+    };
+    let s = split_with(&fixture("bars.mp4"), &SplitOptions::default(), &decoder).unwrap();
+    assert_eq!(s.parts.len(), 1);
+    assert_eq!(s.frame_report.decoder, None);
+    let why = s.frames_left_out.unwrap();
+    assert!(
+        why.contains("decoded by ffmpeg") && why.contains("apt install ffmpeg"),
+        "{why}"
+    );
+    let e = split_with(&fixture("ac3.mkv"), &SplitOptions::default(), &decoder).unwrap_err();
+    let e = e.to_string();
+    assert!(
+        e.contains("AC-3") && e.contains("apt install ffmpeg"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_sound_no_model_takes_is_decoded_into_flac() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    for name in ["ac3.mkv", "bars.wmv"] {
+        let whole = probe(&fixture(name)).unwrap().duration_ms.unwrap();
+        let s = cut_with(&ffmpeg, name, &SplitOptions::default()).unwrap();
+        assert_eq!((s.parts.len(), &s.audio_left_out), (1, &None), "{name}");
+        let (container, codec, ms) = reprobe(&s.parts[0].bytes);
+        assert_eq!((container, codec.as_str()), (Container::Flac, "FLAC"));
+        assert!(ms.abs_diff(whole) <= 150, "{name}: {ms} ms of {whole}");
+        let requests = s.requests(&Options::default()).unwrap();
+        let answer = Ok(json!({"turns": [], "on_screen": []}).to_string());
+        let r = s.place(&requests, &[answer], None).unwrap();
+        // What was sent is not what the recording holds, and is said so.
+        let read = &r.notes.transcriptions[0];
+        assert_eq!(read.decoder, Some(ffmpeg.label()));
+        assert_eq!(read.sent.mime, "audio/flac");
     }
 }
 
@@ -180,10 +222,13 @@ fn a_recording_past_the_split_limit_is_refused_before_anything_is_cut() {
     assert!(matches!(e, MediaError::TooLongToSplit { .. }), "{e:?}");
 }
 
-#[cfg(feature = "vp8")]
+/// Slides on one white ground (`fixtures/README.md`): each change is a frame,
+/// the one three seconds after another when five have passed, and the last
+/// slide is seen again a minute on.
 #[test]
-fn a_frame_is_kept_at_each_cut_of_a_vp8_video() {
-    let s = cut("cuts.webm");
+fn a_slide_replaced_on_the_same_ground_is_a_frame() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let s = cut_with(&ffmpeg, "slides.mp4", &SplitOptions::default()).unwrap();
     let at: Vec<(u64, u64, Kept)> = s
         .frames
         .iter()
@@ -195,88 +240,79 @@ fn a_frame_is_kept_at_each_cut_of_a_vp8_video() {
             (0, 10_000, Kept::First),
             (10_000, 20_000, Kept::Cut),
             (20_000, 30_000, Kept::Cut),
-            (30_000, 40_000, Kept::Cut)
+            (30_000, 35_000, Kept::Cut),
+            (35_000, 95_000, Kept::Cut),
+            (95_000, 100_000, Kept::Floor),
         ]
     );
     // Each a JPEG at the video's size, under the cap.
     for f in &s.frames {
-        assert_eq!((f.width, f.height), (128, 72));
+        assert_eq!((f.width, f.height), (320, 180));
         assert_eq!(&f.jpeg[..3], &[0xFF, 0xD8, 0xFF]);
     }
     let r = &s.frame_report;
-    assert_eq!(r.candidates, 12);
-    // Keyframes within five seconds of the last kept are not decoded.
-    assert!(r.decoded < r.candidates, "{r:?}");
-    assert_eq!(r.decode_errors, 0);
+    assert_eq!(r.decoder, Some(ffmpeg.label()));
+    assert_eq!(
+        (r.decode_errors, r.cut_short, r.stopped_at_ms),
+        (0, false, None)
+    );
 }
 
-#[cfg(feature = "vp8")]
 #[test]
 fn frames_kept_are_bounded_by_the_gaps_and_the_cap() {
-    let data = fixture("cuts.webm");
-    let o = SplitOptions::default().with_frames(FrameOptions::default().with_gaps(15_000, 60_000));
-    let s = split(&data, &o).unwrap();
-    // The first keyframe fifteen seconds on is at 18 s, a cut from the
-    // first shot; the next past 33 s at 34 s, a cut from the second.
-    assert_eq!(
-        s.frames.iter().map(|f| f.time_ms).collect::<Vec<_>>(),
-        vec![0, 18_000, 34_000]
-    );
-    let o = SplitOptions::default().with_frames(FrameOptions::default().with_max_frames(2));
-    let s = split(&data, &o).unwrap();
-    assert_eq!(s.frames.len(), 2);
-    // The next keyframe, at 14 s, is where the walk stopped.
-    assert_eq!(s.frame_report.stopped_at_ms, Some(14_000));
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let options = |f: FrameOptions| SplitOptions::default().with_frames(f);
+    let times = |s: &Split| s.frames.iter().map(|f| f.time_ms).collect::<Vec<_>>();
+    let o = options(FrameOptions::default().with_gaps(15_000, 40_000));
+    let s = cut_with(&ffmpeg, "slides.mp4", &o).unwrap();
+    assert_eq!(times(&s), [0, 15_000, 30_000, 45_000, 85_000]);
+    let o = options(FrameOptions::default().with_max_frames(2));
+    let s = cut_with(&ffmpeg, "slides.mp4", &o).unwrap();
+    assert_eq!(times(&s), [0, 10_000]);
+    assert_eq!(s.frame_report.stopped_at_ms, Some(20_000));
 }
 
-#[cfg(feature = "vp8")]
+/// One keyframe in 130 seconds: the frames at each minute are decoded from
+/// it.
 #[test]
-fn a_keyframe_only_decoder_leaves_a_gap_it_cannot_fill_and_counts_it() {
-    // The fixture's keyframes are four seconds apart: a three-second floor
-    // is past what a decoder of keyframes alone can hold.
-    let o = SplitOptions::default().with_frames(FrameOptions::default().with_gaps(1_000, 3_000));
-    let s = split(&fixture("cuts.webm"), &o).unwrap();
-    assert!(s.frame_report.gaps_left > 0, "{:?}", s.frame_report);
-}
-
-#[cfg(feature = "av1")]
-#[test]
-fn av1_frames_are_kept_at_cuts_and_filled_at_the_minute_between_sparse_keyframes() {
-    let s = cut("cuts-av1.mp4");
+fn a_frame_is_kept_between_sparse_keyframes() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let still = FrameOptions::default().with_threshold(1.0);
+    let o = SplitOptions::default().with_frames(still);
+    let s = cut_with(&ffmpeg, "sparse-h264.mp4", &o).unwrap();
+    let at: Vec<(u64, Kept)> = s.frames.iter().map(|f| (f.time_ms, f.kept)).collect();
     assert_eq!(
-        s.frames.iter().map(|f| f.time_ms).collect::<Vec<_>>(),
-        vec![0, 10_000, 20_000, 30_000]
-    );
-    // One keyframe in 130 s: the frames at the minute decoded from it.
-    let s = cut("sparse-av1.mkv");
-    assert_eq!(
-        s.frames
-            .iter()
-            .map(|f| (f.time_ms, f.kept))
-            .collect::<Vec<_>>(),
-        vec![
+        at,
+        [
             (0, Kept::First),
             (60_000, Kept::Floor),
             (120_000, Kept::Floor)
         ]
     );
-    assert_eq!(s.frame_report.gaps_left, 0);
 }
 
-#[cfg(feature = "h264")]
+/// Every container a video comes in, ASF and program streams included, whose
+/// packets this crate does not list or cut.
 #[test]
-fn h264_frames_are_kept_at_cuts_and_filled_at_the_minute_between_sparse_keyframes() {
-    let s = cut("cuts-h264.mp4");
-    assert_eq!(
-        s.frames.iter().map(|f| f.time_ms).collect::<Vec<_>>(),
-        vec![0, 10_000, 20_000, 30_000]
-    );
-    let s = cut("sparse-h264.mp4");
-    assert_eq!(
-        s.frames.iter().map(|f| f.time_ms).collect::<Vec<_>>(),
-        vec![0, 60_000, 120_000]
-    );
-    assert_eq!(s.frame_report.gaps_left, 0);
+fn a_frame_is_read_of_every_container() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    for name in [
+        "bars.mp4",
+        "bars.mov",
+        "bars.3gp",
+        "bars.webm",
+        "bars.mkv",
+        "bars.avi",
+        "bars.flv",
+        "bars.ts",
+        "bars.mpg",
+        "bars.wmv",
+    ] {
+        let s = cut_with(&ffmpeg, name, &SplitOptions::default()).unwrap();
+        assert!(!s.frames.is_empty(), "{name}: {:?}", s.frames_left_out);
+        assert!(s.frames[0].time_ms <= 200, "{name}: {:?}", s.frames[0]);
+        assert_eq!(s.parts.len(), 1, "{name}: {:?}", s.audio_left_out);
+    }
 }
 
 /// The answers of the parts placed on one timeline: what the model timed
@@ -343,10 +379,10 @@ fn the_parts_answers_are_put_back_on_one_timeline_and_a_cut_turn_is_joined() {
     assert!(s.place(&requests, &none, None).is_err());
 }
 
-#[cfg(feature = "vp8")]
 #[test]
 fn frames_are_figures_at_their_times_and_what_is_read_in_them_takes_their_time() {
-    let s = cut("cuts.webm");
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let s = cut_with(&ffmpeg, "slides.mp4", &SplitOptions::default()).unwrap();
     let r = s.place(&[], &[], None).unwrap();
     let figures: Vec<(Option<&str>, Option<TimeSpan>)> = r
         .elements
@@ -357,8 +393,12 @@ fn frames_are_figures_at_their_times_and_what_is_read_in_them_takes_their_time()
         figures[1],
         (Some("figure-0-2"), Some(TimeSpan::new(10_000, 20_000)))
     );
+    let how = &r.notes.frames[0];
+    assert_eq!((how.frames, how.threshold), (6, THRESHOLD));
+    assert_eq!(how.decoder, ffmpeg.label());
+    assert_eq!(how.time, TimeSpan::new(0, 100_000));
     let media = s.media();
-    assert_eq!(media.len(), 4);
+    assert_eq!(media.len(), 6);
     assert_eq!(media[1].tag(), "m2");
     let fluree_doc_model::MediaSource::Part(part) = &media[1].source else {
         panic!()
@@ -424,14 +464,12 @@ fn a_recording_whose_speech_is_not_asked_for_is_cut_into_its_frames_alone() {
         matches!(&tone, MediaError::NotSendable { why, .. } if why.contains("speech is not asked for")),
         "{tone}"
     );
-    #[cfg(feature = "vp8")]
-    {
-        let s = split(&fixture("bars.webm"), &options).unwrap();
-        assert!(s.parts.is_empty(), "{:?}", s.parts.len());
-        assert_eq!(
-            s.audio_left_out.as_deref(),
-            Some("its speech is not asked for")
-        );
-        assert!(!s.frames.is_empty());
-    }
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let s = cut_with(&ffmpeg, "bars.webm", &options).unwrap();
+    assert!(s.parts.is_empty(), "{:?}", s.parts.len());
+    assert_eq!(
+        s.audio_left_out.as_deref(),
+        Some("its speech is not asked for")
+    );
+    assert!(!s.frames.is_empty());
 }

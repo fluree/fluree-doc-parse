@@ -294,7 +294,7 @@ fn avcc(pictures: &[&[u8]]) -> Option<(Vec<u8>, Vec<std::ops::Range<usize>>, Vec
     let mut ranges = Vec::with_capacity(pictures.len());
     for p in pictures {
         let from = out.len();
-        for nal in super::decode::annexb_nals(p) {
+        for nal in super::demux::annexb_nals(p) {
             let Some(&head) = nal.first() else { continue };
             match head & 0x1F {
                 7 if sps.is_none() && nal.len() >= 4 && nal.len() < 0x10000 => {
@@ -725,8 +725,10 @@ pub fn segment(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError>
         probe,
         parts,
         audio_left_out: None,
+        sound_decoder: None,
         frames: Vec::new(),
         frames_left_out: None,
+        frame_reading: None,
         frame_report: FrameReport::default(),
         cut: Cut::Segments,
     })

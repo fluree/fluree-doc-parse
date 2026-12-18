@@ -29,7 +29,29 @@ fn workdir(name: &str, answers: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// Whether ffmpeg is installed. Without one a test that needs it says it
+/// skips; `FDOC_TEST_FFMPEG=required`, which CI sets, has it fail instead.
+fn ffmpeg() -> bool {
+    match fluree_doc_ffmpeg::Ffmpeg::find(None, Default::default()) {
+        Ok(_) => true,
+        Err(e) if std::env::var_os("FDOC_TEST_FFMPEG").is_some() => panic!("{e}"),
+        Err(e) => {
+            eprintln!("SKIPPED, nothing is tested: {e}");
+            false
+        }
+    }
+}
+
 fn fdoc(dir: &Path, args: &[&str]) -> Output {
+    run(dir, args, None)
+}
+
+/// [`fdoc`] on a machine where no ffmpeg is installed.
+fn fdoc_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
+    run(dir, args, Some("/no/such/ffmpeg"))
+}
+
+fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fdoc"));
     cmd.current_dir(dir)
         .args(args)
@@ -41,8 +63,12 @@ fn fdoc(dir: &Path, args: &[&str]) -> Output {
         "FDOC_OCR_WORDS",
         "FDOC_TIER_RESULTS",
         "FDOC_VLM_ANCHORS",
+        "FDOC_FFMPEG",
     ] {
         cmd.env_remove(var);
+    }
+    if let Some(ffmpeg) = ffmpeg {
+        cmd.env("FDOC_FFMPEG", ffmpeg);
     }
     cmd.output().expect("run fdoc")
 }
@@ -286,8 +312,25 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
         let stem = video.trim_end_matches(".webm");
         std::fs::write(dir.join(format!("{stem}.srt")), SEG_SRT).unwrap();
     }
+    // Without an ffmpeg: the subtitles kept, the picture said not read.
+    let args = [
+        "convert",
+        "seg-vp9.webm",
+        "--on-screen",
+        "--split=frames",
+        "-f",
+        "text",
+    ];
+    let (text, err) = ok(&fdoc_without_ffmpeg(&dir, &args));
+    assert!(err.contains("its picture is not read"), "{err}");
+    assert!(err.contains("apt install ffmpeg"), "{err}");
+    assert_eq!(text.trim(), "First line.\n\nSecond.\n\nThird.");
+    if !ffmpeg() {
+        return;
+    }
     let frames = ["--on-screen", "--split=frames", "-f", "doco"];
     let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
+    assert!(!err.contains("warning"), "{err}");
     assert!(err.contains("its sound is not sent"), "{err}");
     assert!(!err.contains("warning: bars: its sound"), "{err}");
     for needle in [
@@ -296,19 +339,11 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
         "doc:subtitleReadings",
         "doco:Figure",
         "frame-1.jpg",
+        "doc:frameReadings",
     ] {
         assert!(doco.contains(needle), "{needle}: {doco}");
     }
     assert!(!doco.contains("doc:transcriptionReadings"), "{doco}");
-    // No frame this build decodes (VP9): the subtitles kept, the picture
-    // said not read.
-    let (text, err) = ok(&convert(
-        &dir,
-        &dir.join("seg-vp9.webm"),
-        &["--on-screen", "--split=frames", "-f", "text"],
-    ));
-    assert!(err.contains("its picture is not read"), "{err}");
-    assert_eq!(text.trim(), "First line.\n\nSecond.\n\nThird.");
 }
 
 /// A message carrying `file` as an attachment named `name`.

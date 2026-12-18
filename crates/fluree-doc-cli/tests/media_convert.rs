@@ -29,7 +29,29 @@ fn workdir(name: &str, answers: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// Whether ffmpeg is installed. Without one a test that needs it says it
+/// skips; `FDOC_TEST_FFMPEG=required`, which CI sets, has it fail instead.
+fn ffmpeg() -> bool {
+    match fluree_doc_ffmpeg::Ffmpeg::find(None, Default::default()) {
+        Ok(_) => true,
+        Err(e) if std::env::var_os("FDOC_TEST_FFMPEG").is_some() => panic!("{e}"),
+        Err(e) => {
+            eprintln!("SKIPPED, nothing is tested: {e}");
+            false
+        }
+    }
+}
+
 fn fdoc(dir: &Path, args: &[&str]) -> Output {
+    run(dir, args, None)
+}
+
+/// [`fdoc`] on a machine where no ffmpeg is installed.
+fn fdoc_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
+    run(dir, args, Some("/no/such/ffmpeg"))
+}
+
+fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fdoc"));
     cmd.current_dir(dir)
         .args(args)
@@ -41,8 +63,12 @@ fn fdoc(dir: &Path, args: &[&str]) -> Output {
         "FDOC_OCR_WORDS",
         "FDOC_TIER_RESULTS",
         "FDOC_VLM_ANCHORS",
+        "FDOC_FFMPEG",
     ] {
         cmd.env_remove(var);
+    }
+    if let Some(ffmpeg) = ffmpeg {
+        cmd.env("FDOC_FFMPEG", ffmpeg);
     }
     cmd.output().expect("run fdoc")
 }
@@ -439,12 +465,16 @@ fn a_recording_past_the_inline_limit_is_read_in_parts_on_one_timeline() {
 
 #[test]
 fn a_video_split_on_request_places_its_frames_at_their_times() {
+    if !ffmpeg() {
+        return;
+    }
     let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
     let dir = workdir("frames", &[]);
     std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
     let doco = stdout(&convert(&dir, "bars.webm", "doco", &["--split=frames"]));
     assert!(doco.contains("doco:Figure"), "{doco}");
     assert!(doco.contains("Ada: Bars."), "{doco}");
+    assert!(doco.contains("\"decoder\": \"ffmpeg "), "{doco}");
     let conform = stdout(&convert(&dir, "bars.webm", "conform", &["--split=frames"]));
     assert_eq!(conform.trim(), "[]");
 }
@@ -529,10 +559,80 @@ fn a_video_whose_keyframes_are_too_far_apart_is_read_by_its_sound_and_frames() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not cut into segments"), "{stderr}");
     assert!(
-        stderr.contains("its sound is read in parts instead"),
+        stderr.contains("its sound and its frames are read apart instead"),
         "{stderr}"
     );
     assert!(stdout(&out).contains("Ada: Bars."));
+}
+
+#[test]
+fn without_an_ffmpeg_a_video_s_sound_is_read_and_its_frames_said_not_to_be() {
+    let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
+    let dir = workdir("no-ffmpeg", &[]);
+    std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
+    let bars = fixture("bars.mp4");
+    let args = [
+        "convert",
+        bars.to_str().unwrap(),
+        "-f",
+        "doco",
+        "--tier-results",
+        "answers",
+        "--split=frames",
+    ];
+    let out = fdoc_without_ffmpeg(&dir, &args);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("its pictures are not read") && stderr.contains("apt install ffmpeg"),
+        "{stderr}"
+    );
+    let doco = stdout(&out);
+    assert!(doco.contains("Ada: Bars."), "{doco}");
+    assert!(!doco.contains("doc:frameReadings"), "{doco}");
+    // And what it would be used for is said by `config show`.
+    let shown = stdout(&fdoc_without_ffmpeg(&dir, &["config", "show"]));
+    assert!(shown.contains("no file at /no/such/ffmpeg"), "{shown}");
+}
+
+#[test]
+fn a_recording_of_no_type_a_model_takes_is_decoded_and_read() {
+    if !ffmpeg() {
+        return;
+    }
+    let answer =
+        r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:00.8", "text": "A tone."}]}"#;
+    let dir = workdir("decoded", &[]);
+    std::fs::write(dir.join("answers/law_media_1.json"), answer).unwrap();
+    // An AIFF-C file of µ-law, which is not rewrapped as WAV.
+    let law = dir.join("law.aifc");
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=d=1"])
+        .args(["-c:a", "pcm_mulaw", "-f", "aiff"])
+        .arg(&law)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let args = [
+        "convert",
+        "law.aifc",
+        "-f",
+        "doco",
+        "--tier-results",
+        "answers",
+    ];
+    let out = fdoc(&dir, &args);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        stderr.contains("its sound is decoded by ffmpeg"),
+        "{stderr}"
+    );
+    let doco = stdout(&out);
+    assert!(
+        doco.contains("A tone.") && doco.contains("audio/flac"),
+        "{doco}"
+    );
+    let refused = failed(&fdoc_without_ffmpeg(&dir, &args));
+    assert!(refused.contains("apt install ffmpeg"), "{refused}");
 }
 
 #[test]

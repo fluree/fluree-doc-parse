@@ -266,7 +266,6 @@ fn entry(stsd: &[u8], kind: TrackKind, steps: &mut usize) -> Option<Stream> {
         }
         Codec::Flac => s.config = config(b"dfLa", 4),
         Codec::H264 => s.config = config(b"avcC", 0),
-        Codec::Av1 => s.config = config(b"av1C", 4),
         _ => {}
     }
     s.name = name;
