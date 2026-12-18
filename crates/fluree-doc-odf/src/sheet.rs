@@ -8,10 +8,10 @@
 //! only made, each copy, into the sheet.
 
 use crate::tree::Tree;
-use crate::{OdfError, MAX_CELLS};
+use crate::{OdfError, Pictures, MAX_CELLS};
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{Datum, Element};
-use fluree_doc_xlsx::{GridCell, GridSheet};
+use fluree_doc_xlsx::{GridCell, GridFigure, GridSheet};
 use std::collections::HashSet;
 
 /// Excel's grid: no row or column past these is read. A sheet's trailing
@@ -19,9 +19,78 @@ use std::collections::HashSet;
 const MAX_ROWS: u64 = 1 << 20;
 const MAX_COLUMNS: u64 = 1 << 14;
 
-pub(crate) fn elements(content: &Tree, budget: &mut Budget) -> Result<Vec<Element>, OdfError> {
-    let sheets = sheets(content, budget)?;
+pub(crate) fn elements(
+    content: &Tree,
+    pics: &mut Pictures,
+    budget: &mut Budget,
+) -> Result<Vec<Element>, OdfError> {
+    let mut sheets = sheets(content, budget)?;
+    // Each sheet's pictures, by the cell each is anchored to, numbered
+    // through the workbook.
+    if let Some(book) = content.find(0, "spreadsheet") {
+        let tables = content
+            .elements(book)
+            .filter(|&t| content.node(t).name == "table");
+        for (page, (t, sheet)) in tables.zip(sheets.iter_mut()).enumerate() {
+            sheet.figures = figures(content, t, page, pics, budget)?;
+        }
+    }
     fluree_doc_xlsx::grid_elements(sheets, "odf", budget).map_err(OdfError::TooLarge)
+}
+
+/// The pictures a sheet's frames place, each where it is anchored: to the
+/// cell holding it, the first of a repeated cell or row, or, a frame among
+/// the sheet's shapes (`table:shapes`, a group's too), to none, after
+/// everything on the sheet; a frame a text box holds, where the frame
+/// holding it is. Each image listed and spent from `budget`
+/// ([`Pictures::listed`]), each figure when `grid_elements` makes it; the
+/// rows are walked once, however many times they repeat.
+fn figures(
+    t: &Tree,
+    table: usize,
+    page: usize,
+    pics: &mut Pictures,
+    budget: &mut Budget,
+) -> Result<Vec<GridFigure>, OdfError> {
+    let mut out = Vec::new();
+    let mut place = |at: (u32, u32), frames: Vec<usize>, budget: &mut Budget| {
+        for f in frames {
+            if let Some((figure, text)) = pics.listed(t, f, page, budget)? {
+                out.push(GridFigure { at, figure, text });
+            }
+        }
+        Ok::<(), TooLarge>(())
+    };
+    let none = (u32::MAX, u32::MAX);
+    let mut rows = Vec::new();
+    rows_of(t, table, false, &mut rows);
+    let mut row = 0u64;
+    for (r, _) in rows {
+        if row >= MAX_ROWS {
+            break;
+        }
+        let mut col = 0u64;
+        for c in t.elements(r) {
+            let name = t.node(c).name.as_str();
+            if name != "table-cell" && name != "covered-table-cell" {
+                continue;
+            }
+            if col >= MAX_COLUMNS {
+                break;
+            }
+            let mut frames = Vec::new();
+            crate::frames_within(t, c, &mut frames);
+            place((row as u32, col as u32), frames, budget).map_err(OdfError::TooLarge)?;
+            col = col.saturating_add(count(t.attr(c, "number-columns-repeated")));
+        }
+        row = row.saturating_add(count(t.attr(r, "number-rows-repeated")));
+    }
+    for shapes in t.elements(table).filter(|&c| t.node(c).name == "shapes") {
+        let mut frames = Vec::new();
+        crate::frames_within(t, shapes, &mut frames);
+        place(none, frames, budget).map_err(OdfError::TooLarge)?;
+    }
+    Ok(out)
 }
 
 /// The sheets' cells, each copy of a repeated one a cell, each spent from

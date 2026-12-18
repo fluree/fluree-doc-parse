@@ -487,6 +487,7 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
             creators: own.from.iter().map(|m| m.display()).collect(),
             created: own.date.clone(),
             modified: None,
+            ..Default::default()
         },
         attachments: read.attachments,
         media,

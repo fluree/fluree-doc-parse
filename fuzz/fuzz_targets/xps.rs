@@ -26,5 +26,18 @@ fuzz_target!(|data: &[u8]| {
         }
         let _ = fluree_doc_pdf::unread_pages(&doc, &analysis.elements);
         fluree_doc_parse_fuzz::check(&analysis.elements);
+        // Its pictures as figures among the elements, as `convert` places
+        // those no crop of their page is cut from, and their images read
+        // once each.
+        let pictures: Vec<&fluree_doc_xps::PageImage> = xps.images.iter().collect();
+        let mut elements = analysis.elements;
+        if let Ok(media) =
+            fluree_doc_xps::place_figures(&mut elements, &pictures, &mut Default::default())
+        {
+            assert_eq!(media.len(), pictures.len());
+            fluree_doc_parse_fuzz::read_media(&media, 8, |part| {
+                fluree_doc_xps::read_image(data, part)
+            });
+        }
     });
 });
