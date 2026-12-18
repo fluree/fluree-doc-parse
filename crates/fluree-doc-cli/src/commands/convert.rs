@@ -4347,6 +4347,7 @@ fn convert_xps(
         ocr,
         warnings,
         unread_images: pictures.unread,
+        descriptions: pictures.descriptions,
         ..Default::default()
     };
     notes.ocr.extend(pictures.ocr);

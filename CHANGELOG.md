@@ -64,8 +64,9 @@
   configured model reader and places its answer, a short paragraph, after
   its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
   for each answer taken or dropped. A bare image, the pictures a DOCX, an
-  XLSX, a PowerPoint 97-2003 deck or an e-mail places, and a PDF's figures and images,
-  cut from the page's render, are described; a scanned page, a picture under
+  XLSX, a PowerPoint deck (PPTX or 97-2003), an OpenDocument file, an EPUB
+  or an e-mail places, those an XPS page draws as figures, and a PDF's
+  figures and images, cut from the page's render, are described; a scanned page, a picture under
   the floor a model is sent (48 × 400 pixels) or one that is text is
   not, and a picture drawn several times is sent once. One document sends at
   most 64 pictures and 32 MiB, each shrunk to 768 pixels on its long side and
@@ -78,7 +79,9 @@
   the prompt and settles the answers (`settle`, `place`), through a
   `Describer` a caller implements; `fluree_doc_pdf::describe::plan` picks a
   PDF's figures, and `Analysis::figures` lists them. `ImagesRead` carries the
-  readings (`descriptions`). See `docs/design/image-description.md`.
+  readings (`descriptions`). A description does not make its page read: a
+  page nothing read stays listed in `doc:unreadPages`. See
+  `docs/design/image-description.md`.
 
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini

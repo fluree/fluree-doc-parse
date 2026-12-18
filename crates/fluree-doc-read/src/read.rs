@@ -369,6 +369,19 @@ fn read_placed(
     read
 }
 
+/// The notes of a document whose pictures `media` came of: those nothing
+/// read, the OCR readings taken and the descriptions asked for. Every
+/// reader with pictures makes its notes of this, so none leaves out a part
+/// of what its images reader handed back.
+fn noted(media: ImagesRead) -> Notes {
+    Notes {
+        unread_images: media.unread,
+        ocr: media.ocr,
+        descriptions: media.descriptions,
+        ..Default::default()
+    }
+}
+
 /// A DOCX: its body, header, footer and notes, the images placed in its
 /// flow read by `images` from the package opened once, each image's first
 /// bytes alone telling its format without decompressing the rest.
@@ -407,11 +420,8 @@ fn read_docx(
         elements,
         notes: Notes {
             running_text,
-            unread_images: media.unread,
-            ocr: media.ocr,
-            descriptions: media.descriptions,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -430,11 +440,8 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
-            descriptions: media.descriptions,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -453,10 +460,8 @@ fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -478,10 +483,8 @@ fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info: odf.info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -500,10 +503,8 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info: book.info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: book.left_out,
     })
@@ -525,21 +526,16 @@ fn read_ppt(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
             .as_ref()
             .map_err(Clone::clone)
     };
-    let media = images.read(
+    let mut media = images.read(
         media,
         &mut |part| opened()?.head(part, fluree_doc_pdf::image::Format::SNIFFED),
         &mut |part| opened()?.read(part),
         &mut budget,
     );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    fluree_doc_image::place_after_figures(&mut elements, std::mem::take(&mut media.read));
     Ok(Reading {
         elements,
-        notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
-            descriptions: media.descriptions,
-            ..Default::default()
-        },
+        notes: noted(media),
         left_out: Vec::new(),
     })
 }

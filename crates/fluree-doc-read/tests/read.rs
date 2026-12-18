@@ -528,3 +528,84 @@ fn a_picture_described_is_described_after_each_figure_drawing_it() {
         "{text}"
     );
 }
+
+/// The package `data` with the part `name` holding `bytes`, its other parts
+/// as they are.
+fn with_part(data: &[u8], name: &str, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut to = zip::ZipWriter::new(&mut buf);
+    let mut found = false;
+    for i in 0..from.len() {
+        let part = from.by_index_raw(i).unwrap();
+        if part.name().unwrap() == name {
+            found = true;
+            to.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            to.write_all(bytes).unwrap();
+        } else {
+            to.raw_copy_file(part).unwrap();
+        }
+    }
+    assert!(found, "no part {name}");
+    to.finish().unwrap();
+    buf.into_inner()
+}
+
+#[test]
+fn each_formats_picture_is_described_after_its_figures_as_a_docxs_is() {
+    let photo = photo_jpeg();
+    let book = ("epub/seed.epub", Kind::Epub, "OEBPS/images/site plan.png");
+    for &(path, kind, part) in PLACED.iter().chain([&book]) {
+        let file = with_part(&seed(path), part, &photo);
+        // The figures drawing the picture, as they are listed unread; the
+        // book's others draw nothing it holds.
+        let plain = read(file.clone(), kind, &Hint::default(), &Options::default()).unwrap();
+        let drawing: Vec<String> = (plain.notes.unread_images.iter())
+            .filter(|u| u.part == part)
+            .map(|u| u.figure.clone())
+            .collect();
+        assert!(!drawing.is_empty(), "{path}");
+        assert!(plain.notes.descriptions.is_empty(), "{path}");
+        let reading = fluree_doc_read::read_with(
+            file,
+            kind,
+            &Hint::default(),
+            &Options::default(),
+            &mut Describing,
+        )
+        .unwrap();
+        // One reading, whatever the figures: the picture is sent once.
+        let r = &reading.notes.descriptions;
+        assert_eq!(r.len(), 1, "{path}: {r:?}");
+        assert_eq!(r[0].figure.as_ref(), Some(&drawing[0]), "{path}");
+        assert_eq!(r[0].model.as_deref(), Some("a-model"), "{path}");
+        assert_eq!((r[0].sent.width, r[0].sent.height), (Some(768), Some(576)));
+        // A description after each figure drawing it, on its page, and none
+        // elsewhere; what it does not add is as without it.
+        let (described, rest): (Vec<_>, Vec<_>) = (reading.elements.iter().enumerate())
+            .partition(|(_, e)| e.kind == fluree_doc_model::DESCRIPTION);
+        let after: Vec<String> = described
+            .iter()
+            .map(|&(i, d)| {
+                let figure = &reading.elements[i - 1];
+                assert_eq!(figure.kind, "doco:Figure", "{path}");
+                assert_eq!(
+                    (&d.describes, d.page),
+                    (&figure.figure, figure.page),
+                    "{path}"
+                );
+                assert_eq!(d.text, "A photograph of a harbour at dusk.", "{path}");
+                d.describes.clone().unwrap()
+            })
+            .collect();
+        assert_eq!(after, drawing, "{path}");
+        let said = |e: &fluree_doc_model::Element| (e.kind.clone(), e.text.clone(), e.page);
+        assert_eq!(
+            rest.iter().map(|(_, e)| said(e)).collect::<Vec<_>>(),
+            plain.elements.iter().map(said).collect::<Vec<_>>(),
+            "{path}"
+        );
+    }
+}

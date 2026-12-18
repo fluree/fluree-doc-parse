@@ -20,7 +20,7 @@ same `Describer` trait a library caller can implement).
 | Source | Request | Named |
 |--------|---------|-------|
 | A bare image (`fdoc convert photo.jpg`) | the file, decoded and shrunk | `p0_full` |
-| A picture a DOCX, an XLSX, a PowerPoint 97-2003 deck or an e-mail places | each distinct part, decoded and shrunk | `m<n>`, as its OCR crop |
+| A picture a DOCX, an XLSX, a PowerPoint deck (PPTX or 97-2003), an OpenDocument file, an EPUB or an e-mail places, or an XPS page draws as a figure | each distinct part, decoded and shrunk | `m<n>`, as its OCR crop |
 | A figure, or an image with no figure, on a PDF page | cut from the page's render at the crop scale a model reads, then shrunk | `p<page>_d<n>` |
 
 An image of a PDF that a figure mostly holds (half its area or more) is
@@ -29,23 +29,19 @@ inserted in reading order on its page, if its description is kept. A
 reading dropped for such an image names the image (`image p0_d0`) and its
 page, not the figure it would have had.
 
-Four readers do not yet list their pictures, so theirs are not described:
+The pictures of every format in the second row go through one path, the
+loop that reads them by OCR or a model: each is listed with its figure by
+the format's reader, sent once however many figures draw it, decided the
+same way, and described after each of its figures, after any text read in
+it. A picture outside the package (a linked file, a URL) is never read, so
+it is not described.
 
-- **PPTX**: its slide parser makes no figure of a picture (`p:pic`), so a
-  deck's pictures are neither read nor listed; a PowerPoint 97-2003
-  deck's are.
-- **OpenDocument**: its reader walks the content tree with no picture in
-  it; a frame's `draw:image` needs a figure and a media list threaded
-  through the recursive flow of text, slides and sheets (a sheet anchors
-  its pictures to cells), and a chart or an object keeps a replacement
-  picture beside it, which would make a chart's figure a picture too.
-- **EPUB**: its pages are read by the HTML reader, which makes a figure of
-  an e-mail's `cid:` image only; a book's `<img src>` (and an SVG cover's
-  `<image>`) must be resolved against the page's path in the container.
-- **XPS**: not read as a flow. Its pages go through the PDF pipeline, whose
-  pictures are cut from a page render, and an XPS page has no renderer
-  here; its `ImageBrush` parts would have to be sent whole, through a path
-  of their own.
+An XPS page is laid out by the PDF pipeline, and only the pictures no crop
+of the page is cut from are figures. The others are not described: a page
+that is a picture, and a raster region of a page of text. The reader does
+not decode a page's pictures, so the router takes each for one that may
+hold text, and a large photograph on a page of text can be such a region:
+it is left to OCR or the escalation.
 
 ## What is sent
 

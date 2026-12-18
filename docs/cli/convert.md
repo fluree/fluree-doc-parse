@@ -99,8 +99,9 @@ page of a long document costs one crop rather than all of them.
 `--describe-images` sends each picture that is not text to the model
 reader configured for `vlm` ([`fdoc config gemini`](config.md)), whatever
 `--mode` is, and places its answer, a short paragraph, after the picture's
-figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint 97-2003
-deck (`.ppt`) or an e-mail places, and the figures and images of a PDF
+figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint deck
+(`.pptx` or `.ppt`), an OpenDocument file, an EPUB or an e-mail places, the
+pictures an XPS page draws as figures, and the figures and images of a PDF
 page are described; a scanned page, a picture under 48 × 400 pixels or one
 that is text (a page, a screen, a form) is not (OCR reads those), and a
 picture drawn several times is sent once. Where OCR reads a picture

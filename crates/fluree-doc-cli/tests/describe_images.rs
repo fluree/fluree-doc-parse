@@ -1,5 +1,6 @@
 //! `fdoc convert --describe-images`: which pictures are sent to be
-//! described, read on their own, placed in a DOCX, drawn in a PDF. No model
+//! described, read on their own, placed in a DOCX, a PPTX, an OpenDocument
+//! file, an EPUB or an XPS document, drawn in a PDF. No model
 //! is called: the one configured has a key it cannot use, so each picture
 //! sent comes back dropped (`failed`), and the readings say what was sent.
 
@@ -354,4 +355,100 @@ fn a_pdfs_photograph_is_cut_from_its_page_and_sent() {
         .count();
     assert_eq!(figures, 0, "{out}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The fuzz seed `path` with its picture, the part `name`, holding `bytes`.
+fn seed_with(path: &str, name: &str, bytes: &[u8]) -> Vec<u8> {
+    let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/seeds")
+        .join(path);
+    let seed = std::fs::read(seed).unwrap();
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(seed)).unwrap();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut to = zip::ZipWriter::new(&mut buf);
+    let mut found = false;
+    for i in 0..from.len() {
+        let part = from.by_index_raw(i).unwrap();
+        if part.name().unwrap() == name {
+            found = true;
+            to.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            to.write_all(bytes).unwrap();
+        } else {
+            to.raw_copy_file(part).unwrap();
+        }
+    }
+    assert!(found, "{path}: no part {name}");
+    to.finish().unwrap();
+    buf.into_inner()
+}
+
+/// Each format whose pictures are figures read as a DOCX's are: a seed of
+/// it, and the part its picture is.
+const PLACED: &[(&str, &str)] = &[
+    ("pptx/seed_deck.pptx", "ppt/media/image1.png"),
+    (
+        "odf/seed_text.odt",
+        "Pictures/10000000000000080000000603F7E715.png",
+    ),
+    (
+        "odf/seed_deck.odp",
+        "Pictures/10000000000000080000000603F7E715.png",
+    ),
+    ("epub/seed.epub", "OEBPS/images/site plan.png"),
+    ("xps/seed.xps", "Resources/img.png"),
+];
+
+#[test]
+fn each_formats_picture_is_sent_once_and_decided_as_a_docxs_is() {
+    for &(path, part) in PLACED {
+        let dir = scratch(&path.replace('/', "-"));
+        let home = model_home(&dir);
+        let input = dir.join(Path::new(path).file_name().unwrap());
+        let stem = input.file_stem().unwrap().to_str().unwrap().to_string();
+        // A photograph: sent once, shrunk, under its first figure's name.
+        let photo = image(1200, 900, false, image::ImageFormat::Jpeg);
+        std::fs::write(&input, seed_with(path, part, &photo)).unwrap();
+        let args = ["-f", "doco", "--describe-images", "-v"];
+        let (code, out, err) = run(&input, &home, &args);
+        assert_eq!(code, 0, "{path}: {err}");
+        let (readings, descriptions) = readings_of(&out);
+        assert_eq!(readings.len(), 1, "{path}: {out}\n{err}");
+        let r = &readings[0];
+        assert_eq!(r["image"], "m1", "{path}");
+        assert!(r["figure"].as_str().unwrap().starts_with("figure-"), "{r}");
+        assert_eq!(r["sent"]["width"], 768, "{path}");
+        assert_eq!(r["dropped"], "failed", "{path}");
+        assert_eq!(descriptions, 0, "{path}");
+        // Without the flag, nothing is asked for.
+        let (_, out, _) = run(&input, &home, &["-f", "doco"]);
+        assert!(readings_of(&out).0.is_empty(), "{path}");
+        // OCR read it as a page of text: its reading decides, after it.
+        let ocr = dir.join("words");
+        std::fs::create_dir_all(&ocr).unwrap();
+        std::fs::write(
+            ocr.join(format!("{stem}_m1.json")),
+            words(1200, 900, 18, 0.99),
+        )
+        .unwrap();
+        let after = [&args[..], &["--ocr-words", ocr.to_str().unwrap()]].concat();
+        let (code, out, err) = run(&input, &home, &after);
+        assert_eq!(code, 0, "{path}: {err}");
+        assert!(readings_of(&out).0.is_empty(), "{path}: {out}");
+        assert!(
+            err.contains("_m1: not described: its OCR reading holds 18 words over"),
+            "{path}: {err}"
+        );
+        // A page of text no OCR read: its lines say so.
+        let page = image(1000, 800, true, image::ImageFormat::Png);
+        std::fs::write(&input, seed_with(path, part, &page)).unwrap();
+        let (code, out, err) = run(&input, &home, &args);
+        assert_eq!(code, 0, "{path}: {err}");
+        assert!(readings_of(&out).0.is_empty(), "{path}: {out}");
+        assert!(
+            err.contains("_m1: not described: its lines of text hold"),
+            "{path}: {err}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -393,8 +393,8 @@ pub struct ConvertArgs {
 
     /// Ask the configured model reader (`fdoc config gemini`) for a short
     /// description of each picture: an image given on its own, the pictures
-    /// a DOCX, an XLSX, a PowerPoint 97-2003 deck or an e-mail places, a
-    /// PDF's figures and photographs
+    /// a document places in its flow (DOCX, XLSX, PPTX, .ppt, OpenDocument,
+    /// EPUB, XPS, e-mail), a PDF's figures and photographs
     ///
     /// Each written as a `doc:Description` after the figure it describes,
     /// in every format, and recorded in `doc:descriptionReadings`. Not sent:
