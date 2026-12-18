@@ -675,7 +675,9 @@ whose charset is known and fits is taken: one that declares none, an empty or
 unknown one, one of the `replacement` encoding (`iso-2022-kr`, which would read
 the page as one U+FFFD), or UTF-8 as below, leaves the search to the next. Text
 that says `charset=` declares nothing, nor does a `<meta name="description">`,
-and a `>` inside a quoted value does not end the tag. Tags are looked for in
+and a `>` inside a quoted value does not end the tag. A tag in a comment
+declares nothing: a comment is passed over whole, to its first `-->`, and one
+not closed in the bytes read hides every tag after it. Tags are looked for in
 the first 4096 bytes and read up to 1024 bytes past them, so a tag the limit
 cuts is still read whole. A page that declares UTF-8 and is not valid UTF-8 is
 read as declaring nothing where UTF-8 reads next to nothing of it: less than an

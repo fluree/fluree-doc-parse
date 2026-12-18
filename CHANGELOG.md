@@ -72,7 +72,8 @@
   U+FFFD; so is one of Windows-1250 whose capitals read as letters of
   another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
   first that declares one known and fitting: `charset=` in a page's text, or
-  in a description, declares nothing. `iso-2022-kr` and the other labels of
+  in a description, declares nothing, nor does a tag in a comment.
+  `iso-2022-kr` and the other labels of
   the `replacement` encoding declare nothing, where they made the page one
   U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the

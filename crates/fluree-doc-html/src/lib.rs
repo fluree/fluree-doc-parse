@@ -488,6 +488,11 @@ fn past_ascii(b: &[u8]) -> usize {
 /// `content` of a `<meta name=description>`. Spaces around the value of
 /// `http-equiv` are passed over, where a browser compares it as written.
 ///
+/// A comment is passed over whole, to the first `-->`, the dashes of its
+/// `<!--` counting (`<!-->` is one); one not closed in what is read hides
+/// all that follows it. Other tags are not read, so a `<!--` or a `<meta`
+/// in one's quoted value counts here, where a browser passes over it.
+///
 /// A tag is looked for in the first 4096 bytes, and read up to 1024 bytes
 /// past them, so that a tag cut by the limit is read whole: one longer than
 /// that is read as far as it goes.
@@ -496,9 +501,21 @@ fn declared_charsets(bytes: &[u8]) -> Vec<String> {
     let head = bytes[..bytes.len().min(HEAD + 1024)].to_ascii_lowercase();
     let mut out = Vec::new();
     let mut rest = &head[..];
-    while let Some(at) = rest.windows(5).position(|w| w == b"<meta") {
+    // Comments and tags are found in one pass, so that a head of nothing
+    // but comments is read once.
+    let opens = |w: &[u8]| w == b"<meta" || w.starts_with(b"<!--");
+    while let Some(at) = rest.windows(5).position(opens) {
         if head.len() - rest.len() + at >= HEAD {
             break;
+        }
+        if rest[at..].starts_with(b"<!--") {
+            // The dashes that open a comment may be those that close it.
+            let dashes = &rest[at + 2..];
+            let Some(end) = dashes.windows(3).position(|w| w == b"-->") else {
+                break;
+            };
+            rest = &dashes[end + 3..];
+            continue;
         }
         rest = &rest[at + 5..];
         // `<metadata>` and the like are other tags.
@@ -5788,6 +5805,74 @@ mod tests {
             declared_charsets(b"<meta http-equiv=content-type content='charset=koi8-r x'>"),
             ["koi8-r"]
         );
+    }
+
+    #[test]
+    fn a_charset_in_a_comment_declares_nothing() {
+        let koi8 = "<meta charset=koi8-r>";
+        let tag = "<meta charset=windows-1251>";
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        let page = format!("<!-- {koi8} -->{tag}<p>Привет, мир</p>");
+        assert_eq!(decode(&cyrillic.encode(&page).0), page);
+        for head in [
+            format!("<!-- {koi8} -->{tag}"),
+            format!("<!--{koi8}--><!--{koi8}-->{tag}"),
+            // Neither a `>` nor `--` ends one, nor does another `<!--`
+            // open one inside it.
+            format!("<!-- a > b -- <!-- {koi8} --->{tag}"),
+            // Closed by the dashes that open them.
+            format!("<!-->{tag}<!-- -->"),
+            format!("<!--->{tag}<!-- -->"),
+            format!("<!---->{tag}"),
+            // Not comments.
+            format!("<!doctype html><!- {tag} ->"),
+        ] {
+            assert_eq!(
+                declared_charsets(head.as_bytes()),
+                ["windows-1251"],
+                "{head}"
+            );
+        }
+        // One between two tags hides neither.
+        assert_eq!(
+            declared_charsets(format!("{koi8}<!-- <meta charset=big5> -->{tag}").as_bytes()),
+            ["koi8-r", "windows-1251"]
+        );
+        // One that nothing closes hides what follows, even cut at any byte.
+        for head in ["<!--", "<!-- ", "<!-- -- >", "<!--x->"] {
+            let head = format!("{head}{tag}");
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{head}");
+        }
+        let whole = format!("<!-- {koi8} -->");
+        for end in 0..=whole.len() {
+            assert!(declared_charsets(&whole.as_bytes()[..end]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_comment_across_the_limit_hides_what_it_holds() {
+        let tag = "<meta charset=windows-1251>";
+        // Closed before the 4096 bytes a tag is looked for in, or past them.
+        let closed_at =
+            |end: usize| format!("<!--{tag}{}-->{tag}", " ".repeat(end - 7 - tag.len()));
+        assert_eq!(&closed_at(4095)[4092..4096], "--><");
+        assert_eq!(
+            declared_charsets(closed_at(4095).as_bytes()),
+            ["windows-1251"]
+        );
+        for end in [4096, 4097, 4100, 5118, 5119, 5120, 5121, 6000] {
+            let head = closed_at(end);
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{end}");
+        }
+        // One opened past the limit, or across it, undoes no tag before it.
+        for pad in [4090, 4094, 4096, 4097] {
+            let head = format!("{tag}{}<!-- x", " ".repeat(pad - tag.len()));
+            assert_eq!(
+                declared_charsets(head.as_bytes()),
+                ["windows-1251"],
+                "{pad}"
+            );
+        }
     }
 
     #[test]
