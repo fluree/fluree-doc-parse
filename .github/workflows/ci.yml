@@ -59,8 +59,8 @@ jobs:
   # decoded by the ffmpeg installed here, the CLI's choice of engine, and the
   # engine itself on the tiny model and the detector, fetched and checked by
   # the pinned script. Builds
-  # whisper.cpp from source, which needs cmake and a C++ compiler (both on
-  # the runner). GGML_NATIVE=OFF builds for any x86-64, not only the
+  # whisper.cpp from source, which needs cmake, a C++ compiler and libclang
+  # (all on the runner). GGML_NATIVE=OFF builds for any x86-64, not only the
   # runner's CPU, as a release would be.
   whisper:
     runs-on: ubuntu-latest

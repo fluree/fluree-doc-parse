@@ -15,8 +15,8 @@ fdoc convert talk.mp3 --transcribe whisper --whisper-model ~/assets/whisper/ggml
 ```
 
 Nothing is converted. Each file is its publisher's own, at a pinned
-revision, checked twice: the download against the hash Hugging Face states
-for it, and the file written against the hash pinned in `fetch.py`, which a
+revision, checked twice, as downloaded and as written, against the hash
+pinned in `fetch.py`: the one Hugging Face states for that revision, which a
 test keeps in step with `PINNED`. Downloads are cached under
 `~/.cache/fdoc-whisper-assets` (`--cache`). Models are never committed to
 this repository.

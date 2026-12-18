@@ -505,7 +505,8 @@ const LANGUAGE_SURE: f32 = 0.5;
 /// Whisper's own test of a stretch it heard nothing in: the model rates
 /// it as likely no speech and its words as unlikely. OpenAI's reference
 /// transcriber drops a stretch rated over 0.6 whose words' mean log
-/// probability is under -1; whisper.cpp computes both and keeps the words.
+/// probability is under -1; whisper.cpp computes both and keeps the words
+/// (it only leaves them out of the next stretch's prompt).
 /// On silence Whisper writes a word anyway ("You", "Thank you."), rated
 /// over 0.9 with a mean of -0.93 by the tiny model (measured): so a
 /// stretch rated over [`NO_SPEECH_SURE`] is dropped whatever its words.

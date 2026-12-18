@@ -7,10 +7,10 @@ Each model is the ggml conversion whisper.cpp's author publishes on Hugging Face
 (`ggerganov/whisper.cpp`), at a pinned revision, of OpenAI's Whisper weights
 (MIT); the voice activity detector is Silero VAD's ggml conversion
 (`ggml-org/whisper-vad`, MIT). Nothing is converted here. Every file is checked
-twice: the download against the hash Hugging Face states for it (its Git LFS
-object id, the file's SHA-256), and the file written against the hash pinned
-below, which is the one `fdoc` checks before it loads the file
-(`PINNED` in crates/fluree-doc-speech/src/whisper.rs).
+twice, the download and the file written, against the hash pinned below: the one
+Hugging Face states for it at that revision (its Git LFS object id, the file's
+SHA-256), and the one `fdoc` checks before it loads the file (`PINNED` in
+crates/fluree-doc-speech/src/whisper.rs).
 
 The output holds each file under its published name, `SHA256SUMS` over them, and
 LICENSE.txt and NOTICE naming each file's source and licence. A file already

@@ -114,9 +114,11 @@ other run, whisper.cpp's threads spinning while they waited for a core.)
 
 ### Decoded by ffmpeg
 
-The tables above were measured when symphonia decoded the sound. ffmpeg
-resamples it otherwise, and Whisper, which a sample changes, writes a few
-words otherwise. Measured again with ffmpeg 8.0.1, the detector on, four
+The tables above were measured when symphonia decoded the sound, its channels
+averaged. ffmpeg as it is run now adds them instead, in a stereo recording
+whose codec decodes to floats (AAC, MP3): the sound is 3 dB louder, and its
+peaks are clipped (455 samples of the report, up to 1.36). Both recordings
+here are stereo. Measured again with ffmpeg 8.0.1, the detector on, four
 threads, two runs each giving the same text:
 
 | | | wall (load) | peak memory | vs the model | vs faster-whisper |
@@ -129,6 +131,19 @@ threads, two runs each giving the same text:
 | | small | 8.9 s (10.2), 10.3 s (11.9) | 909 MiB | 2.1 % | 0 |
 
 Peak memory is `fdoc`'s; ffmpeg's own 16 MiB are beside it.
+
+The level is what changed the words, and the first turn's time: the same
+decoding with the channels averaged starts the report at 0:03 again, as the
+model does, and not at 0:01, where the louder sound before the first word
+passed the detector for speech. Words otherwise than the model's, the detector
+on, five beams:
+
+| | tiny | base | small | small-q8_0 |
+| --- | ---: | ---: | ---: | ---: |
+| report, channels added | 5.2 % | 4.3 % | 3.9 % | 5.2 % |
+| report, channels averaged | 4.1 % | 3.9 % | 4.1 % | 3.9 % |
+| extract, channels added | 2.1 % | 2.8 % | 2.1 % | 2.1 % |
+| extract, channels averaged | 2.1 % | 2.8 % | 1.4 % | 2.1 % |
 
 ### Small, quantized
 
@@ -166,7 +181,8 @@ Over the 15 minutes the peaks were 480, 994, 782 and 725 MiB.
 - **`small-q8_0` is the one to take.** It is the smallest that keeps small's
   words: the same share in German, in both English readings and on the
   extract, less in French. On the report it is six words of 437 further from
-  the model, all of them slight ("gonna" for "going to", twice; "is", "the").
+  the model, all of them slight ("gonna" for "going to", twice; "is", "the"),
+  and no further than small with the [channels averaged](#decoded-by-ffmpeg).
   It takes small's time, half its file and 210 MiB less.
 - **`small-q5_1` is not.** It loses words in German and in noise ("person on
   this" for "parsimonious"), and is slower on this CPU by a tenth to a
@@ -258,9 +274,8 @@ cap.
   2.3 GiB.
 - **Times.** With the detector, the first turn starts at 3.58 s, where the
   model places it (0:03); without it, at 0:00: Whisper times the stretch it
-  heard, silence before the speech included. As ffmpeg decodes it, the
-  detector takes some of the loud sounds before the first word for speech,
-  and that turn starts at 0:01. Turns are longer than the
+  heard, silence before the speech included. As ffmpeg decodes it, 3 dB
+  [louder](#decoded-by-ffmpeg), that turn starts at 0:01. Turns are longer than the
   model's, which cuts at each change of voice: the report is two or three
   turns, against the model's four, of three speakers.
 - **Speed.** Base heard these recordings 13 to 29 times faster than they
