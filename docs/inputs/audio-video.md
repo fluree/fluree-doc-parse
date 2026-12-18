@@ -72,7 +72,8 @@ no start is timed by its fragments one after the other.
 
 A file cut short, as a download that stopped is, is read for what it holds.
 Where it is an MP4, Matroska, AVI, MP3 or FLAC file that states a second or
-more than is there, `fdoc` says so on stderr, with both lengths. The other
+more than is there, `fdoc` says so on stderr, with both lengths, the second to
+where the first of an MP4's tracks stops. The other
 containers state no more than they hold, and nothing tells that they were
 longer.
 

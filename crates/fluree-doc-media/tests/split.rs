@@ -258,6 +258,18 @@ fn a_file_cut_short_says_how_much_of_it_is_there() {
     long[at + 16..at + 20].copy_from_slice(&60_000u32.to_be_bytes());
     assert_eq!(probe(&long).unwrap().duration_ms, Some(60_000));
     assert_eq!(held(&long), None);
+    // Nor where its tracks state it too, with no edit list to say less.
+    while let Some(at) = long.windows(4).position(|w| w == b"edts") {
+        long[at..at + 4].copy_from_slice(b"free");
+    }
+    let heads: Vec<usize> = (0..long.len() - 4)
+        .filter(|&i| &long[i..i + 4] == b"mdhd")
+        .collect();
+    for at in heads {
+        let scale = u32::from_be_bytes(long[at + 16..at + 20].try_into().unwrap());
+        long[at + 20..at + 24].copy_from_slice(&(60 * scale).to_be_bytes());
+    }
+    assert_eq!(held(&long), None);
     // An MP4 with its index first, as one to be streamed is written: its
     // sample offsets, none of which changes here, go past its end.
     let mut data = fixture("seg.mp4");
@@ -273,6 +285,27 @@ fn a_file_cut_short_says_how_much_of_it_is_there() {
         "{:?}",
         held(&data)
     );
+}
+
+/// An MP4 whose pictures are all before its sound loses its sound first: its
+/// pictures, there to the end or nearly, do not hide it.
+#[test]
+fn an_mp4_whose_sound_alone_is_cut_off_says_so() {
+    let mut data = fixture("seg.mp4");
+    let tables: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"stco")
+        .collect();
+    // The chunks of a track, from its `from`th, past the end of the file.
+    let mut lose = |track: usize, from: usize| {
+        let at = tables[track] + 12;
+        for entry in data[at..at + 4 * 31].chunks_exact_mut(4).skip(from) {
+            entry.copy_from_slice(&0x7FFF_0000u32.to_be_bytes());
+        }
+        held_ms(&data, &probe(&data).unwrap())
+    };
+    let sound = lose(1, 1);
+    assert!(sound.is_some_and(|ms| ms < 1_000), "{sound:?}");
+    assert_eq!(lose(0, 20), sound);
 }
 
 #[test]
