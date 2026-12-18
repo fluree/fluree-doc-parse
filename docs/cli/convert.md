@@ -38,7 +38,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. See [Describing pictures](#describing-pictures) |
-| `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, the document's, guessed from its text, else that of the text a picture shows, or English |
+| `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, English. A caller that knows the document's language passes it |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--describe-shots` | also ask the model for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
@@ -108,8 +108,9 @@ text in it is described, and OCR, where it is asked for, reads its text as
 before. One document sends at most 64 pictures, each shrunk to 768 pixels on
 its long side, sent as a JPEG or a PNG, whichever is smaller, at Gemini 3's
 lowest media resolution (at most 280 tokens an image). The descriptions are
-written in the document's language, guessed from its text, unless
-`--describe-language` names one.
+written in English unless `--describe-language` names another language:
+nothing guesses a document's language, so a caller that knows it (a
+pipeline that keeps it with the document) passes it.
 
 ```bash
 fdoc convert report.docx -f doco --describe-images

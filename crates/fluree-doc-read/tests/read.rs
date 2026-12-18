@@ -320,8 +320,7 @@ fn photo_jpeg() -> Vec<u8> {
     image.bytes
 }
 
-/// A model that describes every picture alike, and the prompts it was
-/// sent.
+/// A model that describes every picture alike.
 struct Describes;
 
 impl fluree_doc_image::describe::Describer for Describes {
@@ -338,19 +337,10 @@ impl fluree_doc_image::describe::Describer for Describes {
 }
 
 /// An [`ImagesReader`] that reads no text and describes each picture, as
-/// `fdoc convert --describe-images` does with its configured model, in the
-/// document's language; the prompts it sent.
-#[derive(Default)]
-struct Describing {
-    options: fluree_doc_image::describe::Options,
-    prompts: Vec<String>,
-}
+/// `fdoc convert --describe-images` does with its configured model.
+struct Describing;
 
 impl fluree_doc_read::ImagesReader for Describing {
-    fn elements_read(&mut self, elements: &[fluree_doc_model::Element]) {
-        self.options = self.options.in_language_of(elements);
-    }
-
     fn read(
         &mut self,
         media: Vec<fluree_doc_model::Media>,
@@ -359,10 +349,8 @@ impl fluree_doc_read::ImagesReader for Describing {
         _: &mut fluree_doc_model::budget::Budget,
     ) -> fluree_doc_read::ImagesRead {
         use fluree_doc_image::describe;
-        let asked = describe::picture_requests(media, bytes, &self.options);
+        let asked = describe::picture_requests(media, bytes, &describe::Options::default());
         assert!(asked.declined.is_empty(), "{:?}", asked.declined);
-        self.prompts
-            .extend(asked.requests.iter().map(|r| r.prompt.clone()));
         let described = describe::describe_with(asked.requests, &Describes);
         let mut out = fluree_doc_read::ImagesRead::default();
         out.read.extend(
@@ -380,7 +368,7 @@ fn a_picture_described_is_described_after_each_figure_drawing_it() {
         Kind::Docx,
         &Hint::default(),
         &Options::default(),
-        &mut Describing::default(),
+        &mut Describing,
     )
     .unwrap();
     let els = &reading.elements;

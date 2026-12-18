@@ -202,13 +202,14 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 #[test]
-fn the_prompt_names_the_language_asked_for_and_otherwise_the_images_own() {
+fn the_prompt_names_the_language_asked_for_and_otherwise_english() {
     let p = prompt(Some("fr"));
     assert!(p.contains("Write in this language: fr."));
     assert!(p.contains(NOTHING));
     assert!(p.contains("Do not list its labels"));
     let p = prompt(None);
-    assert!(p.contains("in the language of the text the image shows"));
+    assert!(p.contains("Write in English."), "{p}");
+    assert!(!p.contains("the language of the text"), "{p}");
     assert_eq!(prompt(Some("  ")), p);
 }
 
@@ -618,33 +619,4 @@ fn a_request_left_without_an_answer_is_dropped_as_failed() {
     let dropped: Vec<Option<&str>> = d.readings.iter().map(|r| r.dropped.as_deref()).collect();
     assert_eq!(dropped, [None, Some("failed")]);
     assert_eq!(d.dropped[0].0, "m2");
-}
-
-#[test]
-fn a_document_language_is_asked_for_where_none_is_named() {
-    let p = |text: &str| Element::new("doco:Paragraph", text, "rust", "layout");
-    let german = [p(
-        "Der Ausschuss hat sich am Dienstag getroffen, um den Haushalt zu prüfen, und es wurde \
-         vereinbart, dass der Bericht am Ende des Monats mit den Zahlen für das Jahr \
-         veröffentlicht wird.",
-    )];
-    let guessed = Options::default().in_language_of(&german);
-    assert_eq!(guessed.language.as_deref(), Some("German"));
-    // A language named stays; an empty one is none.
-    let named = Options {
-        language: Some("fr".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        named.in_language_of(&german).language.as_deref(),
-        Some("fr")
-    );
-    let empty = Options {
-        language: Some(" ".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        empty.in_language_of(&german).language.as_deref(),
-        Some("German")
-    );
 }

@@ -232,9 +232,9 @@ set as they are, and they are built by `Hint::named(…)`,
 `read`. The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck (`.ppt`)
 places in its flow are listed unread (`notes.unread_images`, `NotRead`)
 unless an `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR
-or a model; `ImagesReader::elements_read` is handed the document's elements
-first, for a reader that describes the pictures in the document's language
-(`fluree_doc_image::describe::Options::in_language_of`).
+or a model. A reader that describes them writes in English unless the
+caller names a language (`fluree_doc_image::describe::Options::language`):
+a caller that knows the document's language passes it.
 A `ReadError`'s message says all its cause says, so it has no source and a
 chain of sources says each cause once; `ReadError::limit_passed` gives the
 bound a document passed (`TooLarge`, its `limit()` and `max()`), where that

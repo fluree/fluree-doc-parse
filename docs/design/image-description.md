@@ -232,19 +232,12 @@ reading; a change to its words is a new version:
 > this language: *L*. If the image shows nothing to describe (it is blank,
 > or nothing but text), answer exactly NONE.
 
-The language is the one the caller gives (`--describe-language`); without
-one, the document's, guessed from its text
-(`fluree_doc_model::language::guess`, through
-`describe::Options::in_language_of`): the function words of English,
-French, German, Spanish, Italian, Portuguese, Dutch, Polish, Russian and
-Ukrainian counted in its first 5,000 words (at least 20), the most frequent language
-taken when they are at least 12 % of the words and half again as many as
-the next language's, and Japanese, Chinese, Korean, Greek, Hebrew and Thai
-told by their script. A document read before its pictures (a PDF, a DOCX,
-an XLSX, a deck, an e-mail) is guessed from its text, a bare image from the
-text OCR read in it. A text too short, mixed, or in another language has
-no guess, and the model is asked for the language of the text the image
-shows, or English.
+The language is the one the caller gives (`--describe-language`,
+`describe::Options::language`); without one, the sentence is *Write in
+English.* Nothing here guesses a document's language: a guess from its
+function words is wrong on a short or mixed text, and a description in the
+wrong language is worse than one in English. A caller that knows the
+language (a pipeline that records it with the document) passes it.
 
 ## What of the answer is kept
 

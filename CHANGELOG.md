@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-- Pictures are described in the document's language where
-  `--describe-language` names none: guessed from its text by
-  `fluree_doc_model::language` (`guess`, `of_elements`: the function words
-  of ten European languages, six languages by their script), for a PDF, a
-  DOCX, an XLSX, a deck, an e-mail, and a bare image from the text OCR read
-  in it. `ImagesReader::elements_read` hands a reader the document's
-  elements before its pictures; `describe::Options::in_language_of` fills
-  the language, and a blank `--describe-language` is no longer taken as
-  one. With no guess, the model is asked for the language of the text the
-  picture shows, or English, as before.
 - A PDF's picture that has no figure of its own, and whose description is
   dropped, is named by its image in the summary and its reading
   (`image p0_d0`, no `figure`), not by a figure that was never put in
@@ -46,13 +36,15 @@
   configured model reader and places its answer, a short paragraph, after
   its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
   for each answer taken or dropped. A bare image, the pictures a DOCX, an
-  XLSX, a PowerPoint deck or an e-mail places, and a PDF's figures and images,
+  XLSX, a PowerPoint 97-2003 deck or an e-mail places, and a PDF's figures and images,
   cut from the page's render, are described; a scanned page, a picture under
   the floor a model is sent (48 × 400 pixels) or one that is text is
   not, and a picture drawn several times is sent once. One document sends at
   most 64 pictures and 32 MiB, each shrunk to 768 pixels on its long side and
   sent as a JPEG or a PNG, whichever is smaller; the prompt is
-  `describe-image-v1`. Without a reader configured the flag is an error that
+  `describe-image-v1`. Descriptions are written in English unless
+  `--describe-language` (`describe::Options::language`) names a language:
+  a caller that knows the document's language passes it. Without a reader configured the flag is an error that
   says so. The library makes no call: `fluree_doc_image::describe` plans the
   requests (`picture_requests`, `image_request`, `crop_request`), supplies
   the prompt and settles the answers (`settle`, `place`), through a

@@ -89,15 +89,6 @@ pub trait ImagesReader {
         bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
         budget: &mut Budget,
     ) -> ImagesRead;
-
-    /// The document's elements, read before its pictures are and handed
-    /// over just before [`ImagesReader::read`]: what a reader may want of
-    /// them, the language a picture's description is asked in
-    /// (`fluree_doc_image::describe::Options::in_language_of`). Nothing by
-    /// default.
-    fn elements_read(&mut self, elements: &[Element]) {
-        let _ = elements;
-    }
 }
 
 /// The [`ImagesReader`] [`read`] reads with: none. Each image is listed
@@ -388,7 +379,6 @@ fn read_docx(
     let (mut elements, info, media) =
         fluree_doc_docx::parse_package_within(&mut pkg, &docx, &mut budget).map_err(reader)?;
     let pkg = std::cell::RefCell::new(pkg);
-    images.elements_read(&elements);
     let media = images.read(
         media,
         &mut |part| fluree_doc_docx::read_media_head(&mut pkg.borrow_mut(), part),
@@ -435,7 +425,6 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let (mut elements, info, media) =
         fluree_doc_xlsx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
     let pkg = std::cell::RefCell::new(pkg);
-    images.elements_read(&elements);
     let media = images.read(
         media,
         &mut |part| fluree_doc_xlsx::read_media_head(&mut pkg.borrow_mut(), part),
@@ -472,7 +461,6 @@ fn read_ppt(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
             .as_ref()
             .map_err(Clone::clone)
     };
-    images.elements_read(&elements);
     let media = images.read(
         media,
         &mut |part| opened()?.head(part, fluree_doc_pdf::image::Format::SNIFFED),
