@@ -178,7 +178,8 @@ to describing: a picture of text the probe finds no lines in (handwriting,
 engraving on parchment, small text shrunk to 768 pixels, a page
 photographed askew) is described, at the cost of a call, as what it is, and
 OCR reads it all the same where asked for; a chart taken for text would
-lose its only reading. A PDF's image the router's probe took for text is no
+lose its only reading. Where OCR runs, its reading catches two of these
+(below). A PDF's image the router's probe took for text is no
 longer left out on that probe: it is cut from the render and judged by
 this rule, so a raster chart in a PDF is described too. At most 64 such
 images are cut beyond the 64 sent, as many of them are text.
