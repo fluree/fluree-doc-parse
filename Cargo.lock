@@ -1059,6 +1059,7 @@ dependencies = [
  "hayro",
  "hayro-syntax",
  "image",
+ "libc",
  "png 0.17.16",
  "rsa",
  "serde",

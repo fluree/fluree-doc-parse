@@ -193,7 +193,11 @@ minutes, until the file is `ACTIVE`, reads
 it with a `fileData` part (`fileUri`, `mimeType`) in place of the inline
 data, and deletes it (`DELETE /v1beta/files/{name}`) whatever came of it: read
 or not, ended `FAILED`, never `ACTIVE`, its state not answered, or `fdoc`
-interrupted (Ctrl-C, or `SIGTERM`).
+interrupted (Ctrl-C, `SIGTERM` or `SIGHUP`). It then exits with status 130,
+within 10 seconds where the network is down; a second Ctrl-C ends it at
+once, and the files stay. A signal it was started to ignore, as `nohup` has
+it ignore the end of its terminal, stays ignored. A file still being sent
+when it is interrupted has no name yet, and cannot be deleted.
 A file is 2 GB at most, a project holds 20 GB, and a file left behind is
 deleted by the provider after 48 hours: a deletion that fails is said on
 stderr, and so is an upload whose answer was lost, sent again, which may have
