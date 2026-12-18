@@ -260,9 +260,9 @@ pub const MAX_HREF_BYTES: usize = 4 << 10;
 /// segments followed. `None` where it names nothing inside the package: a
 /// URL with a scheme (`https:`, `file:`, `data:`), a network path
 /// (`//host/a.png`), a path climbing above the package's root
-/// (`../../etc/passwd`), an empty one (`#top` names the page itself), one longer than [`MAX_HREF_BYTES`],
-/// and a path from the root (`/a.png`) unless `rooted` says such a path is
-/// from the package's root. What it names is only ever looked for among the
+/// (`../../etc/passwd`), an empty one (`#top` names the page itself), one
+/// longer than [`MAX_HREF_BYTES`], and a path from the root (`/a.png`)
+/// unless `rooted` says such a path is from the package's root. What it names is only ever looked for among the
 /// archive's entries: nothing outside the package is read.
 pub fn href_part(dir: &str, href: &str, rooted: bool) -> Option<String> {
     let href = href.trim();

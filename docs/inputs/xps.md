@@ -83,7 +83,8 @@ may send it, the pages' pictures sent first counted: at most
 document; the images past either are listed unread, with a note. A
 picture a page's crop is cut from is read as above, never as a figure as
 well; an image part drawn both as a page's own picture and elsewhere as a
-figure is read for each, once through the page's crop and once whole. A document with such pictures does not convert as it did, in mode
+figure is read for each, once through the page's crop and once whole. A
+document with such pictures does not convert as it did, in mode
 `deterministic` either: each is a figure in every format, the elements
 after it numbered one further.
 
