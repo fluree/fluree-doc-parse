@@ -31,6 +31,7 @@ fluree-doc-xps.workspace = true
 fluree-doc-ooxml.workspace = true
 fluree-doc-doc.workspace = true
 fluree-doc-odf.workspace = true
+fluree-doc-epub.workspace = true
 fluree-doc-ppt.workspace = true
 fluree-doc-rtf.workspace = true
 fluree-doc-transcript.workspace = true
@@ -57,6 +58,7 @@ base64 = "0.22"
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+fluree-doc-model = { workspace = true, features = ["test-util"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tiff = "0.11"
 cfb = "0.15"

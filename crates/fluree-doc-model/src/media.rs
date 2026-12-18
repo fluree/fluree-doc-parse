@@ -95,15 +95,17 @@ impl Picture {
         self.uses[0].tag()
     }
 
-    /// The figures it is drawn as, each once, in reading order.
+    /// The figures it is drawn as, each once, in reading order. Each is
+    /// told from those before it in one lookup: a logo drawn on each of a
+    /// hundred thousand slides made a scan of the figures found so far for
+    /// each, their square.
     pub fn figures(&self) -> Vec<&str> {
-        let mut out: Vec<&str> = Vec::new();
-        for m in &self.uses {
-            if !out.contains(&m.figure.as_str()) {
-                out.push(&m.figure);
-            }
-        }
-        out
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        self.uses
+            .iter()
+            .map(|m| m.figure.as_str())
+            .filter(|f| seen.insert(f))
+            .collect()
     }
 
     /// What was read in it, once after each figure it is drawn as: the
@@ -488,6 +490,36 @@ mod tests {
             source: MediaSource::Part(String::new()),
             index,
         }
+    }
+
+    #[test]
+    fn a_pictures_figures_are_each_named_once_in_time_linear_in_its_uses() {
+        let uses = |figures: &[&str]| Picture {
+            source: MediaSource::Part("media/logo.png".into()),
+            uses: figures
+                .iter()
+                .enumerate()
+                .map(|(index, f)| Media {
+                    figure: f.to_string(),
+                    source: MediaSource::Part("media/logo.png".into()),
+                    index,
+                })
+                .collect(),
+        };
+        // A figure drawing it twice is named once, in the order first drawn.
+        let p = uses(&["figure-0-2", "figure-0-1", "figure-0-2", "figure-1-3"]);
+        assert_eq!(p.figures(), ["figure-0-2", "figure-0-1", "figure-1-3"]);
+        // A logo on each of many slides: each figure told from those before
+        // it in one lookup, not a scan of them.
+        crate::scaling::assert_linear(
+            "the figures of a picture drawn on every slide",
+            20_000,
+            |n| {
+                let figures: Vec<String> = (0..n).map(|i| format!("figure-{i}-{i}")).collect();
+                uses(&figures.iter().map(String::as_str).collect::<Vec<_>>())
+            },
+            |p| assert_eq!(p.figures().len(), p.uses.len()),
+        );
     }
 
     #[test]

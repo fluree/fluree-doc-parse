@@ -1,14 +1,15 @@
 //! A record read as a document, by a reading plan.
 
-use crate::plan::{reads, ContentKind, ReadingPlan, TrackRole};
+use crate::plan::{is_field, reads, ContentKind, ReadingPlan, TrackRole};
 use crate::record::{
     hash_table, heap, Blocks, Budget, Field, Metered, Quoted, Record, Segment, Track,
 };
+use crate::tables::{groups_footprint, groups_known_within, occurrences_within, Occurrences};
 use crate::values::moment;
 use crate::RecordError;
-use fluree_doc_model::{DocumentInfo, Element, TimeSpan, Turn};
-use fluree_doc_transcript::{caption_turns_within, Caption};
-use std::collections::HashSet;
+use fluree_doc_model::{DocumentInfo, Element, GroupOccurrence, TimeSpan, TrackSpan, Turn};
+use fluree_doc_transcript::{caption_turn_spans_within, Caption};
+use std::collections::{BTreeSet, HashSet};
 use std::mem::size_of;
 use std::ops::Range;
 
@@ -37,6 +38,18 @@ pub struct Converted {
 /// [`Element::source_field`]), and is classified as `declared`: its class
 /// is what the plan says its field is, and nothing about it was inferred.
 ///
+/// An element read from a field inside a repeating group carries the
+/// occurrence it was read from ([`Element::group`]): the innermost group,
+/// as [`tables`](fn@crate::tables) names it, and the occurrence's place
+/// through the occurrences enclosing it (`2.1`), as the tables number
+/// their rows. The groups are those the record shows ([`groups`](crate::groups))
+/// and those the plan declares for its kind ([`ReadingPlan::groups`]), so
+/// that a group the kind repeats is stated where this record holds it once.
+/// A turn or a section read from a track carries the segments it was
+/// assembled from and its place among the track's elements
+/// ([`Element::track_span`]). The document states the record's notation
+/// and its root ([`DocumentInfo::record_syntax`], [`DocumentInfo::record_root`]).
+///
 /// A field inside one the same content entry reads (an XML link inside a
 /// paragraph, whose text the paragraph's value holds: see [`crate::xml::read`])
 /// is not read again on its own.
@@ -51,17 +64,19 @@ pub fn read_document(record: &Record, plan: &ReadingPlan) -> Converted {
 /// The elements made are spent as every reader spends its elements, at the
 /// budget's unit costs, which cover what any output makes of them
 /// ([`Budget::spend_elements`], [`Budget::spend_text`]): each element, its
-/// text, and the path and field name it carries, which DoCO writes beside
-/// it. What reading builds besides is spent block by block, each before it
-/// is allocated ([`Budget::spend_blocks`]): the list of elements as it
-/// grows, the fields each content entry reads, the document's title, the
-/// captions and sections of the tracks, and every block grouping the
-/// captions into turns allocates (each given back as it is freed, so what
-/// stays spent is the turns). A field is read a paragraph at a time, never
-/// copied whole. The record is not spent again: a caller holding one read
-/// with another budget spends it first
-/// (`budget.spend_blocks(record_footprint(&record))`). A record whose
-/// document would pass the budget is refused with
+/// text, and the path, the field name and the group occurrence it carries,
+/// which DoCO writes beside it. What reading builds besides is spent block
+/// by block, each before it is allocated ([`Budget::spend_blocks`]): the
+/// list of elements as it grows, the fields each content entry reads, the
+/// groups and where each field sits among their occurrences (given back
+/// once the content is read, the lookups placing the fields once all are
+/// placed), the document's title, the captions and sections of the
+/// tracks, and every block grouping the captions into turns allocates
+/// (each given back as it is freed, so what stays spent is the turns). A
+/// field is read a paragraph at a time, never copied whole. The record is
+/// not spent again: a caller holding one read with another budget spends
+/// it first (`budget.spend_blocks(record_footprint(&record))`). A record
+/// whose document would pass the budget is refused with
 /// [`RecordError::TooLarge`] as soon as it does, the budget left as it was.
 pub fn read_document_within(
     record: &Record,
@@ -91,6 +106,29 @@ fn read_into(
     let mut warnings = record.warnings.clone();
     let mut elements = Vec::new();
 
+    // The groups, and the occurrence each field is in: only for a plan
+    // that reads fields, and only when a field it reads can be in a group
+    // (a field inside one, or a container holding one). A plan reading a
+    // media asset's title alone does not place its every attribute.
+    let mut groups = if plan.content.is_empty() {
+        BTreeSet::new()
+    } else {
+        groups_known_within(record, &plan.groups, budget)?
+    };
+    let placed = groups.iter().any(|g| {
+        plan.content
+            .iter()
+            .any(|c| is_field(&c.field, g) || is_field(g, &c.field))
+    });
+    let occurrences = if placed {
+        Some(occurrences_within(record, &groups, budget)?)
+    } else {
+        // Given back now rather than held while the content is read.
+        budget.release(groups_footprint(&groups));
+        groups.clear();
+        None
+    };
+
     // Content, in the plan's order.
     for content in &plan.content {
         let read = || {
@@ -107,7 +145,11 @@ fn read_into(
         let paths: HashSet<&str> = read.iter().map(|f| f.path.as_str()).collect();
         for f in read.iter().filter(|f| !inside_one_of(&f.path, &paths)) {
             budget.charge(heap(f.path.len()) + heap(f.name.len()))?;
-            let at = Source::of(f);
+            let group = match &occurrences {
+                Some(o) => occurrence_of(record, o, f, budget)?,
+                None => None,
+            };
+            let at = Source::of(f, group);
             let level = match content.kind {
                 ContentKind::Title => 1,
                 ContentKind::Heading => 2,
@@ -135,11 +177,20 @@ fn read_into(
 
     // Tracks, in the recording's order. A section is a heading under the
     // title when the document has one.
+    // Done with: the occurrences, then the groups they name.
+    if let Some(o) = occurrences {
+        budget.release(o.footprint());
+    }
+    budget.release(groups_footprint(&groups));
+    drop(groups);
+
     let titled = elements
         .iter()
         .any(|e| e.kind == TITLE && e.level == Some(1));
     let section_level = if titled { 2 } else { 1 };
     let read = read_tracks(record, plan, budget)?;
+    // Each element's place among those read from its track.
+    let (mut turns_read, mut sections_read) = (0, 0);
     // One track is read for a role, the first given that holds text: a
     // track given after it that holds text too is said to be left, so that
     // captions in a second language are not lost unseen.
@@ -173,8 +224,11 @@ fn read_into(
             // `time`, not a turn: a turn is speech, and nobody says a
             // chapter's title.
             spend(budget, &s.title, &s.at)?;
+            sections_read += 1;
+            let span = boxed_span(budget, s.segment, s.segment, sections_read)?;
             let section = Element {
                 time: Some(TimeSpan::new(s.start_ms, s.end_ms)),
+                track_span: Some(span),
                 ..heading(s.title, section_level, &s.at, tag)
             };
             budget.push(&mut elements, section, &[])?;
@@ -182,19 +236,31 @@ fn read_into(
         // Grouping the captions into turns, charged as it allocates and
         // given back what it frees: what stays charged is the turns it
         // returns, which become elements.
-        let said = &read.captions[part.said];
+        let said = &read.captions[part.said.clone()];
         let mut meter = Metered {
             budget: &mut *budget,
             refused: None,
         };
-        let turns = caption_turns_within(said, &mut meter).map_err(|_| {
+        let turns = caption_turn_spans_within(said, &mut meter).map_err(|_| {
             RecordError::TooLarge(meter.refused.take().expect("refused by the budget"))
         })?;
-        for (turn, text) in turns {
+        for (turn, text, from) in turns {
             // Its words and speaker were spent at their blocks with the
             // turns, and its text is spent again as the element's.
             spend(budget, &text, &read.speech)?;
-            let e = paragraph(text, Some(turn), &read.speech, tag);
+            turns_read += 1;
+            // The captions it was read from, by the segments they are.
+            let segment = |caption: usize| read.segments[part.said.start + caption];
+            let span = boxed_span(
+                budget,
+                segment(from.start),
+                segment(from.end - 1),
+                turns_read,
+            )?;
+            let e = Element {
+                track_span: Some(span),
+                ..paragraph(text, Some(turn), &read.speech, tag)
+            };
             budget.push(&mut elements, e, &[])?;
         }
     }
@@ -202,8 +268,13 @@ fn read_into(
         e.id = format!("elem-{:05}", i + 1);
     }
 
-    // The document's title and dates.
+    // The record's notation and root, the document's title and dates.
     let mut info = DocumentInfo::default();
+    budget.charge(heap(tag.len()))?;
+    info.record_syntax = Some(tag.to_string());
+    if !record.root.is_empty() {
+        info.record_root = Some(budget.copy(&record.root)?);
+    }
     let first = |field: &Option<String>| -> Option<&Field> {
         let field = field.as_deref()?;
         live.iter()
@@ -251,6 +322,23 @@ fn read_into(
     })
 }
 
+/// Where in its track an element was read, in the box the element holds,
+/// the box charged to `budget` before it is made: the one way the reader
+/// makes a [`TrackSpan`].
+fn boxed_span(
+    budget: &mut Budget,
+    first_segment: usize,
+    last_segment: usize,
+    ordinal: usize,
+) -> Result<Box<TrackSpan>, RecordError> {
+    budget.charge(heap(size_of::<TrackSpan>()))?;
+    Ok(Box::new(TrackSpan {
+        first_segment,
+        last_segment,
+        ordinal,
+    }))
+}
+
 /// Spend an element read from `at` whose text is `text`, or no longer than
 /// it, before it is built: as every reader spends an element, at the
 /// budget's unit costs, which cover what any output makes of it. The
@@ -263,7 +351,37 @@ fn spend(budget: &mut Budget, text: &str, at: &Source) -> Result<(), RecordError
     budget.spend_text(text)?;
     budget.spend_text(&at.path)?;
     budget.spend_text(&at.field)?;
+    if let Some(g) = &at.group {
+        // The element's box holding it, and its strings.
+        budget.charge(heap(size_of::<GroupOccurrence>()))?;
+        budget.spend_text(&g.name)?;
+        budget.spend_text(&g.position)?;
+    }
     Ok(())
+}
+
+/// The occurrence of a group field `f` of `record` was read from, when it
+/// is inside one ([`Occurrences`]): its name and its place, each charged
+/// at its block before it is made.
+fn occurrence_of(
+    record: &Record,
+    occurrences: &Occurrences<'_>,
+    f: &Field,
+    budget: &mut Budget,
+) -> Result<Option<GroupOccurrence>, RecordError> {
+    // `f` is borrowed from the record's fields: its place among them.
+    let index = record
+        .fields
+        .element_offset(f)
+        .expect("a field read is one of the record's");
+    let Some((name, len)) = occurrences.of(index) else {
+        return Ok(None);
+    };
+    budget.charge(heap(name.len()) + heap(len))?;
+    Ok(Some(GroupOccurrence {
+        name: name.to_string(),
+        position: occurrences.position(index, len),
+    }))
 }
 
 /// A part of the recording: the section that opens it, when one does, and
@@ -278,29 +396,37 @@ struct Section {
     end_ms: u64,
     title: String,
     at: Source,
+    /// The segment it was read from: its place in its track, from 1.
+    segment: usize,
 }
 
 struct ReadTracks {
     parts: Vec<Part>,
     /// What was said, in the order it was said.
     captions: Vec<Caption>,
+    /// The segment each caption was read from, beside it: its place in
+    /// its track, from 1, as the track's table numbers its rows.
+    segments: Vec<usize>,
     /// The speech track that was read, and its words' field.
     speech: Source,
 }
 
-/// Where an element was read from: a field's path or a track's, and the
-/// name of the field holding its text.
+/// Where an element was read from: a field's path or a track's, the name
+/// of the field holding its text, and the occurrence of the group the
+/// field is in, when it is in one.
 #[derive(Clone, Default)]
 struct Source {
     path: String,
     field: String,
+    group: Option<GroupOccurrence>,
 }
 
 impl Source {
-    fn of(f: &Field) -> Self {
+    fn of(f: &Field, group: Option<GroupOccurrence>) -> Self {
         Self {
             path: f.path.clone(),
             field: f.name.clone(),
+            group,
         }
     }
 }
@@ -357,7 +483,7 @@ fn read_tracks(
 ) -> Result<ReadTracks, RecordError> {
     let mut sections: Vec<Section> = Vec::new();
     if let Some((track, field)) = track_for(record, plan, TrackRole::Sections) {
-        for s in &track.segments {
+        for (at, s) in track.segments.iter().enumerate() {
             let Some(value) = value_of(s, field, plan) else {
                 continue;
             };
@@ -370,7 +496,9 @@ fn read_tracks(
                 at: Source {
                     path: track.path.clone(),
                     field: field.to_string(),
+                    group: None,
                 },
+                segment: at + 1,
             };
             budget.push(&mut sections, section, &[])?;
         }
@@ -380,13 +508,15 @@ fn read_tracks(
     }
 
     let mut captions: Vec<Caption> = Vec::new();
+    let mut segments: Vec<usize> = Vec::new();
     let mut speech = Source::default();
     if let Some((track, field)) = track_for(record, plan, TrackRole::Speech) {
         speech = Source {
             path: budget.copy(&track.path)?,
             field: budget.copy(field)?,
+            group: None,
         };
-        for s in &track.segments {
+        for (at, s) in track.segments.iter().enumerate() {
             let Some(text) = value_of(s, field, plan) else {
                 continue;
             };
@@ -397,8 +527,13 @@ fn read_tracks(
                 text: text.to_string(),
             };
             budget.push(&mut captions, caption, &[])?;
+            budget.push(&mut segments, at + 1, &[])?;
         }
+        // Both sorts are stable and sort the same keys from the same
+        // order, each segment's start, so each segment stays beside its
+        // caption.
         captions.sort_by_key(|c| c.start_ms);
+        segments.sort_by_key(|&n| track.segments[n - 1].start_ms);
     }
 
     // What is said belongs to the section that was open when it began. A
@@ -408,6 +543,7 @@ fn read_tracks(
         return Ok(ReadTracks {
             parts: Vec::new(),
             captions,
+            segments,
             speech,
         });
     }
@@ -439,6 +575,7 @@ fn read_tracks(
     Ok(ReadTracks {
         parts,
         captions,
+        segments,
         speech,
     })
 }
@@ -447,6 +584,7 @@ fn element(kind: &str, text: String, at: &Source, tag: &'static str) -> Element 
     Element {
         source_path: Some(at.path.clone()),
         source_field: Some(at.field.clone()),
+        group: at.group.clone().map(Box::new),
         // The class of every element is what the plan says its field is.
         // Nothing about it was inferred.
         ..Element::new(kind, text, tag, "declared")
@@ -853,6 +991,263 @@ mod tests {
         assert_eq!(guest["doc:sourcePath"], "/episodes/0/guests/0/name");
     }
 
+    /// Each element's text and the occurrence it states, as `(name,
+    /// position)`.
+    fn occurrences(c: &Converted) -> Vec<(&str, Option<(&str, &str)>)> {
+        c.elements
+            .iter()
+            .map(|e| {
+                let g = e.group.as_ref();
+                (
+                    e.text.as_str(),
+                    g.map(|g| (g.name.as_str(), g.position.as_str())),
+                )
+            })
+            .collect()
+    }
+
+    fn reading(fields: &[&str]) -> ReadingPlan {
+        ReadingPlan {
+            content: fields
+                .iter()
+                .map(|f| Content {
+                    field: f.to_string(),
+                    kind: ContentKind::Text,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    const SEASON: &str = "<season><title>Harbour season</title>\
+        <episode><title>Docking</title>\
+          <guest><name>Lena Holt</name></guest><guest><name>Omar Diaz</name></guest></episode>\
+        <episode><title>Storms</title><guest><name>Omar Diaz</name></guest></episode>\
+        </season>";
+
+    #[test]
+    fn a_field_in_a_nested_group_states_its_occurrence_through_its_parents() {
+        let record = xml::read(SEASON).unwrap();
+        let c = read_document(
+            &record,
+            &reading(&["title", "episode/title", "episode/guest/name"]),
+        );
+        assert_eq!(
+            occurrences(&c),
+            [
+                // Outside every group: none stated.
+                ("Harbour season", None),
+                ("Docking", Some(("episode", "1"))),
+                ("Storms", Some(("episode", "2"))),
+                ("Lena Holt", Some(("episode/guest", "1.1"))),
+                ("Omar Diaz", Some(("episode/guest", "1.2"))),
+                // The second episode's only guest: the first inside it,
+                // though XML numbers no step of its path.
+                ("Omar Diaz", Some(("episode/guest", "2.1"))),
+            ]
+        );
+        assert_eq!(
+            c.elements[5].source_path.as_deref(),
+            Some("/season/episode[2]/guest/name")
+        );
+        // The places are the tables' rows, counted from 1 through their
+        // parents.
+        let tables = crate::tables(&record, &crate::groups(&record));
+        let guests = tables.iter().find(|t| t.name == "episode/guest").unwrap();
+        let rows: Vec<(usize, Option<usize>)> =
+            guests.rows.iter().map(|r| (r.position, r.parent)).collect();
+        assert_eq!(rows, [(0, Some(0)), (1, Some(0)), (0, Some(1))]);
+    }
+
+    #[test]
+    fn a_json_array_of_one_object_is_a_group_of_one() {
+        let record = json::read(
+            r#"{"title": "Harbour season", "episodes": [{"title": "Docking"}],
+                "tags": ["sea", "boats"]}"#,
+        )
+        .unwrap();
+        let c = read_document(&record, &reading(&["title", "episodes/title", "tags"]));
+        assert_eq!(
+            occurrences(&c),
+            [
+                ("Harbour season", None),
+                ("Docking", Some(("episodes", "1"))),
+                // An array of plain values is one field of several values,
+                // and no group.
+                ("sea", None),
+                ("boats", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_held_once_in_xml_is_stated_where_the_plan_names_it() {
+        let record =
+            xml::read("<article><authors><author><name>Ada</name></author></authors></article>")
+                .unwrap();
+        let plan = reading(&["authors/author/name"]);
+        // Held once, the element repeats nowhere: XML shows no group.
+        assert!(crate::groups(&record).is_empty());
+        assert_eq!(occurrences(&read_document(&record, &plan)), [("Ada", None)]);
+        // The kind's groups, as a consumer gathered them over its records.
+        let plan = ReadingPlan {
+            groups: vec!["authors/author".into()],
+            ..plan
+        };
+        assert_eq!(
+            occurrences(&read_document(&record, &plan)),
+            [("Ada", Some(("authors/author", "1")))]
+        );
+        // A group of the plan's the record holds nothing of states nothing.
+        let plan = ReadingPlan {
+            groups: vec!["editors/editor".into()],
+            ..plan
+        };
+        assert_eq!(occurrences(&read_document(&record, &plan)), [("Ada", None)]);
+    }
+
+    #[test]
+    fn the_paragraphs_of_a_grouped_field_share_its_occurrence() {
+        let record = json::read(
+            r#"{"episodes": [{"notes": "Ropes ready.\n\nTide at six."},
+                             {"notes": "Wind rising."}]}"#,
+        )
+        .unwrap();
+        let c = read_document(&record, &reading(&["episodes/notes"]));
+        assert_eq!(
+            occurrences(&c),
+            [
+                ("Ropes ready.", Some(("episodes", "1"))),
+                ("Tide at six.", Some(("episodes", "1"))),
+                ("Wind rising.", Some(("episodes", "2"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_occurrences_are_written_in_doco() {
+        let record = xml::read(SEASON).unwrap();
+        let c = read_document(&record, &reading(&["episode/guest/name"]));
+        let opts = fluree_doc_model::DocoOptions {
+            info: c.info.clone(),
+            ..Default::default()
+        };
+        let doco = fluree_doc_model::to_doco(&c.elements, &opts);
+        let v: serde_json::Value = serde_json::from_str(&doco).unwrap();
+        let graph = v["@graph"].as_array().unwrap();
+        let said: Vec<(&str, &str, &str)> = graph
+            .iter()
+            .filter(|n| n["@type"] == "doco:Paragraph")
+            .map(|n| {
+                (
+                    n["nif:isString"].as_str().unwrap(),
+                    n["doc:groupName"].as_str().unwrap(),
+                    n["doc:position"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Lena Holt", "episode/guest", "1.1"),
+                ("Omar Diaz", "episode/guest", "1.2"),
+                ("Omar Diaz", "episode/guest", "2.1"),
+            ]
+        );
+        let doc = graph
+            .iter()
+            .find(|n| n["@type"] == "foaf:Document")
+            .unwrap();
+        assert_eq!(doc["doc:recordSyntax"], "xml");
+        assert_eq!(doc["doc:recordRoot"], "season");
+    }
+
+    #[test]
+    fn the_document_states_the_record_s_notation_and_root() {
+        let stated = |c: Converted| (c.info.record_syntax, c.info.record_root);
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            stated(read_document(&xml::read(ARTICLE).unwrap(), &web())),
+            (some("xml"), some("record"))
+        );
+        // JSON names no root.
+        assert_eq!(
+            stated(read_document(
+                &json::read(r#"{"title": "T"}"#).unwrap(),
+                &web()
+            )),
+            (some("json"), None)
+        );
+        // An asset's root is its class.
+        assert_eq!(
+            stated(read_document(&asset(), &asset_plan())),
+            (some("axf"), some("PROGRAM"))
+        );
+        // Stated whatever the plan reads.
+        let c = read_document(&xml::read(ARTICLE).unwrap(), &ReadingPlan::default());
+        assert!(c.elements.is_empty());
+        assert!(!c.info.is_empty());
+        // In DoCO, on the document node; a JSON record's names no root.
+        let c = read_document(&json::read(r#"{"title": "T"}"#).unwrap(), &web());
+        let opts = fluree_doc_model::DocoOptions {
+            info: c.info.clone(),
+            ..Default::default()
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&fluree_doc_model::to_doco(&c.elements, &opts)).unwrap();
+        let doc = v["@graph"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["@type"] == "foaf:Document")
+            .unwrap()
+            .clone();
+        assert_eq!(doc["doc:recordSyntax"], "json");
+        assert!(doc.get("doc:recordRoot").is_none());
+    }
+
+    // Each element is spent with the group occurrence it carries: the box
+    // holding it, and its strings at the budget's text cost, as its path
+    // and its field name are, since DoCO writes them beside it. A field of
+    // many paragraphs inside a group is spent the occurrence once for
+    // each, past what stating it costs once.
+    #[test]
+    fn an_element_is_spent_with_its_group_occurrence() {
+        let lines: String = (0..1_000).map(|i| format!("Line {i}.\n")).collect();
+        let record = xml::read(&format!("<r><g><t>{lines}</t></g></r>")).unwrap();
+        let plain = reading(&["g/t"]);
+        let grouped = ReadingPlan {
+            groups: vec!["g".into()],
+            ..plain.clone()
+        };
+        let spent = |plan: &ReadingPlan| {
+            let mut budget = Budget::unbounded();
+            let read = read_document_within(&record, plan, &mut budget).unwrap();
+            (read, budget.spent())
+        };
+        let (without, alone) = spent(&plain);
+        let (with, stated) = spent(&grouped);
+        assert!(without.elements.iter().all(|e| e.group.is_none()));
+        assert_eq!(with.elements.len(), 1_000);
+        // Each occurrence's box, and what DoCO writes of it at the text
+        // cost.
+        let mut occurrences = Budget::unbounded();
+        for e in &with.elements {
+            let g = e.group.as_ref().unwrap();
+            assert_eq!((g.name.as_str(), g.position.as_str()), ("g", "1"));
+            occurrences
+                .charge(heap(size_of::<GroupOccurrence>()))
+                .unwrap();
+            occurrences.spend_text(&g.name).unwrap();
+            occurrences.spend_text(&g.position).unwrap();
+        }
+        assert!(
+            stated - alone >= occurrences.spent(),
+            "{stated} - {alone} < {}",
+            occurrences.spent()
+        );
+    }
+
     #[test]
     fn a_named_container_is_the_fields_inside_it() {
         let plan = ReadingPlan {
@@ -913,6 +1308,56 @@ mod tests {
     // the limit the record was read in, a document that would pass it is
     // refused, and one within it is the document `read_document` reads.
     #[test]
+    fn a_plan_reading_no_grouped_field_places_no_field() {
+        // Ten thousand occurrences of a group, and a plan reading the title
+        // alone: where each author sits is not worked out.
+        let authors: String = (0..10_000)
+            .map(|i| format!("<author><name>A{i}</name></author>"))
+            .collect();
+        let record = xml::read(&format!("<r><title>T</title>{authors}</r>")).unwrap();
+        let plan = ReadingPlan {
+            groups: vec!["author".into()],
+            ..reading(&["title"])
+        };
+        // The record's list of fields read is most of it (80 kB); placing
+        // every field among the occurrences would take 1.8 MB more.
+        let mut held = Budget::unbounded();
+        held.record(&record).unwrap();
+        let c = read_document_within(
+            &record,
+            &plan,
+            &mut crate::tests::holding(&record, held.spent() + (256 << 10)),
+        )
+        .unwrap();
+        assert_eq!(occurrences(&c), [("T", None)]);
+    }
+
+    #[test]
+    fn a_group_the_plan_names_is_given_back_when_no_field_read_is_in_it() {
+        // Declaring the kind's groups costs a plan reading no grouped field
+        // nothing once the document is read: the set is given back whole.
+        // A record showing no group of its own, so that what is spent for
+        // the groups is the plan's alone.
+        let record =
+            xml::read("<r><title>T</title><episode><guest>G</guest></episode></r>").unwrap();
+        assert!(crate::groups(&record).is_empty());
+        let left = |groups: Vec<String>| {
+            let mut budget = crate::tests::holding(&record, 64 << 20);
+            let before = budget.spent();
+            let plan = ReadingPlan {
+                groups,
+                ..reading(&["title"])
+            };
+            let c = read_document_within(&record, &plan, &mut budget).unwrap();
+            (budget.spent() - before, c.elements.len())
+        };
+        assert_eq!(
+            left(vec!["episode".into(), "episode/guest".into()]),
+            left(vec![])
+        );
+    }
+
+    #[test]
     fn a_document_is_read_within_a_memory_limit() {
         let body: String = (0..2_000)
             .map(|i| format!("<p>Paragraph {i}.</p>"))
@@ -960,8 +1405,11 @@ mod tests {
             )),
             Some(held.spent() as u64 - 1)
         );
-        // The record and the list of its fields holding a value.
-        let list = heap(record.fields.len() * size_of::<&Field>());
+        // The record, the list of its fields holding a value, and the
+        // notation and the root the document states.
+        let list = heap(record.fields.len() * size_of::<&Field>())
+            + heap("xml".len())
+            + heap(record.root.len());
         assert!(read_document_within(
             &record,
             &ReadingPlan::default(),
@@ -1274,6 +1722,106 @@ mod tests {
         assert_eq!(c.elements[2].time, Some(TimeSpan::new(10_000, 20_000)));
     }
 
+    /// An element's text and the segments and place it states, as
+    /// `(first, last, ordinal)`.
+    type Spanned<'a> = (&'a str, Option<(usize, usize, usize)>);
+
+    /// Each element's text and the segments and place it states.
+    fn spans(c: &Converted) -> Vec<Spanned<'_>> {
+        c.elements
+            .iter()
+            .map(|e| {
+                let t = e.track_span.as_ref();
+                (
+                    e.text.as_str(),
+                    t.map(|t| (t.first_segment, t.last_segment, t.ordinal)),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn where_an_element_was_read_in_its_track_is_charged_with_its_box() {
+        let mut budget = Budget::unbounded();
+        let span = boxed_span(&mut budget, 2, 3, 1).unwrap();
+        assert_eq!(
+            (span.first_segment, span.last_segment, span.ordinal),
+            (2, 3, 1)
+        );
+        let mut expected = Budget::unbounded();
+        expected.charge(heap(size_of::<TrackSpan>())).unwrap();
+        assert_eq!(budget.spent(), expected.spent());
+        assert!(budget.spent() > 0);
+    }
+
+    #[test]
+    fn a_turn_and_a_section_state_their_segments_and_their_place_in_the_track() {
+        let c = read_document(&asset(), &asset_plan());
+        assert_eq!(
+            spans(&c),
+            [
+                // A field: no track.
+                ("The evening bulletin", None),
+                ("Good evening.", Some((1, 1, 1))),
+                // The chapters track logs this section second.
+                ("The budget passes", Some((2, 2, 1))),
+                // Two captions, one turn.
+                ("The budget passes.", Some((2, 3, 2))),
+                ("Tomorrow's weather", Some((1, 1, 2))),
+                // Said in the order of their starts, numbered in the order
+                // the track logs them; turns counted across the sections.
+                ("Another item:", Some((5, 5, 3))),
+                ("Sunny skies.", Some((4, 4, 4))),
+            ]
+        );
+    }
+
+    // Two voices in one caption are two turns under one timing: the same
+    // segment, and each its own place. A segment holding no words is no
+    // turn, and keeps its number.
+    #[test]
+    fn a_change_of_voice_inside_a_caption_is_two_turns_of_one_segment() {
+        let mut record = asset();
+        record.tracks[0].segments = vec![
+            segment(0, 1_000, "TEXT", ""),
+            segment(1_000, 3_000, "TEXT", "Are you coming?\n- Yes, right away."),
+            segment(3_000, 4_000, "TEXT", "Good."),
+        ];
+        let mut plan = asset_plan();
+        plan.tracks.retain(|r| r.role == TrackRole::Speech);
+        let c = read_document(&record, &plan);
+        assert_eq!(
+            spans(&c)[1..],
+            [
+                ("Are you coming?", Some((2, 2, 1))),
+                ("Yes, right away. Good.", Some((2, 3, 2))),
+            ]
+        );
+        let (a, b) = (&c.elements[1], &c.elements[2]);
+        assert_eq!(
+            a.turn.as_ref().map(|t| t.span.start_ms),
+            b.turn.as_ref().map(|t| t.span.start_ms)
+        );
+        // In DoCO, as integers on each turn's node.
+        let v: serde_json::Value =
+            serde_json::from_str(&fluree_doc_model::to_doco(&c.elements, &Default::default()))
+                .unwrap();
+        let turns: Vec<(i64, i64, i64)> = v["@graph"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["@type"] == "doco:Paragraph")
+            .map(|n| {
+                (
+                    n["doc:firstSegment"].as_i64().unwrap(),
+                    n["doc:lastSegment"].as_i64().unwrap(),
+                    n["doc:trackOrdinal"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(turns, [(2, 2, 1), (2, 3, 2)]);
+    }
+
     // Grouping captions into turns holds them over again while it works,
     // many captions to few turns: that is charged as it allocates, so the
     // least limit the document reads in holds the most it held.
@@ -1334,7 +1882,7 @@ mod tests {
             }
         }
         let mut grouping = Most::default();
-        fluree_doc_transcript::caption_turns_within(&said, &mut grouping).unwrap();
+        fluree_doc_transcript::caption_turn_spans_within(&said, &mut grouping).unwrap();
         let mut held = Budget::unbounded();
         held.record(&record).unwrap();
         // The most it held is charged, and what it freed is given back: the
@@ -1451,6 +1999,19 @@ mod tests {
             ),
             (xml(ARTICLE), web()),
             (asset(), asset_plan()),
+            // Nested groups, one the plan declares, and their occurrences.
+            (
+                xml(SEASON),
+                ReadingPlan {
+                    groups: vec!["episode/note".into()],
+                    ..reading(&["episode/title", "episode/guest/name"])
+                },
+            ),
+            (
+                json::read(r#"{"a": [{"b": [{"c": "x\n\ny"}, {"c": "z"}]}, {"b": [{"c": "w"}]}]}"#)
+                    .unwrap(),
+                reading(&["a/b/c"]),
+            ),
         ];
         for (record, plan) in &cases {
             let own = crate::record_footprint(record);
