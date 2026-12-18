@@ -4,10 +4,12 @@
 fdoc convert talk.mp3 -f md                     # Gemini configured: `fdoc config gemini`
 fdoc convert demo.mp4 -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
+fdoc convert lecture.mp4 -f doco --split        # read in parts, frames kept at its cuts
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
-speech and sees its pictures. The library reads the file's container to know
+speech and sees its pictures, or, past what one call takes, [in
+parts](#read-in-parts). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call and decodes no sample. `fdoc` sends the request to the configured
 provider (Gemini on Vertex AI), in any mode: there is no other reading of a
@@ -22,7 +24,7 @@ image, a WAV named `notes.txt` is a recording.
 | container | extensions | codecs named | declared to the model as |
 | --- | --- | --- | --- |
 | WAV, RF64, BW64 | `.wav` `.wave` | PCM, IEEE float, A-law, µ-law, ADPCM, MP3 and others by format tag, extensible | `audio/wav` |
-| AIFF, AIFF-C | `.aif` `.aiff` `.aifc` | PCM, by compression code | none: read, and refused, as Vertex AI lists no AIFF type; convert it to WAV or FLAC |
+| AIFF, AIFF-C | `.aif` `.aiff` `.aifc` | PCM, by compression code | `audio/wav`: Vertex AI lists no AIFF type, so uncompressed PCM (`NONE`, `twos`, `sowt`, `raw `, `in24`, `in32`, `fl32`, `fl64`) is rewrapped as WAV without decoding (big-endian samples byte-swapped); an AIFF-C of a real codec (µ-law, IMA ADPCM…) is refused, saying which |
 | MPEG audio | `.mp3` `.mp2` | MP3, MP2, MP1 | `audio/mp3`, `audio/mpeg` |
 | ADTS | `.aac` | AAC | `audio/x-aac` |
 | FLAC | `.flac` | FLAC | `audio/flac` |
@@ -136,17 +138,123 @@ what was sent (`mime`, bytes, and the duration, which the provider bills by).
   input of 500 MiB compressed, and its [video page][vx-video] says that
   non-migrated Gemini 2.5 endpoints "enforce legacy file size" limits, which
   it does not state. Base64 makes the file a third larger, so a recording
-  of about **15 MB** is the most that fits. A larger one is refused, naming
-  the size: cut it into parts under the limit (not done by `fdoc` yet), or
-  send it through the provider's file API. A library caller whose endpoint
-  takes more raises the limit (`Options::with_max_request_bytes`). This
-  library uploads nothing.
+  of about **15 MB** is the most that fits. A larger one is [read in
+  parts](#read-in-parts) by `fdoc`, or refused with `--no-split`. A library
+  caller whose endpoint takes more raises the limit
+  (`Options::with_max_request_bytes`). This library uploads nothing.
 - **One hour** of audio at most by default (`Options::with_max_duration_ms`):
   the answer is at most 65,536 tokens, about an hour of continuous speech.
 - **45 minutes** of video at most by default
   (`Options::with_max_video_duration_ms`), the "maximum video length (with
   audio)" Vertex AI gives Gemini 2.5.
 - The answer is read to 8 MiB.
+- Read in parts: **four hours** at most (`SplitOptions::with_max_duration_ms`),
+  in 64 parts at most; each part is bounded as one recording sent whole is.
+
+## Read in parts
+
+A recording past one request (its size or its duration) is read in parts by
+`fdoc convert` on its own; `--split` reads one that fits the same way, for a
+video's frames, and `--no-split` refuses it instead. The library's
+`fluree_doc_media::split` does the cutting, with no network call and **no
+decoding of the sound**:
+
+| codec of the sound | separated as | how |
+| --- | --- | --- |
+| AAC (MP4, MOV, 3GP, Matroska, FLV, AVI, transport stream) | ADTS (`audio/x-aac`) | each packet given its 7-byte ADTS header from the track's AudioSpecificConfig (AAC Main, LC, SSR, LTP; HE-AAC by its core) |
+| MP3, MP2 | their frames (`audio/mp3`, `audio/mpeg`) | the frames copied as they are |
+| Opus | Ogg (`audio/ogg`) | OpusHead from the track, a comment header, pages of a quarter second, granules from each packet's table of contents |
+| Vorbis | Ogg | the track's three headers, granules from the packets' times |
+| FLAC | FLAC | `fLaC`, the track's metadata blocks, the frames |
+| PCM (WAV, AVI, MOV, AIFF; big- or little-endian, 8 to 32 bits, float) | WAV (`audio/wav`) | a RIFF header, big-endian samples byte-swapped, signed 8-bit made unsigned |
+| AC-3, E-AC-3, DTS, WMA, ALAC, AMR… | not separated | no provider takes them, and making them a format one takes means decoding them, which this crate does not do; the reading says so |
+
+A file of sound alone (WAV, MP3, ADTS, FLAC, Ogg) is cut as it is. The sound
+is cut **at frame or page boundaries** (an MP3 or ADTS frame, a FLAC frame
+found by its header's checksum, a tenth of a second of WAV, an Ogg page
+that opens a packet) into parts each under the request limit, its base64,
+prompt and schema counted, and under the longest recording sent whole. Each
+part is a file of its own, read back with this crate's own probe; it carries
+its **offset** in the whole. A FLAC part states its own sample count; an
+Opus part after the first plays from its first sample (pre-skip 0).
+
+The answers are put back on **one timeline**: what the model times in a part
+is shifted by the part's offset, and speech is grouped into turns once over
+all the parts, so a turn a part's end cut is **joined** to the next part's
+first when the same speaker goes on within the pause a turn allows. A part
+the model gives no reading of is said on stderr, counted as `PartNotRead`
+in `doc:parseWarnings` and left out; turns are not joined across it, as its
+speech is missing. With no part read, the conversion fails. Each part read
+is one `doc:transcriptionReadings` record, timed over its span. Unnamed
+speakers (`Speaker 2`) are each part's own: a model hears one part at a
+time, and the same label in two parts need not be the same person.
+
+With `--tier-results DIR`, part `k` (from 1) is answered by
+`DIR/<stem>_media_<k>.json`, and the frames by `DIR/<stem>_m<n>.json` as a
+document's pictures are. Without it, the configured model is called once a
+part, each call said on stderr before it is made.
+
+### Frames
+
+A video's frames are chosen among its **keyframes**, which its container
+lists without anything being decoded: MP4's sync samples (`stss`, and the
+flags of its fragments), Matroska's keyframe flag (a `SimpleBlock`'s, or a
+`BlockGroup` with no reference), AVI's `idx1` flags (or the frame's own
+header with no index), FLV's frame type. Encoders place a keyframe at each
+cut they detect and at a fixed interval, so the keyframes are where shots
+change, and a few more. Each candidate is decoded alone, shrunk at once to
+**768 pixels** on its long side, and compared with the last frame kept by
+the mean difference of their colours over a 32 × 18 grid:
+
+- kept at a **distance of 0.20 or more** (a new shot). Measured on generated
+  clips of four shots (`tests/fixtures/cuts*`), in VP8, AV1 and H.264: cuts
+  0.38 to 0.53, keyframes within a shot 0.00 to 0.15;
+- **at most one every 5 s**: a candidate sooner after the last kept is not
+  decoded;
+- **at least one every 60 s**: with no new shot for a minute, the last
+  candidate before the minute is kept; where keyframes are further apart
+  than a minute, the frame at the minute is decoded from the keyframe
+  before it, up to 3,600 frames on, with a decoder that reads frames
+  between keyframes (AV1, H.264); with VP8's, which reads keyframes alone,
+  the gap stays and is said;
+- **120 frames** at most, **20,000 decoded** at most: past either, the rest
+  of the video is not looked at, and stderr says from when.
+
+One decoded frame is held at a time, and the one candidate waiting for the
+minute; each frame kept is encoded as a JPEG at once. A frame header stating
+more than 36 million pixels is not decoded.
+
+What a measure of this kind does not see is a still picture changing in
+part: a slide whose text is replaced on the same ground measures 0.01, as
+much as an encoder's noise, and is caught by the minute's floor, not as a
+cut.
+
+Each frame kept is a `doco:Figure` (`figure-0-<n>`) with `doc:startMs` and
+`doc:endMs` (until the next frame kept, or the video's end), placed on the
+timeline with the text on the screen. It is read as a document's placed
+pictures are: OCR, or the model under the rules of [images](images.md);
+what it shows follows its figure, at its time, marked `doc:onScreen`. A
+frame's description is not asked for on this path yet.
+
+| video codec | frames | Cargo feature | decoder, licence |
+| --- | --- | --- | --- |
+| VP8 | keyframes | `vp8`, on by default | `image-webp`'s, pure Rust, MIT or Apache-2.0 |
+| AV1 | keyframes and frames between | `av1`, off | `rav1d`, pure Rust built without its assembly, BSD-2-Clause; called through its C interface, the `unsafe` in one module |
+| H.264 | keyframes and frames between | `h264`, **off** | OpenH264 compiled from source by the `openh264` crate, BSD-2-Clause code: see below |
+| VP9, HEVC, MPEG-2, MPEG-4 Part 2, H.263, WMV, ProRes… | none | — | no decoder of them in pure Rust under a permissive licence; the sound is still separated, and the reading says why there are no frames |
+
+Frames are read from MP4, MOV, 3GP, Matroska, WebM, AVI and FLV, whose
+keyframes are indexed or flagged; not from MPEG transport or program
+streams, whose pictures are not listed here (their sound is).
+
+**H.264 and patents.** H.264 is covered by patents licensed through a pool
+(Via LA), with royalties past 100,000 units a year. Cisco pays them for its
+own OpenH264 binary only, downloaded from Cisco onto an end user's device:
+not for a build from source, which is what the `openh264` crate makes by
+default, and not for use on a server. So `h264` is off, and **a product that
+enables it takes on H.264's patent licensing itself**. Without it an H.264
+video's sound is still separated and read in parts, and a video that fits
+one request is still sent whole, the provider decoding it.
 
 ## Cost
 
@@ -200,7 +308,20 @@ let reading = read(&bytes, &Options::default(), &MyModel)?;
 ```
 
 `fluree_doc_media::request` and `place` are the two halves of `read`, for a
-caller that sends the request its own way.
+caller that sends the request its own way. `sendable` gives the bytes to
+send (an AIFF rewrapped as WAV) and what they are.
+
+In parts:
+
+```rust,ignore
+use fluree_doc_media::{read_split, split, SplitOptions};
+
+let (reading, cut) = read_split(&bytes, &SplitOptions::default(), &MyModel)?;
+// cut.parts: the sound's parts, each with offset_ms; cut.frames: the JPEGs
+// kept, each at time_ms. cut.media() names them as placed pictures, and
+// cut.frame_bytes(part) gives one's bytes, to read as a document's pictures;
+// time_frame_readings then puts what was read at each frame's time.
+```
 
 [g-audio]: https://ai.google.dev/gemini-api/docs/audio
 [g-video]: https://ai.google.dev/gemini-api/docs/video-understanding

@@ -1071,8 +1071,8 @@ fn convert_media(
         Err(
             fluree_doc_media::MediaError::TooLarge { .. }
             | fluree_doc_media::MediaError::TooLong { .. },
-        ) if !args.no_split => return convert_split(data, src, cfg, args, options, quiet),
-        _ if args.split => return convert_split(data, src, cfg, args, options, quiet),
+        ) if !args.no_split => return convert_split(data, &probe, src, cfg, args, options, quiet),
+        _ if args.split => return convert_split(data, &probe, src, cfg, args, options, quiet),
         r => r.map_err(|e| e.to_string())?,
     };
     // After what the file is and whether it can be sent: a file that is no
@@ -1139,6 +1139,7 @@ fn convert_media(
 /// pictures is a request of its own, which this path does not make yet.
 fn convert_split(
     data: &[u8],
+    probe: &fluree_doc_media::Probe,
     src: &Source,
     cfg: &TierConfig,
     args: &ConvertArgs,
@@ -1147,6 +1148,12 @@ fn convert_split(
 ) -> Result<Rendered, String> {
     use fluree_doc_media::Model;
     let stem = src.stem;
+    // Whether its sound can be read is said before the video is decoded.
+    let source = if probe.has_audio() {
+        Some(media_answer(cfg, args)?)
+    } else {
+        None
+    };
     let split = fluree_doc_media::split(
         data,
         &fluree_doc_media::SplitOptions::default().with_request(options),
@@ -1158,8 +1165,8 @@ fn convert_split(
     let requests = split.requests(&options).map_err(|e| e.to_string())?;
     let mut answers: Vec<Result<String, String>> = Vec::with_capacity(requests.len());
     let mut model = None;
-    if !split.parts.is_empty() {
-        match media_answer(cfg, args)? {
+    if let (false, Some(source)) = (split.parts.is_empty(), source) {
+        match source {
             MediaAnswer::File(dir) => {
                 for k in 1..=split.parts.len() {
                     let path = dir.join(format!("{stem}_media_{k}.json"));

@@ -57,7 +57,7 @@ use fluree_doc_model::{Element, Media, MediaSource, TimeSpan, DESCRIPTION};
 pub const DEFAULT_MAX_SPLIT_DURATION_MS: u64 = 4 * 60 * 60 * 1000;
 
 /// The most parts one recording is cut into: past it, the recording is
-/// refused as too long.
+/// refused, as one too costly to read.
 pub const MAX_PARTS: usize = 64;
 
 /// What [`split`] cuts, and the bounds on it.
@@ -260,13 +260,20 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
             let max_us = options.request.max_duration_ms.saturating_mul(1000);
             match chunk::cut(bytes, e.container, max, max_us) {
                 Ok(pieces) if pieces.len() > MAX_PARTS => {
-                    return Err(MediaError::TooLongToSplit {
-                        duration_ms: duration,
-                        limit_ms: options.max_duration_ms,
-                    })
+                    return Err(MediaError::NotSendable {
+                        container: probe.container,
+                        why: format!(
+                            "its sound would be cut into {} parts, past the {MAX_PARTS} one \
+                             recording is read in (each part is one model call)",
+                            pieces.len()
+                        ),
+                    });
                 }
                 Ok(pieces) => {
-                    for piece in pieces {
+                    // A part that lasts no time (pages whose positions do
+                    // not move on) holds nothing a model would time: not
+                    // sent.
+                    for piece in pieces.into_iter().filter(|p| p.duration_us >= 1000) {
                         let mut p = probe_as(&piece.bytes, e.container).map_err(|u| {
                             MediaError::Unreadable {
                                 container: e.container,
@@ -290,6 +297,9 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
                     out.audio_left_out =
                         Some(format!("its sound could not be cut into parts: {why}"))
                 }
+            }
+            if out.parts.is_empty() && out.audio_left_out.is_none() {
+                out.audio_left_out = Some("its sound lasts no time".into());
             }
         }
         Some(Err(why)) => out.audio_left_out = Some(why),

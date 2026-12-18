@@ -141,8 +141,8 @@ pub enum MediaError {
     NoDuration { container: Container },
     /// Longer than [`Options::max_duration_ms`].
     TooLong { duration_ms: u64, limit_ms: u64 },
-    /// Longer than [`SplitOptions::max_duration_ms`], or cut into more than
-    /// [`MAX_PARTS`] parts: too long to be read in parts.
+    /// Longer than [`SplitOptions::max_duration_ms`]: too long to be read
+    /// in parts.
     TooLongToSplit { duration_ms: u64, limit_ms: u64 },
     /// Its request would be past [`Options::max_request_bytes`].
     TooLarge { request_bytes: u64, limit: u64 },

@@ -994,6 +994,11 @@ def media() -> list[tuple[str, bytes]]:
     return out
 
 
+def media_split() -> list[tuple[str, bytes]]:
+    """The media_split target's seeds: each committed recording as it is."""
+    return [(f.name, f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--extra", action="append", default=[], type=Path,
@@ -1045,6 +1050,7 @@ def main() -> None:
     seeds["detect"].extend(limit_seeds())
     # Committed recordings and model answers, read as they are written.
     seeds["media"] = media()
+    seeds["media_split"] = media_split()
     for extra, committed in [(e, True) for e in args.extra] + [(e, False) for e in args.local_extra]:
         for f in sorted(extra.glob("*")):
             target = TARGET_OF.get(f.suffix.lower())

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A recording past one inline request is read in parts
+  (`fluree_doc_media::split`, `read_split`; `fdoc convert` on its own past
+  the limit, `--split` for one that fits, `--no-split` to refuse instead):
+  a video's sound is copied out of its container without decoding (AAC as
+  ADTS, Opus and Vorbis as Ogg, MP3 and MP2 as their frames, FLAC, PCM as
+  WAV; AC-3, WMA and other codecs no provider takes are not separated, and
+  the reading says why), cut at frame or page boundaries into parts each
+  under the limit with its offset, each part answered by the model or by
+  `<stem>_media_<k>.json` in `--tier-results`, the answers put back on one
+  timeline and a turn a part's end cut joined to the same speaker's going
+  on; a part with no reading is counted (`PartNotRead`) and left out. A
+  video's frames are chosen among the keyframes its container indexes,
+  decoded one at a time, kept at each shot change (colour-grid distance
+  0.20), at least one a minute and at most one every five seconds, 120 at
+  most, each a `doco:Figure` at its time whose text is read as a placed
+  picture's. Decoders are Cargo features of `fluree-doc-media`: `vp8`
+  (image-webp, default), `av1` (rav1d), `h264` (OpenH264, off by default: a
+  build from source carries none of Cisco's patent coverage, so a product
+  enabling it takes on H.264's licensing). An AIFF of uncompressed PCM is
+  rewrapped as WAV and sent as `audio/wav` (`sendable`); an AIFF-C of a
+  real codec is still refused.
 - Audio and video are read (`fluree-doc-media`, `fdoc convert talk.mp3`) by
   one call to a multimodal model, the library making none: WAV, AIFF, MP3,
   AAC, FLAC, Ogg, MP4/M4A/MOV/3GP, Matroska/WebM, AVI, MPEG transport and
@@ -11,7 +32,8 @@
   containers read, without decoding and against hostile lengths, for their
   duration (none where it is stated as zero; a chained Ogg file's links
   added up), tracks and codecs. `request` gives the media type Vertex AI
-  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  lists for it (AIFF, which it lists none for, is refused there and
+  rewrapped as WAV by `sendable`), a named prompt
   and a JSON schema within Vertex's structured-output subset, and refuses a
   recording past one inline request (20 MB, base64 included), an hour of
   audio or 45 minutes of video; `place` reads the answer, dropping and

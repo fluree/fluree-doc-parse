@@ -111,6 +111,16 @@ impl FrameOptions {
         }
     }
 
+    /// The same, at most `decoded` frames decoded in all and `fill` from
+    /// one keyframe to reach a minute.
+    pub fn with_decode_limits(self, decoded: usize, fill: usize) -> Self {
+        FrameOptions {
+            max_decoded: decoded,
+            max_fill_packets: fill,
+            ..self
+        }
+    }
+
     /// The same, a candidate kept at a distance of `threshold` or more.
     pub fn with_threshold(self, threshold: f32) -> Self {
         FrameOptions { threshold, ..self }
