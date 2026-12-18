@@ -115,6 +115,9 @@ fn target(
     if v.mixed || a.is_some_and(|a| a.mixed) {
         return Err("a track changes its format on the way".into());
     }
+    if v.rearranged || a.is_some_and(|a| a.rearranged) {
+        return Err("its edit list cuts a track in several pieces".into());
+    }
     let audio_named = a.map_or("no sound".to_string(), |a| a.name.clone());
     match container {
         Container::Mp4 | Container::QuickTime | Container::ThreeGpp => {
@@ -905,7 +908,8 @@ fn packet_segments(
         held_us + 1
     } else {
         let stated = probe.duration_ms.unwrap_or(0).saturating_mul(1000);
-        stated.max(v.end_us()).max(held_us)
+        let ends = v.end_us().saturating_add(v.delay_us);
+        stated.max(ends.saturating_sub(v.shift_us)).max(held_us)
     };
     // Prefix sums of the bytes, and the cut candidates: keyframes shown
     // after the one before, so that segments follow one another.

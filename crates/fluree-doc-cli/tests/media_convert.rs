@@ -503,7 +503,7 @@ fn a_split_s_frames_are_read_by_the_ocr_engine_where_its_assets_are_named() {
 #[test]
 fn a_video_split_is_cut_at_its_keyframes_into_videos_sent_whole() {
     let dir = workdir("segments", &[]);
-    for (k, at) in [(1, "0:00.2"), (2, "0:00.1"), (3, "0:00.1"), (4, "0:00.1")] {
+    for (k, at) in [(1, "0:00.2"), (2, "0:00.1")] {
         let answer = format!(
             r#"{{"turns": [{{"speaker": "Ada", "start": "{at}", "end": "0:00.5", "text": "Part {k}."}}], "on_screen": [{{"start": "0:00.0", "end": "0:00.9", "text": "Bars {k}"}}]}}"#
         );
@@ -517,10 +517,10 @@ fn a_video_split_is_cut_at_its_keyframes_into_videos_sent_whole() {
     );
     let doco = stdout(&out);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // Keyframes a second apart, the last segment 1.1 s: three segments.
-    assert!(stderr.contains("into 3 segment(s)"), "{stderr}");
+    // Keyframes a second apart in four seconds: two segments of two.
+    assert!(stderr.contains("into 2 segment(s)"), "{stderr}");
     assert!(!stderr.contains("not read"), "{stderr}");
-    for k in 1..=3 {
+    for k in 1..=2 {
         assert!(doco.contains(&format!("Bars {k}")), "{doco}");
     }
     // Each segment starts on a keyframe, a whole second, and its answer's
@@ -538,10 +538,9 @@ fn a_video_split_is_cut_at_its_keyframes_into_videos_sent_whole() {
         .collect();
     let mut shown: Vec<u64> = starts.iter().copied().filter(|t| t % 1000 == 0).collect();
     shown.dedup();
-    assert_eq!(shown.len(), 3, "{starts:?}");
-    assert!(shown.windows(2).all(|w| w[1] >= w[0] + 1000), "{starts:?}");
+    assert_eq!(shown, [0, 2000], "{starts:?}");
     assert!(!doco.contains("doco:Figure"), "no frame is decoded: {doco}");
-    assert_eq!(doco.matches("video/mp4").count(), 3, "{doco}");
+    assert_eq!(doco.matches("video/mp4").count(), 2, "{doco}");
 }
 
 #[test]

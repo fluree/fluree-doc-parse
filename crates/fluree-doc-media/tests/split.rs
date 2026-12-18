@@ -5,8 +5,8 @@
 
 use fluree_doc_ffmpeg::{Ffmpeg, Limits};
 use fluree_doc_media::{
-    one_sound_track, probe, request, sendable, split, split_with, time_frame_readings, Container,
-    Decoder, FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind,
+    one_sound_track, probe, request, segment, sendable, split, split_with, time_frame_readings,
+    Container, Decoder, FrameOptions, Kept, MediaError, Options, Split, SplitOptions, TrackKind,
     PART_NOT_READ, THRESHOLD,
 };
 use fluree_doc_model::{Element, TimeSpan};
@@ -218,6 +218,22 @@ fn sound_is_put_where_it_is_heard_in_the_recording() {
             .duration_ms,
         Some(4_000)
     );
+}
+
+#[test]
+fn what_an_edit_list_cuts_out_is_neither_heard_nor_shown() {
+    // Of four seconds, from 0.5 to 1.5 and from 2 to 3 are played.
+    let data = fixture("edits.mp4");
+    let s = split(&data, &SplitOptions::default()).unwrap();
+    assert_eq!(s.parts[0].offset_ms, 0);
+    let lasts = s.parts[0].duration_ms;
+    assert!(lasts.abs_diff(2_000) <= 260, "{lasts}");
+    // Its pictures are cut in the middle: no segment of them is whole.
+    let e = segment(&data, &SplitOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("several pieces"), "{e}");
+    let Some(f) = ffmpeg() else { return };
+    let s = cut_with(&f, "edits.mp4", &SplitOptions::default()).unwrap();
+    assert!(s.frames.last().unwrap().end_ms <= 2_000, "{:?}", s.frames);
 }
 
 #[test]

@@ -31,7 +31,11 @@
   sound beside its picture. It was timed as if it ran on from 0. A recording
   timed from later than 0 is placed on its own clock, frames included. Of a
   transport or program stream, frames and sound that ffmpeg decodes are timed
-  from the first of the two, not each from its own start.
+  from the first of the two, not each from its own start. What an MP4 edit
+  list cuts out in the middle or at the end is neither heard nor shown, and
+  what follows it is timed as played; a list that plays a sound twice or out
+  of order has it decoded by ffmpeg, and one that cuts the pictures in
+  several pieces is not cut into segments.
   Frames of sound laced in one Matroska block follow each other. A file cut
   short claims the time it holds, not the time it states; one whose track
   changes its sample description, or whose transport packets are scrambled,

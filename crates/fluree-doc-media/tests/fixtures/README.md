@@ -123,6 +123,13 @@ ffmpeg -ss 1.4 -i whole.mp4 -c copy trimmed.mp4
 ffmpeg -itsoffset 10 -i whole.mp4 -c copy -avoid_negative_ts disabled from-ten.mkv
 ```
 
+`edits.mp4` is `seg.mp4` with an edit list that plays two stretches of it,
+which FFmpeg reads and does not write (`edits/edits.py`):
+
+```sh
+python3 edits/edits.py seg.mp4 edits.mp4 0.5-1.5 2-3
+```
+
 `subs*` are two seconds of a test card and a tone with text subtitle
 tracks, read without decoding (`src/subtitles/`); `subtitles/` holds the
 cue files they are muxed from (`speech.srt`, its second cue two voices

@@ -43,6 +43,9 @@ pub(crate) fn extract(data: &[u8], s: &Stream) -> Result<Extracted, String> {
     if s.mixed {
         return Err(format!("its {} sound changes its format", s.name));
     }
+    if s.rearranged {
+        return Err("its edit list plays its sound out of order".into());
+    }
     let mut heard = Heard(Vec::with_capacity(s.packets.len()));
     let h = &mut heard;
     let (container, bytes) = match s.codec {
