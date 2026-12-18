@@ -450,6 +450,27 @@ fn a_video_split_on_request_places_its_frames_at_their_times() {
 }
 
 #[test]
+fn a_split_s_frames_are_read_by_the_ocr_engine_where_its_assets_are_named() {
+    let answer = r#"{"turns": [{"speaker": "Ada", "start": "0:00.2", "end": "0:01.0", "text": "Bars."}], "on_screen": []}"#;
+    let dir = workdir("frames-ocr", &[]);
+    std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
+    std::fs::create_dir_all(dir.join("no-assets")).unwrap();
+    // A recording builds on no OCR: with no assets named, the frames are
+    // left to the readings given and the run goes on.
+    let bare = convert(&dir, "bars.webm", "doco", &["--split"]);
+    assert!(stdout(&bare).contains("Ada: Bars."));
+    // Named, the engine is opened for the frames as for any picture, so a
+    // directory without the assets is said at once, not taken for no OCR.
+    let named = failed(&convert(
+        &dir,
+        "bars.webm",
+        "doco",
+        &["--split", "--models", "no-assets"],
+    ));
+    assert!(named.contains("no-assets"), "{named}");
+}
+
+#[test]
 fn an_aiff_is_read_as_the_wav_it_is_sent_as() {
     let answer =
         r#"{"turns": [{"speaker": "Ada", "start": "0:00.5", "end": "0:01.5", "text": "A tone."}]}"#;

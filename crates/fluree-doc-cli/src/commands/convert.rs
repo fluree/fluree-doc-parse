@@ -166,8 +166,13 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // Words already read win over reading them again with an engine the
     // config names, as `--tier-results` wins over a configured model.
     if cfg.ocr_words.is_none() {
+        // A run of recordings alone needs no OCR, but the frames a split
+        // keeps are pictures, read as any picture is: where the assets are
+        // set up the engine is there for them, opened only if one is read.
+        let assets =
+            crate::commands::ocr::models_dir(args.models.as_deref(), &cfg.config.ocr).is_some();
         match crate::commands::ocr::engine_for_convert(
-            mode >= crate::mode::Mode::Ocr && !recordings_only,
+            mode >= crate::mode::Mode::Ocr && (!recordings_only || assets),
             args.ocr,
             args.models.as_deref(),
             args.ocr_max_megapixels,

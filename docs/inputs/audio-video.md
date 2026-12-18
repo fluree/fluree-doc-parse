@@ -284,7 +284,9 @@ what to set, unless the model's answer is given with `--tier-results DIR`
 (the file `DIR/<stem>_media.json`, the JSON the model answers). A run of
 recordings alone builds on no OCR: `--tier-results` raises it to `vlm`
 without asking for the OCR assets, which a run with any other document still
-needs.
+needs. Where the assets are set up (`--models`, `FDOC_OCR_MODELS` or
+`ocr.models`), the engine is there for the frames a split keeps, in mode
+`ocr` or `vlm`, and opened only if one is read.
 
 An e-mail's recording attachment is converted with `--parse-attachments`
 by the same rules; where no model reads it, the message is converted and
