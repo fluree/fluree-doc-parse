@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Output changes (PPTX):** a picture on a slide (`p:pic`) is a
+  `doco:Figure` where the slide places it, its text the picture's
+  alternative text (`descr`, else its `title`, as a DOCX picture's) and its
+  id `figure-<slide>-<n>`, `n` counted through the deck; its image is listed
+  as media, as a DOCX's is: with `fdoc convert --mode ocr` (or `--ocr-words`,
+  `--tier-results`, a model in `vlm` mode) the text read in it follows the
+  figure, and with nothing to read it, it is listed in `doc:unreadImages`
+  (`NotRead`) and in the summary of what the output is missing. A deck's
+  pictures were left out before. A picture an `mc:Fallback` repeats for the
+  choice it stands in for is listed once; one linked to a file outside the
+  package (`r:link`) is a figure listed as not in the file; a picture filling
+  a shape or a background is decoration, and not listed.
+  `fluree_doc_pptx::parse_package_within` gives a deck's elements,
+  information and pictures from an opened package, `read_media` and
+  `read_media_head` their bytes.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's one
   budget; title, creators (at most 256) and dates from the package document.

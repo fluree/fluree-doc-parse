@@ -355,6 +355,26 @@ point with no value, and a gap stays a blank cell rather than moving the
 values after it onto earlier categories. Of a multi-level category axis, the
 level next to the plot is read.
 
+**Pictures are figures.** A picture on a slide (`p:pic`) is a `doco:Figure`
+where the slide lists it, its text the alternative text it is given (`descr`,
+else its `title`, as a DOCX picture's), and its image is read by the rules a
+[DOCX picture](#docx) is read by: OCR (mode `ocr`, `--ocr-words`
+`<stem>_m<n>.json`), a reading supplied (`--tier-results`), or the configured
+model, the text placed after the figure; `render-routed` writes
+`<stem>_m<n>.png`; one nothing read is listed in
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read). A picture's
+figure is `figure-<slide>-<n>`, counted through the deck from 1. A picture
+an `mc:Fallback` repeats for the choice it stands in for (a 3D model's or an
+ink drawing's still) is the same picture, and is listed once; one linked to
+a file outside the package (`r:link`) is a figure whose image is not in the
+file (`Missing`). A picture filling a shape or a slide's background is
+decoration, and not listed, nor are the pictures of the masters and layouts.
+A deck with pictures does not convert as it did before they were read, in
+mode `deterministic` either: each picture is a figure in every format, the
+elements after it numbered one further. In a library,
+`fluree_doc_pptx::parse_package_within` lists them, and `read_media` reads
+one's bytes from the opened package.
+
 **Speaker notes are read.** What the presenter says over a slide is the
 slide's notes page, a part of its own beside the slide. Each slide's notes are
 read as paragraphs and list items carrying `notes_for`, the slide's index.

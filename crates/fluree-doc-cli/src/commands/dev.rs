@@ -1181,9 +1181,10 @@ pub(crate) fn render_routed(
         // tells it. A bare image is one page of pixels: its crop is the
         // image itself, decoded upright, at its own resolution. A DOCX's
         // crops are the images placed in its flow, one per figure; an
-        // XLSX's, the pictures anchored to its sheets' cells; an e-mail's,
-        // the images its body shows. A source with no pixels to crop
-        // (Markdown, HTML, a transcript, a deck) has none.
+        // XLSX's, the pictures anchored to its sheets' cells; a deck's, the
+        // pictures on its slides; an e-mail's, the images its body shows. A
+        // source with no pixels to crop (Markdown, HTML, a transcript) has
+        // none.
         let bytes = match std::fs::read(f) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -1199,6 +1200,7 @@ pub(crate) fn render_routed(
             Kind::Email => Some(email_crops),
             Kind::Xps => Some(xps_crops),
             Kind::Ppt => Some(ppt_crops),
+            Kind::Pptx => Some(pptx_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1547,6 +1549,23 @@ fn ppt_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
     let (_, media) = fluree_doc_ppt::parse_with_media(bytes).map_err(|e| e.to_string())?;
     let deck = fluree_doc_ppt::MediaReader::open(bytes).map_err(|e| e.to_string())?;
     media_crops(media, &mut |part| deck.read(part), stem, outdir)
+}
+
+/// A PPTX deck's crops ([`media_crops`]): each picture on a slide,
+/// `<stem>_m<n>.png` for the figure `figure-<slide>-<n>`, with its package
+/// part, read from its package, opened once.
+fn pptx_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_pptx::Package::open(bytes)
+        .map_err(|e| fluree_doc_pptx::PptxError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let (_, _, media) = fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget)
+        .map_err(|e| e.to_string())?;
+    media_crops(
+        media,
+        &mut |part| fluree_doc_pptx::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
 }
 
 /// An XLSX's crops ([`media_crops`]): each picture anchored to a sheet's

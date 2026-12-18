@@ -260,3 +260,52 @@ fn read_with_places_what_its_images_reader_read_after_each_figure() {
     assert_eq!(reading.notes.ocr.len(), 1);
     assert_eq!(reading.notes.ocr[0].engine.as_deref(), Some("test"));
 }
+
+/// The seeds of the formats whose pictures are listed as a DOCX's are, each
+/// with its kind and the part its one picture is.
+const PLACED: &[(&str, Kind, &str)] = &[("pptx/seed_deck.pptx", Kind::Pptx, "ppt/media/image1.png")];
+
+#[test]
+fn each_formats_picture_is_listed_unread_with_no_images_reader() {
+    for &(path, kind, part) in PLACED {
+        let reading = read(seed(path), kind, &Hint::default(), &Options::default()).unwrap();
+        let figures: Vec<&str> = reading
+            .elements
+            .iter()
+            .filter(|e| e.kind == "doco:Figure")
+            .filter_map(|e| e.figure.as_deref())
+            .collect();
+        assert!(!figures.is_empty(), "{path}: no figure");
+        let unread = &reading.notes.unread_images;
+        assert_eq!(unread.len(), figures.len(), "{path}: {unread:?}");
+        for u in unread {
+            assert_eq!((u.reason.as_str(), u.part.as_str()), ("NotRead", part), "{path}");
+            assert!(figures.contains(&u.figure.as_str()), "{path}: {u:?}");
+        }
+    }
+}
+
+#[test]
+fn each_formats_picture_is_read_after_its_figure() {
+    for &(path, kind, part) in PLACED {
+        let mut images = Reads::default();
+        let reading = fluree_doc_read::read_with(
+            seed(path),
+            kind,
+            &Hint::default(),
+            &Options::default(),
+            &mut images,
+        )
+        .unwrap();
+        assert!(images.heads[0].starts_with(b"\x89PNG"), "{path}");
+        let els = &reading.elements;
+        let seen = format!("seen {part}");
+        let read = els
+            .iter()
+            .position(|e| e.text == seen)
+            .unwrap_or_else(|| panic!("{path}: no reading"));
+        assert_eq!(els[read - 1].kind, "doco:Figure", "{path}");
+        assert!(reading.notes.unread_images.is_empty(), "{path}");
+        assert_eq!(reading.notes.ocr.len(), 1, "{path}");
+    }
+}
