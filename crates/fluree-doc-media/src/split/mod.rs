@@ -746,7 +746,9 @@ pub fn sendable(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Probe), Medi
 /// milliseconds, where its file was cut short, as a download that stopped is:
 /// less by a second or more than the duration it states. `None` where it is
 /// whole, and where it states no more than it holds, as a transport stream,
-/// an Ogg file or a fragmented MP4 does not.
+/// an Ogg file or a fragmented MP4 does not. Where one track stops before
+/// another, as in an MP4 whose pictures are all before its sound, it is to
+/// where the first does.
 pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
     let stated = probe.duration_ms?;
     let held = match probe.container {
@@ -762,16 +764,29 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
             // An AVI file's index is not read: its first list's size tells.
             let riff = data.get(4..8).and_then(|b| b.try_into().ok());
             let past = riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len());
-            let cut = match c {
-                Container::Avi => past,
-                // Not one whose packets are more than are listed.
-                _ => tracks().any(|s| s.truncated && s.packets.len() < MAX_PACKETS),
-            };
-            if !cut {
-                return None;
+            let ends = |s: &demux::Stream| s.packets.iter().map(|p| s.shown_us(p)).max();
+            // Not one whose packets are more than are listed.
+            let cut = |s: &&demux::Stream| s.truncated && s.packets.len() < MAX_PACKETS;
+            match c {
+                Container::Avi if past => tracks().filter_map(ends).max().unwrap_or(0),
+                Container::Avi => return None,
+                Container::Matroska | Container::WebM => {
+                    tracks().find(cut)?;
+                    tracks().filter_map(ends).max().unwrap_or(0)
+                }
+                // Its index tells which of its tracks is cut, and one that
+                // ends before the others from one that is.
+                _ => tracks()
+                    .filter(cut)
+                    .map(|s| (ends(s).unwrap_or(0), s))
+                    .filter(|&(held, s)| {
+                        let lasts = s.duration_us.unwrap_or(u64::MAX);
+                        let whole = lasts.saturating_add(s.delay_us).saturating_sub(s.shift_us);
+                        whole >= held.saturating_add(1_000_000)
+                    })
+                    .map(|(held, _)| held)
+                    .min()?,
             }
-            let ends = tracks().flat_map(|s| s.packets.iter().map(|p| s.shown_us(p)));
-            ends.max().unwrap_or(0)
         }
         _ => return None,
     } / 1000;

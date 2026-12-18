@@ -258,6 +258,18 @@ fn a_file_cut_short_says_how_much_of_it_is_there() {
     long[at + 16..at + 20].copy_from_slice(&60_000u32.to_be_bytes());
     assert_eq!(probe(&long).unwrap().duration_ms, Some(60_000));
     assert_eq!(held(&long), None);
+    // Nor where its tracks state it too, with no edit list to say less.
+    while let Some(at) = long.windows(4).position(|w| w == b"edts") {
+        long[at..at + 4].copy_from_slice(b"free");
+    }
+    let heads: Vec<usize> = (0..long.len() - 4)
+        .filter(|&i| &long[i..i + 4] == b"mdhd")
+        .collect();
+    for at in heads {
+        let scale = u32::from_be_bytes(long[at + 16..at + 20].try_into().unwrap());
+        long[at + 20..at + 24].copy_from_slice(&(60 * scale).to_be_bytes());
+    }
+    assert_eq!(held(&long), None);
     // An MP4 with its index first, as one to be streamed is written: its
     // sample offsets, none of which changes here, go past its end.
     let mut data = fixture("seg.mp4");
@@ -273,6 +285,107 @@ fn a_file_cut_short_says_how_much_of_it_is_there() {
         "{:?}",
         held(&data)
     );
+}
+
+/// An MP4 whose pictures are all before its sound loses its sound first: its
+/// pictures, there to the end or nearly, do not hide it.
+#[test]
+fn an_mp4_whose_sound_alone_is_cut_off_says_so() {
+    let mut data = fixture("seg.mp4");
+    let tables: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"stco")
+        .collect();
+    // The chunks of a track, from its `from`th, past the end of the file.
+    let mut lose = |track: usize, from: usize| {
+        let at = tables[track] + 12;
+        for entry in data[at..at + 4 * 31].chunks_exact_mut(4).skip(from) {
+            entry.copy_from_slice(&0x7FFF_0000u32.to_be_bytes());
+        }
+        held_ms(&data, &probe(&data).unwrap())
+    };
+    let sound = lose(1, 1);
+    assert!(sound.is_some_and(|ms| ms < 1_000), "{sound:?}");
+    assert_eq!(lose(0, 20), sound);
+}
+
+/// The edit list of a fragmented file is written before its samples are: how
+/// long it says they last is not where they end.
+#[test]
+fn a_fragmented_file_is_shown_past_what_its_edit_list_lasts() {
+    let data = fixture("fragmented.mp4");
+    let u32_at = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+    let find = |b: &[u8], kind: &[u8]| b.windows(4).position(|w| w == kind).unwrap();
+    // Two edits of half a second, the second not where the first ends.
+    let mut edts = [
+        &48u32.to_be_bytes()[..],
+        b"edts",
+        &40u32.to_be_bytes(),
+        b"elst",
+    ]
+    .concat();
+    for n in [0u32, 2, 500, 0, 1 << 16, 500, 9_000, 1 << 16] {
+        edts.extend(n.to_be_bytes());
+    }
+    let mut edited = data.clone();
+    for kind in [b"moov", b"trak"] {
+        let at = find(&data, kind) - 4;
+        let size = u32_at(&data, at) + edts.len() as u32;
+        edited[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    // Each fragment says where in the file it is, which is further on.
+    let heads: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"tfhd")
+        .collect();
+    for at in heads {
+        let base = u32_at(&data, at + 16) + edts.len() as u32;
+        edited[at + 16..at + 20].copy_from_slice(&base.to_be_bytes());
+    }
+    let mdia = find(&data, b"mdia") - 4;
+    edited.splice(mdia..mdia, edts);
+
+    let options = SplitOptions::default();
+    let pictures = |data: &[u8]| {
+        let s = segment(data, &options).unwrap();
+        let written = &s.parts[0].bytes;
+        assert_eq!(s.parts.len(), 1);
+        // How many samples its table sizes.
+        u32_at(written, find(written, b"stsz") + 12)
+    };
+    assert_eq!(pictures(&edited), pictures(&data));
+}
+
+/// A transport stream starts, for ffmpeg as for what is read here, with its
+/// pictures or the sound track read: one left out that starts before both
+/// moves nothing.
+#[test]
+fn decoded_sound_is_not_timed_from_a_track_that_is_not_read() {
+    let Some(f) = ffmpeg() else { return };
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("three-starts.ts");
+    let source =
+        |at: &'static str, what: &'static str| ["-itsoffset", at, "-f", "lavfi", "-i", what];
+    let made = std::process::Command::new(f.path())
+        .args(["-nostdin", "-y", "-v", "error"])
+        .args(source("3", "testsrc=s=64x64:r=25:d=2"))
+        .args(source("0", "sine=d=5"))
+        .args(source("3", "sine=d=2"))
+        .args(["-map", "0", "-map", "1", "-map", "2"])
+        .args(["-c:v", "mpeg2video", "-c:a", "ac3"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let data = std::fs::read(&path).unwrap();
+    for (track, lasts) in [(0, 5_000), (1, 2_000)] {
+        let mut options = SplitOptions::default();
+        options.audio_track = Some(track);
+        let decoder = Decoder {
+            ffmpeg: Ok(&f),
+            path: None,
+        };
+        let s = split_with(&data, &options, &decoder).unwrap();
+        let heard: u64 = s.parts.iter().map(|p| p.duration_ms).sum();
+        assert!(heard.abs_diff(lasts) < 200, "track {track}: {heard}");
+    }
 }
 
 #[test]
