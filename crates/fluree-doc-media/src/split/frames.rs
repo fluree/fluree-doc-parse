@@ -37,6 +37,12 @@ pub const TEXT_FRAMES: usize = 1_200;
 /// is made of, takes 1.2 MB.
 const MAX_FRAMES_BYTES: usize = 512 << 20;
 
+/// The pictures before the last of a file cut short among which an error may
+/// be of its end: ffmpeg reads ahead of the frame it gives, and says at once
+/// what it meets there. Up to 23 pictures ahead, over six codecs at 1 and 25
+/// a second.
+pub(crate) const AHEAD: usize = 50;
+
 /// What frames are kept of a video, and the bounds on them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -167,6 +173,10 @@ pub struct FrameReport {
     pub decoder: Option<String>,
     /// The errors it reported, damage it read past.
     pub decode_errors: u64,
+    /// Those reported too long before the last picture there to be of where
+    /// its file ends: damage inside the video. 0 where its pictures are not
+    /// listed.
+    pub errors_inside: u64,
     /// The last of them, or what ended it before the video's end.
     pub error: Option<String>,
     /// It ended before the video did: the frames kept are the ones before.
@@ -209,14 +219,16 @@ pub(crate) fn input<'a>(
     }
 }
 
-/// The frames to keep of `input`'s video, which ends at `end_ms`.
+/// The frames to keep of `input`'s video, which ends at `end_ms`; an error
+/// met by `inside_ms` is not of where its file ends.
 pub(crate) fn select(
     ffmpeg: &Ffmpeg,
     input: &Input<'_>,
     o: &FrameOptions,
     end_ms: u64,
+    inside_ms: Option<u64>,
 ) -> (Vec<Frame>, FrameReport) {
-    select_within(ffmpeg, input, o, end_ms, MAX_FRAMES_BYTES)
+    select_within(ffmpeg, input, o, end_ms, inside_ms, MAX_FRAMES_BYTES)
 }
 
 /// [`select`], the frames kept taking `most_bytes` at most.
@@ -225,11 +237,13 @@ fn select_within(
     input: &Input<'_>,
     o: &FrameOptions,
     end_ms: u64,
+    inside_ms: Option<u64>,
     most_bytes: usize,
 ) -> (Vec<Frame>, FrameReport) {
     let mut out: Vec<Frame> = Vec::new();
     let mut unwritten = None;
     let (mut held, mut full_ms) = (0, None);
+    let mut errors_inside = 0;
     let options = ffmpeg::FrameOptions {
         threshold: o.threshold,
         min_gap_ms: o.min_gap_ms,
@@ -254,6 +268,9 @@ fn select_within(
             Ok(()) if held + jpeg.len() > most_bytes => full_ms = Some(p.time_ms),
             Ok(()) => {
                 held += jpeg.len();
+                if inside_ms.is_some_and(|t| p.time_ms <= t) {
+                    errors_inside = p.errors;
+                }
                 jpeg.shrink_to_fit();
                 out.push(Frame {
                     time_ms: p.time_ms,
@@ -281,6 +298,7 @@ fn select_within(
     let report = FrameReport {
         decoder: Some(ffmpeg.label()),
         decode_errors,
+        errors_inside,
         cut_short: run.error.is_some(),
         error: run.error.map(|e| e.to_string()).or(unwritten).or(last),
         stopped_at_ms: stopped_ms,
@@ -302,10 +320,10 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slides.mp4");
         let input = Input::file(&file, Demuxer::Mov);
         let o = FrameOptions::for_text(Some(100_000));
-        let (all, report) = select(&ffmpeg, &input, &o, 100_000);
+        let (all, report) = select(&ffmpeg, &input, &o, 100_000, None);
         assert_eq!((all.len(), report.stopped_at_ms), (51, None));
         let room = all[..10].iter().map(|f| f.jpeg.len()).sum();
-        let (some, report) = select_within(&ffmpeg, &input, &o, 100_000, room);
+        let (some, report) = select_within(&ffmpeg, &input, &o, 100_000, None, room);
         assert_eq!(some.len(), 10);
         // Said as any frame left out is.
         assert_eq!(report.stopped_at_ms, Some(all[10].time_ms));
@@ -332,7 +350,7 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slides.mp4");
         let input = Input::file(&file, Demuxer::Mov);
         let o = FrameOptions::for_text(Some(100_000));
-        let (frames, report) = select(&ffmpeg, &input, &o, 100_000);
+        let (frames, report) = select(&ffmpeg, &input, &o, 100_000, None);
         std::fs::remove_dir_all(&dir).ok();
         assert!(report.cut_short && report.error.is_some());
         let last = frames.last().unwrap();

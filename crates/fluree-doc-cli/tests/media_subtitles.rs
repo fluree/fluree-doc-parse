@@ -468,7 +468,7 @@ fn downloadable(dir: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn a_picture_cut_short_ends_where_its_file_does() {
+fn a_picture_cut_short_ends_where_its_file_does_and_damage_before_it_is_said() {
     if !ffmpeg() {
         return;
     }
@@ -498,6 +498,17 @@ fn a_picture_cut_short_ends_where_its_file_does() {
     let (_, start, end) = shown.unwrap();
     assert!(start == 0 && (40_000..80_000).contains(&end), "{end}");
     assert_eq!(err.matches("warning").count(), 1, "{err}");
+    // Its pictures from a quarter to a third in do not decode.
+    let mut damaged = cut.to_vec();
+    let (a, b) = (whole.len() / 4, whole.len() / 3);
+    damaged[a..b]
+        .iter_mut()
+        .step_by(37)
+        .for_each(|b| *b ^= 0x5a);
+    let (_, err) = read(&damaged);
+    assert!(err.contains("cut short: it states"), "{err}");
+    assert!(err.contains("damaged before that too"), "{err}");
+    assert_eq!(err.matches("warning").count(), 2, "{err}");
 }
 
 /// What keeps the picture from being read is said once, with why.

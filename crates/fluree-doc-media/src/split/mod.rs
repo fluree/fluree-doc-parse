@@ -584,10 +584,14 @@ fn cut(
                         _ => None,
                     };
                     let ends = video.and_then(|v| picture_held_ms(data, probe.container, v));
+                    let inside = video.and_then(|v| {
+                        let before = v.packets.len().checked_sub(frames::AHEAD)?;
+                        (v.shown_us(v.packets.get(before)?) / 1000).checked_sub(start_ms)
+                    });
                     let duration = ends.unwrap_or(duration).min(duration);
                     let lasts = duration.saturating_sub(start_ms);
                     let (mut frames, mut report) =
-                        frames::select(ffmpeg, input, &options.frames, lasts);
+                        frames::select(ffmpeg, input, &options.frames, lasts, inside);
                     for f in &mut frames {
                         f.time_ms += start_ms;
                         f.end_ms += start_ms;

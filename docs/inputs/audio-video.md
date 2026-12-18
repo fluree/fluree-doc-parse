@@ -790,7 +790,8 @@ cut short is heard to where it ends (`CutShort`), and where nothing but the
 duration it states tells so, that is said
 (`SoundShorterThanStated`: a video whose sound ends two seconds or more before
 its picture says it too). A file that ends early is said to once on stderr,
-however many of these tell it, and all of them are in the notes; stretches
+however many of these tell it, and all of them are in the notes. Damage to its
+pictures well before that end is said too. Stretches
 Whisper itself marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
 are dropped and counted (`NonSpeech`). With no ffmpeg installed, the
 conversion fails and says how to install it.
