@@ -63,8 +63,8 @@ pub struct ImagesRead {
     pub ocr: Vec<OcrReading>,
 }
 
-/// What reads the images a DOCX, an XLSX or a PowerPoint deck (PPTX or 97-2003)
-/// places in its flow (a pasted screenshot, a scanned page in a workbook):
+/// What reads the images a DOCX, an XLSX, a PowerPoint deck (PPTX or
+/// 97-2003), an OpenDocument file or an EPUB places in its flow (a pasted screenshot, a scanned page in a workbook):
 /// OCR, a model, readings someone already has. The reader of the document
 /// opens it once, and hands this its pictures with two ways to get at
 /// their bytes, and what the document left of its budget, so that a

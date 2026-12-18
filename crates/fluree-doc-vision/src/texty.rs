@@ -4,8 +4,8 @@
 //! A raster image may hold text (a screen capture, a scanned table, a
 //! labelled chart) or not (a photograph, a gradient, an illustration). The
 //! PDF router sends a reader only to an image whose pixels look like text,
-//! and a picture a DOCX, an XLSX or an e-mail places is read only when its
-//! pixels do. Two rules, either of which is enough:
+//! and a picture a document places in its flow (a DOCX's, an e-mail's,
+//! …) is sent to a model only when its pixels do. Two rules, either of which is enough:
 //!
 //! - **Ink on paper** ([`ink_on_paper`]): most pixels dark or light rather
 //!   than mid-grey, and many rows crossing from one to the other often. A

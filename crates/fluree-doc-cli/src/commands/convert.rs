@@ -977,9 +977,10 @@ fn read_source(
     }
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
-    // declares what a PDF makes us infer. The images a DOCX, an XLSX or a
-    // PowerPoint deck (PPTX or 97-2003) places in its flow are read as a bare
-    // image's are, their text placed after their figures.
+    // declares what a PDF makes us infer. The images a DOCX, an XLSX, a
+    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file or an EPUB
+    // places in its flow are read as a bare image's are, their text placed
+    // after their figures.
     let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {
         stem: src.stem,
@@ -3742,6 +3743,45 @@ fn convert_xps(
             }
         }
     }
+    // Each picture no crop of its page reads (one beside a page's own
+    // picture, one a page of text holds outside its routed regions or
+    // under a larger one, any on a page the router reads as text): a
+    // figure where it is drawn, its image read whole as a DOCX picture's
+    // is, from the package opened once, its text placed after the figure.
+    // Numbered through the whole document, whatever `--pages` keeps, so a
+    // figure's crop and words go by the name `render-routed` gives them;
+    // only those on the pages kept are read.
+    let all_plans = common::xps_crop_plans(&xps, None);
+    let placed = common::xps_figure_pictures(&xps, &all_plans);
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let mut media = fluree_doc_xps::place_figures(&mut a.elements, &placed, &mut budget)
+        .map_err(|e| common::refused(&fluree_doc_xps::XpsError::TooLarge(e)))?;
+    if pages.is_some() {
+        let kept: std::collections::HashSet<&str> = a
+            .elements
+            .iter()
+            .filter(|e| asked(e.page))
+            .filter_map(|e| e.figure.as_deref())
+            .collect();
+        media.retain(|m| kept.contains(m.figure.as_str()));
+    }
+    let pictures = if media.is_empty() {
+        ImagesRead::default()
+    } else {
+        let pkg = fluree_doc_ooxml::Package::open(data)
+            .map_err(|e| common::refused(&fluree_doc_xps::XpsError::Zip(e)))?;
+        let pkg = std::cell::RefCell::new(pkg);
+        read_media_with(
+            stem,
+            media,
+            &mut |part| fluree_doc_ooxml::read_media_head(&mut pkg.borrow_mut(), part),
+            &mut |part| fluree_doc_ooxml::read_media(&mut pkg.borrow_mut(), part),
+            &mut budget,
+            cfg,
+            quiet,
+        )
+    };
+    fluree_doc_image::place_after_figures(&mut a.elements, pictures.read);
     if pages.is_some() {
         a.elements.retain(|e: &Element| asked(e.page));
     }
@@ -3790,8 +3830,10 @@ fn convert_xps(
         info: xps.info.clone(),
         ocr,
         warnings,
+        unread_images: pictures.unread,
         ..Default::default()
     };
+    notes.ocr.extend(pictures.ocr);
     if let (Some(note), false) = (notes.summary(), quiet) {
         eprintln!("warning: {stem}: {note}");
     }

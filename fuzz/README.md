@@ -22,7 +22,7 @@ not.
 | `odf` | `.odt`, `.ods`, `.odp`, and their pictures | `fluree_doc_odf::parse_package_within`, `read_media` |
 | `rtf` | RTF | `fluree_doc_rtf::parse_with_info` |
 | `epub` | EPUB, and the pictures its pages draw | `fluree_doc_epub::parse`, `read_media` |
-| `xps` | XPS and OpenXPS, their pictures, the page analysis | `fluree_doc_xps::parse`, `read_image`, `fluree_doc_pdf::document::analyze` |
+| `xps` | XPS and OpenXPS, their pictures, the page analysis, the pictures as figures | `fluree_doc_xps::parse`, `read_image`, `fluree_doc_pdf::document::analyze`, `place_figures` |
 | `docx` | Word, with notes and comments, and its pictures | `fluree_doc_docx::parse_with_media`, `read_media` |
 | `xlsx` | Excel, and its pictures | `fluree_doc_xlsx::parse_with_media`, `read_media` |
 | `pptx` | PowerPoint, and its pictures | `fluree_doc_pptx::parse_package_within`, `read_media` |

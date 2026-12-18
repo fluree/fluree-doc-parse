@@ -285,7 +285,9 @@ nothing, and never reads the document short:
   are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
-  `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an e-mail's), by OCR or a model:
+  `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
+  file's, an EPUB's, an e-mail's, and an XPS document's that no crop of its
+  page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
   the pictures before it, left, in the order they are first drawn (a
@@ -295,8 +297,9 @@ nothing, and never reads the document short:
   counted on stderr with `--max-memory` to raise it, and no model is
   sent it; the document and the pictures before it are kept. Each picture
   spent from a budget of its own, a document of 256 pictures could take
-  256 times what one document may. An XPS document's pictures are read
-  into its pages, and spent with them, as above. 24 pages of a
+  256 times what one document may. An XPS document's pictures a page's
+  own crop is cut from (a page that is a picture, a raster region of a
+  page of text) are read into its pages, and spent with them, as above. 24 pages of a
 ruled table of 40 rows, each a header of three 46-character names, read in
 2 MiB as Markdown and the text, and to page 15 as DoCO. Only DoCO makes
 these copies: converted to text, a value merged down is counted once a row,

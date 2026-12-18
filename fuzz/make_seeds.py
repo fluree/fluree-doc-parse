@@ -283,6 +283,11 @@ def xps() -> list[tuple[str, bytes]]:
         '<Glyphs OriginX="0" OriginY="140" FontRenderingEmSize="11" UnicodeString="Alpha"/>'
         '<Glyphs OriginX="200" OriginY="140" FontRenderingEmSize="11" UnicodeString="42"/>'
         '<Glyphs OriginX="0" OriginY="160" FontRenderingEmSize="11" BidiLevel="1" UnicodeString="שלום"/>'
+        # A picture beside the text, which no crop of the page is cut from:
+        # a figure, its image read whole.
+        '<Path AutomationProperties.Name="Seed logo" Data="M 0,200 L 120,200 L 120,290 L 0,290 Z">'
+        '<Path.Fill><ImageBrush ImageSource="/Resources/img.png" Viewbox="0,0,8,6" ViewboxUnits="Absolute" '
+        'Viewport="0,200,120,90" ViewportUnits="Absolute"/></Path.Fill></Path>'
         "</Canvas></FixedPage>"
     ).encode()
     page2 = (

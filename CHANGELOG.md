@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Output changes (XPS):** a picture on an XPS page that no crop of the
+  page is cut from (one beside a page's own picture, one a page of text
+  holds outside its routed regions, any on a page read as text) is a
+  `doco:Figure` where it is drawn, its text its path's
+  `AutomationProperties.Name` (else `HelpText`), its id
+  `figure-<page>-<n>`; its image part is read whole as a DOCX picture's is
+  (OCR, `--ocr-words`, `--tier-results`, a model), the text read after the
+  figure, or listed in `doc:unreadImages`. Such pictures were left out
+  without a word before. A page that is a picture, and a raster region of a
+  page of text, are read as they were. `fdoc dev render-routed` writes
+  their crops as `<stem>_m<n>.png`. `fluree_doc_xps::PageImage` gains
+  `alt`; `fluree_doc_xps::place_figures` places pictures as figures with
+  their `Media`.
 - **Output changes (EPUB):** an image a book's page draws (`<img src>`, an
   SVG `<image>`) is a `doco:Figure` after the paragraph, list item or table
   holding it, its text its `alt`, its id `figure-0-<n>`, `n` counted through

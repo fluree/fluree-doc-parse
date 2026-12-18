@@ -1774,6 +1774,8 @@ fn write_png(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result<(), 
 /// names its words and readings are looked up by. Each is written as it is
 /// cut, a page's pictures at a time, and its record carries the box on the
 /// page it shows, whole picture or part: a picture rarely fills its page.
+/// Then each picture none of those is cut from, as its figure's image
+/// ([`media_crops`]), `<stem>_m<n>.png`.
 fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let xps = fluree_doc_xps::parse(bytes).map_err(|e| e.to_string())?;
     let plans = crate::commands::common::xps_crop_plans(&xps, None);
@@ -1799,6 +1801,24 @@ fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
         eprintln!("warning: {stem}: {e}");
     }
     written?;
+    // The pictures no crop is cut from, each read whole as a figure's
+    // image, as `convert` reads them.
+    let placed = crate::commands::common::xps_figure_pictures(&xps, &plans);
+    let media = fluree_doc_xps::place_figures(
+        &mut Vec::new(),
+        &placed,
+        &mut fluree_doc_model::budget::Budget::default(),
+    )
+    .map_err(|e| fluree_doc_xps::XpsError::TooLarge(e).to_string())?;
+    if !media.is_empty() {
+        let mut pkg = fluree_doc_ooxml::Package::open(bytes)?;
+        out.extend(media_crops(
+            media,
+            &mut |part| fluree_doc_ooxml::read_media(&mut pkg, part),
+            stem,
+            outdir,
+        )?);
+    }
     Ok(out)
 }
 

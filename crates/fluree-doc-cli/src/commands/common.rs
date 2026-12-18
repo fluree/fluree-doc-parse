@@ -118,6 +118,24 @@ pub(crate) fn xps_crop_plans<'x>(
     out
 }
 
+/// The pictures of an XPS document's pages that none of its crops
+/// (`plans`, of every page) is cut from: one beside a page's own
+/// picture, one a page of text holds outside its routed regions or under a
+/// larger one there, any on a page the router reads as text. Each is read
+/// whole, as a figure, as a DOCX's pictures are
+/// ([`fluree_doc_xps::place_figures`]).
+pub(crate) fn xps_figure_pictures<'x>(
+    xps: &'x fluree_doc_xps::Xps,
+    plans: &[XpsCropPlan<'x>],
+) -> Vec<&'x fluree_doc_xps::PageImage> {
+    let cropped: std::collections::HashSet<*const fluree_doc_xps::PageImage> =
+        plans.iter().map(|p| std::ptr::from_ref(p.image)).collect();
+    xps.images
+        .iter()
+        .filter(|im| !cropped.contains(&std::ptr::from_ref(*im)))
+        .collect()
+}
+
 /// The most pixels the pictures one page of an XPS document's crops are cut
 /// from may hold, decoded: 512 million, two gigabytes of RGBA. A page's
 /// pictures are held while its crops are cut, and let go at the next.
