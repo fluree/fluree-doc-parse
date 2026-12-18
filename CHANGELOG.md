@@ -24,7 +24,8 @@
 
 - The channels of a sound ffmpeg decodes are mixed to one no louder than they
   were. Stereo AAC or MP3 came out 3 dB louder, past full scale and clipped,
-  which moved the times and words heard in it.
+  which moved the times and words heard in it. In a surround sound the centre,
+  where the speech is, weighs twice a front channel, and those behind less.
 
 - What ffmpeg started and left running when it ended is killed with it, and
   no longer holds the conversion. It is given no path that names what `fdoc`

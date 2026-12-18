@@ -407,7 +407,10 @@ pub(crate) fn options(ffmpeg: &Ffmpeg) -> Vec<OsString> {
 /// channels mixed by weights that sum to 1 at most. Where a codec decodes to
 /// floats (AAC, MP3), ffmpeg's own weights (`-ac 1`) sum to more: two
 /// channels alike come out 3 dB louder, past full scale, and are clipped.
-const SOUND: &str = "aresample=16000:async=1:first_pts=0:ochl=mono:rematrix_maxval=1";
+/// The centre, where a film's speech is, weighs twice a front channel, and
+/// one behind about a third of one.
+const SOUND: &str =
+    "aresample=16000:async=1:first_pts=0:ochl=mono:rematrix_maxval=1:clev=1:slev=0.354";
 
 fn sound_args(ffmpeg: &Ffmpeg, input: &Input<'_>, track: Track) -> Result<Vec<OsString>, Error> {
     let mut args = options(ffmpeg);

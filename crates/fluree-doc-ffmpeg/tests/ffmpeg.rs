@@ -158,6 +158,17 @@ fn channels_mixed_to_one_are_no_louder_than_they_were() {
     assert!((stereo - mono).abs() < 0.05, "{stereo}, mono {mono}");
     let six = peak("loud-6.m4a", "5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0");
     assert!((0.5..1.0).contains(&six), "{six}");
+    // Speech in the centre alone is 7.4 dB quieter, and twice a front channel.
+    let one = |name: &str, k: usize| {
+        let gains: Vec<String> = (0..6)
+            .map(|c| format!("c{c}={}*c0", u8::from(c == k)))
+            .collect();
+        peak(name, &format!("5.1|{}", gains.join("|"))) / mono
+    };
+    let (front, centre, behind) = (one("fl.m4a", 0), one("fc.m4a", 2), one("bl.m4a", 4));
+    assert!((0.39..0.46).contains(&centre), "{centre}");
+    assert!((0.19..0.24).contains(&front), "{front}");
+    assert!((0.05..0.10).contains(&behind), "{behind}");
 }
 
 #[test]

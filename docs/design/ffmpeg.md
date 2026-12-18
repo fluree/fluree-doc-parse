@@ -102,9 +102,23 @@ A sound is given as one channel of 16 kHz samples. ffmpeg's own mix of two
 (`-ac 1`) adds them at 0.707 each where the codec decodes to floats, as AAC and
 MP3 do: speech alike in both comes out 3 dB louder, past full scale, and is
 clipped. The weights are scaled to sum to 1 at most (`rematrix_maxval=1`):
-stereo is the average of its channels, and nothing is louder than it was. In
-5.1, speech in the centre channel alone comes out about 11 dB quieter, its
-ratio to the other channels kept.
+stereo is the average of its channels, and nothing is louder than it was.
+
+Of more channels, the centre weighs twice a front one (`clev=1`) and each one
+behind about a third of one (`slev=0.354`): a film's speech is in the centre.
+Alone there it comes out 7.4 dB quieter, against 10.7 dB with ffmpeg's weights
+(0.707 for both). Word errors of whisper's `small` model on 150 s of speech in
+a 5.1 mix, against its transcript of the speech alone, the other channels
+pink noise at three levels, each twice the one before:
+
+| speech in | weights | low | middle | high |
+| --- | --- | --- | --- | --- |
+| the centre, noise in front and behind | ffmpeg's | 13 % | 48 % | 88 % |
+| | these | 4 % | 17 % | 53 % |
+| both front channels, noise behind | ffmpeg's | 3 % | 11 % | 35 % |
+| | these | 1 % | 3 % | 11 % |
+
+A voice heard in a channel behind alone is 6 dB quieter than with ffmpeg's.
 
 ## Choosing frames
 
