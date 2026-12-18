@@ -262,8 +262,9 @@ pub const MAX_HREF_BYTES: usize = 4 << 10;
 /// (`//host/a.png`), a path climbing above the package's root
 /// (`../../etc/passwd`), an empty one (`#top` names the page itself), one
 /// longer than [`MAX_HREF_BYTES`], and a path from the root (`/a.png`)
-/// unless `rooted` says such a path is from the package's root. What it names is only ever looked for among the
-/// archive's entries: nothing outside the package is read.
+/// unless `rooted` says such a path is from the package's root. What it
+/// names is only ever looked for among the archive's entries: nothing
+/// outside the package is read.
 pub fn href_part(dir: &str, href: &str, rooted: bool) -> Option<String> {
     let href = href.trim();
     if href.len() > MAX_HREF_BYTES || has_scheme(href) || href.starts_with("//") {
