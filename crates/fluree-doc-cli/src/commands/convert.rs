@@ -977,14 +977,16 @@ fn read_source(
     }
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
-    // declares what a PDF makes us infer. The images a DOCX, an XLSX or a
-    // PowerPoint 97-2003 deck places in its flow are read as a bare
-    // image's are, their text placed after their figures.
+    // declares what a PDF makes us infer. The images a DOCX, an XLSX, a
+    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file or an EPUB
+    // places in its flow are read as a bare image's are, their text placed
+    // after their figures.
     let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {
         stem: src.stem,
         cfg,
         quiet,
+        sent: SentToModel::default(),
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
@@ -1215,10 +1217,25 @@ fn convert_xml_document(
 
 /// What reads the images a document [`fluree_doc_read::read_with`] reads
 /// places in its flow: [`read_media_with`], by the run's configuration.
+#[derive(Clone, Copy)]
 struct Images<'a> {
     stem: &'a str,
     cfg: &'a TierConfig,
     quiet: bool,
+    /// What the document sent the configured model before its placed
+    /// images, counted against the same limits.
+    sent: SentToModel,
+}
+
+/// What a document has sent the configured model: images, against
+/// `escalation.max_crops`, and their bytes, against
+/// [`MOST_BYTES_SENT_TO_MODEL`]. Both limits are the document's, whatever
+/// its images were sent as: an XPS document's pictured pages and its
+/// figures' images are counted together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SentToModel {
+    images: usize,
+    bytes: u64,
 }
 
 impl fluree_doc_read::ImagesReader for Images<'_> {
@@ -1229,7 +1246,7 @@ impl fluree_doc_read::ImagesReader for Images<'_> {
         bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
         budget: &mut fluree_doc_model::budget::Budget,
     ) -> ImagesRead {
-        read_media_with(self.stem, media, head, bytes, budget, self.cfg, self.quiet)
+        read_media_with(self, media, head, bytes, budget)
     }
 }
 
@@ -1865,8 +1882,10 @@ fn splice_image_reading(
 /// as it replaces a scanned page's; else the configured model, for an image
 /// OCR did not read any text in that a call is worth ([`declined_by_model`]:
 /// its header read, over a floor of pixels, taken for text by the pixel
-/// probe), within the document's `escalation.max_crops`: the images it
-/// reads are sent together, through one reader, as a document's crops are.
+/// probe), within the document's `escalation.max_crops` and the bytes one
+/// document sends, counting what the document sent it before
+/// ([`Images::sent`]): the images it reads are sent together, through one
+/// reader, as a document's crops are.
 /// The probe gates the model's call alone, as it is billed and sends the
 /// image off the machine: what OCR reads and a reading supplied are taken
 /// whatever it makes of the image. What was read is placed after each
@@ -1890,15 +1909,19 @@ fn splice_image_reading(
 /// (`PastMemoryLimit`), and the model is not sent it; the document and the
 /// images read before it are kept.
 fn read_media_with(
-    stem: &str,
+    images: &Images<'_>,
     media: Vec<fluree_doc_model::Media>,
     head: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     budget: &mut fluree_doc_model::budget::Budget,
-    cfg: &TierConfig,
-    quiet: bool,
 ) -> ImagesRead {
     use fluree_doc_model::{Picture, Unread};
+    let Images {
+        stem,
+        cfg,
+        quiet,
+        sent,
+    } = *images;
     // Each picture's place among the document's, by the name it goes by:
     // the order its first figure is drawn in.
     let mut order: HashMap<String, usize> = HashMap::new();
@@ -1914,9 +1937,9 @@ fn read_media_with(
             .tier_results
             .as_deref()
             .map(|dir| fluree_doc_pdf::arbiter::FixtureBackend::new(dir.to_path_buf())),
-        asked: 0,
+        asked: sent.images,
         over_budget: 0,
-        sent_bytes: 0,
+        sent_bytes: sent.bytes,
         over_bytes: 0,
         verdicts: HashMap::new(),
         budget: &mut *budget,
@@ -2092,11 +2115,12 @@ struct MediaReader<'a> {
     head: &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     /// The readings someone already has (`--tier-results`).
     given: Option<fluree_doc_pdf::arbiter::FixtureBackend>,
-    /// Images sent to the configured model so far.
+    /// Images sent to the configured model so far, by the document too
+    /// ([`Images::sent`]).
     asked: usize,
     /// Images not sent to it, past `escalation.max_crops`.
     over_budget: usize,
-    /// Bytes of the images sent to it so far.
+    /// Bytes of the images sent to it so far, by the document too.
     sent_bytes: u64,
     /// Images not sent to it, past [`MOST_BYTES_SENT_TO_MODEL`].
     over_bytes: usize,
@@ -2438,14 +2462,18 @@ fn read_media<'a>(
     quiet: bool,
 ) -> ImagesRead {
     let sniffed = fluree_doc_pdf::image::Format::SNIFFED;
-    read_media_with(
+    let images = Images {
         stem,
+        cfg,
+        quiet,
+        sent: SentToModel::default(),
+    };
+    read_media_with(
+        &images,
         media,
         &mut |p| bytes(p).map(|b| b[..b.len().min(sniffed)].to_vec()),
         &mut |p| bytes(p).map(<[u8]>::to_vec),
         budget,
-        cfg,
-        quiet,
     )
 }
 
@@ -3550,6 +3578,71 @@ fn convert_pdf(
     Ok(render(a.elements, src, args, sizes, &notes))
 }
 
+/// The pictured pages of an XPS document nothing read (`unread`) that the
+/// configured model is sent, each `(crop, bytes, mime)`, in page order:
+/// at most `max` of them (`escalation.max_crops`, 0 for no limit) and
+/// `most` bytes ([`MOST_BYTES_SENT_TO_MODEL`]), a page past the bytes left
+/// for the next, as a figure's image is. Those past either are counted, for
+/// the notes, and a page past `max` is not read. A page's picture is read
+/// to be told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and dropped when
+/// it is not sent: the pages a model is sent are held in memory until it
+/// is.
+fn xps_pages_to_send(
+    stem: &str,
+    pictured: &[(usize, &fluree_doc_xps::PageImage)],
+    unread: &std::collections::HashSet<usize>,
+    image: &dyn Fn(&fluree_doc_xps::PageImage) -> Result<Vec<u8>, String>,
+    (max, most): (usize, u64),
+    quiet: bool,
+) -> PagesToSend {
+    let mut out = PagesToSend::default();
+    for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
+        if max != 0 && out.sent.len() >= max {
+            out.over_budget += 1;
+            continue;
+        }
+        match image(img) {
+            Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
+                Some(f) => {
+                    let size = b.len() as u64;
+                    if out.counted.bytes.saturating_add(size) > most {
+                        out.over_bytes += 1;
+                        continue;
+                    }
+                    out.counted.images += 1;
+                    out.counted.bytes += size;
+                    out.sent.push((format!("p{page}_full"), b, f.mime()));
+                }
+                None => {
+                    if !quiet {
+                        eprintln!("warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image");
+                    }
+                }
+            },
+            Err(e) => {
+                if !quiet {
+                    eprintln!("warning: {stem}_p{page}_full: {e}");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The pictured pages of an XPS document the configured model is sent
+/// ([`xps_pages_to_send`]).
+#[derive(Default)]
+struct PagesToSend {
+    /// Each page's crop name, its picture's bytes and their MIME type.
+    sent: Vec<(String, Vec<u8>, &'static str)>,
+    /// What they count for against the figures' images sent after them.
+    counted: SentToModel,
+    /// The pages past `escalation.max_crops`.
+    over_budget: usize,
+    /// The pages past the bytes one document sends.
+    over_bytes: usize,
+}
+
 /// An XPS or OpenXPS document: its pages' glyphs laid out by the PDF
 /// pipeline, as a PDF's are, with their geometry.
 ///
@@ -3572,22 +3665,22 @@ fn convert_xps(
     let xps = fluree_doc_xps::parse(data).map_err(|e| common::refused(&e))?;
     let mut doc = xps.doc.clone();
     let asked = |page: usize| pages.is_none_or(|keep| keep.contains(&page));
+    let image = |img: &fluree_doc_xps::PageImage| fluree_doc_xps::read_image(data, &img.part);
+    // Every page's crops, for the pictures none is cut from (below), and
+    // the crops of the pages kept, which are read.
+    let all_plans = common::xps_crop_plans(&xps, None);
+    let plans: Vec<common::XpsCropPlan<'_>> = all_plans
+        .iter()
+        .filter(|p| asked(p.page))
+        .cloned()
+        .collect();
     // The pages that are pictures nothing else on them reads: the router
     // sends them to a reader as it would a scan.
-    let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> = doc
-        .pages
+    let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> = plans
         .iter()
-        .filter(|p| asked(p.index))
-        .filter(|p| {
-            matches!(
-                fluree_doc_pdf::route::decide(p).0,
-                fluree_doc_pdf::route::Route::Vlm(_)
-            )
-        })
-        .filter_map(|p| Some((p.index, xps.page_image(p.index)?)))
+        .filter(|p| p.crop == Crop::Page)
+        .map(|p| (p.page, p.image))
         .collect();
-    let image = |img: &fluree_doc_xps::PageImage| fluree_doc_xps::read_image(data, &img.part);
-    let plans = common::xps_crop_plans(&xps, pages);
     let injected = if let Some(engine) = &cfg.ocr {
         // The picture's own pixels, whole for a page that is a picture, in
         // part under each raster region of a page of text, its words placed
@@ -3680,34 +3773,33 @@ fn convert_xps(
         &screens,
     );
     // The configured model, for a pictured page nothing read yet, sent the
-    // picture as it is, within the document's `escalation.max_crops`.
+    // picture as it is, within the document's `escalation.max_crops`; what
+    // it is sent is counted against the figures' images (below).
+    let mut to_model = SentToModel::default();
     if cfg.escalate && cfg.tier_results.is_none() {
-        let unread: Vec<usize> = fluree_doc_pdf::unread_pages(&doc, &a.elements)
-            .iter()
-            .map(|u| u.index)
-            .collect();
+        let unread: std::collections::HashSet<usize> =
+            fluree_doc_pdf::unread_pages(&doc, &a.elements)
+                .iter()
+                .map(|u| u.index)
+                .collect();
         let max = cfg.config.escalation.max_crops;
-        let mut sent: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
-        for (page, img) in pictured.iter().filter(|(p, _)| unread.contains(p)) {
-            if max != 0 && sent.len() >= max {
-                break;
-            }
-            match image(img) {
-                Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
-                    Some(f) => sent.push((format!("p{page}_full"), b, f.mime())),
-                    None => {
-                        if !quiet {
-                            eprintln!(
-                                "warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image"
-                            );
-                        }
-                    }
-                },
-                Err(e) => {
-                    if !quiet {
-                        eprintln!("warning: {stem}_p{page}_full: {e}");
-                    }
-                }
+        let PagesToSend {
+            sent,
+            counted,
+            over_budget,
+            over_bytes,
+        } = xps_pages_to_send(
+            stem,
+            &pictured,
+            &unread,
+            &image,
+            (max, MOST_BYTES_SENT_TO_MODEL),
+            quiet,
+        );
+        to_model = counted;
+        if !quiet {
+            for note in not_sent_notes(stem, over_budget, over_bytes, max) {
+                eprintln!("{note}");
             }
         }
         if !sent.is_empty() {
@@ -3743,6 +3835,49 @@ fn convert_xps(
             }
         }
     }
+    // Each picture no crop of its page reads (one beside a page's own
+    // picture, one a page of text holds outside its routed regions or
+    // under a larger one, any on a page the router reads as text): a
+    // figure where it is drawn, its image read whole as a DOCX picture's
+    // is, from the package opened once, its text placed after the figure.
+    // Numbered through the whole document, whatever `--pages` keeps, so a
+    // figure's crop and words go by the name `render-routed` gives them;
+    // only those on the pages kept are read.
+    let placed = common::xps_figure_pictures(&xps, &all_plans);
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let mut media = fluree_doc_xps::place_figures(&mut a.elements, &placed, &mut budget)
+        .map_err(|e| common::refused(&fluree_doc_xps::XpsError::TooLarge(e)))?;
+    if pages.is_some() {
+        let kept: std::collections::HashSet<&str> = a
+            .elements
+            .iter()
+            .filter(|e| asked(e.page))
+            .filter_map(|e| e.figure.as_deref())
+            .collect();
+        media.retain(|m| kept.contains(m.figure.as_str()));
+    }
+    let pictures = if media.is_empty() {
+        ImagesRead::default()
+    } else {
+        let pkg = fluree_doc_ooxml::Package::open(data)
+            .map_err(|e| common::refused(&fluree_doc_xps::XpsError::Zip(e)))?;
+        let pkg = std::cell::RefCell::new(pkg);
+        // Within what one document sends, the pictured pages counted.
+        let images = Images {
+            stem,
+            cfg,
+            quiet,
+            sent: to_model,
+        };
+        read_media_with(
+            &images,
+            media,
+            &mut |part| fluree_doc_ooxml::read_media_head(&mut pkg.borrow_mut(), part),
+            &mut |part| fluree_doc_ooxml::read_media(&mut pkg.borrow_mut(), part),
+            &mut budget,
+        )
+    };
+    fluree_doc_image::place_after_figures(&mut a.elements, pictures.read);
     if pages.is_some() {
         a.elements.retain(|e: &Element| asked(e.page));
     }
@@ -3791,8 +3926,10 @@ fn convert_xps(
         info: xps.info.clone(),
         ocr,
         warnings,
+        unread_images: pictures.unread,
         ..Default::default()
     };
+    notes.ocr.extend(pictures.ocr);
     if let (Some(note), false) = (notes.summary(), quiet) {
         eprintln!("warning: {stem}: {note}");
     }
@@ -4761,6 +4898,52 @@ mod tests {
             assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_xps_documents_pages_are_sent_the_model_within_the_bytes_one_document_sends() {
+        // Four pictured pages, a PNG's signature then zeros to the size its
+        // part names: one nothing read is sent, within the bytes left, a
+        // page past them left for the next; page 2 was read already.
+        let page = |page: usize, part: &str| fluree_doc_xps::PageImage {
+            page,
+            part: part.into(),
+            bbox: fluree_doc_pdf::geom::BBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 600.0,
+                y1: 800.0,
+            },
+            alt: String::new(),
+        };
+        let images = [page(0, "60"), page(1, "50"), page(2, "10"), page(3, "40")];
+        let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> =
+            images.iter().map(|im| (im.page, im)).collect();
+        let image = |im: &fluree_doc_xps::PageImage| {
+            let size: usize = im.part.parse().unwrap();
+            let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+            b.resize(size, 0);
+            Ok(b)
+        };
+        let unread: std::collections::HashSet<usize> = [0, 1, 3].into();
+        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (0, 100), true);
+        let crops: Vec<&str> = to_send.sent.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(crops, ["p0_full", "p3_full"]);
+        assert_eq!(
+            to_send.counted,
+            SentToModel {
+                images: 2,
+                bytes: 100
+            }
+        );
+        assert_eq!(to_send.over_bytes, 1);
+        // `escalation.max_crops` still stops it, past the bytes too, and
+        // the pages past it are counted, for a note, as those past the
+        // bytes are.
+        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (1, 100), true);
+        assert_eq!(to_send.sent.len(), 1);
+        assert_eq!(to_send.counted.images, 1);
+        assert_eq!((to_send.over_budget, to_send.over_bytes), (2, 0));
     }
 
     #[test]

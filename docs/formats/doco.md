@@ -364,13 +364,15 @@ reported: a clean document says nothing.
 ```
 
 The same statement for the images a document places in its flow: a picture
-in a DOCX, a picture anchored to an XLSX sheet's cells, an image an e-mail
-shows in its body. Their text is read as a bare image's is — by OCR
-(mode `ocr`, `--ocr-words`), by a model's reading supplied (`--tier-results`)
-or by the configured model (mode `vlm`) — and placed after the figure the image is drawn
-as. An image nothing read is listed here, so a
-pasted screenshot whose text is missing is not taken for a picture with
-none.
+in a DOCX, a picture anchored to an XLSX sheet's cells, a picture on a
+slide (PPTX, `.ppt`, ODP), a picture an OpenDocument text or sheet anchors,
+an image an EPUB's page or an e-mail's body shows, and a picture on an XPS
+page that no crop of the page is cut from. Their text is read as a bare
+image's is — by OCR (mode `ocr`, `--ocr-words`), by a model's reading
+supplied (`--tier-results`) or by the configured model (mode `vlm`) — and
+placed after the figure the image is drawn as. An image nothing read is
+listed here, so a pasted screenshot whose text is missing is not taken for
+a picture with none.
 
 `figure` joins to the figure's `doc:figure`; `image` is the name its crop
 and its words go by (`<stem>_m1.png`, `<stem>_m1.json`); `part` is where the
@@ -869,6 +871,36 @@ with the same words, not always the same spaces. An XML paragraph with markup in
 (`<p>The mayor <a>Ada Lind</a> said yes.</p>`) is one field whose value is
 all its text, the link's included, and is read once. A media asset's turns and
 sections carry `doc:startMs` and `doc:endMs` as a transcript's do.
+
+```json
+{
+  "@type": "doco:Paragraph",
+  "doc:sourcePath": "/episodes/1/guests/0/name",
+  "doc:sourceField": "episodes/guests/name",
+  "doc:groupName": "episodes/guests",
+  "doc:position": "2.1",
+  "nif:isString": "Omar Diaz"
+}
+```
+
+An element read from a field inside a repeating group says which
+occurrence: the innermost group, as the record's tables name it
+(`doc:groupName`), and the occurrence's place (`doc:position`), counted
+from 1 within the occurrence enclosing it and prefixed by that one's
+place: `2.1` is the first guest of the second episode, in every notation,
+where the path counts from 0 in JSON and from 1, only where an element
+repeats, in XML. An occurrence holding no value is not counted, so a
+position can be less than the path's index
+([group occurrence](../inputs/records.md#group-occurrence)).
+A media asset's turn or section states the segments of its track it was
+read from (`doc:firstSegment`, `doc:lastSegment`, each its place in the
+track, from 1) and its place among the track's elements
+(`doc:trackOrdinal`): two voices in one caption are two turns of one
+segment, with two ordinals ([segment
+identity](../inputs/media-assets.md#segment-identity)). The document node
+states the record's notation (`doc:recordSyntax`: `xml`, `json`, `axf`)
+and, but for JSON, its root (`doc:recordRoot`): the root element's name,
+an asset's class.
 
 ## Emails are threads of messages
 
