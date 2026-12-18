@@ -464,6 +464,20 @@ the conversion; the entries it drops are counted in `doc:parseWarnings`).
 (`transcribe-audio-v1`, `transcribe-video-v1`, `transcribe-video-shots-v1`);
 `sent` its media type, bytes and duration, which a provider bills by.
 
+A recording heard on the machine by a [local speech
+engine](../inputs/audio-video.md#whisper-on-this-machine) is recorded the
+same way, with `engine` (`whisper`), `model` its model file, `language` the
+language it heard in (the one given, or the one it detected), no `prompt`,
+and `sent` what the engine was given: the sound decoded, 16 kHz mono 32-bit
+float, its bytes and duration.
+
+```json
+{ "time": { "start_ms": 0, "end_ms": 137000 }, "engine": "whisper",
+  "model": "ggml-base.bin", "language": "en",
+  "sent": { "mime": "audio/pcm;rate=16000;channels=1;format=f32", "bytes": 8768000,
+            "duration_ms": 137000 } }
+```
+
 ## OCR readings
 
 ```json

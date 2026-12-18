@@ -518,8 +518,10 @@ pub fn place(
             .collect(),
         transcriptions: vec![TranscriptionReading {
             time: TimeSpan::new(0, duration),
+            engine: None,
             model: model.map(String::from),
             prompt: request.prompt_name.into(),
+            language: None,
             sent: Sent {
                 mime: request.mime.into(),
                 bytes: probe.bytes,

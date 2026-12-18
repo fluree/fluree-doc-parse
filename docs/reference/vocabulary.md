@@ -162,7 +162,7 @@ clears the entry, an empty one too, except an OCR reading set aside
 | `doc:describes` | `doc:Description` | every node of the figure it describes, each read before it, as `{"@id": …}` references |
 | `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
 | `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?, duration_ms?}, dropped?}]` — the [model readings asked for a description](../formats/doco.md#description-readings), taken or dropped |
-| `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, model?, prompt, sent: {mime, bytes, duration_ms}}]` — the [model reading of a recording](../formats/doco.md#transcription-readings): its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1` |
+| `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, engine?, model?, prompt?, language?, sent: {mime, bytes, duration_ms}}]` — the [reading of a recording](../formats/doco.md#transcription-readings): a model's (its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1`), or a local speech engine's (`engine` `whisper`, `model` its file, `language` heard, no `prompt`) |
 
 **Structure**
 
