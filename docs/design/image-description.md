@@ -281,9 +281,10 @@ PNG, whichever is smaller; an image with transparency is sent as a PNG.
 
 ### The cap, measured
 
-No model call could be made where this was measured (no credentials), so
-the token counts below are the providers' documented rule, not
-`usageMetadata`. Gemini 2.x bills an image whose sides both fit in 384
+The token counts below are the providers' documented rule, not
+`usageMetadata`: no model was called to choose the cap. Descriptions have
+been run since, at the cap chosen ([The thinking level,
+measured](#the-thinking-level-measured)). Gemini 2.x bills an image whose sides both fit in 384
 pixels as 258 tokens, and a larger one as 258 per 768 × 768 tile. Gemini 3
 (the CLI's default model) bills an image by the media resolution asked for,
 whatever its size: at most 280 tokens at `low`, 560 at `medium`, 1,120 at
@@ -332,12 +333,13 @@ the default. Gemini 2.x is sent no resolution: it bills the 768-pixel image
 as one tile, 258 tokens, and reads `LOW` as 64 tokens, too few to tell a
 chart's trend.
 
-That `low` keeps a description good was not measured here (no model call
-could be made); the cost is the documented one. A check with credentials:
-describe the charts and photographs of the table above at `low` and at the
-default, and compare. A short paragraph needs no more pixels: what a larger image
-would make legible is the labels the description is told not to
-transcribe. A photograph's PNG is ten times its JPEG; a chart's or a
+**`low` has not been compared with the default resolution.** Descriptions
+have been run with Gemini 3 Flash on eight images, all of them at `low`
+([The thinking level, measured](#the-thinking-level-measured)); none was
+run at the default, so what `low` loses, if anything, is not known. The
+check is to describe the same images at both and compare. The reason to
+expect little is the one above: what a higher resolution makes legible is
+the labels the description is told not to transcribe. A photograph's PNG is ten times its JPEG; a chart's or a
 diagram's flat colours make the PNG half the JPEG, and sharper, which is
 why the smaller of the two is sent.
 
@@ -377,7 +379,8 @@ thinking included:
 | Photograph: a street of shop signs | 458 | 71 + 777 | 86 + 0 |
 | **All eight** | 3,719 | 561 + 4,951: **$0.0184** | 572 + 0: **$0.0036** |
 
-The descriptions are as good at `MINIMAL`, and often more exact: the layer
+Compared by reading them, not by a score, the descriptions are as good at
+`MINIMAL`, and often more exact: the layer
 diagram is named as the OSI model's seven layers where `LOW` said
 "network communication layers"; the line chart's rise is placed in time
 ("from the late 1970s onward") where `LOW` said "the latter half"; the
