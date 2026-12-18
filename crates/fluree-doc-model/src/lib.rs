@@ -25,8 +25,8 @@ pub use doco::{to_doco, to_text, write_doco, DocoOptions};
 pub use element::{
     is_past_limit, is_stray_control, past_limit_reason, xsd_date_time, xsd_temporal, Attachment,
     Datum, DescriptionReading, DocumentInfo, Element, Link, Notes, OcrReading, ParseWarning, Sent,
-    Target, TimeSpan, TranscriptionReading, Turn, UnreadImage, UnreadPage, UnreadRegion,
-    DESCRIPTION, PAST_MEMORY_LIMIT, PAST_PAGE_LIMIT, PAST_WORK_LIMIT,
+    SubtitleReading, Target, TimeSpan, TranscriptionReading, Turn, UnreadImage, UnreadPage,
+    UnreadRegion, DESCRIPTION, PAST_MEMORY_LIMIT, PAST_PAGE_LIMIT, PAST_WORK_LIMIT,
 };
 pub use emit::{
     to_markdown, to_markdown_with, to_markdown_with_options, to_xhtml, to_xhtml_with,

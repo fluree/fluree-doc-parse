@@ -897,6 +897,56 @@ pub struct TranscriptionReading {
     pub sent: Sent,
 }
 
+/// A recording's speech read from its subtitles rather than heard by a
+/// model: the counterpart of [`TranscriptionReading`] for turns that a text
+/// track of the recording's container, or a subtitle file delivered with
+/// it, already held. No model and no prompt: nothing was sent anywhere.
+///
+/// It names where the words came from, a track of the container
+/// ([`track`](SubtitleReading::track), with its language and name) or a
+/// file ([`file`](SubtitleReading::file)), and how that source declared
+/// itself, so a caller can tell a transcript the recording's maker wrote
+/// from one a model heard, and a subtitle for the hard of hearing (which
+/// writes sounds as well as words) from one that is not.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleReading {
+    /// The stretch of the recording the subtitles stand for: the whole of
+    /// it.
+    pub time: TimeSpan,
+    /// The subtitle format, by name: `SubRip`, `WebVTT`, `ASS`, `SSA`,
+    /// `3GPP timed text`.
+    pub format: String,
+    /// The track's number in its container (an ISO base media file's track
+    /// ID, a Matroska track number), for a track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<u64>,
+    /// The file's name, without its directory, for a subtitle file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The track's language as its container declares it (`eng`, `en-GB`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// The track's name as its container declares it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The cues read, for a track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cues: Option<usize>,
+    /// The container flags the track as its default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    /// The container flags the track as forced (shown whatever the viewer
+    /// chose: signs and foreign speech only). Read only when asked for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// The track is for the deaf and hard of hearing: its text holds
+    /// sounds (`[music]`, `(door slams)`) as well as speech, kept as
+    /// written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hearing_impaired: bool,
+}
+
 /// What a document says about itself: its title, who made it, and when.
 ///
 /// Declared, never inferred: a PDF's Info dictionary, an Office file's core
@@ -1060,6 +1110,9 @@ pub struct Notes {
     pub descriptions: Vec<DescriptionReading>,
     /// The model readings of a recording, its transcription.
     pub transcriptions: Vec<TranscriptionReading>,
+    /// A recording's speech read from its subtitles, in place of a
+    /// transcription.
+    pub subtitles: Vec<SubtitleReading>,
     /// Running header and footer text, kept once because it identifies the
     /// document even though it is noise inside the body.
     pub running_text: Vec<String>,
@@ -1076,6 +1129,7 @@ impl Notes {
             && self.ocr.is_empty()
             && self.descriptions.is_empty()
             && self.transcriptions.is_empty()
+            && self.subtitles.is_empty()
             && self.running_text.is_empty()
             && self.info.is_empty()
             && self.attachments.is_empty()
