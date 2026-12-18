@@ -326,12 +326,29 @@ pub fn transfer_decode(body: &[u8], encoding: Option<&str>) -> Vec<u8> {
     }
 }
 
+/// The first `n` bytes of [`transfer_decode`], decoding no more than that.
+pub fn transfer_decode_head(body: &[u8], encoding: Option<&str>, n: usize) -> Vec<u8> {
+    match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("base64") => base64_head(body, n),
+        Some("quoted-printable") => quoted_printable_head(body, n),
+        _ => body[..body.len().min(n)].to_vec(),
+    }
+}
+
 /// Base64, read leniently: line breaks and stray characters skipped, padding
 /// optional, as mail software writes it.
 pub fn base64(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    base64_head(input, usize::MAX)
+}
+
+/// The first `n` bytes of [`base64`].
+fn base64_head(input: &[u8], n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity((input.len() * 3 / 4).min(n));
     let (mut acc, mut bits) = (0u32, 0u32);
     for &c in input {
+        if out.len() >= n {
+            break;
+        }
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -354,9 +371,14 @@ pub fn base64(input: &[u8]) -> Vec<u8> {
 /// Quoted-printable: `=XX` is a byte, `=` at the end of a line joins it to
 /// the next.
 pub fn quoted_printable(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
+    quoted_printable_head(input, usize::MAX)
+}
+
+/// The first `n` bytes of [`quoted_printable`].
+fn quoted_printable_head(input: &[u8], n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len().min(n));
     let mut i = 0;
-    while i < input.len() {
+    while i < input.len() && out.len() < n {
         if input[i] != b'=' {
             out.push(input[i]);
             i += 1;
@@ -528,6 +550,21 @@ mod tests {
             decode_charset(&[0x93, 0xfa, 0x96, 0x7b], Some("shift_jis")),
             "日本"
         );
+    }
+
+    #[test]
+    fn a_head_is_what_the_whole_decodes_to_first() {
+        for (body, encoding) in [
+            (&b"iVBO Rw0K\r\n!GgoAAAANSUhEUg=="[..], Some("Base64")),
+            (b"GIF=38=\r\n9a=3Drest", Some("quoted-printable")),
+            (b"BM plain", None),
+        ] {
+            let whole = transfer_decode(body, encoding);
+            for n in 0..whole.len() + 2 {
+                let head = transfer_decode_head(body, encoding, n);
+                assert_eq!(head, whole[..n.min(whole.len())], "{encoding:?} {n}");
+            }
+        }
     }
 
     #[test]

@@ -1204,6 +1204,7 @@ pub(crate) fn render_routed(
             Kind::Pptx => Some(pptx_crops),
             Kind::Odf => Some(odf_crops),
             Kind::Epub => Some(epub_crops),
+            Kind::Mhtml => Some(mhtml_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1603,6 +1604,19 @@ fn epub_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json:
     media_crops(
         book.media,
         &mut |part| fluree_doc_epub::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// A web archive's crops ([`media_crops`]): each image its pages draw that
+/// it holds, `<stem>_m<n>.png` for the figure `figure-0-<n>`, its `part`
+/// the `Content-Location` or the `cid:` URL the archive holds it under.
+fn mhtml_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut read = fluree_doc_email::mhtml::parse(bytes).map_err(|e| e.to_string())?;
+    media_crops(
+        std::mem::take(&mut read.media),
+        &mut |part| read.media_bytes(part),
         stem,
         outdir,
     )
