@@ -1199,6 +1199,9 @@ fn convert_split(
                     }
                     answers.push(reader.answer(&part.bytes, request));
                 }
+                if cfg.verbose {
+                    eprintln!("{stem}: {}", reader.usage());
+                }
                 model = Some(cfg.config.model().to_string());
             }
         }
