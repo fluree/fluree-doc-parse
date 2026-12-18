@@ -316,7 +316,9 @@ cap.
   owns its context, not in the one on a separate state that whisper-rs
   uses, so the detector is run here: its stretches of speech, widened by
   200 ms and joined with 100 ms of silence between, are heard as one
-  sound, and the times mapped back. A stretch Whisper rates as no speech
+  sound, and the times mapped back. Whisper often times a sentence from the
+  end of the one before: a start that falls at a stretch's end is the start of
+  the next stretch, and an end at a stretch's start the end of the one before. A stretch Whisper rates as no speech
   (over 0.9, or over 0.6 with words it doubts) is dropped, as OpenAI's
   reference transcriber does; whisper.cpp keeps them. A window quieter
   than -60 dBFS throughout is not heard at all, and no 30-second stretch is

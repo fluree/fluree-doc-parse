@@ -434,7 +434,7 @@ impl SpeechEngine for WhisperEngine {
             let t1 = (seg.end_timestamp().max(0) as u64 * 10).max(t0);
             let (t0, t1) = match &map {
                 None => (t0, t1),
-                Some(m) => (m.original(t0), m.original(t1)),
+                Some(m) => (m.start(t0), m.end(t1)),
             };
             segments.push(Segment {
                 start_ms: t0,
@@ -571,18 +571,36 @@ const GAP_MS: u64 = 100;
 struct Joined(Vec<(usize, usize, usize)>);
 
 impl Joined {
-    /// A time in the joined samples, in the original's: in a stretch, where
-    /// it was; in a gap between two, the end of the one before.
-    fn original(&self, ms: u64) -> u64 {
+    /// Where words that start at `ms` of the joined samples start in the
+    /// original's. Whisper often times a sentence from the end of the one
+    /// before, which falls in what was widened of that one's stretch or in
+    /// the gap after it: the words are then the next stretch's, which may be
+    /// minutes later, and start where it does.
+    fn start(&self, ms: u64) -> u64 {
         let at = (ms * 16) as usize;
-        let mut best = 0;
-        for &(joined, orig, len) in &self.0 {
-            if at < joined {
-                break;
-            }
-            best = orig + (at - joined).min(len);
+        let pad = (SPEECH_PAD_MS * 16) as usize;
+        let next = self.0.partition_point(|&(joined, ..)| joined <= at);
+        let Some(&(joined, orig, len)) = next.checked_sub(1).and_then(|i| self.0.get(i)) else {
+            return 0;
+        };
+        match self.0.get(next) {
+            Some(&(_, after, _)) if at + pad >= joined + len => after as u64 / 16,
+            _ => (orig + (at - joined).min(len)) as u64 / 16,
         }
-        best as u64 / 16
+    }
+
+    /// Where words that end at `ms` of the joined samples end in the
+    /// original's: in a stretch, where it was; in the gap before one, or in
+    /// what it was widened by, at the end of the one before.
+    fn end(&self, ms: u64) -> u64 {
+        let at = (ms * 16) as usize;
+        let pad = (SPEECH_PAD_MS * 16) as usize;
+        let next = self.0.partition_point(|&(joined, ..)| joined + pad < at);
+        let Some(&(joined, orig, len)) = next.checked_sub(1).and_then(|i| self.0.get(i)) else {
+            // Before any words: where the first stretch starts.
+            return self.0.first().map_or(0, |r| r.1 as u64 / 16);
+        };
+        (orig + (at - joined).min(len)) as u64 / 16
     }
 }
 
@@ -684,17 +702,29 @@ mod tests {
         let samples = vec![0.0f32; 8 * 16_000];
         let (joined, map) = join(&samples, &[(16_000, 32_000), (80_000, 96_000)]);
         assert_eq!(joined.len(), 2 * 16_000 + 1_600);
-        assert_eq!(map.original(0), 1_000);
-        assert_eq!(map.original(500), 1_500);
-        // In the gap: the end of the first stretch.
-        assert_eq!(map.original(1_050), 2_000);
-        assert_eq!(map.original(1_100), 5_000);
-        assert_eq!(map.original(2_100), 6_000);
-        assert_eq!(
-            map.original(9_000),
-            6_000,
-            "past the end: the last stretch's end"
-        );
+        assert_eq!((map.start(0), map.start(500)), (1_000, 1_500));
+        assert_eq!((map.end(500), map.end(1_000)), (1_500, 2_000));
+        assert_eq!((map.start(1_600), map.end(1_600)), (5_500, 5_500));
+        assert_eq!((map.start(2_100), map.end(2_100)), (6_000, 6_000));
+        let past = (map.start(9_000), map.end(9_000));
+        assert_eq!(past, (6_000, 6_000), "past the end: the last stretch's");
+    }
+
+    #[test]
+    fn words_timed_between_two_stretches_are_the_next_one_s() {
+        // A sentence, four minutes of silence, another. Whisper times the
+        // second from the end of the first, or a little after it.
+        let samples = vec![0.0f32; 260 * 16_000];
+        let (_, map) = join(&samples, &[(0, 32_000), (4_000_000, 4_032_000)]);
+        for at in [1_850, 2_000, 2_050, 2_100] {
+            assert_eq!(map.start(at), 250_000, "{at}");
+        }
+        // And the first to the start of the second, or a little after it.
+        for at in [2_000, 2_050, 2_100, 2_250] {
+            assert_eq!(map.end(at), 2_000, "{at}");
+        }
+        // Past what a stretch was widened by, they are its own.
+        assert_eq!((map.start(1_790), map.end(2_310)), (1_790, 250_210));
     }
 
     #[cfg(target_os = "linux")]
