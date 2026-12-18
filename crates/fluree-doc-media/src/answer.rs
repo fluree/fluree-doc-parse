@@ -410,20 +410,29 @@ fn parse(
         let r = &repeats;
         move |i: usize| r.entries.contains(&(list.to_string(), i))
     };
-    let turns = o
-        .get("turns")
-        .and_then(Value::as_array)
-        .ok_or_else(|| MediaError::Answer("it holds no list of turns".into()))?;
     let duration = request.duration_ms;
-    let said = entries(
-        turns,
-        "text",
-        true,
-        duration,
-        repeated("turns"),
-        budget,
-        tally,
-    );
+    let said = if request.speech {
+        let turns = o
+            .get("turns")
+            .and_then(Value::as_array)
+            .ok_or_else(|| MediaError::Answer("it holds no list of turns".into()))?;
+        entries(
+            turns,
+            "text",
+            true,
+            duration,
+            repeated("turns"),
+            budget,
+            tally,
+        )
+    } else {
+        // The speech not asked for (read from subtitles): turns given all
+        // the same are not taken.
+        if let Some(Value::Array(a)) = o.get("turns") {
+            a.iter().for_each(|_| tally.add(NOT_ASKED));
+        }
+        Vec::new()
+    };
     let mut list = |key: &'static str, text: &str, asked: bool, tally: &mut Tally| -> Vec<Entry> {
         match o.get(key) {
             None | Some(Value::Null) => Vec::new(),
@@ -996,6 +1005,23 @@ mod tests {
         );
         assert!(r.elements.is_empty());
         assert_eq!(warned(&r, NOT_ASKED), 1);
+    }
+
+    #[test]
+    fn with_the_speech_not_asked_a_reading_of_the_picture_needs_no_turns() {
+        let p = video(60);
+        let r = request(&p, &Options::default().with_speech(false)).unwrap();
+        let shown = json!({"on_screen": [{"start": "0:01", "end": "0:04", "text": "Agenda"}]});
+        let read = place(&p, &r, &shown.to_string(), None).unwrap();
+        assert_eq!(read.elements.len(), 1);
+        assert!(read.elements[0].on_screen);
+        assert_eq!(read.notes.transcriptions[0].prompt, "screen-video-v1");
+        // Turns given all the same are not taken.
+        let both = json!({"turns": [{"speaker": "A", "start": "0:01", "end": "0:02", "text": "hi"}],
+            "on_screen": []});
+        let read = place(&p, &r, &both.to_string(), None).unwrap();
+        assert!(read.elements.is_empty());
+        assert_eq!(warned(&read, NOT_ASKED), 1);
     }
 
     #[test]
