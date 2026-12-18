@@ -76,11 +76,14 @@ whole, by the rules a DOCX picture's is: OCR (mode `ocr`, `--ocr-words`
 `<stem>_m<n>.json`), or the configured model, the text placed after the
 figure; one nothing read is listed in
 [`doc:unreadImages`](../formats/doco.md#images-nothing-read), and counted
-in the note on stderr. One image several paths draw is read once. The
-model is sent at most `escalation.max_crops` of these figures' images,
-counted apart from the pages' pictures it is sent. A
+in the note on stderr. One image several paths draw as figures is read
+once. The model is sent these figures' images within what the document
+may send it, the pages' pictures sent first counted: at most
+`escalation.max_crops` images, and 512 MiB of them, for the whole
+document; the images past either are listed unread, with a note. A
 picture a page's crop is cut from is read as above, never as a figure as
-well. A document with such pictures does not convert as it did, in mode
+well; an image part drawn both as a page's own picture and elsewhere as a
+figure is read for each, once through the page's crop and once whole. A document with such pictures does not convert as it did, in mode
 `deterministic` either: each is a figure in every format, the elements
 after it numbered one further.
 

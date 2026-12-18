@@ -986,6 +986,7 @@ fn read_source(
         stem: src.stem,
         cfg,
         quiet,
+        sent: SentToModel::default(),
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
@@ -1216,10 +1217,25 @@ fn convert_xml_document(
 
 /// What reads the images a document [`fluree_doc_read::read_with`] reads
 /// places in its flow: [`read_media_with`], by the run's configuration.
+#[derive(Clone, Copy)]
 struct Images<'a> {
     stem: &'a str,
     cfg: &'a TierConfig,
     quiet: bool,
+    /// What the document sent the configured model before its placed
+    /// images, counted against the same limits.
+    sent: SentToModel,
+}
+
+/// What a document has sent the configured model: images, against
+/// `escalation.max_crops`, and their bytes, against
+/// [`MOST_BYTES_SENT_TO_MODEL`]. Both limits are the document's, whatever
+/// its images were sent as: an XPS document's pictured pages and its
+/// figures' images are counted together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SentToModel {
+    images: usize,
+    bytes: u64,
 }
 
 impl fluree_doc_read::ImagesReader for Images<'_> {
@@ -1230,7 +1246,7 @@ impl fluree_doc_read::ImagesReader for Images<'_> {
         bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
         budget: &mut fluree_doc_model::budget::Budget,
     ) -> ImagesRead {
-        read_media_with(self.stem, media, head, bytes, budget, self.cfg, self.quiet)
+        read_media_with(self, media, head, bytes, budget)
     }
 }
 
@@ -1866,8 +1882,10 @@ fn splice_image_reading(
 /// as it replaces a scanned page's; else the configured model, for an image
 /// OCR did not read any text in that a call is worth ([`declined_by_model`]:
 /// its header read, over a floor of pixels, taken for text by the pixel
-/// probe), within the document's `escalation.max_crops`: the images it
-/// reads are sent together, through one reader, as a document's crops are.
+/// probe), within the document's `escalation.max_crops` and the bytes one
+/// document sends, counting what the document sent it before
+/// ([`Images::sent`]): the images it reads are sent together, through one
+/// reader, as a document's crops are.
 /// The probe gates the model's call alone, as it is billed and sends the
 /// image off the machine: what OCR reads and a reading supplied are taken
 /// whatever it makes of the image. What was read is placed after each
@@ -1891,15 +1909,19 @@ fn splice_image_reading(
 /// (`PastMemoryLimit`), and the model is not sent it; the document and the
 /// images read before it are kept.
 fn read_media_with(
-    stem: &str,
+    images: &Images<'_>,
     media: Vec<fluree_doc_model::Media>,
     head: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     budget: &mut fluree_doc_model::budget::Budget,
-    cfg: &TierConfig,
-    quiet: bool,
 ) -> ImagesRead {
     use fluree_doc_model::{Picture, Unread};
+    let Images {
+        stem,
+        cfg,
+        quiet,
+        sent,
+    } = *images;
     // Each picture's place among the document's, by the name it goes by:
     // the order its first figure is drawn in.
     let mut order: HashMap<String, usize> = HashMap::new();
@@ -1915,9 +1937,9 @@ fn read_media_with(
             .tier_results
             .as_deref()
             .map(|dir| fluree_doc_pdf::arbiter::FixtureBackend::new(dir.to_path_buf())),
-        asked: 0,
+        asked: sent.images,
         over_budget: 0,
-        sent_bytes: 0,
+        sent_bytes: sent.bytes,
         over_bytes: 0,
         verdicts: HashMap::new(),
         budget: &mut *budget,
@@ -2093,11 +2115,12 @@ struct MediaReader<'a> {
     head: &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     /// The readings someone already has (`--tier-results`).
     given: Option<fluree_doc_pdf::arbiter::FixtureBackend>,
-    /// Images sent to the configured model so far.
+    /// Images sent to the configured model so far, by the document too
+    /// ([`Images::sent`]).
     asked: usize,
     /// Images not sent to it, past `escalation.max_crops`.
     over_budget: usize,
-    /// Bytes of the images sent to it so far.
+    /// Bytes of the images sent to it so far, by the document too.
     sent_bytes: u64,
     /// Images not sent to it, past [`MOST_BYTES_SENT_TO_MODEL`].
     over_bytes: usize,
@@ -2439,14 +2462,18 @@ fn read_media<'a>(
     quiet: bool,
 ) -> ImagesRead {
     let sniffed = fluree_doc_pdf::image::Format::SNIFFED;
-    read_media_with(
+    let images = Images {
         stem,
+        cfg,
+        quiet,
+        sent: SentToModel::default(),
+    };
+    read_media_with(
+        &images,
         media,
         &mut |p| bytes(p).map(|b| b[..b.len().min(sniffed)].to_vec()),
         &mut |p| bytes(p).map(<[u8]>::to_vec),
         budget,
-        cfg,
-        quiet,
     )
 }
 
@@ -3680,7 +3707,9 @@ fn convert_xps(
         &screens,
     );
     // The configured model, for a pictured page nothing read yet, sent the
-    // picture as it is, within the document's `escalation.max_crops`.
+    // picture as it is, within the document's `escalation.max_crops`; what
+    // it is sent is counted against the figures' images (below).
+    let mut to_model = SentToModel::default();
     if cfg.escalate && cfg.tier_results.is_none() {
         let unread: Vec<usize> = fluree_doc_pdf::unread_pages(&doc, &a.elements)
             .iter()
@@ -3710,6 +3739,10 @@ fn convert_xps(
                 }
             }
         }
+        to_model = SentToModel {
+            images: sent.len(),
+            bytes: sent.iter().map(|(_, b, _)| b.len() as u64).sum(),
+        };
         if !sent.is_empty() {
             let crops: Vec<(&str, &str)> = sent.iter().map(|(c, _, m)| (c.as_str(), *m)).collect();
             match crate::escalate::read_images(
@@ -3770,14 +3803,19 @@ fn convert_xps(
         let pkg = fluree_doc_ooxml::Package::open(data)
             .map_err(|e| common::refused(&fluree_doc_xps::XpsError::Zip(e)))?;
         let pkg = std::cell::RefCell::new(pkg);
-        read_media_with(
+        // Within what one document sends, the pictured pages counted.
+        let images = Images {
             stem,
+            cfg,
+            quiet,
+            sent: to_model,
+        };
+        read_media_with(
+            &images,
             media,
             &mut |part| fluree_doc_ooxml::read_media_head(&mut pkg.borrow_mut(), part),
             &mut |part| fluree_doc_ooxml::read_media(&mut pkg.borrow_mut(), part),
             &mut budget,
-            cfg,
-            quiet,
         )
     };
     fluree_doc_image::place_after_figures(&mut a.elements, pictures.read);

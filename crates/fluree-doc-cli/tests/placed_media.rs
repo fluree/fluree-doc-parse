@@ -237,35 +237,44 @@ fn xps(pictures: &[(&str, f64)], parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
 
 /// An XPS document of a page for each of `pages`, as [`xps`] makes one.
 fn xps_pages(pages: &[&[(&str, f64)]], parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let page = |pictures: &[(&str, f64)]| {
-        let paths: String = pictures
-            .iter()
-            .map(|(part, y)| {
-                format!(
-                    "<Path Data=\"M 48,{y} L 168,{y} L 168,{b} L 48,{b} Z\"><Path.Fill>\
-                     <ImageBrush ImageSource=\"{part}\" Viewbox=\"0,0,8,6\" ViewboxUnits=\"Absolute\" \
-                     Viewport=\"48,{y},120,90\" ViewportUnits=\"Absolute\"/></Path.Fill></Path>",
-                    b = y + 90.0
-                )
-            })
-            .collect();
-        // A page of text beside them, so the router reads it as text: no
-        // crop of the page is cut from them.
-        let body: String = (0..30)
-            .map(|i| {
-                format!(
-                    "<Glyphs OriginX=\"400\" OriginY=\"{}\" FontRenderingEmSize=\"12\" \
-                     UnicodeString=\"Line {i} of the body text beside the figures\"/>",
-                    100 + i * 20
-                )
-            })
-            .collect();
-        format!(
-            "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"816\" Height=\"1056\">\
-             <Glyphs OriginX=\"48\" OriginY=\"60\" FontRenderingEmSize=\"12\" UnicodeString=\"The figures below\"/>\
-             {paths}{body}</FixedPage>"
-        )
-    };
+    let pages: Vec<String> = pages.iter().map(|p| text_page(p)).collect();
+    xps_of(&pages, parts)
+}
+
+/// A page of a line of text, then each of `pictures` (part, top) drawn
+/// 120 × 90 below it, beside a column of text.
+fn text_page(pictures: &[(&str, f64)]) -> String {
+    let paths: String = pictures
+        .iter()
+        .map(|(part, y)| {
+            format!(
+                "<Path Data=\"M 48,{y} L 168,{y} L 168,{b} L 48,{b} Z\"><Path.Fill>\
+                 <ImageBrush ImageSource=\"{part}\" Viewbox=\"0,0,8,6\" ViewboxUnits=\"Absolute\" \
+                 Viewport=\"48,{y},120,90\" ViewportUnits=\"Absolute\"/></Path.Fill></Path>",
+                b = y + 90.0
+            )
+        })
+        .collect();
+    // A page of text beside them, so the router reads it as text: no
+    // crop of the page is cut from them.
+    let body: String = (0..30)
+        .map(|i| {
+            format!(
+                "<Glyphs OriginX=\"400\" OriginY=\"{}\" FontRenderingEmSize=\"12\" \
+                 UnicodeString=\"Line {i} of the body text beside the figures\"/>",
+                100 + i * 20
+            )
+        })
+        .collect();
+    format!(
+        "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"816\" Height=\"1056\">\
+         <Glyphs OriginX=\"48\" OriginY=\"60\" FontRenderingEmSize=\"12\" UnicodeString=\"The figures below\"/>\
+         {paths}{body}</FixedPage>"
+    )
+}
+
+/// An XPS document of `pages` (each a `FixedPage`), holding `parts`.
+fn xps_of(pages: &[String], parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let contents: String = (0..pages.len())
         .map(|i| format!("<PageContent Source=\"/p{i}.fpage\"/>"))
         .collect();
@@ -283,8 +292,8 @@ fn xps_pages(pages: &[&[(&str, f64)]], parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
             format!("<FixedDocument>{contents}</FixedDocument>").into_bytes(),
         ),
     ];
-    for (i, pictures) in pages.iter().enumerate() {
-        all.push((format!("p{i}.fpage"), page(pictures).into_bytes()));
+    for (i, page) in pages.iter().enumerate() {
+        all.push((format!("p{i}.fpage"), page.clone().into_bytes()));
     }
     all.extend(parts.iter().map(|(n, b)| (n.to_string(), b.clone())));
     let mut buf = std::io::Cursor::new(Vec::new());
@@ -426,5 +435,85 @@ fn an_xps_figure_keeps_its_name_whatever_pages_are_converted() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("read on page two"), "{text}");
     assert!(!text.contains("read on page one"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A screen capture's pixels: rows of dark marks on white, which the pixel
+/// probe takes for text, and over the floor a model is sent.
+fn screen(w: u32, h: u32) -> Vec<u8> {
+    let img = image::GrayImage::from_fn(w, h, |x, y| {
+        let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+        image::Luma([if ink { 20 } else { 250 }])
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+#[test]
+fn an_xps_documents_pages_and_figures_are_sent_the_model_within_one_limit() {
+    // A page that is a picture, then a page of text with a screenshot on
+    // it, each sent the model as it is; a model configured whose key it
+    // cannot use, so nothing leaves the machine, and one image a document.
+    let dir = scratch("xps-max-crops");
+    let input = dir.join("doc.xps");
+    let pictured = "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"816\" Height=\"1056\">\
+        <Path Data=\"M 0,0 L 816,0 L 816,1056 L 0,1056 Z\"><Path.Fill><ImageBrush ImageSource=\"/scan.png\" \
+        Viewbox=\"0,0,600,800\" ViewboxUnits=\"Absolute\" Viewport=\"0,0,816,1056\" ViewportUnits=\"Absolute\"/>\
+        </Path.Fill></Path></FixedPage>"
+        .to_string();
+    std::fs::write(
+        &input,
+        xps_of(
+            &[pictured, text_page(&[("/shot.png", 100.0)])],
+            &[
+                ("scan.png", screen(600, 800)),
+                ("shot.png", screen(600, 200)),
+            ],
+        ),
+    )
+    .unwrap();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let key = home.join("key.json");
+    std::fs::write(&key, "{}").unwrap();
+    let config = |max: usize| {
+        format!(
+            "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\nmax_crops = {max}\n\
+             [escalation.gemini]\ncredentials = {:?}\n",
+            key.to_str().unwrap()
+        )
+    };
+    let words = dir.join("no-words");
+    std::fs::create_dir_all(&words).unwrap();
+    let run = || {
+        let out = convert(
+            &dir,
+            &input,
+            "text",
+            &["--ocr-words".as_ref(), words.as_os_str()],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    // With room for both, both are sent: the page, then the figure's image.
+    std::fs::write(home.join("config.toml"), config(2)).unwrap();
+    let err = run();
+    assert_eq!(err.matches("the configured model").count(), 2, "{err}");
+    // With room for one, the page takes it and the figure's image is not
+    // sent: the limit is the document's.
+    std::fs::write(home.join("config.toml"), config(1)).unwrap();
+    let err = run();
+    assert_eq!(err.matches("the configured model").count(), 1, "{err}");
+    assert!(
+        err.contains("1 image(s) not sent to the model, past `escalation.max_crops` (1)"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
