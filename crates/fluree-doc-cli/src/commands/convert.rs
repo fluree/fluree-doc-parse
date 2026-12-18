@@ -1119,9 +1119,10 @@ struct Recording<'a> {
 
 /// Whether another program that opens `path` reads what was read here: a file
 /// on disk, not a pipe, which is read already, nor a name for what this
-/// process has open (`/dev/stdin`, `/dev/fd/3`), which is another's there.
-fn decodable(path: &Path) -> bool {
-    path.is_file() && !["/dev", "/proc"].iter().any(|d| path.starts_with(d))
+/// process has open (`/dev/stdin`, `/dev/fd/3`), which is another's there;
+/// nor one whose bytes were `rewrapped`, as an AIFF's are.
+fn decodable(path: &Path, rewrapped: bool) -> bool {
+    !rewrapped && path.is_file() && !["/dev", "/proc"].iter().any(|d| path.starts_with(d))
 }
 
 /// The sound track of a recording that is read, and its speech's language.
@@ -1281,7 +1282,7 @@ fn convert_media(
     };
     let recording = Recording {
         data,
-        file: src.path.filter(|p| !rewrapped && decodable(p)),
+        file: src.path.filter(|p| decodable(p, rewrapped)),
         probe: &probe,
         track: sound.track,
         whole: match (&alone, sound.track) {
@@ -5015,10 +5016,12 @@ mod tests {
 
     #[test]
     fn another_program_is_given_no_name_of_what_this_one_has_open() {
-        assert!(decodable(Path::new(env!("CARGO_MANIFEST_PATH"))));
-        assert!(!decodable(Path::new("no such file")));
+        let file = Path::new(env!("CARGO_MANIFEST_PATH"));
+        assert!(decodable(file, false));
+        assert!(!decodable(file, true), "its bytes are not those read");
+        assert!(!decodable(Path::new("no such file"), false));
         for open in ["/dev/stdin", "/dev/fd/0", "/proc/self/exe"] {
-            assert!(!decodable(Path::new(open)), "{open}");
+            assert!(!decodable(Path::new(open), false), "{open}");
         }
     }
 
