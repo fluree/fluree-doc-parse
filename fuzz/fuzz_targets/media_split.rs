@@ -3,10 +3,12 @@
 //! copied out and cut, its keyframes decoded. Whatever the input, each part
 //! cut reads back as a recording of its own, the parts follow one another,
 //! the frames kept are in time order and as far apart as asked; an AIFF
-//! rewrapped as WAV reads back as WAV.
+//! rewrapped as WAV reads back as WAV. A video cut at its keyframes
+//! (`fluree_doc_media::segment`): each segment written reads back as a
+//! recording, within its bounds, the segments in order.
 #![no_main]
 use fluree_doc_media::{
-    probe, probe_as, sendable, split, Container, FrameOptions, Options, SplitOptions,
+    probe, probe_as, segment, sendable, split, Container, FrameOptions, Options, SplitOptions,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -27,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
     let options = SplitOptions::default()
         .with_request(Options::default().with_max_duration_ms(2_000))
         .with_frames(frames);
+    segments(data);
     let Ok(s) = split(data, &options) else {
         return;
     };
@@ -64,3 +67,28 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8]);
     }
 });
+
+/// Segments of two seconds and 64 KB at most: a small video is cut into
+/// several, and each must be written within them.
+fn segments(data: &[u8]) {
+    let request = Options::default()
+        .with_max_request_bytes(64 << 10)
+        .with_max_video_duration_ms(2_000);
+    let options = SplitOptions::default().with_request(request);
+    let Ok(s) = segment(data, &options) else {
+        return;
+    };
+    assert!(!s.parts.is_empty() && s.parts.len() <= 64);
+    let mut end = 0u64;
+    for part in &s.parts {
+        probe_as(&part.bytes, part.probe.container).expect("a segment reads back as a recording");
+        assert!(part.duration_ms > 0, "a segment lasts some time: {part:?}");
+        assert!(part.offset_ms >= end, "segments out of order: {:?}", s.parts);
+        end = part.offset_ms + part.duration_ms;
+        assert!(part.bytes.len() <= 64 << 10, "a segment past its bound");
+        assert!(
+            part.request(&options.request).is_ok(),
+            "a segment cannot be sent: {part:?}"
+        );
+    }
+}

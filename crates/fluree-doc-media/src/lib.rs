@@ -55,9 +55,9 @@ pub use request::{
     VIDEO_TOKENS_PER_SECOND,
 };
 pub use split::{
-    frame_figure, frame_part, read_split, sendable, split, time_frame_readings, Frame,
-    FrameOptions, FrameReport, Kept, Part, Split, SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS,
-    MAX_PACKETS, MAX_PARTS, THRESHOLD,
+    frame_figure, frame_part, read_split, segment, sendable, split, time_frame_readings, Cut,
+    Frame, FrameOptions, FrameReport, Kept, Part, Split, SplitOptions,
+    DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, THRESHOLD,
 };
 
 use std::fmt;
@@ -146,6 +146,11 @@ pub enum MediaError {
     TooLongToSplit { duration_ms: u64, limit_ms: u64 },
     /// Its request would be past [`Options::max_request_bytes`].
     TooLarge { request_bytes: u64, limit: u64 },
+    /// A video not cut into segments at its keyframes ([`segment`]): its
+    /// container or codecs are not rewritten here, or its keyframes are
+    /// further apart than one segment may be. Its sound can still be read
+    /// in parts ([`split()`]).
+    NotSegmented { container: Container, why: String },
     /// The model gave no answer.
     Model(String),
     /// The model's answer is no reading: not JSON, or no list of turns.
@@ -190,6 +195,10 @@ impl fmt::Display for MediaError {
                  through the provider's file API: this library uploads nothing",
                 megabytes(*request_bytes),
                 megabytes(*limit)
+            ),
+            MediaError::NotSegmented { container, why } => write!(
+                f,
+                "{container}: not cut into segments at its keyframes: {why}"
             ),
             MediaError::Model(why) => write!(f, "the model gave no reading: {why}"),
             MediaError::Answer(why) => write!(f, "the model's answer is no reading of the recording: {why}"),

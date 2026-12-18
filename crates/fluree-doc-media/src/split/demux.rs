@@ -31,13 +31,25 @@ pub(crate) const MAX_OWNED: usize = 1 << 30;
 pub(crate) const MAX_CONFIG: usize = 1 << 20;
 
 /// One packet of a track: `len` bytes at `at` in the file, starting at
-/// `time_us` microseconds (its decoding time) from the recording's start.
+/// `time_us` microseconds (its decoding time; its presentation time where
+/// the container states no other, [`Stream::presented`]) from the
+/// recording's start, presented `cts_us` after it (B-frames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Packet {
     pub(crate) at: usize,
     pub(crate) len: u32,
     pub(crate) time_us: u64,
+    /// When it is shown, from when it is decoded: an ISO base media file's
+    /// composition offset (`ctts`, `trun`), an FLV tag's composition time.
+    pub(crate) cts_us: i32,
     pub(crate) key: bool,
+}
+
+impl Packet {
+    /// When it is shown, as its container times it, before any edit.
+    pub(crate) fn pts_us(&self) -> u64 {
+        self.time_us.saturating_add_signed(i64::from(self.cts_us))
+    }
 }
 
 /// How a PCM track lays out its samples.
@@ -104,6 +116,21 @@ pub(crate) struct Stream {
     pub(crate) truncated: bool,
     /// The track's duration, where it states one, in microseconds.
     pub(crate) duration_us: Option<u64>,
+    /// The track as its container describes it, to be written again into a
+    /// file of the same container ([`super::segment`]): an ISO base media
+    /// file's sample entry box, a Matroska `TrackEntry` element, an AVI
+    /// stream's header (`strh`) and format (`strf`) chunks. Empty where
+    /// it was not kept.
+    pub(crate) entry: Vec<u8>,
+    /// Its clock's units a second, where the container states one (an ISO
+    /// base media file's `mdhd`); 0 where times are in microseconds only.
+    pub(crate) timescale: u32,
+    /// The time its presentation starts at, an edit list's media time: the
+    /// first frames before it are not shown (an encoder's B-frame delay).
+    pub(crate) shift_us: u64,
+    /// Its packets' times are when they are shown, not decoded (Matroska,
+    /// which states no decoding time): in decoding order, not time order.
+    pub(crate) presented: bool,
 }
 
 impl Stream {
@@ -124,7 +151,17 @@ impl Stream {
             framed: false,
             truncated: false,
             duration_us: None,
+            entry: Vec::new(),
+            timescale: 0,
+            shift_us: 0,
+            presented: false,
         }
+    }
+
+    /// When packet `p` is shown, on the recording's clock: its decoding time
+    /// and composition offset, less the edit list's start.
+    pub(crate) fn shown_us(&self, p: &Packet) -> u64 {
+        p.pts_us().saturating_sub(self.shift_us)
     }
 
     /// The bytes of `p`, as the codec reads them.
@@ -152,6 +189,19 @@ impl Stream {
         time_us: u64,
         key: bool,
     ) -> bool {
+        self.push_shown(data_len, at, len, time_us, 0, key)
+    }
+
+    /// [`Stream::push`], the packet shown `cts_us` after it is decoded.
+    pub(crate) fn push_shown(
+        &mut self,
+        data_len: usize,
+        at: usize,
+        len: u64,
+        time_us: u64,
+        cts_us: i32,
+        key: bool,
+    ) -> bool {
         if self.packets.len() >= MAX_PACKETS {
             self.truncated = true;
             return false;
@@ -173,6 +223,7 @@ impl Stream {
                 at,
                 len: len32,
                 time_us,
+                cts_us,
                 key,
             });
         }
@@ -331,6 +382,16 @@ fn aiff(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         audio: Some(s),
         video: None,
     })
+}
+
+/// `n` units of `1 / scale` second, in microseconds, signed, within what
+/// a packet's composition offset holds.
+pub(crate) fn us_signed(n: i64, scale: u64) -> i32 {
+    if scale == 0 {
+        return 0;
+    }
+    let v = i128::from(n) * 1_000_000 / i128::from(scale);
+    v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
 /// `n` units of `1 / scale` second, in microseconds, saturating.

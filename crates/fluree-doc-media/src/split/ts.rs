@@ -224,3 +224,181 @@ pub(crate) fn demux_ps(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         video: None,
     })
 }
+
+/// A PES packet opening in a transport stream, as [`index`] lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Opening {
+    /// Where the transport packet holding its start begins in the file
+    /// (its four-byte timestamp first, in a 192-byte stream).
+    pub(crate) at: usize,
+    /// Its presentation time, in microseconds from the stream's first.
+    pub(crate) time_us: u64,
+    /// A picture of the video stream, not a frame of its sound.
+    pub(crate) video: bool,
+    /// A picture a decoder can start from.
+    pub(crate) key: bool,
+}
+
+/// A transport stream as [`index`] reads it to be cut at its keyframes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Index {
+    /// Bytes a packet: 188, or 192 with its timestamp.
+    pub(crate) size: usize,
+    /// The program association and program map packets, whole, the first of
+    /// each: put at the head of every segment, so each names its streams.
+    pub(crate) tables: Vec<u8>,
+    /// The video stream's codec, as the program map names it.
+    pub(crate) video: &'static str,
+    /// The PES packets of the video and of the first audio stream opening,
+    /// in the order they are in the file.
+    pub(crate) openings: Vec<Opening>,
+    /// Where the last whole packet ends.
+    pub(crate) end: usize,
+}
+
+/// Whether the start of a picture's PES payload, `es`, opens a picture a
+/// decoder can start from, by its codec's own headers: an H.264 IDR slice
+/// or sequence parameter set, an H.265 random-access picture or video
+/// parameter set, an MPEG-1 or MPEG-2 sequence or group-of-pictures header.
+/// Read from the first transport packet's payload alone: where the header
+/// is further on, the random access indicator is what tells.
+fn opens_a_key(codec: &str, es: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 4 <= es.len() {
+        if es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1 {
+            let b = es[i + 3];
+            let key = match codec {
+                "H.264" => matches!(b & 0x1F, 5 | 7),
+                "H.265" => matches!((b >> 1) & 0x3F, 16..=21 | 32),
+                "MPEG-1 video" | "MPEG-2 video" => matches!(b, 0xB3 | 0xB8),
+                _ => false,
+            };
+            if key {
+                return true;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// The keyframes of a transport stream and the openings of its sound's
+/// packets, found without decoding: a picture is a keyframe where its
+/// first transport packet sets the random access indicator, or where its
+/// codec's headers open it ([`opens_a_key`]). At most [`MAX_STEPS`]
+/// packets are read; the openings are bounded by the packets.
+pub(crate) fn index(data: &[u8]) -> Result<Index, String> {
+    let (size, off) = layout(data).ok_or("its packets are not in sync")?;
+    let mut pmt: Option<u16> = None;
+    let (mut pat_packet, mut pmt_packet): (Option<&[u8]>, Option<&[u8]>) = (None, None);
+    let mut video: Option<(u16, &'static str)> = None;
+    let mut audio: Option<u16> = None;
+    let mut openings = Vec::new();
+    let mut ticks: Vec<i64> = Vec::new();
+    let mut first: Option<u64> = None;
+    let mut end = 0;
+    for (steps, at) in (off..data.len()).step_by(size).enumerate() {
+        if steps >= MAX_STEPS {
+            break;
+        }
+        let unit = at - off;
+        let Some(p) = data.get(at..at + 188) else {
+            break;
+        };
+        if data.len() < unit + size {
+            break;
+        }
+        end = unit + size;
+        let Some((pid, start, payload, _)) = packet(p) else {
+            continue;
+        };
+        if pid == 0 && start && pat_packet.is_none() {
+            if let Some((0x00, body)) = section(payload) {
+                pmt = body.chunks_exact(4).find_map(|e| {
+                    let program = u16::from_be_bytes([e[0], e[1]]);
+                    (program != 0).then(|| (u16::from(e[2] & 0x1F) << 8) | u16::from(e[3]))
+                });
+                pat_packet = Some(&data[unit..unit + size]);
+            }
+            continue;
+        }
+        if Some(pid) == pmt && start && pmt_packet.is_none() {
+            if let Some((0x02, body)) = section(payload) {
+                let info = (usize::from(*body.get(2).unwrap_or(&0) & 0x0F) << 8)
+                    | usize::from(*body.get(3).unwrap_or(&0));
+                let mut e_at = 4 + info;
+                while let Some(e) = body.get(e_at..e_at + 5) {
+                    let es_pid = (u16::from(e[1] & 0x1F) << 8) | u16::from(e[2]);
+                    match stream_type(e[0]) {
+                        Some((TrackKind::Video, name)) if video.is_none() => {
+                            video = Some((es_pid, name))
+                        }
+                        Some((TrackKind::Audio, _)) if audio.is_none() => audio = Some(es_pid),
+                        _ => {}
+                    }
+                    let es = (usize::from(e[3] & 0x0F) << 8) | usize::from(e[4]);
+                    e_at += 5 + es;
+                }
+                pmt_packet = Some(&data[unit..unit + size]);
+            }
+            continue;
+        }
+        if !start {
+            continue;
+        }
+        let is_video = video.is_some_and(|v| v.0 == pid);
+        if !is_video && audio != Some(pid) {
+            continue;
+        }
+        let Some((_, header, Some(pts))) = pes(payload) else {
+            continue;
+        };
+        // Ticks from the first stamp, signed: a stamp of the sound can be
+        // a little before the first picture's, and the clock wraps.
+        let f = *first.get_or_insert(pts);
+        let d = (pts.wrapping_sub(f)) & ((1 << 33) - 1);
+        let t = if d >= 1 << 32 {
+            d as i64 - (1 << 33)
+        } else {
+            d as i64
+        };
+        // The random access indicator: an adaptation field (control bit
+        // 2) of some length whose flags set 0x40.
+        let rai = p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0;
+        let key = is_video
+            && (rai
+                || opens_a_key(
+                    video.map_or("", |v| v.1),
+                    payload.get(header..).unwrap_or(&[]),
+                ));
+        ticks.push(t);
+        openings.push(Opening {
+            at: unit,
+            time_us: 0,
+            video: is_video,
+            key,
+        });
+    }
+    let base = ticks.iter().copied().min().unwrap_or(0);
+    for (o, t) in openings.iter_mut().zip(&ticks) {
+        o.time_us = ((t - base) as u64).saturating_mul(100) / 9;
+    }
+    let (Some(pat), Some(pmt_p), Some((_, codec))) = (pat_packet, pmt_packet, video) else {
+        return Err(if video.is_none() && pmt_packet.is_some() {
+            "its program names no video stream".into()
+        } else {
+            "its program tables are missing".into()
+        });
+    };
+    let mut tables = pat.to_vec();
+    tables.extend(pmt_p);
+    Ok(Index {
+        size,
+        tables,
+        video: codec,
+        openings,
+        end,
+    })
+}

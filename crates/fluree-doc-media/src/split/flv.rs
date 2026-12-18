@@ -76,10 +76,22 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
                     Stream::new(TrackKind::Video, c, name.into())
                 });
                 if s.codec == Codec::H264 {
+                    // The composition time, signed, in milliseconds.
+                    let cts = ((i32::from(b[2]) << 24)
+                        | (i32::from(b[3]) << 16)
+                        | (i32::from(b[4]) << 8))
+                        >> 8;
                     if b[1] == 0 {
                         s.config = b[5..].iter().copied().take(MAX_CONFIG).collect();
                     } else if b[1] == 1
-                        && !s.push(data.len(), body + 5, (size - 5) as u64, time_us, key)
+                        && !s.push_shown(
+                            data.len(),
+                            body + 5,
+                            (size - 5) as u64,
+                            time_us,
+                            cts.saturating_mul(1000),
+                            key,
+                        )
                     {
                         break;
                     }

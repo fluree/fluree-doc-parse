@@ -31,6 +31,7 @@
 
 mod audio;
 mod avi;
+mod avi_write;
 mod bmff;
 mod chunk;
 pub(crate) mod decode;
@@ -38,12 +39,16 @@ pub(crate) mod demux;
 mod flv;
 mod frames;
 mod mkv;
+mod mp4_write;
 mod ogg;
 mod picture;
+mod segment;
 mod ts;
+mod webm;
 
 pub use demux::MAX_PACKETS;
 pub use frames::{Frame, FrameOptions, FrameReport, Kept, THRESHOLD};
+pub use segment::segment;
 
 use crate::answer::{place_parts, PartAnswer, Reading};
 use crate::probe::{probe_as, Container, Probe};
@@ -73,6 +78,9 @@ pub struct SplitOptions {
     pub max_duration_ms: u64,
     /// Look for frames in a video. On by default.
     pub pictures: bool,
+    /// The longest a part lasts, in milliseconds, under what one request
+    /// may hold: `None` for no bound but the request's.
+    pub max_part_ms: Option<u64>,
 }
 
 impl Default for SplitOptions {
@@ -82,6 +90,7 @@ impl Default for SplitOptions {
             frames: FrameOptions::default(),
             max_duration_ms: DEFAULT_MAX_SPLIT_DURATION_MS,
             pictures: true,
+            max_part_ms: None,
         }
     }
 }
@@ -100,6 +109,15 @@ impl SplitOptions {
     /// The same, frames looked for or not.
     pub fn with_pictures(self, pictures: bool) -> Self {
         SplitOptions { pictures, ..self }
+    }
+
+    /// The same, each part lasting `max_part_ms` at most
+    /// ([`SplitOptions::max_part_ms`]).
+    pub fn with_max_part_ms(self, max_part_ms: Option<u64>) -> Self {
+        SplitOptions {
+            max_part_ms,
+            ..self
+        }
     }
 
     /// The same, recordings up to `max_duration_ms` split.
@@ -144,8 +162,19 @@ impl Part {
     }
 }
 
-/// A recording cut: the parts of its sound, the frames of its pictures,
-/// and why either is missing.
+/// How a recording was cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// Its sound separated and cut into parts ([`split()`]), a video's
+    /// frames chosen among its keyframes.
+    Sound,
+    /// A video cut at its keyframes into segments, each a video of its own,
+    /// picture and sound ([`segment()`]).
+    Segments,
+}
+
+/// A recording cut: the parts of its sound (or its segments, picture and
+/// sound), the frames of its pictures, and why either is missing.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Split {
@@ -162,6 +191,8 @@ pub struct Split {
     pub frames_left_out: Option<String>,
     /// What looking for frames came to.
     pub frame_report: FrameReport,
+    /// How it was cut: what its parts are.
+    pub cut: Cut,
 }
 
 /// The id of the `n`-th frame's figure, from 1, in the form
@@ -177,16 +208,31 @@ pub fn frame_part(n: usize) -> String {
 
 /// The most raw bytes a part may hold for its request to fit `options`:
 /// its base64 (four bytes for three), the prompt and schema of an audio
-/// request, and [`crate::ENVELOPE_BYTES`].
-fn part_budget(options: &Options, container: Container) -> Result<usize, MediaError> {
+/// request (of a video's, for a `video` segment), and
+/// [`crate::ENVELOPE_BYTES`].
+fn part_budget(options: &Options, container: Container, video: bool) -> Result<usize, MediaError> {
+    let mut tracks = vec![crate::probe::Track::new(
+        crate::probe::TrackKind::Audio,
+        "AAC".into(),
+    )];
+    if video {
+        tracks.push(crate::probe::Track::new(
+            crate::probe::TrackKind::Video,
+            "H.264".into(),
+        ));
+    }
     let probe = Probe {
         container,
-        tracks: vec![crate::probe::Track::new(
-            crate::probe::TrackKind::Audio,
-            "AAC".into(),
-        )],
+        tracks,
         // The longest clock the prompt writes.
-        duration_ms: Some(options.max_duration_ms.min(99 * 3_600_000)),
+        duration_ms: Some(
+            if video {
+                options.max_video_duration_ms.min(options.max_duration_ms)
+            } else {
+                options.max_duration_ms
+            }
+            .min(99 * 3_600_000),
+        ),
         bytes: 0,
     };
     let unbounded = options.with_max_request_bytes(u64::MAX);
@@ -224,6 +270,7 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
         frames: Vec::new(),
         frames_left_out: None,
         frame_report: FrameReport::default(),
+        cut: Cut::Sound,
     };
     let alone = matches!(
         probe.container,
@@ -256,8 +303,12 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
     match sound {
         Some(Ok(e)) => {
             let bytes: &[u8] = if alone { data } else { &e.bytes };
-            let max = part_budget(&options.request, e.container)?;
-            let max_us = options.request.max_duration_ms.saturating_mul(1000);
+            let max = part_budget(&options.request, e.container, false)?;
+            let max_us = options
+                .request
+                .max_duration_ms
+                .min(options.max_part_ms.unwrap_or(u64::MAX))
+                .saturating_mul(1000);
             match chunk::cut(bytes, e.container, max, max_us) {
                 Ok(pieces) if pieces.len() > MAX_PARTS => {
                     return Err(MediaError::NotSendable {

@@ -484,6 +484,7 @@ mod tests {
                 at: data.len(),
                 len: 1,
                 time_us: t * 1_000_000,
+                cts_us: 0,
                 key,
             });
             data.push(scene);

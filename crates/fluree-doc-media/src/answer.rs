@@ -466,6 +466,8 @@ fn assemble(
         e.end = e.end.saturating_add(by);
     };
     let (mut said, mut shown, mut shots) = (Vec::new(), Vec::new(), Vec::new());
+    let mut parts = parts;
+    trim_repeats_at_cuts(&mut parts, breaks);
     for (offset, mut p) in parts {
         for list in [&mut p.said, &mut p.shown, &mut p.shots] {
             list.iter_mut().for_each(|e| shift(e, offset));
@@ -556,6 +558,71 @@ fn assemble(
             e
         })
         .collect()
+}
+
+/// The most words a part's first turn is looked at for repeating the end
+/// of the part before.
+const MAX_REPEATED_WORDS: usize = 6;
+
+/// How near a part's start a turn must start, and the part before's last
+/// turn end, for the two to be one turn cut by the part's start.
+const CUT_SLACK_MS: u64 = 1_500;
+
+/// A word as compared at a cut: its letters and digits, in lower case.
+fn word_key(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Where a part was cut through speech, the words both sides heard said
+/// once: a cut between two keyframes or two frames of sound falls where it
+/// falls, often in a word, and each part's model hears that word, so the
+/// same speaker's last words before the cut and first words after it are
+/// the same ("in the last 30 years. | years. While…"). The longest run of
+/// up to [`MAX_REPEATED_WORDS`] that ends the one turn and opens the other
+/// is dropped from the second, when the second starts within
+/// [`CUT_SLACK_MS`] of its part's start, the first ends as near the cut,
+/// and both are the same speaker's. Not across a part that was not read
+/// (`breaks`).
+fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) {
+    for k in 1..parts.len() {
+        let (before, after) = parts.split_at_mut(k);
+        let (_, prev) = &before[k - 1];
+        let (offset, next) = &mut after[0];
+        let offset = *offset;
+        if breaks.iter().any(|&b| b <= offset && b > before[k - 1].0) {
+            continue;
+        }
+        let Some(last) = prev.said.iter().max_by_key(|e| e.end) else {
+            continue;
+        };
+        let Some(first) = next.said.iter_mut().min_by_key(|e| e.start) else {
+            continue;
+        };
+        let cut_end = before[k - 1].0.saturating_add(last.end);
+        if first.start > CUT_SLACK_MS
+            || offset.saturating_sub(cut_end) > CUT_SLACK_MS
+            || last.speaker != first.speaker
+        {
+            continue;
+        }
+        let tail: Vec<String> = last.text.split_whitespace().map(word_key).collect();
+        let words: Vec<&str> = first.text.split_whitespace().collect();
+        let head: Vec<String> = words.iter().map(|w| word_key(w)).collect();
+        let n = (1..=MAX_REPEATED_WORDS.min(tail.len()).min(head.len()))
+            .rev()
+            .find(|&n| {
+                head[..n] == tail[tail.len() - n..] && head[..n].iter().all(|w| !w.is_empty())
+            });
+        if let Some(n) = n {
+            first.text = words[n..].join(" ");
+        }
+    }
+    for (_, p) in parts.iter_mut() {
+        p.said.retain(|e| !e.text.is_empty());
+    }
 }
 
 /// What `tally` counted, as `doc:parseWarnings` lists it.
@@ -764,6 +831,56 @@ mod tests {
         }
         assert_eq!(parse_time(&json!(-1)), None);
         assert_eq!(parse_time(&json!(null)), None);
+    }
+
+    /// Two parts of 15 s, read as `answers`, joined.
+    fn joined(answers: [Value; 2]) -> Vec<String> {
+        let r = request(&video(15), &Options::default()).unwrap();
+        let texts: Vec<String> = answers.iter().map(Value::to_string).collect();
+        let parts: Vec<PartAnswer<'_>> = texts
+            .iter()
+            .enumerate()
+            .map(|(k, a)| PartAnswer {
+                offset_ms: k as u64 * 15_000,
+                request: &r,
+                bytes: 1,
+                answer: Ok(a.as_str()),
+            })
+            .collect();
+        place_parts(&parts, Vec::new(), None)
+            .unwrap()
+            .elements
+            .into_iter()
+            .map(|e| e.text)
+            .collect()
+    }
+
+    fn turn(speaker: &str, start: &str, end: &str, text: &str) -> Value {
+        json!({"speaker": speaker, "start": start, "end": end, "text": text})
+    }
+
+    #[test]
+    fn a_word_both_parts_heard_at_their_cut_is_said_once() {
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "in the last 30 years.")]}),
+            json!({"turns": [turn("A", "00:00.000", "00:03.000", "years. While ice reflects heat")]}),
+        ]);
+        assert_eq!(
+            got,
+            vec!["A: in the last 30 years. While ice reflects heat"]
+        );
+        // Another speaker's, or words that only look alike, are kept.
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "thirty years")]}),
+            json!({"turns": [turn("B", "00:00.000", "00:03.000", "years ago")]}),
+        ]);
+        assert_eq!(got, vec!["A: thirty years", "B: years ago"]);
+        // A turn starting well after the cut repeats nothing cut.
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "Yes.")]}),
+            json!({"turns": [turn("A", "00:05.000", "00:06.000", "Yes.")]}),
+        ]);
+        assert_eq!(got, vec!["A: Yes.", "A: Yes."]);
     }
 
     #[test]

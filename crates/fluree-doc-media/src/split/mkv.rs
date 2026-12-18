@@ -74,9 +74,13 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
                     .into_iter()
                     .filter(|c| c.id == TRACK_ENTRY)
                 {
-                    let Some((n, s)) = track(data, &t, &mut steps) else {
+                    let Some((n, mut s)) = track(data, &t, &mut steps) else {
                         continue;
                     };
+                    s.presented = true;
+                    if t.end - t.start <= MAX_CONFIG {
+                        s.entry = super::webm::element(TRACK_ENTRY, &data[t.start..t.end]);
+                    }
                     match s.kind {
                         TrackKind::Audio if out.audio.is_none() => {
                             audio_n = Some(n);

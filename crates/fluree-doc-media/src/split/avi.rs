@@ -195,6 +195,11 @@ fn head(parts: &[crate::probe::riff::Chunk<'_>]) -> Option<Head> {
         }
         _ => return None,
     };
+    let mut stream = stream;
+    if strh.data.len() + strf.len() + 16 <= MAX_CONFIG {
+        stream.entry = super::avi_write::chunk(b"strh", strh.data);
+        stream.entry.extend(super::avi_write::chunk(b"strf", strf));
+    }
     Some(Head {
         kind,
         scale,

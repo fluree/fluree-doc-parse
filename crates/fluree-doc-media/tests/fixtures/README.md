@@ -82,3 +82,23 @@ ffmpeg $T -c:v libx264 -preset ultrafast -crf 51 -pix_fmt yuv420p \
   -x264-params keyint=1000:min-keyint=1000:scenecut=0 sparse-h264.mp4
 ffmpeg $T -c:v libaom-av1 -cpu-used 8 -crf 63 -g 1000 -keyint_min 1000 sparse-av1.mkv
 ```
+
+`seg*` are four seconds of a moving test card, 64 × 48 at ten frames a
+second, a keyframe every second (`-g 10`), with a tone: one file per way a
+video is cut into segments (`tests/segment.rs`). The H.264 ones have
+B-frames (`-bf 2`), but for the AVI, which has none.
+
+```sh
+A="-f lavfi -i sine=frequency=440:duration=4:sample_rate=8000"
+A48="-f lavfi -i sine=frequency=440:duration=4:sample_rate=48000"
+V="-f lavfi -i testsrc=size=64x48:rate=10:duration=4"
+X="-c:v libx264 -preset ultrafast -crf 40 -g 10 -bf 2 -pix_fmt yuv420p -profile:v main"
+ffmpeg $V $A -ac 1 $X -c:a aac -b:a 8k -shortest seg.mp4
+ffmpeg $V $A -ac 1 $X -c:a aac -b:a 8k -shortest seg-h264.mkv
+ffmpeg $V $A -ac 1 $X -c:a aac -b:a 8k -ar 11025 -shortest seg.flv
+ffmpeg $V $A -ac 1 $X -c:a aac -b:a 8k -shortest seg.ts
+ffmpeg $V $A48 -ac 1 -c:v libvpx-vp9 -b:v 20k -g 10 -c:a libopus -b:a 6k -shortest seg-vp9.webm
+ffmpeg $V $A -ac 1 -c:v mpeg4 -q:v 31 -g 10 -c:a libmp3lame -b:a 8k -shortest seg.avi
+ffmpeg $V $A -ac 1 -c:v libx264 -preset ultrafast -crf 40 -g 10 -bf 0 -pix_fmt yuv420p \
+  -c:a libmp3lame -b:a 8k -shortest seg-h264.avi
+```

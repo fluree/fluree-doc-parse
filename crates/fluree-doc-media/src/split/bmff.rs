@@ -4,7 +4,9 @@
 //! keyframes (every sample is one where it is absent). A fragmented file
 //! lists its samples in each movie fragment's track runs (`trun`) instead.
 
-use super::demux::{codec_of, offset_in, us, Codec, Demuxed, NotDemuxed, Pcm, Stream, MAX_CONFIG};
+use super::demux::{
+    codec_of, offset_in, us, us_signed, Codec, Demuxed, NotDemuxed, Pcm, Stream, MAX_CONFIG,
+};
 use crate::bytes::Cursor;
 use crate::probe::bmff::{boxes, child, object_name, sample_name, Bx};
 use crate::probe::{TrackKind, MAX_STEPS};
@@ -12,6 +14,7 @@ use crate::probe::{TrackKind, MAX_STEPS};
 /// A track's sample tables, as found in its `stbl`.
 struct Tables<'a> {
     stts: Option<&'a [u8]>,
+    ctts: Option<&'a [u8]>,
     stss: Option<&'a [u8]>,
     stsz: Option<&'a [u8]>,
     stsc: Option<&'a [u8]>,
@@ -65,8 +68,14 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         };
         stream.duration_us =
             (duration > 0 && duration != u64::MAX && scale > 0).then(|| us(duration, scale));
+        stream.timescale = u32::try_from(scale).unwrap_or(0);
+        stream.shift_us = child(&parts, b"edts")
+            .map(|e| boxes(e.body, &mut steps))
+            .and_then(|e| child(&e, b"elst").and_then(|l| media_time(l.body)))
+            .map_or(0, |t| us(t, scale));
         let tables = Tables {
             stts: child(&stbl, b"stts").map(|b| b.body),
+            ctts: child(&stbl, b"ctts").map(|b| b.body),
             stss: child(&stbl, b"stss").map(|b| b.body),
             stsz: child(&stbl, b"stsz").map(|b| b.body),
             stsc: child(&stbl, b"stsc").map(|b| b.body),
@@ -92,6 +101,39 @@ pub(crate) fn demux(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
         fragments(data, &top, &ids, mvex.as_deref(), &mut out, &mut steps);
     }
     Ok(out)
+}
+
+/// A box of `kind` holding `body`, as written in a file.
+pub(crate) fn sample_entry(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(body.len() + 8);
+    b.extend(((body.len() + 8) as u32).to_be_bytes());
+    b.extend(kind);
+    b.extend(body);
+    b
+}
+
+/// The media time an edit list starts its presentation at: its first edit
+/// that is not empty (an empty one, media time -1, delays the track, which
+/// is not read here). `None` where it states none.
+fn media_time(elst: &[u8]) -> Option<u64> {
+    let mut c = Cursor::new(elst);
+    let version = c.u8()?;
+    c.skip(3)?;
+    let n = c.u32_be()?;
+    for _ in 0..n.min(16) {
+        let t = if version == 1 {
+            c.skip(8)?;
+            c.u64_be()? as i64
+        } else {
+            c.skip(4)?;
+            i64::from(c.u32_be()? as i32)
+        };
+        c.skip(4)?;
+        if t >= 0 {
+            return Some(t as u64);
+        }
+    }
+    None
 }
 
 /// A full box's (timescale, duration), as `mdhd` lays them out.
@@ -123,6 +165,9 @@ fn entry(stsd: &[u8], kind: TrackKind, steps: &mut usize) -> Option<Stream> {
     let e = entries.first()?;
     let code = e.kind;
     let mut s = Stream::new(kind, Codec::Other, String::new());
+    if e.body.len() + 8 <= MAX_CONFIG {
+        s.entry = sample_entry(&code, e.body);
+    }
     let fixed = match kind {
         TrackKind::Video => {
             s.width = u32::from(Cursor::at(e.body, 24).u16_be().unwrap_or(0));
@@ -345,6 +390,11 @@ fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
         return;
     };
     let mut deltas = t.stts.and_then(|b| table(b, 0));
+    // Composition offsets, run-length coded as the deltas are; signed in
+    // version 1, and read so in version 0 too, where a value past what a
+    // signed one holds is no real offset.
+    let mut offsets_c = t.ctts.and_then(|b| table(b, 0));
+    let (mut cts_left, mut cts) = (0u32, 0i64);
     // The keyframes, by sample number from 1, in order; all of them where
     // there is no `stss`.
     let mut sync = t.stss.and_then(|b| table(b, 0));
@@ -401,7 +451,18 @@ fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
                 sync_at = next_sync();
             }
             let key = all_sync || sync_at == Some(n);
-            if !s.push(data.len(), at, u64::from(size), us(time, scale), key) {
+            if cts_left == 0 {
+                if let Some((c, left)) = offsets_c.as_mut().filter(|d| d.1 > 0) {
+                    *left -= 1;
+                    cts_left = c.u32_be().unwrap_or(0);
+                    cts = i64::from(c.u32_be().unwrap_or(0) as i32);
+                } else {
+                    cts = 0;
+                }
+            }
+            cts_left = cts_left.saturating_sub(1);
+            let shown = us_signed(cts, scale);
+            if !s.push_shown(data.len(), at, u64::from(size), us(time, scale), shown, key) {
                 break 'chunks;
             }
             at = at.saturating_add(size as usize);
@@ -531,9 +592,11 @@ fn fragments(
                     } else {
                         Some(sflags)
                     };
-                    if tf & 0x800 != 0 {
-                        r.skip(4);
-                    }
+                    let cts = if tf & 0x800 != 0 {
+                        r.u32_be().map_or(0, |v| i64::from(v as i32))
+                    } else {
+                        0
+                    };
                     let (Some(d), Some(z), Some(f)) = (d, z, f) else {
                         break;
                     };
@@ -541,7 +604,15 @@ fn fragments(
                     // sample_is_non_sync_sample.
                     let key = f & 0x0001_0000 == 0;
                     let Ok(pos) = usize::try_from(at) else { break };
-                    if !stream.push(data.len(), pos, u64::from(z), us(time, scale), key) {
+                    let shown = us_signed(cts, scale);
+                    if !stream.push_shown(
+                        data.len(),
+                        pos,
+                        u64::from(z),
+                        us(time, scale),
+                        shown,
+                        key,
+                    ) {
                         return;
                     }
                     at = at.saturating_add(u64::from(z));
