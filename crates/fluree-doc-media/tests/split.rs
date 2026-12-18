@@ -308,6 +308,52 @@ fn an_mp4_whose_sound_alone_is_cut_off_says_so() {
     assert_eq!(lose(0, 20), sound);
 }
 
+/// The edit list of a fragmented file is written before its samples are: how
+/// long it says they last is not where they end.
+#[test]
+fn a_fragmented_file_is_shown_past_what_its_edit_list_lasts() {
+    let data = fixture("fragmented.mp4");
+    let u32_at = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+    let find = |b: &[u8], kind: &[u8]| b.windows(4).position(|w| w == kind).unwrap();
+    // Two edits of half a second, the second not where the first ends.
+    let mut edts = [
+        &48u32.to_be_bytes()[..],
+        b"edts",
+        &40u32.to_be_bytes(),
+        b"elst",
+    ]
+    .concat();
+    for n in [0u32, 2, 500, 0, 1 << 16, 500, 9_000, 1 << 16] {
+        edts.extend(n.to_be_bytes());
+    }
+    let mut edited = data.clone();
+    for kind in [b"moov", b"trak"] {
+        let at = find(&data, kind) - 4;
+        let size = u32_at(&data, at) + edts.len() as u32;
+        edited[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    // Each fragment says where in the file it is, which is further on.
+    let heads: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"tfhd")
+        .collect();
+    for at in heads {
+        let base = u32_at(&data, at + 16) + edts.len() as u32;
+        edited[at + 16..at + 20].copy_from_slice(&base.to_be_bytes());
+    }
+    let mdia = find(&data, b"mdia") - 4;
+    edited.splice(mdia..mdia, edts);
+
+    let options = SplitOptions::default();
+    let pictures = |data: &[u8]| {
+        let s = segment(data, &options).unwrap();
+        let written = &s.parts[0].bytes;
+        assert_eq!(s.parts.len(), 1);
+        // How many samples its table sizes.
+        u32_at(written, find(written, b"stsz") + 12)
+    };
+    assert_eq!(pictures(&edited), pictures(&data));
+}
+
 #[test]
 fn what_an_edit_list_cuts_out_is_neither_heard_nor_shown() {
     // Of four seconds, from 0.5 to 1.5 and from 2 to 3 are played.

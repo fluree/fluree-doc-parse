@@ -226,15 +226,13 @@ pub(crate) fn sample_entry(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
 
 /// What an edit list plays, its empty edits (media time -1) only moving
 /// what follows later. How long an edit lasts is in the movie's timescale,
-/// where it starts in the track's; one that lasts 0 goes to the track's end.
+/// where it starts in the track's; one that lasts 0 goes to the track's end,
+/// and plays nothing where another follows it.
 fn edits(elst: &[u8], movie_scale: u64, scale: u64) -> Vec<Edit> {
     let mut c = Cursor::new(elst);
-    let mut out: Vec<Edit> = Vec::new();
+    let mut listed: Vec<(u64, i64)> = Vec::new();
     let version = c.u8();
-    let Some(n) = c.skip(3).and_then(|_| c.u32_be()) else {
-        return out;
-    };
-    let mut at = 0u64;
+    let n = c.skip(3).and_then(|_| c.u32_be()).unwrap_or(0);
     for _ in 0..n.min(MAX_EDITS) {
         let edit = if version == Some(1) {
             c.u64_be().zip(c.u64_be().map(|t| t as i64))
@@ -242,9 +240,18 @@ fn edits(elst: &[u8], movie_scale: u64, scale: u64) -> Vec<Edit> {
             let lasts = c.u32_be().map(u64::from);
             lasts.zip(c.u32_be().map(|t| i64::from(t as i32)))
         };
-        let (Some((lasts, from)), Some(_)) = (edit, c.skip(4)) else {
+        let (Some(edit), Some(_)) = (edit, c.skip(4)) else {
             break;
         };
+        listed.push(edit);
+    }
+    let last = listed.iter().rposition(|&(_, from)| from >= 0);
+    let mut out: Vec<Edit> = Vec::new();
+    let mut at = 0u64;
+    for (i, (lasts, from)) in listed.into_iter().enumerate() {
+        if lasts == 0 && Some(i) != last {
+            continue;
+        }
         if let Ok(from) = u64::try_from(from) {
             let from_us = us(from, scale);
             let edit = Edit {
@@ -814,6 +821,9 @@ mod tests {
         // One list in pieces that cut nothing out, and one to the end.
         assert_eq!(heard(&[(200, 0), (50, 200)]).unwrap().len(), 3);
         assert_eq!(heard(&[(0, 0)]).unwrap().len(), 40);
+        // One of no length before another plays nothing.
+        let got = heard(&[(0, 0), (150, 200), (0, 2000), (150, 1000)]).unwrap();
+        assert_eq!(got, [-1, 0, 1, 2]);
         // Played twice, or the end first.
         assert_eq!(heard(&[(200, 0), (200, 0)]), None);
         assert_eq!(heard(&[(200, 2000), (200, 0)]), None);
