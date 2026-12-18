@@ -27,6 +27,11 @@ const CONTENT_COMPRESSION: u32 = 0x5034;
 const CONTENT_COMP_ALGO: u32 = 0x4254;
 const CONTENT_COMP_SETTINGS: u32 = 0x4255;
 const CONTENT_ENCRYPTION: u32 = 0x5035;
+/// Nanoseconds of sound an encoder primes its decoder with: the blocks'
+/// times are that much after what they hold is heard.
+const CODEC_DELAY: u32 = 0x56AA;
+/// Nanoseconds a frame lasts, where the track states it.
+const DEFAULT_DURATION: u32 = 0x23_E383;
 const REFERENCE_BLOCK: u32 = 0xFB;
 
 /// The most frames one laced block is read as: Matroska's lacing counts
@@ -107,7 +112,8 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
             "its tracks element names no audio or video track".into(),
         ));
     }
-    if steps >= MAX_STEPS {
+    // Cut short: its segment, or its last cluster, goes on past the file.
+    if steps >= MAX_STEPS || segment.cut {
         for s in [&mut out.audio, &mut out.video].into_iter().flatten() {
             s.truncated = true;
         }
@@ -138,6 +144,13 @@ fn track(data: &[u8], t: &El, steps: &mut usize) -> Option<(u64, Stream)> {
         .unwrap_or_default();
     let name = codec_name(&id);
     let mut s = Stream::new(kind, codec_of(&name), name);
+    s.frame_us = find(DEFAULT_DURATION)
+        .and_then(|f| uint(bytes(data, f)))
+        .map_or(0, |ns| ns / 1000);
+    s.shift_us = find(CODEC_DELAY)
+        .filter(|_| kind == TrackKind::Audio)
+        .and_then(|f| uint(bytes(data, f)))
+        .map_or(0, |ns| ns / 1000);
     let private = find(CODEC_PRIVATE)
         .map(|f| bytes(data, f))
         .unwrap_or_default();
@@ -367,13 +380,39 @@ fn block(
             stream.push(data.len(), body, (end - body) as u64, time_us, key);
         }
         lacing => {
+            // The block's time is its first frame's: each other starts
+            // where the one before ends.
+            let mut time_us = time_us;
             for (at, size) in laced(data, body, end, lacing) {
                 if !stream.push(data.len(), at, size as u64, time_us, key) {
                     break;
                 }
+                let frame = &data[at..at + size];
+                time_us = time_us.saturating_add(match stream.frame_us {
+                    0 => lasts_us(stream, frame),
+                    us => us,
+                });
             }
         }
     }
+}
+
+/// How long `frame` of `s` lasts, as its codec says; 0 where it does not.
+fn lasts_us(s: &Stream, frame: &[u8]) -> u64 {
+    let (samples, rate) = match s.codec {
+        Codec::Aac => (1024, s.rate),
+        Codec::Opus => {
+            // Its first byte says how long it lasts: one stripped is put back.
+            let head = [s.strip.as_slice(), &frame[..frame.len().min(2)]].concat();
+            (super::ogg::opus_samples(&head).unwrap_or(0), 48_000)
+        }
+        Codec::MpegAudio => {
+            let head = [s.strip.as_slice(), &frame[..frame.len().min(4)]].concat();
+            crate::probe::mpeg_audio::Mpeg::parse(&head).map_or((0, 0), |f| (f.samples(), f.rate))
+        }
+        _ => (0, 0),
+    };
+    super::demux::us(samples, u64::from(rate))
 }
 
 /// The frames of a laced block whose frames start at `at` (the lacing
@@ -467,6 +506,35 @@ mod tests {
         b.extend(vec![7u8; 305]);
         let f = laced(&b, 0, b.len(), 1);
         assert_eq!(f.iter().map(|x| x.1).collect::<Vec<_>>(), vec![300, 2, 3]);
+    }
+
+    #[test]
+    fn the_frames_of_a_lace_follow_one_another_in_time() {
+        // Track 1, 500 ms into its cluster, three frames of a fixed size.
+        let mut b = vec![0x81u8, 0x01, 0xF4, 0x04, 2];
+        b.extend([7; 30]);
+        let times = |codec, frame_us| {
+            let mut s = Stream::new(TrackKind::Audio, codec, String::new());
+            (s.rate, s.frame_us) = (32_000, frame_us);
+            let mut out = Demuxed::default();
+            out.audio = Some(s);
+            block(
+                &b,
+                0,
+                b.len(),
+                1_000,
+                1_000_000,
+                None,
+                (Some(1), None),
+                &mut out,
+            );
+            let s = out.audio.unwrap();
+            s.packets.iter().map(|p| p.time_us).collect::<Vec<_>>()
+        };
+        let each = |us: u64| vec![1_500_000, 1_500_000 + us, 1_500_000 + 2 * us];
+        // As the track says they last, else as their codec does.
+        assert_eq!(times(Codec::Other, 24_000), each(24_000));
+        assert_eq!(times(Codec::Aac, 0), each(32_000));
     }
 
     #[test]

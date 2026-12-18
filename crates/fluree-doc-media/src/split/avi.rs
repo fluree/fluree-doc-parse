@@ -18,6 +18,8 @@ struct Head {
     /// Bytes a sample for audio of constant size (PCM); 0 where each chunk
     /// is one unit of `scale / rate` seconds.
     sample_size: u64,
+    /// When it starts, in units of `scale / rate` seconds.
+    start: u64,
     stream: Stream,
 }
 
@@ -88,7 +90,8 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         }
         let len = Cursor::at(data, at + 4).u32_le().unwrap_or(0) as usize;
         let end = (at + 8).saturating_add(len).min(data.len());
-        for c in chunks(&data[at + 12..end], MAX_CHUNKS) {
+        // A length too short for the type itself holds no list.
+        for c in chunks(data.get(at + 12..end).unwrap_or_default(), MAX_CHUNKS) {
             if &c.id == b"LIST" && c.data.starts_with(b"movi") {
                 movies.push(&c.data[4..]);
             }
@@ -138,6 +141,12 @@ fn head(parts: &[crate::probe::riff::Chunk<'_>]) -> Option<Head> {
     let scale = u64::from(Cursor::at(strh.data, 20).u32_le().unwrap_or(0));
     let rate = u64::from(Cursor::at(strh.data, 24).u32_le().unwrap_or(0));
     let sample_size = u64::from(Cursor::at(strh.data, 44).u32_le().unwrap_or(0));
+    // A start past an hour is no real one: ffmpeg takes it for none too.
+    let start = Cursor::at(strh.data, 28)
+        .u32_le()
+        .map(u64::from)
+        .filter(|s| s.saturating_mul(scale) <= rate.saturating_mul(3600))
+        .unwrap_or(0);
     let (kind, stream) = match &kind {
         b"vids" => {
             let code = Cursor::at(strf, 16).fourcc().unwrap_or(handler);
@@ -206,6 +215,7 @@ fn head(parts: &[crate::probe::riff::Chunk<'_>]) -> Option<Head> {
         scale,
         rate,
         sample_size,
+        start,
         stream,
     })
 }
@@ -260,7 +270,10 @@ fn walk(
         };
         let (count, bytes) = counts[n];
         let units = bytes.checked_div(h.sample_size).unwrap_or(count);
-        let time_us = super::demux::us(units.saturating_mul(h.scale), h.rate);
+        let time_us = super::demux::us(
+            h.start.saturating_add(units).saturating_mul(h.scale),
+            h.rate,
+        );
         let key = match h.kind {
             TrackKind::Audio => true,
             TrackKind::Video => keys[n]
@@ -288,5 +301,25 @@ pub(crate) fn sniff_key(codec: Codec, frame: &[u8]) -> bool {
             super::demux::annexb_nals(frame).any(|n| n.first().is_some_and(|b| b & 0x1F == 5))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_part_past_the_first_too_short_for_its_type_holds_nothing() {
+        let mut data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/seg.avi"
+        ))
+        .unwrap();
+        let packets = |d: &[u8]| super::demux(d, None).unwrap().video.unwrap().packets.len();
+        let whole = packets(&data);
+        for len in 0..5u8 {
+            data.extend([b'R', b'I', b'F', b'F', len, 0, 0, 0]);
+            data.extend(b"AVIX");
+            assert_eq!(packets(&data), whole);
+            data.truncate(data.len() - 12);
+        }
     }
 }

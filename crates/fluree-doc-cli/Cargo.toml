@@ -60,6 +60,7 @@ base64 = "0.22"
 # A recording of hundreds of megabytes read where it lies, not held (MIT or
 # Apache-2.0).
 memmap2 = "0.9"
+ctrlc = { version = "3.5", features = ["termination"] }
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

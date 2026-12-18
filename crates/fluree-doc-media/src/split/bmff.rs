@@ -27,6 +27,7 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
     let moov =
         child(&top, b"moov").ok_or_else(|| NotDemuxed("it holds no movie box (moov)".into()))?;
     let movie = boxes(moov.body, &mut steps);
+    let movie_scale = movie_scale(&movie);
     let mut out = Demuxed::default();
     // Track id → (kind, scale), for the fragments.
     let mut ids: Vec<(u32, TrackKind, u64)> = Vec::new();
@@ -70,10 +71,7 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         stream.duration_us =
             (duration > 0 && duration != u64::MAX && scale > 0).then(|| us(duration, scale));
         stream.timescale = u32::try_from(scale).unwrap_or(0);
-        stream.shift_us = child(&parts, b"edts")
-            .map(|e| boxes(e.body, &mut steps))
-            .and_then(|e| child(&e, b"elst").and_then(|l| media_time(l.body)))
-            .map_or(0, |t| us(t, scale));
+        edit(&parts, movie_scale, scale, &mut stream, &mut steps);
         samples(data, &tables(&stbl), scale, &mut stream);
         if let Some(id) = id {
             ids.push((id, kind, scale));
@@ -99,7 +97,39 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         }
         fragments(data, &top, &mut tracks, mvex.as_deref(), &mut steps);
     }
+    // Sound an edit list leaves out is not heard: its packets are dropped,
+    // but the last that starts before what is, which the decoder starts from.
+    if let Some(s) = &mut out.audio {
+        let before = s.packets.partition_point(|p| p.time_us < s.shift_us);
+        s.packets.drain(..before.saturating_sub(1));
+    }
     Ok(out)
+}
+
+/// A movie's timescale, which its tracks' edits last in.
+pub(crate) fn movie_scale(movie: &[Bx<'_>]) -> u64 {
+    child(movie, b"mvhd")
+        .and_then(|b| timed(b.body))
+        .map_or(0, |t| t.0)
+}
+
+/// Set when the track of `parts`, a `trak`'s boxes, starts ([`Stream::shift_us`],
+/// [`Stream::delay_us`]), as its edit list says. Only where the first edit
+/// that is not empty starts is read: what later ones cut out is not.
+pub(crate) fn edit(
+    parts: &[Bx<'_>],
+    movie_scale: u64,
+    scale: u64,
+    s: &mut Stream,
+    steps: &mut usize,
+) {
+    let edits = child(parts, b"edts")
+        .map(|e| boxes(e.body, steps))
+        .and_then(|e| child(&e, b"elst").and_then(|l| first_edit(l.body)));
+    if let Some((delay, start)) = edits {
+        s.delay_us = us(delay, movie_scale);
+        s.shift_us = us(start, scale);
+    }
 }
 
 /// The sample tables of a track's `stbl`, its children as listed.
@@ -125,26 +155,26 @@ pub(crate) fn sample_entry(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     b
 }
 
-/// The media time an edit list starts its presentation at: its first edit
-/// that is not empty (an empty one, media time -1, delays the track, which
-/// is not read here). `None` where it states none.
-pub(crate) fn media_time(elst: &[u8]) -> Option<u64> {
+/// How an edit list starts: how long its empty edits (media time -1) delay
+/// the track, in the movie's timescale, and the media time of the first
+/// edit that is not empty, in the track's. `None` where it holds none.
+fn first_edit(elst: &[u8]) -> Option<(u64, u64)> {
     let mut c = Cursor::new(elst);
     let version = c.u8()?;
     c.skip(3)?;
     let n = c.u32_be()?;
+    let mut delay = 0u64;
     for _ in 0..n.min(16) {
-        let t = if version == 1 {
-            c.skip(8)?;
-            c.u64_be()? as i64
+        let (lasts, t) = if version == 1 {
+            (c.u64_be()?, c.u64_be()? as i64)
         } else {
-            c.skip(4)?;
-            i64::from(c.u32_be()? as i32)
+            (u64::from(c.u32_be()?), i64::from(c.u32_be()? as i32))
         };
         c.skip(4)?;
         if t >= 0 {
-            return Some(t as u64);
+            return Some((delay, t as u64));
         }
+        delay = delay.saturating_add(lasts);
     }
     None
 }
@@ -373,17 +403,16 @@ fn table(b: &[u8], skip: usize) -> Option<(Cursor<'_>, u32)> {
     Some((c, n))
 }
 
-/// One `stsc` entry: (first chunk, samples per chunk), read from `c`
+/// One `stsc` entry: (first chunk, samples per chunk, sample entry), read from `c`
 /// while `left` entries remain.
-fn run(c: &mut Cursor<'_>, left: &mut u32) -> Option<(u32, u32)> {
+fn run(c: &mut Cursor<'_>, left: &mut u32) -> Option<(u32, u32, u32)> {
     if *left == 0 {
         return None;
     }
     *left -= 1;
     let first = c.u32_be()?;
     let per = c.u32_be()?;
-    c.skip(4)?;
-    Some((first, per))
+    Some((first, per, c.u32_be()?))
 }
 
 /// List the samples the tables describe into `s`.
@@ -433,13 +462,14 @@ pub(crate) fn samples(data: &[u8], t: &Tables<'_>, scale: u64, s: &mut Stream) {
         let Some(at) = at else {
             break;
         };
-        while upcoming.is_some_and(|(first, _)| first <= chunk) {
+        while upcoming.is_some_and(|(first, ..)| first <= chunk) {
             current = upcoming;
             upcoming = run(&mut runs, &mut runs_left);
         }
-        let Some((_, per)) = current else {
+        let Some((_, per, entry)) = current else {
             break;
         };
+        s.mixed |= entry > 1;
         let Ok(mut at) = usize::try_from(at) else {
             s.truncated = true;
             break;
@@ -545,7 +575,7 @@ pub(crate) fn fragments(
                 base = c.u64_be().unwrap_or(base);
             }
             if flags & 0x02 != 0 {
-                c.skip(4);
+                stream.mixed |= c.u32_be().is_some_and(|entry| entry > 1);
             }
             if flags & 0x08 != 0 {
                 dur = c.u32_be().unwrap_or(dur);

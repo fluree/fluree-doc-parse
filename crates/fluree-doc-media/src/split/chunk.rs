@@ -4,6 +4,7 @@
 //! cut. Each part knows where it starts in the whole, so what a model
 //! times in it is put back on the whole's timeline.
 
+use super::audio::Heard;
 use super::ogg;
 use crate::bytes::Cursor;
 use crate::probe::mpeg_audio::{start, Adts, Mpeg};
@@ -13,8 +14,63 @@ use crate::probe::{Container, MAX_STEPS};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Piece {
     pub(crate) bytes: Vec<u8>,
+    /// Where it starts in the recording.
     pub(crate) offset_us: u64,
+    /// How long it plays.
     pub(crate) duration_us: u64,
+    pub(crate) holes: Holes,
+}
+
+/// Where a part's sound was joined over a hole in the recording's: from a
+/// time in the part on, how much later than its offset says it is heard, in
+/// milliseconds, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Holes(pub(crate) Vec<(u64, u64)>);
+
+impl Holes {
+    /// When something from `start` to `end` in the part is, from the part's
+    /// offset. What ends as a hole opens ends before it.
+    pub(crate) fn span(&self, start: u64, end: u64) -> (u64, u64) {
+        let late = |k: usize| k.checked_sub(1).map_or(0, |k| self.0[k].1);
+        let from = start.saturating_add(late(self.0.partition_point(|h| h.0 <= start)));
+        let to = end.saturating_add(late(self.0.partition_point(|h| h.0 < end)));
+        (from, to.max(from))
+    }
+}
+
+/// How far the times a container gives its sound may be from where its
+/// frames add up to before the frames are taken to have stopped for a
+/// while: a tenth of a second, past what clocks round and packets jitter.
+const HOLE_US: i64 = 100_000;
+
+/// Where the file's clock, its frames' lengths added up, meets the
+/// recording's: `(file, recording)` times, the first unit's and each after
+/// a hole. Empty for a file that is the recording.
+fn anchors(units: &[Unit], heard: &Heard) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut k = 0;
+    for (i, &(at, time)) in heard.0.iter().enumerate() {
+        // The packet's time is that of the first frame that opens in it; one
+        // that opens none times nothing.
+        while units.get(k).is_some_and(|u| u.at < at) {
+            k += 1;
+        }
+        let Some(u) = units.get(k) else { break };
+        if heard.0.get(i + 1).is_some_and(|next| u.at >= next.0) {
+            continue;
+        }
+        let time = time.max(0) as u64;
+        match out.last() {
+            None => out.push((u.start_us, time)),
+            Some(&(file, rec)) => {
+                let due = rec.saturating_add(u.start_us.saturating_sub(file));
+                if time as i64 - due as i64 > HOLE_US {
+                    out.push((u.start_us, time));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A run of bytes of the file that plays for `dur_us` from `start_us`:
@@ -51,55 +107,91 @@ struct OggLayout {
     before: Vec<u64>,
 }
 
-/// `data`, a file of `container`, cut into parts of at most `max_bytes`
-/// and `max_us`; or why it cannot be.
+/// Why a file was not cut into parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotCut {
+    /// It would be cut into this many at least, past the most taken.
+    TooMany(usize),
+    /// Its format, or what it holds, is not cut here.
+    Why(String),
+}
+
+impl From<String> for NotCut {
+    fn from(why: String) -> Self {
+        NotCut::Why(why)
+    }
+}
+
+/// `data`, a file of `container`, cut into at most `max_parts` parts of at
+/// most `max_bytes` and `max_us`; or why it cannot be.
 pub(crate) fn cut(
     data: &[u8],
     container: Container,
     max_bytes: usize,
     max_us: u64,
-) -> Result<Vec<Piece>, String> {
+    max_parts: usize,
+    heard: &Heard,
+) -> Result<Vec<Piece>, NotCut> {
     let layout = match container {
         Container::Adts => adts(data)?,
         Container::MpegAudio => mpeg(data)?,
         Container::Wav => wav(data)?,
         Container::Flac => flac(data)?,
         Container::Ogg => ogg_pages(data)?,
-        other => return Err(format!("a {other} file is not cut into parts")),
+        other => return Err(format!("a {other} file is not cut into parts").into()),
     };
     if layout.units.is_empty() {
-        return Err("it holds no frame that could be read".into());
+        return Err("it holds no frame that could be read".to_string().into());
     }
-    let mut pieces = Vec::new();
+    // Planned whole before a byte is copied: a file that would make too
+    // many parts costs none.
+    let mut plan: Vec<(usize, usize)> = Vec::new();
     let mut i = 0usize;
-    let mut first = true;
+    // What a part opens with: the same length whichever units it holds.
+    let first_head = (layout.head)(&layout.units[..1], 0, true).len();
+    let head = (layout.head)(&layout.units[..1], 0, false).len();
     while i < layout.units.len() {
         let u0 = layout.units[i];
-        let head_len = (layout.head)(&layout.units[i..=i], 0, first).len();
-        let mut bytes = head_len;
+        let head_len = if i == 0 { first_head } else { head };
+        // A part is the file from its first unit to its last, with what
+        // lies between two of them.
+        let bytes_to = |u: &Unit| head_len + (u.at + u.len).saturating_sub(u0.at);
         let mut j = i;
         while j < layout.units.len() {
             let u = &layout.units[j];
             let dur = (u.start_us + u.dur_us).saturating_sub(u0.start_us);
             // A part ends before a unit past either bound, where a part
             // may start; it holds one unit at least.
-            if j > i && u.cut && (bytes + u.len > max_bytes || dur > max_us) {
+            if j > i && u.cut && (bytes_to(u) > max_bytes || dur > max_us) {
                 break;
             }
-            bytes += u.len;
             j += 1;
         }
+        let bytes = bytes_to(&layout.units[j - 1]);
         if bytes > max_bytes {
             return Err(format!(
                 "a frame of it, with what a part opens with, is larger ({bytes} bytes) than a part may be"
-            ));
+            )
+            .into());
         }
         if j == i + 1 && u0.dur_us > max_us {
             return Err(format!(
                 "a frame or page of it lasts {} ms, longer than a part may",
                 u0.dur_us / 1000
-            ));
+            )
+            .into());
         }
+        plan.push((i, j));
+        i = j;
+    }
+    if plan.len() > max_parts {
+        return Err(NotCut::TooMany(plan.len()));
+    }
+    let anchors = anchors(&layout.units, heard);
+    let mut pieces = Vec::with_capacity(plan.len());
+    for (i, j) in plan {
+        let first = i == 0;
+        let u0 = layout.units[i];
         let last = layout.units[j - 1];
         let body_len: usize = (last.at + last.len).saturating_sub(u0.at);
         let mut out = (layout.head)(&layout.units[i..j], body_len, first);
@@ -121,15 +213,27 @@ pub(crate) fn cut(
         }
         // An Opus part after the first plays from its first sample (its
         // pre-skip set to none), so it starts where its first unit does.
-        let offset_us = u0.start_us;
         let end_us = last.start_us + last.dur_us;
+        let from = anchors.partition_point(|a| a.0 <= u0.start_us);
+        let offset_us = match from.checked_sub(1).map(|k| anchors[k]) {
+            Some((file, rec)) => rec.saturating_add(u0.start_us - file),
+            None => u0.start_us,
+        };
+        let holes = anchors[from..]
+            .iter()
+            .take_while(|a| a.0 < end_us)
+            .map(|&(file, rec)| {
+                let into = file - u0.start_us;
+                let late = rec.saturating_sub(offset_us).saturating_sub(into);
+                (into / 1000, late / 1000)
+            })
+            .collect();
         pieces.push(Piece {
             bytes: out,
             offset_us,
             duration_us: end_us.saturating_sub(u0.start_us),
+            holes: Holes(holes),
         });
-        first = false;
-        i = j;
     }
     Ok(pieces)
 }
@@ -147,52 +251,49 @@ fn out_seq(head: &[u8]) -> u32 {
 }
 
 /// Frames of a sync-word format, from `at`, `parse` giving each one's
-/// length and samples; past a stretch that is no frame (a few bytes a
-/// muxer left), the next frame two frames confirm. `rate` is the first
-/// frame's.
+/// length, samples and rate. A stretch that is no frame (a tag with its
+/// cover art, where files were joined end to end; bytes a damaged file
+/// holds) is passed however long it is, up to the next frame that another
+/// of its rate confirms; so is a change of rate.
 fn frames(
     data: &[u8],
     mut at: usize,
     parse: impl Fn(&[u8]) -> Option<(usize, u64, u32)>,
 ) -> Vec<Unit> {
     let mut out = Vec::new();
-    let Some((_, _, rate)) = data.get(at..).and_then(&parse) else {
+    let frame = |at: usize| data.get(at..).and_then(&parse).filter(|f| f.0 > 0);
+    let Some((_, _, mut rate)) = frame(at) else {
         return out;
     };
-    let mut samples = 0u64;
-    let mut steps = 0usize;
-    while at < data.len() && steps < MAX_STEPS {
-        steps += 1;
-        match data.get(at..).and_then(&parse) {
-            Some((len, n, r)) if r == rate && len > 0 && at + len <= data.len() => {
-                let start_us = super::demux::us(samples, u64::from(rate));
+    // The samples at this rate, and when the first of them plays.
+    let (mut from_us, mut samples) = (0u64, 0u64);
+    while at < data.len() && out.len() < MAX_STEPS {
+        match frame(at) {
+            Some((len, n, r)) if r == rate && at + len <= data.len() => {
+                let start_us = from_us + super::demux::us(samples, u64::from(rate));
                 samples += n;
                 out.push(Unit {
                     at,
                     len,
                     start_us,
-                    dur_us: super::demux::us(samples, u64::from(rate)) - start_us,
+                    dur_us: from_us + super::demux::us(samples, u64::from(rate)) - start_us,
                     cut: true,
                     samples: 0,
                 });
                 at += len;
             }
             _ => {
-                // Resynchronise within 64 KiB: a frame followed by another.
-                let window = data.len().min(at + (64 << 10));
-                let next = (at + 1..window).find(|&k| {
-                    data.get(k..).and_then(&parse).is_some_and(|(len, _, r)| {
-                        r == rate
-                            && data
-                                .get(k + len..)
-                                .and_then(&parse)
-                                .is_some_and(|(_, _, r2)| r2 == rate)
-                    })
+                let next = (at..data.len()).find_map(|k| {
+                    let (len, _, r) = frame(k)?;
+                    let (_, _, then) = frame(k + len)?;
+                    (then == r).then_some((k, r))
                 });
-                match next {
-                    Some(k) => at = k,
-                    None => break,
+                let Some((k, r)) = next else { break };
+                if r != rate {
+                    from_us += super::demux::us(samples, u64::from(rate));
+                    (rate, samples) = (r, 0);
                 }
+                at = k;
             }
         }
     }
@@ -425,12 +526,21 @@ fn flac(data: &[u8]) -> Result<Layout, String> {
     if rate == 0 {
         return Err("its stream information states no sample rate".into());
     }
-    // The frames: each header found by its sync code and checksum.
+    // The longest frame, where the file states it; else as long as one can
+    // be taken to be.
+    let longest = match u32::from_be_bytes([0, info[11], info[12], info[13]]) {
+        0 => 1 << 20,
+        n => n as usize,
+    };
+    // The frames: each header found by its sync code and checksum, and
+    // numbered where the one before ends. Eight bits of checksum let
+    // through, once in some megabytes, bytes inside a frame that look like
+    // a header: their number is any, and taken, it would hide every true
+    // frame numbered below it. A number past the next is taken only once no
+    // frame can still be going on: frames of the file are missing there.
     let mut starts: Vec<(usize, u64, u64)> = Vec::new();
     let mut k = p;
-    let mut steps = 0usize;
-    while k + 6 <= data.len() && steps < MAX_STEPS * 4 {
-        steps += 1;
+    while k + 6 <= data.len() && starts.len() < MAX_STEPS {
         if data[k] == 0xFF && data[k + 1] & 0xFE == 0xF8 {
             if let Some((block, num, variable)) = flac_frame(&data[k..]) {
                 let sample = if variable {
@@ -438,7 +548,10 @@ fn flac(data: &[u8]) -> Result<Layout, String> {
                 } else {
                     num * fixed_block.max(block)
                 };
-                if starts.last().is_none_or(|&(_, s, _)| sample > s) {
+                let next = starts.last().is_none_or(|&(at, s, n)| {
+                    sample == s + n || (sample > s + n && k - at > longest)
+                });
+                if next {
                     starts.push((k, sample, block));
                     k += 6;
                     continue;
@@ -447,10 +560,13 @@ fn flac(data: &[u8]) -> Result<Layout, String> {
         }
         k += 1;
     }
+    // A file cut out of a longer one numbers its first frame as it was.
+    let first = starts.first().map_or(0, |f| f.1);
     let mut units = Vec::with_capacity(starts.len());
     for (i, &(a, s, block)) in starts.iter().enumerate() {
         let b = starts.get(i + 1).map_or(data.len(), |&(b, ..)| b);
         // A frame holds the samples its header says.
+        let s = s - first;
         let end_sample = s + block;
         let start_us = super::demux::us(s, rate);
         units.push(Unit {
@@ -585,6 +701,174 @@ fn ogg_pages(data: &[u8]) -> Result<Layout, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A FLAC file of frames of 4096 samples at 44.1 kHz, each `frame`
+    /// bytes long and numbered as `numbers` says; its body holds no sync
+    /// code but what `body` puts in it.
+    fn flac_of(numbers: impl Iterator<Item = u64>, frame: usize, body: &[u8]) -> Vec<u8> {
+        let mut f = b"fLaC".to_vec();
+        f.extend([0x80, 0, 0, 34, 0x10, 0, 0x10, 0]);
+        f.extend([0, 0, 0]);
+        f.extend(&(frame as u32).to_be_bytes()[1..]);
+        f.extend([0x0A, 0xC4, 0x42, 0xF0, 0, 0, 0, 0]);
+        f.extend([0; 16]);
+        for n in numbers {
+            let at = f.len();
+            f.extend([0xFF, 0xF8, 0xC9, 0x18]);
+            match n {
+                0..0x80 => f.push(n as u8),
+                _ => f.extend([0xC0 | (n >> 6) as u8, 0x80 | (n & 0x3F) as u8]),
+            }
+            let c = crc8(&f[at..]);
+            f.push(c);
+            f.extend(body);
+            f.resize(at + frame, 0);
+        }
+        f
+    }
+
+    #[test]
+    fn a_hole_in_the_sound_or_a_late_start_puts_what_follows_later() {
+        let f = mp3(300, false);
+        let frame = 1152 * 1_000_000 / 44_100;
+        // Starts 5 s late, jitters, and stops for 20 s after 200 frames.
+        let heard = |n: i64| {
+            let jitter = if n % 2 == 0 { 0 } else { 40_000 };
+            5_000_000 + n * frame + jitter + if n >= 200 { 20_000_000 } else { 0 }
+        };
+        let heard = Heard((0..300).map(|n| (n as usize * 417, heard(n))).collect());
+        let p = cut(&f, Container::MpegAudio, 1 << 20, 4_000_000, 64, &heard).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].offset_us, p[0].holes.0.len()), (5_000_000, 0));
+        let second = p[1].offset_us;
+        assert!(
+            second.abs_diff(5_000_000 + 153 * frame as u64) < 200,
+            "{second}"
+        );
+        // What is said before the hole, up to it, and after it.
+        let hole = (200 * frame as u64 - (second - 5_000_000)) / 1000;
+        let holes = &p[1].holes;
+        assert_eq!(holes.span(0, hole), (0, hole));
+        let (from, to) = holes.span(hole + 1, hole + 5);
+        assert_eq!(to - from, 4);
+        assert!(from.abs_diff(hole + 20_001) <= 2, "{from}");
+    }
+
+    fn total_us(p: &[Piece]) -> u64 {
+        p.iter().map(|p| p.duration_us).sum()
+    }
+
+    #[test]
+    fn a_flac_file_past_sixteen_megabytes_is_cut_to_its_end() {
+        // 600 frames of 40 kB: 24 MB.
+        let f = flac_of(0..600, 40_000, &[]);
+        let p = cut(
+            &f,
+            Container::Flac,
+            5_000_000,
+            u64::MAX,
+            64,
+            &Heard::default(),
+        )
+        .unwrap();
+        assert_eq!(p.len(), 5);
+        assert!(p.iter().all(|p| p.bytes.len() <= 5_000_000));
+        assert_eq!(total_us(&p), crate::split::demux::us(600 * 4096, 44_100));
+    }
+
+    #[test]
+    fn bytes_that_pass_for_a_flac_header_inside_a_frame_hide_no_frame() {
+        // A header numbered 1500, its checksum right, in every frame.
+        let mut chance = vec![0xFF, 0xF8, 0xC9, 0x18, 0xC0 | (1500 >> 6) as u8, 0x80 | 28];
+        chance.push(crc8(&chance));
+        let f = flac_of(0..20, 1000, &chance);
+        let p = cut(&f, Container::Flac, 1 << 20, 200_000, 64, &Heard::default()).unwrap();
+        // Two frames of 93 ms a part.
+        assert_eq!(p.len(), 10);
+        // Frames lost: the ones after them are still read.
+        let f = flac_of((0..10).chain(500..510), 1000, &[]);
+        let p = cut(
+            &f,
+            Container::Flac,
+            1 << 20,
+            u64::MAX,
+            64,
+            &Heard::default(),
+        )
+        .unwrap();
+        assert!(p[0].duration_us > 46_000_000, "{}", p[0].duration_us);
+        // A file cut out of a longer one starts at its own start.
+        let f = flac_of(700..710, 1000, &[]);
+        let p = cut(
+            &f,
+            Container::Flac,
+            1 << 20,
+            u64::MAX,
+            64,
+            &Heard::default(),
+        )
+        .unwrap();
+        assert_eq!(p[0].offset_us, 0);
+    }
+
+    /// `n` MP3 frames of silence: 128 kbit/s, mono, at 44.1 kHz (417 bytes)
+    /// or 48 kHz (384 bytes).
+    fn mp3(n: usize, khz48: bool) -> Vec<u8> {
+        let (b2, len) = if khz48 { (0x94, 384) } else { (0x90, 417) };
+        let mut f = vec![0xFF, 0xFB, b2, 0xC0];
+        f.resize(len, 0);
+        f.repeat(n)
+    }
+
+    #[test]
+    fn the_sound_after_a_tag_inside_a_file_or_at_another_rate_is_read() {
+        let mut f = mp3(100, false);
+        // Cover art of 200 kB, in the tag of the file joined to the first.
+        f.extend(b"ID3\x04\0\0\0\x0c\x1a\x40");
+        f.extend(vec![0x55; 200_000]);
+        f.extend(mp3(100, false));
+        f.extend(mp3(100, true));
+        let p = cut(
+            &f,
+            Container::MpegAudio,
+            1 << 20,
+            u64::MAX,
+            64,
+            &Heard::default(),
+        )
+        .unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(total_us(&p), 200 * 1152 * 1_000_000 / 44_100 + 2_400_000);
+        // The tag counts in the size of the part it is in.
+        for p in cut(
+            &f,
+            Container::MpegAudio,
+            220_000,
+            u64::MAX,
+            64,
+            &Heard::default(),
+        )
+        .unwrap()
+        {
+            assert!(p.bytes.len() <= 220_000, "{}", p.bytes.len());
+        }
+    }
+
+    #[test]
+    fn a_file_of_too_many_parts_is_refused_before_one_is_made() {
+        let f = mp3(100, false);
+        assert_eq!(
+            cut(
+                &f,
+                Container::MpegAudio,
+                1 << 20,
+                100_000,
+                10,
+                &Heard::default()
+            ),
+            Err(NotCut::TooMany(34))
+        );
+    }
 
     #[test]
     fn flac_s_header_checksum_tells_a_frame_from_a_sync_code_by_chance() {

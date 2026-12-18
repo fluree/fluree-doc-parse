@@ -25,7 +25,7 @@ use super::{Format, Found, Gather, TextTrack};
 use crate::bytes::Cursor;
 use crate::probe::bmff::{boxes, child, language, name, tkhd, Bx};
 use crate::probe::{TrackKind, MAX_STEPS};
-use crate::split::bmff::{fragments, media_time, samples, tables, timed};
+use crate::split::bmff::{edit, fragments, movie_scale, samples, tables, timed};
 use crate::split::demux::{us, Codec, Stream};
 
 /// 3GPP's *all samples are forced* display flag (`tx3g` displayFlags).
@@ -39,6 +39,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
         return found;
     };
     let movie = boxes(moov.body, &mut steps);
+    let movie_scale = movie_scale(&movie);
     let mvex = child(&movie, b"mvex").map(|b| boxes(b.body, &mut steps));
     let fragmented = top.iter().any(|b| &b.kind == b"moof");
     let traks: Vec<Vec<Bx>> = movie
@@ -115,10 +116,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
         let mut stream = Stream::new(TrackKind::Video, Codec::Other, String::new());
         stream.max_packets = gather.cues_left().saturating_add(1);
         stream.duration_us = (duration > 0 && duration != u64::MAX).then(|| us(duration, scale));
-        stream.shift_us = child(parts, b"edts")
-            .map(|e| boxes(e.body, &mut steps))
-            .and_then(|e| child(&e, b"elst").and_then(|l| media_time(l.body)))
-            .map_or(0, |t| us(t, scale));
+        edit(parts, movie_scale, scale, &mut stream, &mut steps);
         samples(data, &tables(&stbl), scale, &mut stream);
         if fragmented {
             let mut list = [(id, scale, &mut stream)];
@@ -135,6 +133,7 @@ pub(super) fn read(data: &[u8], gather: &mut Gather) -> Found {
             .and_then(|b| decoded_until(b.body))
             .map(|t| us(t, scale).saturating_sub(stream.shift_us))
             .filter(|&t| t > 0)
+            .map(|t| t.saturating_add(stream.delay_us))
             .unwrap_or_else(|| stream.end_us());
         let packets = &stream.packets;
         // Whether every cue read is marked forced (`frcd`), and one was.

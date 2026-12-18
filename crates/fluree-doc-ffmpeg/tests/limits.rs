@@ -114,6 +114,22 @@ fn dropped_it_is_killed_with_what_it_started() {
     }
 }
 
+#[test]
+fn what_it_leaves_running_once_it_has_ended_is_killed() {
+    let ffmpeg = found("ends-before-its-child", Limits::default());
+    let mut pcm = ffmpeg.pcm(&input(), Track::Nth(0), 1000).unwrap();
+    let start = Instant::now();
+    while pcm.read(&mut Vec::new()).unwrap() > 0 {}
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let said = pcm.errors().1.unwrap();
+    let child: libc::pid_t = said.strip_prefix("child ").unwrap().parse().unwrap();
+    // SAFETY: signal 0 asks whether the process is there.
+    while unsafe { libc::kill(child, 0) } == 0 && !is_zombie(child) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{child} lives");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Dead and not waited for yet, where that can be told.
 fn is_zombie(pid: libc::pid_t) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))

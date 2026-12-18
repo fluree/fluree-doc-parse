@@ -46,6 +46,47 @@
   default ones were taken
   (`fluree_doc_media::hear::language`).
 
+- A recording uploaded through the Files API is deleted on every way out: its
+  state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
+  included; one left there is said on stderr in each case, an upload whose
+  answer was lost among them. The key goes with the file to Google's
+  addresses alone.
+
+- `Speaker 1` at the end of one part and `Speaker 1` at the start of the next
+  are one turn only where speech runs through the cut: each part numbers the
+  speakers it hears afresh. Names are joined as before.
+
+- `talk.hi.srt` beside `talk.mp4` is its Hindi subtitles, not a file for the
+  hard of hearing; `talk.en.hi.srt` still is one. Of a Matroska file's
+  tracks, the first 64 are looked at for subtitles.
+
+- The channels of a sound ffmpeg decodes are mixed to one no louder than they
+  were. Stereo AAC or MP3 came out 3 dB louder, past full scale and clipped,
+  which moved the times and words heard in it.
+
+- What ffmpeg started and left running when it ended is killed with it, and
+  no longer holds the conversion. It is given no path that names what `fdoc`
+  has open (`/dev/stdin`), nor one whose bytes were rewrapped.
+
+- What is said is timed where it is heard in a recording whose sound starts
+  late, stops for a while, or is trimmed: MP4 edit lists (delays and trims),
+  Matroska's codec delay, an AVI stream's start and a transport or program
+  stream's stamps are followed, in parts and in segments, which keep such a
+  sound beside its picture. It was timed as if it ran on from 0. A recording
+  timed from later than 0 is placed on its own clock, frames included.
+  Frames of sound laced in one Matroska block follow each other. A file cut
+  short claims the time it holds, not the time it states; one whose track
+  changes its sample description, or whose transport packets are scrambled,
+  is not cut; tables listing the same bytes over and over are cut short.
+
+- A recording's sound is cut into parts to its end in files where it was
+  not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
+  AAC file holding a tag with its cover art between two pieces joined, or
+  changing rate (the rest was left out, unsaid). A sound in a file that is
+  not cut as it is (FLAC or Speex in Ogg, MP3 in WAV) is decoded by ffmpeg
+  where there is one. An AVI file whose `AVIX` part states a length under
+  four bytes no longer panics.
+
 - A recording is decoded by an ffmpeg the user installs, 5.1 or later, run
   as a bounded subprocess (`fluree-doc-ffmpeg`); it is never shipped, and
   what needs no decoding needs none installed. It is found at `FDOC_FFMPEG`,

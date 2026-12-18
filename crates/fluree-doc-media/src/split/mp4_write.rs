@@ -33,6 +33,10 @@ pub(crate) struct Track<'a> {
     /// The composition time its presentation starts at (an edit list's
     /// media time): 0 for none.
     pub(crate) start: i64,
+    /// How long into the file its first sample plays (an empty edit), in
+    /// its timescale: sample tables say how long samples last, not when the
+    /// first one starts.
+    pub(crate) delay: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
@@ -222,9 +226,15 @@ fn stbl(t: &Track<'_>, offsets: &[u64], per_chunk: &[u32], wide: bool) -> Vec<u8
 fn trak(id: u32, t: &Track<'_>, offsets: &[u64], per_chunk: &[u32], wide: bool) -> Vec<u8> {
     let duration = t.end.saturating_sub(t.start.max(0) as u64);
     let movie = in_movie(duration, t.timescale);
-    let mut trak = tkhd(id, movie, t);
-    if t.start > 0 {
-        let mut e = 1u32.to_be_bytes().to_vec();
+    let delay = in_movie(t.delay, t.timescale);
+    let mut trak = tkhd(id, delay + movie, t);
+    if t.start > 0 || delay > 0 {
+        let mut e = (1 + u32::from(delay > 0)).to_be_bytes().to_vec();
+        if delay > 0 {
+            e.extend(delay.to_be_bytes());
+            e.extend((-1i64).to_be_bytes());
+            e.extend(0x0001_0000u32.to_be_bytes());
+        }
         e.extend(movie.to_be_bytes());
         e.extend(t.start.to_be_bytes());
         e.extend(0x0001_0000u32.to_be_bytes());
@@ -268,7 +278,7 @@ fn chunks(tracks: &[Track<'_>]) -> Vec<Chunk> {
     let mut out = Vec::new();
     for (k, t) in tracks.iter().enumerate() {
         let scale = u128::from(t.timescale.max(1));
-        let us = |ticks: u64| (u128::from(ticks) * 1_000_000 / scale) as u64;
+        let us = |ticks: u64| (u128::from(ticks + t.delay) * 1_000_000 / scale) as u64;
         let mut from = 0;
         while from < t.samples.len() {
             let start = us(t.samples[from].dts);
@@ -316,7 +326,10 @@ pub(crate) fn write(ftyp: &[u8], tracks: &[Track<'_>]) -> Option<Vec<u8>> {
         .collect();
     let movie_duration = tracks
         .iter()
-        .map(|t| in_movie(t.end.saturating_sub(t.start.max(0) as u64), t.timescale))
+        .map(|t| {
+            let lasts = t.end.saturating_sub(t.start.max(0) as u64);
+            in_movie(t.delay, t.timescale) + in_movie(lasts, t.timescale)
+        })
         .max()
         .unwrap_or(0);
     let moov = |offsets: &[Vec<u64>], wide: bool| -> Vec<u8> {
@@ -497,6 +510,7 @@ mod tests {
             samples: vec![s(0), s(10), s(5), s(20)],
             end: 30,
             start: 0,
+            delay: 0,
             width: 0,
             height: 0,
         };

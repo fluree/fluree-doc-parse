@@ -92,6 +92,25 @@ mod unix {
             unsafe { libc::kill(-self.0, libc::SIGKILL) };
         }
 
+        /// Whether the child has ended, without waiting for it: its number
+        /// stays its own, so that its group can still be killed.
+        pub(crate) fn ended(&self, _: &mut Child) -> io::Result<bool> {
+            // SAFETY: an all-zero siginfo_t is a valid one, and waitid writes
+            // one at most.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                if libc::waitid(libc::P_PID, self.0 as libc::id_t, &mut info, how) == 0 {
+                    // Still zero where nothing has changed.
+                    return Ok(info.si_signo != 0);
+                }
+            }
+            match io::Error::last_os_error() {
+                e if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+                e => Err(e),
+            }
+        }
+
         /// The memory it holds, where the kernel does not cap it.
         #[cfg(target_vendor = "apple")]
         pub(crate) fn resident(&self) -> Option<u64> {
@@ -172,6 +191,12 @@ mod windows {
         pub(crate) fn kill(&self) {
             // SAFETY: the handle is open until this is dropped.
             unsafe { TerminateJobObject(self.0, 1) };
+        }
+
+        /// Whether the child has ended. Its job is told by a handle, not by
+        /// its number, and is killed all the same once it has.
+        pub(crate) fn ended(&self, child: &mut Child) -> io::Result<bool> {
+            child.try_wait().map(|s| s.is_some())
         }
 
         pub(crate) fn resident(&self) -> Option<u64> {

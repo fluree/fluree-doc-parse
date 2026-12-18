@@ -99,6 +99,31 @@ fn a_track_is_samples_on_the_recording_s_clock() {
 }
 
 #[test]
+fn channels_mixed_to_one_are_no_louder_than_they_were() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    // A tone of 0.89 of full scale in AAC, which decodes to floats.
+    let peak = |name: &str, pan: &str| {
+        let filter = format!("volume=17dB,aformat=sample_fmts=fltp,pan={pan}");
+        let path = made(
+            &ffmpeg,
+            name,
+            &["-f", "lavfi", "-i", "sine=f=440:d=2", "-af", &filter]
+                .into_iter()
+                .chain(["-c:a", "aac", "-b:a", "384k"])
+                .collect::<Vec<_>>(),
+        );
+        let input = Input::file(&path, Demuxer::Mov);
+        loudest(&samples(&ffmpeg, &input, Track::Nth(0), 60_000), 500, 1000)
+    };
+    let mono = peak("loud-1.m4a", "mono|c0=c0");
+    assert!((0.8..0.95).contains(&mono), "{mono}");
+    let stereo = peak("loud-2.m4a", "stereo|c0=c0|c1=c0");
+    assert!((stereo - mono).abs() < 0.05, "{stereo}, mono {mono}");
+    let six = peak("loud-6.m4a", "5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0");
+    assert!((0.5..1.0).contains(&six), "{six}");
+}
+
+#[test]
 fn a_file_is_read_as_the_container_named_and_names_no_other() {
     let Some(ffmpeg) = ffmpeg() else { return };
     let tone = made(&ffmpeg, "named.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
@@ -114,6 +139,61 @@ fn a_file_is_read_as_the_container_named_and_names_no_other() {
     let mut out = Vec::new();
     assert!(pcm.read(&mut out).is_err());
     assert!(out.is_empty());
+    // Nor a playlist, whatever container it is said to be.
+    std::fs::write(
+        &list,
+        format!(
+            "#EXTM3U\n#EXTINF:1,\nfile:{}\n#EXT-X-ENDLIST\n",
+            tone.display()
+        ),
+    )
+    .unwrap();
+    for demuxer in [
+        Demuxer::Mp3,
+        Demuxer::Mov,
+        Demuxer::MpegTs,
+        Demuxer::Matroska,
+    ] {
+        let mut pcm = ffmpeg
+            .pcm(&Input::file(&list, demuxer), Track::Nth(0), 1000)
+            .unwrap();
+        let _ = pcm.read(&mut out);
+        assert!(out.is_empty(), "{demuxer:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_s_name_is_never_an_option_a_protocol_or_a_pattern() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tone = made(&ffmpeg, "plain.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("names");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names: [&[u8]; 7] = [
+        b"-y",
+        b"concat:a|b.wav",
+        b"http:x.wav",
+        b"pipe:0",
+        b"two\nlines.wav",
+        b"%03d.wav",
+        b"not utf-8 \xff\xfe.wav",
+    ];
+    for name in names {
+        let path = dir.join(std::ffi::OsStr::from_bytes(name));
+        // A file system that takes no such name (APFS, not UTF-8).
+        if std::fs::copy(&tone, &path).is_err() {
+            continue;
+        }
+        let got = samples(
+            &ffmpeg,
+            &Input::file(&path, Demuxer::Wav),
+            Track::Nth(0),
+            5000,
+        );
+        assert_eq!(got.len(), 16_000, "{}", path.display());
+    }
 }
 
 fn frames(ffmpeg: &Ffmpeg, path: &Path, options: &FrameOptions) -> (Vec<Picture>, Option<u64>) {

@@ -109,6 +109,9 @@ pub struct Reader {
     service: Service,
     model: String,
     agent: ureq::Agent,
+    /// Where the Files API is ([`FILES_HOST`]), and how it is waited for.
+    files_host: String,
+    wait: fn(std::time::Duration),
     /// What the requests made so far were billed, as their answers say.
     usage: std::sync::Mutex<Usage>,
 }
@@ -187,6 +190,8 @@ impl Reader {
                 .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
                 .build()
                 .into(),
+            files_host: FILES_HOST.into(),
+            wait: std::thread::sleep,
             usage: std::sync::Mutex::new(Usage::default()),
         })
     }
@@ -402,12 +407,11 @@ impl Reader {
 }
 
 /// The Gemini API's Files API: where a file is uploaded, and where an
-/// uploaded file is read and deleted (`{API_FILES}/{name}`, `name` being
+/// uploaded file is read and deleted (`{FILES_HOST}/v1beta/{name}`, `name` being
 /// `files/<id>`). Checked 2026-12-18 on the "Prompting with media" page
 /// (the resumable upload, its headers, the `x-goog-upload-url` answered)
 /// and the API reference for files (the `File` resource, its `state`).
-const UPLOAD_URL: &str = "https://generativelanguage.googleapis.com/upload/v1beta/files";
-const API_FILES: &str = "https://generativelanguage.googleapis.com/v1beta";
+const FILES_HOST: &str = "https://generativelanguage.googleapis.com";
 
 /// The largest file the Files API takes: "2 GB per file" (checked
 /// 2026-12-18), read as decimal gigabytes, the smaller.
@@ -460,7 +464,77 @@ impl Reader {
     /// to, then the bytes, finalized), and wait until the file is
     /// `ACTIVE`: a video is processed before it can be read. The file is
     /// named by no more than `display`, never by the file's own name.
-    pub fn upload(&self, bytes: &[u8], mime: &str, display: &str) -> Result<Uploaded, String> {
+    ///
+    /// Uploaded and then not to be read, it is deleted here. Beside the
+    /// file, or why there is none: why one may be left at the provider, if
+    /// one may.
+    pub fn upload(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        display: &str,
+    ) -> (Result<Uploaded, String>, Option<String>) {
+        // A file sent whole whose answer was lost is there under a name
+        // never learnt.
+        let lost = std::cell::Cell::new(false);
+        let left = || {
+            lost.get().then(|| {
+                "the answer to an upload was lost, and the file's name with it".to_string()
+            })
+        };
+        let (file, state) = match self.send(bytes, mime, display, &lost) {
+            Ok(sent) => sent,
+            Err(why) => return (Err(why), left()),
+        };
+        self.hold(&file);
+        match self.active(&file, state) {
+            Ok(()) => (Ok(file), left()),
+            Err(why) => (Err(why), self.delete(&file).err().or_else(left)),
+        }
+    }
+
+    /// Wait until `file`, in `state`, can be read.
+    fn active(&self, file: &Uploaded, mut state: String) -> Result<(), String> {
+        let mut waited = 0;
+        while state != "ACTIVE" {
+            if state == "FAILED" {
+                return Err("the provider could not process the file uploaded".into());
+            }
+            if waited >= POLL_LIMIT_SECS {
+                return Err(format!(
+                    "the file uploaded was still {state} after {POLL_LIMIT_SECS} s"
+                ));
+            }
+            (self.wait)(std::time::Duration::from_secs(POLL_SECS));
+            waited += POLL_SECS;
+            state = self.state(file)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the key may be sent to `url`, which the service answered as
+    /// where to send the file: an address of Google's.
+    fn is_google_s(&self, url: &str) -> bool {
+        let host = |u: &str| -> Option<String> {
+            let authority = u.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+            (!authority.contains(['@', '\\'])).then(|| {
+                let host = authority.split(':').next().unwrap_or_default();
+                host.to_ascii_lowercase()
+            })
+        };
+        url.starts_with(&format!("{}/", self.files_host))
+            || host(url).is_some_and(|h| h.ends_with(".googleapis.com"))
+    }
+
+    /// Send `bytes` as a file: what it is there, and its state. `lost` is
+    /// set where one may have arrived whole and its answer did not.
+    fn send(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        display: &str,
+        lost: &std::cell::Cell<bool>,
+    ) -> Result<(Uploaded, String), String> {
         let Service::Api(key) = &self.service else {
             return Err("Vertex AI has no Files API here; a recording past one inline request is read in segments".into());
         };
@@ -478,7 +552,7 @@ impl Reader {
             || {
                 let start = self
                     .agent
-                    .post(UPLOAD_URL)
+                    .post(&format!("{}/upload/v1beta/files", self.files_host))
                     .config()
                     .http_status_as_error(false)
                     .build()
@@ -501,10 +575,11 @@ impl Reader {
                     .headers()
                     .get("x-goog-upload-url")
                     .and_then(|u| u.to_str().ok())
-                    .filter(|u| u.starts_with("https://"))
+                    .filter(|u| self.is_google_s(u))
                     .ok_or_else(|| {
                         Failure::Fatal(
-                            "the upload was answered with no URL to send the file to".into(),
+                            "the upload was answered with no URL of Google's to send the file to"
+                                .into(),
                         )
                     })?
                     .to_string();
@@ -519,37 +594,28 @@ impl Reader {
                     .header("X-Goog-Upload-Offset", "0")
                     .header("X-Goog-Upload-Command", "upload, finalize")
                     .send(bytes)
-                    .map_err(|e| Failure::Request("upload", e))?;
+                    .map_err(|e| {
+                        lost.set(true);
+                        Failure::Request("upload", e)
+                    })?;
                 let status = sent.status().as_u16();
                 if !(200..300).contains(&status) {
                     return Err(status_failure("upload", sent));
                 }
                 sent.body_mut()
                     .read_json::<serde_json::Value>()
-                    .map_err(|e| Failure::Request("upload", e))
+                    .map_err(|e| {
+                        lost.set(true);
+                        Failure::Request("upload", e)
+                    })
             },
-            std::thread::sleep,
+            self.wait,
         )
         .map_err(|e| key.redact(&e))?;
-        let (file, mut state) =
-            file_of(&v).ok_or_else(|| "the upload was answered with no file".to_string())?;
-        let mut waited = 0;
-        while state != "ACTIVE" {
-            if state == "FAILED" {
-                let _ = self.delete(&file);
-                return Err("the provider could not process the file uploaded".into());
-            }
-            if waited >= POLL_LIMIT_SECS {
-                let _ = self.delete(&file);
-                return Err(format!(
-                    "the file uploaded was still {state} after {POLL_LIMIT_SECS} s"
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_secs(POLL_SECS));
-            waited += POLL_SECS;
-            state = self.state(&file)?;
-        }
-        Ok(file)
+        file_of(&v).ok_or_else(|| {
+            lost.set(true);
+            "the upload was answered with no file".to_string()
+        })
     }
 
     /// An uploaded file's state (`PROCESSING`, `ACTIVE`, `FAILED`).
@@ -557,7 +623,7 @@ impl Reader {
         let Service::Api(key) = &self.service else {
             return Err("no Files API".into());
         };
-        let url = format!("{API_FILES}/{}", file.name);
+        let url = format!("{}/v1beta/{}", self.files_host, file.name);
         let v = with_retries(
             || {
                 let mut r = self
@@ -576,7 +642,7 @@ impl Reader {
                     .read_json::<serde_json::Value>()
                     .map_err(|e| Failure::Request("file state", e))
             },
-            std::thread::sleep,
+            self.wait,
         )
         .map_err(|e| key.redact(&e))?;
         file_of(&v)
@@ -590,26 +656,87 @@ impl Reader {
         let Service::Api(key) = &self.service else {
             return Err("no Files API".into());
         };
-        let url = format!("{API_FILES}/{}", file.name);
-        with_retries(
-            || {
-                let r = self
-                    .agent
-                    .delete(&url)
-                    .config()
-                    .http_status_as_error(false)
-                    .build()
-                    .header(API_KEY_HEADER, &key.0)
-                    .call()
-                    .map_err(|e| Failure::Request("delete", e))?;
-                if !(200..300).contains(&r.status().as_u16()) {
-                    return Err(status_failure("delete", r));
-                }
-                Ok(())
-            },
-            std::thread::sleep,
-        )
-        .map_err(|e| key.redact(&e))
+        let url = format!("{}/v1beta/{}", self.files_host, file.name);
+        let deleted = with_retries(|| delete_file(&self.agent, &url, key), self.wait)
+            .map_err(|e| key.redact(&e));
+        if let Ok(mut held) = HELD.lock() {
+            held.retain(|h| h.url != url);
+        }
+        deleted
+    }
+
+    /// Have `file` deleted if this process is interrupted before it is
+    /// ([`Reader::delete`]).
+    fn hold(&self, file: &Uploaded) {
+        let Service::Api(key) = &self.service else {
+            return;
+        };
+        if let Ok(mut held) = HELD.lock() {
+            held.push(Held {
+                url: format!("{}/v1beta/{}", self.files_host, file.name),
+                key: ApiKey(key.0.clone()),
+            });
+        }
+        // Set once, where something is uploaded: no other run's way of
+        // being interrupted changes. One that cannot be set leaves the file
+        // the 48 hours, as a kill does.
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            let _ = ctrlc::set_handler(|| {
+                delete_held();
+                // As a shell reports a program its user interrupted.
+                std::process::exit(130);
+            });
+        });
+    }
+}
+
+/// A file uploaded and not deleted yet: what deletes it.
+struct Held {
+    url: String,
+    key: ApiKey,
+}
+
+static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+/// How long an interrupted run stays to delete a file.
+const LAST_DELETE_SECS: u64 = 10;
+
+/// Delete what is uploaded, asking once for each, and say what is left.
+fn delete_held() {
+    // Taken by a run that panicked or by one deleting it now: no matter.
+    let held = match HELD.lock() {
+        Ok(mut h) => std::mem::take(&mut *h),
+        Err(e) => std::mem::take(&mut *e.into_inner()),
+    };
+    for h in held {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(LAST_DELETE_SECS)))
+            .build()
+            .into();
+        if delete_file(&agent, &h.url, &h.key).is_err() {
+            eprintln!(
+                "warning: interrupted: the file uploaded could not be deleted; the provider \
+                 deletes it after 48 hours"
+            );
+        }
+    }
+}
+
+/// One request to delete the file at `url`. One that is not there is deleted:
+/// an answer lost is asked for again.
+fn delete_file(agent: &ureq::Agent, url: &str, key: &ApiKey) -> Result<(), Failure> {
+    let r = agent
+        .delete(url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header(API_KEY_HEADER, &key.0)
+        .call()
+        .map_err(|e| Failure::Request("delete", e))?;
+    match r.status().as_u16() {
+        200..300 | 404 => Ok(()),
+        _ => Err(status_failure("delete", r)),
     }
 }
 
@@ -876,6 +1003,165 @@ mod tests {
         )
     }
 
+    /// A Files API on this machine, answering each request as `answer`
+    /// says, by its method and path: a status and a body. What it was asked
+    /// is sent on, a line each.
+    fn files_api(
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", server.local_addr().unwrap());
+        let (tell, asked) = std::sync::mpsc::channel();
+        let here = host.clone();
+        std::thread::spawn(move || {
+            for c in server.incoming() {
+                let mut c = BufReader::new(c.unwrap());
+                let mut first = String::new();
+                c.read_line(&mut first).unwrap();
+                let (mut len, mut line) = (0u64, String::new());
+                while c.read_line(&mut line).unwrap() > 2 {
+                    let l = line.to_ascii_lowercase();
+                    if let Some(n) = l.strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                std::io::copy(&mut c.by_ref().take(len), &mut std::io::sink()).unwrap();
+                let mut words = first.split(' ');
+                let (method, path) = (words.next().unwrap(), words.next().unwrap());
+                let (status, body) = answer(method, path);
+                let _ = tell.send(format!("{method} {path}"));
+                // Status 0: the connection is dropped with no answer.
+                if status > 0 {
+                    let _ = write!(
+                        c.get_mut(),
+                        "HTTP/1.1 {status} X\r\nx-goog-upload-url: {here}/send\r\n\
+                         connection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        (host, asked)
+    }
+
+    fn reader_of(host: &str) -> Reader {
+        Reader {
+            service: Service::Api(ApiKey("secret-key".into())),
+            model: "m".into(),
+            agent: ureq::Agent::new_with_defaults(),
+            files_host: host.into(),
+            wait: |_| {},
+            usage: Default::default(),
+        }
+    }
+
+    fn file(state: &str) -> String {
+        serde_json::json!({ "file": { "name": "files/a", "uri": "u", "state": state } }).to_string()
+    }
+
+    #[test]
+    fn a_file_uploaded_and_not_to_be_read_is_deleted_and_one_left_is_said() {
+        // What its state is asked to be, and what its deletion is answered.
+        for (state, delete, why, left) in [
+            ((200, "FAILED"), 200, "could not process", false),
+            ((200, "PROCESSING"), 200, "still PROCESSING", false),
+            // Its state cannot be read: it is there all the same.
+            ((403, ""), 200, "file state failed", false),
+            ((500, ""), 404, "file state failed", false),
+            ((403, ""), 403, "file state failed", true),
+        ] {
+            let (host, asked) = files_api(move |method, path| match (method, path) {
+                ("POST", "/send") => (200, file("PROCESSING")),
+                ("GET", _) => (state.0, file(state.1)),
+                ("DELETE", _) => (delete, "{}".into()),
+                _ => (200, "{}".into()),
+            });
+            let (got, undeleted) = reader_of(&host).upload(b"x", "video/mp4", "d");
+            let e = got.unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(undeleted.is_some(), left, "{undeleted:?}");
+            let last = asked.try_iter().last();
+            assert_eq!(last.as_deref(), Some("DELETE /v1beta/files/a"), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_whose_answer_was_lost_is_said_to_be_left() {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let (host, _asked) = files_api(move |_, path| match path {
+            "/send" if first.swap(false, std::sync::atomic::Ordering::SeqCst) => (0, String::new()),
+            "/send" => (200, file("ACTIVE")),
+            _ => (200, "{}".into()),
+        });
+        let reader = reader_of(&host);
+        let (got, left) = reader.upload(b"x", "video/mp4", "d");
+        let uploaded = got.unwrap();
+        assert!(left.unwrap().contains("lost"));
+        reader.delete(&uploaded).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_sent_with_the_key_to_google_alone() {
+        let r = reader_of(FILES_HOST);
+        for (url, google) in [
+            (
+                "https://generativelanguage.googleapis.com/upload?id=1",
+                true,
+            ),
+            ("https://storage.GoogleAPIs.com:443/x", true),
+            ("http://generativelanguage.googleapis.com/x", false),
+            ("https://googleapis.com.example.org/x", false),
+            ("https://evilgoogleapis.com/x", false),
+            ("https://example.org/.googleapis.com", false),
+            ("https://a.googleapis.com@example.org/", false),
+            ("https://example.org#.googleapis.com", false),
+        ] {
+            assert_eq!(r.is_google_s(url), google, "{url}");
+        }
+    }
+
+    /// Run again by the test below, as a process of its own to interrupt.
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_with_a_file_uploaded() {
+        if let Ok(host) = std::env::var("FDOC_TEST_INTERRUPTED") {
+            let _held = reader_of(&host).upload(b"x", "video/mp4", "d").0.unwrap();
+            // Asks once more, to say it holds it.
+            let _ = reader_of(&host).state(&_held);
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupted_run_deletes_what_it_uploaded() {
+        let (host, asked) = files_api(|_, path| match path {
+            "/send" => (200, file("ACTIVE")),
+            _ => (200, file("ACTIVE")),
+        });
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["interrupted_with_a_file_uploaded", "--nocapture"])
+            .env("FDOC_TEST_INTERRUPTED", &host)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let next = || {
+            asked
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+        };
+        while next() != "GET /v1beta/files/a" {}
+        let killed = std::process::Command::new("kill")
+            .args(["-INT", &run.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        assert_eq!(next(), "DELETE /v1beta/files/a");
+        assert_eq!(run.wait().unwrap().code(), Some(130));
+    }
+
     #[test]
     fn a_recording_is_sent_inline_with_its_schema_as_structured_output() {
         let schema = serde_json::json!({ "type": "OBJECT", "properties": {} });
@@ -955,6 +1241,8 @@ mod tests {
             service: api,
             model: "m".into(),
             agent: ureq::Agent::new_with_defaults(),
+            files_host: FILES_HOST.into(),
+            wait: std::thread::sleep,
             usage: Default::default(),
         };
         let (header, value) = reader.credential().ok().unwrap();

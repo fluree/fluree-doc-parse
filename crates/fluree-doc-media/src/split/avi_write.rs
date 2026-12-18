@@ -34,6 +34,8 @@ pub(crate) struct Stream<'a> {
     pub(crate) entry: &'a [u8],
     pub(crate) chunks: Vec<(&'a [u8], bool, u64)>,
     pub(crate) video: bool,
+    /// When its first chunk plays, in units of its clock ([`clock`]).
+    pub(crate) start: u32,
 }
 
 /// The most empty chunks written to keep a video's frames at their times,
@@ -93,7 +95,7 @@ pub(crate) fn write(streams: &[Stream<'_>], order: &[(usize, usize)]) -> Option<
         } else {
             s.chunks.len() as u64
         };
-        h[28..32].copy_from_slice(&0u32.to_le_bytes()); // dwStart
+        h[28..32].copy_from_slice(&s.start.to_le_bytes()); // dwStart
         h[32..36].copy_from_slice(&(length.min(u64::from(u32::MAX)) as u32).to_le_bytes());
         if s.video {
             if rate > 0 {

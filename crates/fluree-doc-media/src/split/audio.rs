@@ -13,11 +13,22 @@ use super::demux::{Codec, Pcm, Stream};
 use super::ogg;
 use crate::probe::Container;
 
+/// When the packets a file was made of are heard: each where its first
+/// byte lies in the file, and its time in the recording, in microseconds
+/// (below 0 for one only the decoder hears). A file of frames says how long
+/// they last, not when they are: a track that starts after its recording,
+/// or stops for a while, is joined without a trace of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Heard(pub(crate) Vec<(usize, i64)>);
+
 /// A track's sound as a file: its container and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Extracted {
     pub(crate) container: Container,
     pub(crate) bytes: Vec<u8>,
+    /// ffmpeg decoded it: not the packets the recording holds.
+    pub(crate) decoded: bool,
+    pub(crate) heard: Heard,
 }
 
 /// The sound of `s`, a track of `data`, as a file a model takes; or why
@@ -29,44 +40,36 @@ pub(crate) fn extract(data: &[u8], s: &Stream) -> Result<Extracted, String> {
             s.name
         ));
     }
-    let joined = || -> Vec<u8> {
-        let mut v = Vec::new();
-        for p in &s.packets {
-            v.extend_from_slice(&s.payload(data, p));
-        }
-        v
-    };
-    match s.codec {
-        Codec::Aac if s.framed => Ok(Extracted {
-            container: Container::Adts,
-            bytes: joined(),
-        }),
-        Codec::Aac => adts(data, s).map(|bytes| Extracted {
-            container: Container::Adts,
-            bytes,
-        }),
-        Codec::MpegAudio => Ok(Extracted {
-            container: Container::MpegAudio,
-            bytes: joined(),
-        }),
-        Codec::Opus => opus(data, s).map(|bytes| Extracted {
-            container: Container::Ogg,
-            bytes,
-        }),
-        Codec::Vorbis => vorbis(data, s).map(|bytes| Extracted {
-            container: Container::Ogg,
-            bytes,
-        }),
-        Codec::Flac => flac(data, s).map(|bytes| Extracted {
-            container: Container::Flac,
-            bytes,
-        }),
-        Codec::Pcm(pcm) => wav(data, s, pcm).map(|bytes| Extracted {
-            container: Container::Wav,
-            bytes,
-        }),
-        _ => Err(not_separated(&s.name)),
+    if s.mixed {
+        return Err(format!("its {} sound changes its format", s.name));
     }
+    let mut heard = Heard(Vec::with_capacity(s.packets.len()));
+    let h = &mut heard;
+    let (container, bytes) = match s.codec {
+        Codec::Aac if s.framed => (Container::Adts, joined(data, s, Vec::new(), h)),
+        Codec::Aac => (Container::Adts, adts(data, s, h)?),
+        Codec::MpegAudio => (Container::MpegAudio, joined(data, s, Vec::new(), h)),
+        Codec::Opus => (Container::Ogg, opus(data, s, h)?),
+        Codec::Vorbis => (Container::Ogg, vorbis(data, s, h)?),
+        Codec::Flac => (Container::Flac, flac(data, s, h)?),
+        Codec::Pcm(pcm) => (Container::Wav, wav(data, s, pcm, h)?),
+        _ => return Err(not_separated(&s.name)),
+    };
+    Ok(Extracted {
+        container,
+        bytes,
+        decoded: false,
+        heard,
+    })
+}
+
+/// The packets of `s` one after the other, after `out`.
+fn joined(data: &[u8], s: &Stream, mut out: Vec<u8>, heard: &mut Heard) -> Vec<u8> {
+    for p in &s.packets {
+        heard.0.push((out.len(), s.placed_us(p)));
+        out.extend_from_slice(&s.payload(data, p));
+    }
+    out
 }
 
 /// Why a codec's sound is not separated.
@@ -128,7 +131,7 @@ pub(crate) fn asc(config: &[u8]) -> Option<(u8, u8, u8)> {
 /// LC, SSR, LTP), a rate of its table, and a channel configuration of 1
 /// to 7: anything else (a program configuration element, USAC, a low
 /// delay object) is refused.
-fn adts(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
+fn adts(data: &[u8], s: &Stream, heard: &mut Heard) -> Result<Vec<u8>, String> {
     let (object, freq, channels) = asc(&s.config).ok_or("its AAC track states no configuration")?;
     if !(1..=4).contains(&object) {
         return Err(format!(
@@ -148,6 +151,7 @@ fn adts(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
         if len >= 1 << 13 {
             return Err("an AAC frame is longer than an ADTS frame can be".into());
         }
+        heard.0.push((out.len(), s.placed_us(p)));
         out.extend_from_slice(&[
             0xFF,
             0xF1,
@@ -170,7 +174,7 @@ const PAGES_A_SECOND: u64 = 4;
 /// Opus packets in Ogg: the identification header the track holds, a
 /// comment header, then the packets, each page's granule the samples (at
 /// 48 kHz) played by its end as the packets' tables of contents count them.
-fn opus(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
+fn opus(data: &[u8], s: &Stream, heard: &mut Heard) -> Result<Vec<u8>, String> {
     if !s.config.starts_with(b"OpusHead") || s.config.len() < 19 {
         return Err("its Opus track states no identification header".into());
     }
@@ -179,6 +183,10 @@ fn opus(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
     w.packet(&ogg::opus_tags(), 0, true);
     let (mut granule, mut paged) = (0u64, 0u64);
     for p in &s.packets {
+        // A page's first packet is the one it is timed by.
+        if granule == paged {
+            heard.0.push((w.out.len(), s.placed_us(p)));
+        }
         let packet = s.payload(data, p);
         granule += ogg::opus_samples(&packet).ok_or("an Opus packet states no duration")?;
         w.packet(&packet, granule, false);
@@ -193,7 +201,7 @@ fn opus(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
 /// Vorbis packets in Ogg: the three headers the track holds, then the
 /// packets, each granule the samples played by its end, from the packets'
 /// times (Vorbis' own block sizes would need its setup header decoded).
-fn vorbis(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
+fn vorbis(data: &[u8], s: &Stream, heard: &mut Heard) -> Result<Vec<u8>, String> {
     if s.headers.len() != 3 || !s.headers[0].starts_with(b"\x01vorbis") {
         return Err("its Vorbis track states no headers".into());
     }
@@ -209,6 +217,9 @@ fn vorbis(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
     w.packet(&s.headers[2], 0, true);
     let start = s.packets[0].time_us;
     let end = s.end_us();
+    // Its pages are timed by the packets' times already: where it starts
+    // is all they do not say.
+    heard.0.push((w.out.len(), s.placed_us(&s.packets[0])));
     let mut paged = 0u64;
     for (i, p) in s.packets.iter().enumerate() {
         let next = s
@@ -230,7 +241,7 @@ fn vorbis(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
 
 /// FLAC frames after `fLaC` and the track's metadata blocks, the last of
 /// them flagged so.
-fn flac(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
+fn flac(data: &[u8], s: &Stream, heard: &mut Heard) -> Result<Vec<u8>, String> {
     let blocks = &s.config;
     // STREAMINFO first.
     if blocks.first().map(|b| b & 0x7F) != Some(0) || blocks.len() < 4 + 34 {
@@ -259,15 +270,12 @@ fn flac(data: &[u8], s: &Stream) -> Result<Vec<u8>, String> {
         block[0] = (block[0] & 0x7F) | if i + 1 == kept.len() { 0x80 } else { 0 };
         out.extend(block);
     }
-    for p in &s.packets {
-        out.extend_from_slice(&s.payload(data, p));
-    }
-    Ok(out)
+    Ok(joined(data, s, out, heard))
 }
 
 /// PCM in a WAV file: little-endian, an 8-bit sample unsigned, as WAV lays
 /// them out; the samples otherwise as they are.
-fn wav(data: &[u8], s: &Stream, pcm: Pcm) -> Result<Vec<u8>, String> {
+fn wav(data: &[u8], s: &Stream, pcm: Pcm, heard: &mut Heard) -> Result<Vec<u8>, String> {
     let bytes_per = usize::from(pcm.bits / 8);
     let valid = if pcm.float {
         matches!(pcm.bits, 32 | 64)
@@ -297,9 +305,7 @@ fn wav(data: &[u8], s: &Stream, pcm: Pcm) -> Result<Vec<u8>, String> {
     out.extend_from_slice(b"data");
     out.extend(size32.to_le_bytes());
     let start = out.len();
-    for p in &s.packets {
-        out.extend_from_slice(&s.payload(data, p));
-    }
+    let mut out = joined(data, s, out, heard);
     let samples = &mut out[start..];
     if pcm.big_endian && bytes_per > 1 {
         for chunk in samples.chunks_exact_mut(bytes_per) {

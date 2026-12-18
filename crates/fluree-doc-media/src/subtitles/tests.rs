@@ -487,6 +487,15 @@ fn a_subtitle_file_named_for_a_recording_says_its_language_and_kind() {
     let sdh = n("talk.en.sdh.srt").unwrap();
     assert!(sdh.hearing_impaired && !sdh.forced);
     assert!(n("talk.fr.forced.vtt").unwrap().forced);
+    // Hindi alone, for the hard of hearing beside a language.
+    let hindi = n("talk.hi.srt").unwrap();
+    assert_eq!(hindi.language.as_deref(), Some("hi"));
+    assert!(!hindi.hearing_impaired);
+    for both in ["talk.en.hi.srt", "talk.hi.en.srt"] {
+        let name = n(both).unwrap();
+        assert_eq!(name.language.as_deref(), Some("en"), "{both}");
+        assert!(name.hearing_impaired, "{both}");
+    }
     for other in [
         "talk.txt",
         "talks.vtt",
@@ -850,6 +859,31 @@ fn hostile_matroska_cues_are_bounded_and_kept_in_time() {
         ),
         (Some(&1), Some(&1))
     );
+}
+
+#[test]
+fn no_more_tracks_are_read_than_a_recording_is_probed_for() {
+    let entry = |n: u64| {
+        let fields = [
+            uint_el(0xD7, n),
+            uint_el(0x83, 17),
+            el(0x86, b"S_TEXT/UTF8"),
+        ];
+        el(0xAE, &fields.concat())
+    };
+    let entries: Vec<u8> = (1..=100).flat_map(entry).collect();
+    let data = [
+        el(0x1A45_DFA3, &el(0x4282, b"matroska")),
+        el(0x1853_8067, &el(0x1654_AE6B, &entries)),
+    ]
+    .concat();
+    let mut gather = super::Gather {
+        cues: 0,
+        bytes: 0,
+        duration_ms: None,
+    };
+    let found = super::mkv::read(&data, &mut gather);
+    assert_eq!(found.tracks.len(), crate::probe::MAX_TRACKS);
 }
 
 #[test]

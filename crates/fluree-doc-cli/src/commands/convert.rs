@@ -871,11 +871,11 @@ fn address_space(limits: &str) -> Option<u64> {
         .ok()
 }
 
-/// The first flag given that names a single document.
 /// `found`, the files of a directory, without the subtitle files named for
 /// a recording among them (`fluree_doc_media::subtitles::sidecar_name`,
-/// forced ones aside): those are read with the recording, as its speech,
-/// not converted alone. Each is said on stderr.
+/// forced ones aside): they are its subtitles, of which it is read by those
+/// in the language spoken, and no documents of their own. Each is said on
+/// stderr.
 fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
     use fluree_doc_media::subtitles::sidecar_name;
     let recordings: Vec<&Path> = found
@@ -899,8 +899,9 @@ fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
             Some(r) => {
                 if !quiet {
                     eprintln!(
-                        "note: {} is read as the subtitles of {}, not converted alone \
-                         (--transcript model converts it alone)",
+                        "note: {} holds subtitles of {}, read with it where they are its \
+                         speech, and is not converted alone (--transcript model converts it \
+                         alone)",
                         p.display(),
                         r.display()
                     );
@@ -912,6 +913,7 @@ fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
     kept
 }
 
+/// The first flag given that names a single document.
 fn single_input_flag(args: &ConvertArgs) -> Option<&'static str> {
     [
         ("--doc-iri", args.doc_iri.is_some()),
@@ -1135,6 +1137,8 @@ fn media_answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<MediaAnsw
 #[derive(Clone, Copy)]
 struct Recording<'a> {
     data: &'a [u8],
+    /// The file that holds those bytes, for ffmpeg to read itself.
+    file: Option<&'a Path>,
     probe: &'a fluree_doc_media::Probe,
     /// The sound track read, where it holds several
     /// (`fluree_doc_media::SplitOptions::audio_track`).
@@ -1142,6 +1146,13 @@ struct Recording<'a> {
     /// What one call is sent: itself, or, of several sound tracks, the same
     /// with the one read alone. `None` where it cannot be written again so.
     whole: Option<(&'a [u8], &'a fluree_doc_media::Probe)>,
+}
+
+/// Whether another program that opens `path` reads what was read here: a file
+/// on disk, not a pipe, which is read already, nor a name for what this
+/// process has open (`/dev/stdin`, `/dev/fd/3`), which is another's there.
+fn decodable(path: &Path) -> bool {
+    path.is_file() && !["/dev", "/proc"].iter().any(|d| path.starts_with(d))
 }
 
 /// The sound track of a recording that is read, and its speech's language.
@@ -1240,6 +1251,9 @@ fn convert_media(
         }
         r => r.map_err(|e| e.to_string())?,
     };
+    // The file that holds those bytes, not the AIFF they were rewrapped from.
+    let rewrapped = matches!(data, std::borrow::Cow::Owned(_));
+    let file = src.path.filter(|p| !rewrapped && decodable(p));
     let data = &*data;
     if args.describe_shots && !probe.has_video() && !quiet {
         eprintln!("note: {stem}: a recording with no picture has no shots to describe");
@@ -1249,7 +1263,10 @@ fn convert_media(
     let sound = sound(&probe, stem, args, cfg.verbose, quiet)?;
     let ffmpeg = cfg.config.media.ffmpeg();
     let hearing = fluree_doc_media::hear::Hearing {
-        decoder: decoder(&ffmpeg, src),
+        decoder: fluree_doc_media::Decoder {
+            ffmpeg: ffmpeg.as_ref(),
+            path: file,
+        },
         audio_track: sound.track,
     };
     let tell = || spoken(data, &hearing, stem, cfg, args, quiet);
@@ -1328,6 +1345,7 @@ fn convert_media(
     };
     let recording = Recording {
         data,
+        file,
         probe: &probe,
         track: sound.track,
         whole: match (&alone, sound.track) {
@@ -1451,18 +1469,6 @@ fn heard(
         }
     }
     render(elements, src, args, Vec::new(), &notes)
-}
-
-/// What decodes the recording `src`: a file ffmpeg reads itself; a pipe given
-/// as one is read already.
-fn decoder<'a>(
-    ffmpeg: &'a Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error>,
-    src: &Source<'a>,
-) -> fluree_doc_media::Decoder<'a> {
-    fluree_doc_media::Decoder {
-        ffmpeg: ffmpeg.as_ref(),
-        path: src.path.filter(|p| p.is_file()),
-    }
 }
 
 /// The language a recording is spoken in, told by Whisper where this build
@@ -1856,7 +1862,10 @@ fn convert_split(
         media_answer(cfg, args)?;
     }
     let ffmpeg = cfg.config.media.ffmpeg();
-    let decoder = decoder(&ffmpeg, src);
+    let decoder = fluree_doc_media::Decoder {
+        ffmpeg: ffmpeg.as_ref(),
+        path: r.file,
+    };
     let split =
         match fluree_doc_media::split_with(r.data, &split_options(r, args, options), &decoder) {
             Ok(split) => split,
@@ -5188,6 +5197,15 @@ mod tests {
         assert!(!decides(vec![track(Some("en"), true, true)], false));
         assert!(!decides(vec![track(None, true, false)], false));
         assert!(!decides(vec![], false));
+    }
+
+    #[test]
+    fn another_program_is_given_no_name_of_what_this_one_has_open() {
+        assert!(decodable(Path::new(env!("CARGO_MANIFEST_PATH"))));
+        assert!(!decodable(Path::new("no such file")));
+        for open in ["/dev/stdin", "/dev/fd/0", "/proc/self/exe"] {
+            assert!(!decodable(Path::new(open)), "{open}");
+        }
     }
 
     // The bytes the PDF reader refuses are handed back as they were given,

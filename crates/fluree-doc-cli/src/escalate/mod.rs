@@ -48,12 +48,12 @@ pub(crate) fn read_image(
 /// set well past the slowest reading rather than near an image's.
 const MEDIA_TIMEOUT_SECS: u64 = 600;
 
-/// The configured model, as `fluree-doc-media` asks one: the recording sent
-/// inline as one part, the engine's prompt after it, the answer asked as
-/// JSON that follows the engine's schema.
 /// The largest recording uploaded through the Files API.
 pub(crate) use gemini::MAX_UPLOAD_BYTES;
 
+/// The configured model, as `fluree-doc-media` asks one: the recording sent
+/// inline as one part, the engine's prompt after it, the answer asked as
+/// JSON that follows the engine's schema.
 pub(crate) struct MediaReader {
     reader: gemini::Reader,
     model: String,
@@ -83,9 +83,9 @@ impl MediaReader {
         media: &[u8],
         request: &fluree_doc_media::Request,
     ) -> (Result<String, String>, Option<String>) {
-        let file = match self.reader.upload(media, request.mime, "fdoc recording") {
-            Ok(f) => f,
-            Err(e) => return (Err(format!("the upload failed: {e}")), None),
+        let (file, left) = match self.reader.upload(media, request.mime, "fdoc recording") {
+            (Ok(f), left) => (f, left),
+            (Err(e), left) => return (Err(format!("the upload failed: {e}")), left),
         };
         let answer = self
             .reader
@@ -99,7 +99,7 @@ impl MediaReader {
                 timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
             })
             .and_then(|a| a.ok_or_else(|| "the model answered nothing".into()));
-        (answer, self.reader.delete(&file).err())
+        (answer, self.reader.delete(&file).err().or(left))
     }
 }
 
