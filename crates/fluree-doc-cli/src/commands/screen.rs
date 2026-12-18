@@ -13,10 +13,12 @@ use crate::cli::{ConvertArgs, SplitHow};
 use crate::commands::common::TierConfig;
 use crate::commands::convert::{heard, read_media, split_options, Recording, Rendered, Source};
 use fluree_doc_media::hear::PICTURE_NOT_READ;
-use fluree_doc_media::{legible, merge_screen_text, time_frame_readings, FrameOptions, Split};
+use fluree_doc_media::{
+    legible, merge_screen_text, time_frame_readings, FrameOptions, Split, MIN_CONFIDENCE,
+};
 use fluree_doc_model::{budget, Element, Notes, OcrReading, ParseWarning};
 use fluree_doc_read::ImagesRead;
-use fluree_doc_vision::{OcrEngine, Pixels, WordReading};
+use fluree_doc_vision::{OcrEngine, OcrWord, Pixels, WordReading};
 use std::sync::Mutex;
 
 /// What reads the text a video shows, where nothing in the run does.
@@ -37,12 +39,39 @@ pub(super) fn readable(cfg: &TierConfig) -> bool {
 pub(super) fn legible_words(mut reading: WordReading) -> WordReading {
     // Scores on another scale say nothing here.
     let scored = reading.scores_out_of_range() == 0;
-    let words: Vec<(&str, Option<f64>)> = (reading.words.iter())
-        .map(|w| (w.text.as_str(), w.conf.filter(|_| scored)))
+    let sure = |w: &OcrWord| !scored || w.conf.is_none_or(|c| c >= MIN_CONFIDENCE);
+    // Told by its line: `at` is a word of `at noon`, alone it is texture.
+    let lines = lines(&reading.words);
+    let said: Vec<String> = (lines.iter())
+        .map(|l| {
+            let words = reading.words[l.clone()].iter().filter(|w| sure(w));
+            words.map(|w| w.text.as_str()).collect()
+        })
         .collect();
-    let mut keep = legible(&words).into_iter();
-    reading.words.retain(|_| keep.next().unwrap_or(false));
+    let said: Vec<_> = said.iter().map(|t| (t.as_str(), None)).collect();
+    let mut keep =
+        (lines.iter().zip(legible(&said))).flat_map(|(l, keep)| l.clone().map(move |_| keep));
+    (reading.words).retain(|w| keep.next().unwrap_or(false) && sure(w));
     reading
+}
+
+/// The place of `words` in lines, as an engine that reads word by word lists
+/// them: a word goes on the line of the one before it where it stands beside
+/// it, a space away. One that reads whole lines gives each a line of its own.
+fn lines(words: &[OcrWord]) -> Vec<std::ops::Range<usize>> {
+    let beside = |a: &OcrWord, b: &OcrWord| {
+        let ([_, a0, a1, a2], [b0, b1, _, b2]) = (a.bbox, b.bbox);
+        let height = (a2 - a0).min(b2 - b1);
+        a2.min(b2) - a0.max(b1) > height / 2.0 && (0.0..height).contains(&(b0 - a1))
+    };
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for i in 0..words.len() {
+        match out.last_mut() {
+            Some(l) if beside(&words[i - 1], &words[i]) => l.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
 }
 
 /// An OCR engine as it reads a video's frames ([`legible_words`]).
@@ -263,6 +292,35 @@ mod tests {
         );
         // Scored out of a hundred: no word is judged by its score.
         assert_eq!(texts(words(&[("Agenda", 97.0), ("Cxadg", 0.4)])).len(), 2);
+    }
+
+    #[test]
+    fn a_short_word_of_a_line_read_word_by_word_is_kept() {
+        let at = |t: &str, x: u32, y: u32, conf: f64| serde_json::json!({"text": t, "box": [x, y, x + 10 * t.len() as u32, y + 16], "conf": conf});
+        let read = |words: &[serde_json::Value]| -> Vec<String> {
+            let json = serde_json::json!({"width": 640, "height": 360, "words": words});
+            let read = WordReading::from_json(&json.to_string()).unwrap();
+            let kept = legible_words(read).words;
+            kept.into_iter().map(|w| w.text).collect()
+        };
+        let line = [
+            at("He", 20, 40, 0.97),
+            at("is", 46, 40, 0.96),
+            at("at", 72, 40, 0.95),
+            at("my", 98, 40, 0.96),
+            at("house", 124, 40, 0.98),
+        ];
+        assert_eq!(read(&line), ["He", "is", "at", "my", "house"]);
+        // Not one across the picture, nor one above.
+        let far = [
+            &line[..],
+            &[at("xj", 400, 40, 0.95), at("vv", 420, 90, 0.95)],
+        ]
+        .concat();
+        assert_eq!(read(&far).len(), 5);
+        // A word read unsurely is dropped from its line.
+        let unsure = [&line[..4], &[at("hovse", 124, 40, 0.5)]].concat();
+        assert_eq!(read(&unsure), ["He", "is", "at", "my"]);
     }
 
     #[test]

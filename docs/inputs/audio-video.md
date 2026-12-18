@@ -706,7 +706,9 @@ and reads a caption once in each frame. The rules below were set on [two
 films](../design/ffmpeg.md#reading-the-text-of-frames):
 
 - a line read with **less than 0.9** confidence is dropped, and one of one or
-  two letters unless as many longer ones are beside it, as in a table;
+  two letters unless as many longer ones are beside it, as in a table: `OK` or
+  `2°C` alone on the screen is not kept. Words an engine wrote one by one
+  (`--ocr-words`) are judged by the line they are on;
 - a text of under six letters read in one frame, and not in the frames within
   four seconds of it, is dropped;
 - the same text in one frame after another is **one element**, a character in
