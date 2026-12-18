@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A picture whose short side would be under 48 pixels once shrunk to be
+  described (a 3,000 × 150 ribbon, sent 768 × 38) is not sent
+  (`Declined::Thin`), judged from its header; a 48 × 100,000 strip was sent
+  as a line of pixels. `describe::settle` drops a request left without an
+  answer as `failed`, where a caller's short list of answers left it out
+  without a reading.
 - A picture is taken for text, and left to OCR rather than described, only
   when it *is* text: its lines of text hold half its ink or more, or cover
   0.15 of it with a quarter of its ink (a page, a letter, a screen, a form).

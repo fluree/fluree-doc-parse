@@ -176,6 +176,10 @@ impl Image {
 pub enum Declined {
     /// Under the floor a model is sent ([`fluree_doc_model::under_model_floor`]).
     Small { width: u32, height: u32 },
+    /// So long for its width that, shrunk to [`MAX_SENT_SIDE`], its short
+    /// side would be under the floor's ([`fluree_doc_model::MIN_SHORT_SIDE_PX`]):
+    /// a rule, a strip or a ribbon, which a model would be sent a line of.
+    Thin { width: u32, height: u32 },
     /// The pixel probe takes it for text: OCR's, not a description's.
     Text,
     /// A PDF page that is a scan, or an image the size of its page: OCR's
@@ -199,6 +203,15 @@ impl std::fmt::Display for Declined {
                 fluree_doc_model::MIN_SHORT_SIDE_PX,
                 fluree_doc_model::MIN_LONG_SIDE_PX
             ),
+            Declined::Thin { width, height } => {
+                let (w, h) = sent_size(*width, *height);
+                write!(
+                    f,
+                    "{width} × {height} pixels, {w} × {h} once shrunk to be sent, under the {} \
+                     pixels a short side needs",
+                    fluree_doc_model::MIN_SHORT_SIDE_PX
+                )
+            }
             Declined::Text => f.write_str("it looks like text, which OCR reads"),
             Declined::Scan => f.write_str("a scanned page, which OCR reads"),
             Declined::PastAllowance => {
@@ -271,14 +284,27 @@ fn within(width: u32, height: u32, cap: u32) -> (u32, u32) {
 /// encoded ([`encode`]).
 pub fn prepare(pixels: Pixels) -> Result<Image, Declined> {
     let (width, height) = (pixels.width, pixels.height);
-    if fluree_doc_model::under_model_floor(width, height) {
-        return Err(Declined::Small { width, height });
-    }
+    floor(width, height)?;
     let img = shrunk(pixels, MAX_SENT_SIDE).map_err(Declined::Unreadable)?;
     if looks_like_text(&img) {
         return Err(Declined::Text);
     }
     encoded_image(img).map_err(Declined::Unreadable)
+}
+
+/// Whether an image of `width` × `height` is above the floor a model is
+/// sent ([`Declined::Small`]), and stays above its short side once shrunk
+/// to be sent ([`Declined::Thin`]): a 3,000 × 150 ribbon would be sent
+/// 768 × 38, a 48 × 100,000 strip 1 × 768.
+fn floor(width: u32, height: u32) -> Result<(), Declined> {
+    if fluree_doc_model::under_model_floor(width, height) {
+        return Err(Declined::Small { width, height });
+    }
+    let (w, h) = sent_size(width, height);
+    if w.min(h) < fluree_doc_model::MIN_SHORT_SIDE_PX {
+        return Err(Declined::Thin { width, height });
+    }
+    Ok(())
 }
 
 /// Whether `img`, shrunk to be sent, is text ([`is_text`]).
@@ -372,10 +398,7 @@ pub fn text_lines_within(pixels: Pixels, cap: u32) -> Result<Option<TextLines>, 
 /// take its labels for text, and there is nothing OCR would read in it that
 /// the layer does not, so only the floor applies.
 pub fn prepare_drawing(pixels: Pixels) -> Result<Image, Declined> {
-    let (width, height) = (pixels.width, pixels.height);
-    if fluree_doc_model::under_model_floor(width, height) {
-        return Err(Declined::Small { width, height });
-    }
+    floor(pixels.width, pixels.height)?;
     encode(pixels).map_err(Declined::Unreadable)
 }
 
@@ -386,12 +409,7 @@ pub fn prepare_drawing(pixels: Pixels) -> Result<Image, Declined> {
 /// decoder's, not the image's.
 pub fn prepare_encoded(bytes: &[u8]) -> Result<Image, Declined> {
     let h = header(bytes).map_err(Declined::Unreadable)?;
-    if fluree_doc_model::under_model_floor(h.width, h.height) {
-        return Err(Declined::Small {
-            width: h.width,
-            height: h.height,
-        });
-    }
+    floor(h.width, h.height)?;
     prepare_decoded(decode(bytes).map_err(Declined::Unreadable)?)
 }
 
@@ -604,9 +622,17 @@ fn refuses(text: &str) -> bool {
 /// a refused one is: a description is added to a document, never in place
 /// of its own text, so a document whose descriptions failed is still the
 /// document, and says why its readings did.
+///
+/// A request with no answer (`answers` shorter than `requests`) is dropped
+/// as `failed`, not passed over: its reading says it was sent and nothing
+/// came back. Answers past the requests are ignored.
 pub fn settle(requests: Vec<Request>, answers: Vec<Answer>, model: Option<String>) -> Described {
     let mut out = Described::default();
-    for (r, answer) in requests.into_iter().zip(answers) {
+    let mut answers = answers.into_iter();
+    for r in requests {
+        let answer = answers
+            .next()
+            .unwrap_or_else(|| Err("no answer came back for it".to_string()));
         let got = match answer {
             Ok(text) => kept(text.as_deref()).map_err(str::to_string),
             Err(e) => Err(format!("failed: {e}")),

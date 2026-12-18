@@ -848,7 +848,8 @@ one document sends at most **64 pictures** and **32 MiB** of them, as
 encoded; past either, the rest are not sent, and counted in one note. A PDF's
 figures past the 64 are not cut from a render, nor past 64 more the pixel
 probe took for text (cut to be judged by the description's text rule). Each picture is shrunk to
-**768 pixels** on its long side, and a description longer than **1,500
+**768 pixels** on its long side, and one whose short side would then be
+under 48 pixels is not sent; a description longer than **1,500
 characters** is dropped. Measured: [Describing
 pictures](../design/image-description.md#the-cap-measured).
 

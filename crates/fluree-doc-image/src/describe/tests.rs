@@ -576,3 +576,46 @@ fn an_image_is_text_by_the_ink_its_lines_hold_or_the_area_they_cover() {
     // No lines, whatever their shares: not text.
     assert!(!is_text(&lines(0, 0.0, 0.0)));
 }
+
+#[test]
+fn a_ribbon_too_thin_once_shrunk_is_not_sent() {
+    // 3,000 × 150 is above the floor, but would be sent 768 × 38.
+    let why = prepare(photo(3000, 150)).unwrap_err();
+    assert_eq!(
+        why,
+        Declined::Thin {
+            width: 3000,
+            height: 150
+        }
+    );
+    assert!(why.to_string().contains("768 × 38"), "{why}");
+    // A panorama of 10 to 1 is sent, 768 × 77.
+    let sent = prepare(photo(2000, 200)).unwrap();
+    assert_eq!((sent.width, sent.height), (768, 77));
+    // Judged from the header alone, before decoding.
+    let strip = file(photo(4000, 60), image::ImageFormat::Png);
+    assert!(matches!(
+        prepare_encoded(&strip),
+        Err(Declined::Thin { .. })
+    ));
+}
+
+#[test]
+fn a_request_left_without_an_answer_is_dropped_as_failed() {
+    let request = |name: &str| Request {
+        figures: vec![format!("figure-0-{name}")],
+        image: name.into(),
+        page: None,
+        sent: prepare(photo(600, 450)).unwrap(),
+        prompt: prompt(None),
+    };
+    let d = settle(
+        vec![request("m1"), request("m2")],
+        vec![Ok(Some("A photograph of a field.".into()))],
+        None,
+    );
+    assert_eq!(d.elements.len(), 1);
+    let dropped: Vec<Option<&str>> = d.readings.iter().map(|r| r.dropped.as_deref()).collect();
+    assert_eq!(dropped, [None, Some("failed")]);
+    assert_eq!(d.dropped[0].0, "m2");
+}

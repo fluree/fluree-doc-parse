@@ -36,9 +36,10 @@ All three must hold:
 - **Not too small.** Under the floor a model is sent a document's picture,
   48 pixels on the short side or 400 on the long one
   (`fluree_doc_model::under_model_floor`, as for OCR by a model), a picture is
-  an icon, a rule, a bullet or a signature's logo. For an encoded picture
-  the floor is read from its header, before anything is decoded, so a
-  1 × 10,000 strip costs no decode.
+  an icon, a rule, a bullet or a signature's logo. Nor is a picture whose
+  short side would be under 48 pixels once shrunk to be sent (a 3,000 × 150
+  ribbon, sent 768 × 38). For an encoded picture both are read from its
+  header, before anything is decoded, so a 1 × 10,000 strip costs no decode.
 - **Not text.** A picture that *is* text (a page, a letter, a screenshot of
   a page, a form) is OCR's, or the escalation's, and a description of it
   would be a worse transcription. A chart, a diagram, a map or a photograph
@@ -114,8 +115,8 @@ rule this replaced, lines of text alone at 768 pixels:
 | A page laid out in columns, small text on colour | 0 | 0 | 0 | text | yes | yes |
 | Generated letter, photographed askew | 0 | 0 | 0 | text | yes | yes |
 
-One more was not sent by its size: a 320 × 320 column chart, under the
-floor.
+Two more were not sent by their size: a 320 × 320 column chart, under the
+floor, and a 1920 × 110 strip of bars, 768 × 44 once shrunk.
 
 Every chart, diagram and photograph is described (the rule before turned
 away nine of the sixteen charts and diagrams in the table); every page, letter, memo,
@@ -207,7 +208,9 @@ is:
 - `refused`: it opens as a refusal does (`I can't`, `I'm sorry`, …);
 - `invalid`: longer than 1,500 characters, a transcription or a ramble,
   dropped rather than cut;
-- `failed`: the call failed, or the reader could not be opened.
+- `failed`: the call failed, the reader could not be opened, or no answer
+  came back for the request (a caller that settles fewer answers than it
+  was given requests).
 
 A dropped answer makes no element: a figure nobody described and one whose
 description failed are told apart by the reading alone.
@@ -222,5 +225,6 @@ description failed are told apart by the reading alone.
 | An animated GIF, an EMF, a WebP placed in a document | not decoded; left out quietly, as a format a model is not sent |
 | A CMYK JPEG | decoded to RGB and sent as any other |
 | A 20,000 × 2,000 panorama | shrunk to 768 × 77 and sent |
+| A 3,000 × 150 ribbon | would be sent 768 × 38: not sent, from its header |
 | A PDF of 50 pages of 10 photographs | 64 sent, the 436 others counted in one note, none of them cut from a render |
 | A PDF of 500 screenshots of pages and 10 photographs | the photographs sent; at most 64 screenshots cut and judged, the rest counted |
