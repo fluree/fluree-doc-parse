@@ -12,8 +12,8 @@ fluree-doc-ffmpeg.workspace = true
 fluree-doc-model.workspace = true
 # Speech becomes turns as a caption file's cues do.
 fluree-doc-transcript.workspace = true
-# What a local speech engine hears comes in its segments; the decoder and
-# the engine only behind the features below.
+# What hears a recording on the machine (`hear`): an engine's interface, and
+# Whisper behind the feature below.
 fluree-doc-speech.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,8 +23,5 @@ flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [features]
-# A recording's sound decoded (symphonia, MPL-2.0) and heard by a caller's
-# local speech engine (`hear`).
-decode = ["fluree-doc-speech/decode"]
-# And Whisper, the built-in engine (whisper.cpp, its models loaded at run time).
-whisper = ["decode", "fluree-doc-speech/whisper"]
+# Whisper, the built-in engine (whisper.cpp, its models loaded at run time).
+whisper = ["fluree-doc-speech/whisper"]

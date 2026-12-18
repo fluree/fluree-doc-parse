@@ -463,3 +463,71 @@ fn undeclared_speech_takes_the_default_subtitles_and_says_so() {
     let (_, err) = ok(&convert(&dir, &file, &["--audio-language", "en"]));
     assert!(!err.contains("SpeechLanguageUnknown"), "{err}");
 }
+
+/// A recording past the size from which it is read where it lies, not held:
+/// a WAV whose silence is a hole in the file.
+#[test]
+fn a_large_recording_is_read_where_it_lies() {
+    let d = workdir("large", &[]);
+    let data: u32 = 80 << 20;
+    let mut head = Vec::new();
+    head.extend(b"RIFF");
+    head.extend((36 + data).to_le_bytes());
+    head.extend(b"WAVEfmt ");
+    head.extend(16u32.to_le_bytes());
+    head.extend([1, 0, 1, 0]);
+    head.extend(48_000u32.to_le_bytes());
+    head.extend(96_000u32.to_le_bytes());
+    head.extend([2, 0, 16, 0]);
+    head.extend(b"data");
+    head.extend(data.to_le_bytes());
+    let wav = d.join("long.wav");
+    std::fs::write(&wav, head).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&wav).unwrap();
+    file.set_len(44 + u64::from(data)).unwrap();
+    std::fs::write(
+        d.join("long.srt"),
+        "1\n00:00:01,000 --> 00:13:00,000\nOne long sentence.\n",
+    )
+    .unwrap();
+    let (out, _) = ok(&convert(&d, &wav, &["-f", "md"]));
+    assert!(out.contains("One long sentence."), "{out}");
+}
+
+/// The whole of what Whisper does for a recording, on a real model:
+/// ignored by `cargo test`, as `fluree-doc-speech`'s
+/// `tests/whisper_engine.rs`, and run the same way.
+#[cfg(feature = "whisper")]
+#[test]
+#[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
+fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
+    assert!(ffmpeg(), "the sound is decoded by ffmpeg");
+    let d = workdir("whisper", &[]);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fluree-doc-speech/tests/fixtures/speech-subtitled.mkv");
+    // Its sound says no language, its default track is French: heard, it is
+    // English, and that track is read.
+    let (out, err) = ok(&convert(&d, &file, &["-f", "md"]));
+    assert!(out.contains("The harbour opens"), "{out}{err}");
+    assert!(err.contains("its speech is in en"), "{err}");
+    // Said, it is not listened for.
+    let (out, err) = ok(&convert(&d, &file, &["-f", "md", "--audio-language", "fr"]));
+    assert!(out.contains("Le port ouvre"), "{out}");
+    assert!(!err.contains("as Whisper hears it"), "{err}");
+    // No model is configured, so the speech itself is Whisper's to hear.
+    let (out, _) = ok(&convert(
+        &d,
+        &file,
+        &["-f", "doco", "--transcript", "model"],
+    ));
+    assert!(out.contains("\"engine\": \"whisper\""), "{out}");
+    assert!(out.contains("\"decoder\": \"ffmpeg "), "{out}");
+    assert!(out.contains("noon"), "{out}");
+    // Without ffmpeg the language is not told, and the default is taken.
+    let (out, err) = ok(&fdoc_without_ffmpeg(
+        &d,
+        &["convert", file.to_str().unwrap(), "-f", "md"],
+    ));
+    assert!(out.contains("Le port ouvre"), "{out}");
+    assert!(err.contains("the language it is in is not told"), "{err}");
+}

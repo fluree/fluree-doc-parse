@@ -934,9 +934,39 @@ fn convert_path(
 ) -> Result<Rendered, String> {
     // What the OCR engine says about an image it reads names this file.
     let _doc = super::ocr::Reading::of(path);
+    if let Some(recording) = mapped(path)? {
+        let src = Source::file(path, slot, &recording, args);
+        return fluree_doc_model::budget::converting_to(output_of(args.format), || {
+            convert_media(&recording, &src, cfg, args, quiet)
+        });
+    }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let src = Source::file(path, slot, &data, args);
     convert_source(path, data, &src, cfg, args, plan, pages, quiet)
+}
+
+/// A file from which a recording is read where it lies: 64 MiB. A smaller
+/// one is held, as every other input is.
+const MAPPED: u64 = 64 << 20;
+
+/// The file at `path` mapped, where it is a recording past [`MAPPED`]: hours
+/// of sound take gigabytes uncompressed, and neither its container's reader
+/// nor ffmpeg, which is given its path, needs more of it than a few pages at
+/// a time. The system takes the pages back as it needs them.
+fn mapped(path: &Path) -> Result<Option<memmap2::Mmap>, String> {
+    // Looked at before it is opened: a named pipe opened and closed again
+    // would lose its writer.
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() <= MAPPED {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    // SAFETY: the bytes are only read. Nothing keeps another process from
+    // writing the file meanwhile: its new bytes are then read, which every
+    // reader here takes as it takes any input, and a file made shorter ends
+    // this process by a signal, as it ends any program that maps its input.
+    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+    Ok((common::input_kind(path, &map) == Kind::Media).then_some(map))
 }
 
 /// Convert `data`, named by `path` (whose extension may say what it is),
@@ -1217,7 +1247,13 @@ fn convert_media(
     // Its speech from its subtitles where they hold it: read with no call,
     // the model asked only for a video's picture, where that is asked for.
     let sound = sound(&probe, stem, args, cfg.verbose, quiet)?;
-    let subtitles = subtitled(data, &probe, &sound, src, args, cfg.verbose, quiet)?;
+    let ffmpeg = cfg.config.media.ffmpeg();
+    let hearing = fluree_doc_media::hear::Hearing {
+        decoder: decoder(&ffmpeg, src),
+        audio_track: sound.track,
+    };
+    let tell = || spoken(data, &hearing, stem, cfg, args, quiet);
+    let subtitles = subtitled(data, &probe, &sound, &tell, src, args, cfg.verbose, quiet)?;
     let subtitles = subtitles.as_ref();
     if let Some(said) = subtitles {
         let picture = probe.has_video() && (args.on_screen || args.describe_shots);
@@ -1244,7 +1280,7 @@ fn convert_media(
         }
     }
     if let Some(whisper) = whisper {
-        let reading = super::hear::hear(data, stem, args, &whisper, cfg.verbose, quiet)?;
+        let reading = super::hear::hear(data, stem, &hearing, args, &whisper, cfg.verbose, quiet)?;
         return Ok(render(
             reading.elements,
             src,
@@ -1417,16 +1453,56 @@ fn heard(
     render(elements, src, args, Vec::new(), &notes)
 }
 
+/// What decodes the recording `src`: a file ffmpeg reads itself; a pipe given
+/// as one is read already.
+fn decoder<'a>(
+    ffmpeg: &'a Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error>,
+    src: &Source<'a>,
+) -> fluree_doc_media::Decoder<'a> {
+    fluree_doc_media::Decoder {
+        ffmpeg: ffmpeg.as_ref(),
+        path: src.path.filter(|p| p.is_file()),
+    }
+}
+
+/// The language a recording is spoken in, told by Whisper where this build
+/// has it and its model is named (`hear::teller`), whatever then reads the
+/// speech: said on stderr, with why where it could not be told.
+fn spoken(
+    data: &[u8],
+    hearing: &fluree_doc_media::hear::Hearing<'_>,
+    stem: &str,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    quiet: bool,
+) -> Option<String> {
+    let whisper = super::hear::teller(cfg, args)?;
+    let told = super::hear::language(data, hearing, &whisper);
+    if !quiet {
+        match &told {
+            Ok(Some(l)) => eprintln!("note: {stem}: its speech is in {l}, as Whisper hears it"),
+            Ok(None) => eprintln!("note: {stem}: Whisper could not tell the language it is in"),
+            Err(e) => eprintln!("note: {stem}: the language it is in is not told: {e}"),
+        }
+    }
+    told.ok().flatten()
+}
+
 /// A recording's speech read from its subtitles, where `--transcript` and
 /// what there is say so (`fluree_doc_media::subtitles`), in this order:
 /// the file `--subtitles` names; else a WebVTT or SubRip file named for it
 /// beside it (`subtitles::sidecar`); else the text track of its container
 /// `subtitles::select` chooses (`--transcript subtitles`: any track read,
 /// `subtitles::select_any`). `None` where the model reads its speech.
+///
+/// The speech's language is the one of `sound`; where it has none and the
+/// subtitles there declare theirs, the one `tell` hears.
+#[allow(clippy::too_many_arguments)]
 fn subtitled(
     data: &[u8],
     probe: &fluree_doc_media::Probe,
     sound: &Sound,
+    tell: &dyn Fn() -> Option<String>,
     src: &Source,
     args: &ConvertArgs,
     verbose: bool,
@@ -1462,7 +1538,7 @@ fn subtitled(
     }
     let mut found = subs::subtitles(data);
     found.audio_language = sound.language.clone();
-    if let Some(dir) = src.path.and_then(Path::parent) {
+    let beside = src.path.and_then(Path::parent).map(|dir| {
         let dir = if dir.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -1476,6 +1552,28 @@ fn subtitled(
                     .collect()
             })
             .unwrap_or_default();
+        (dir, files)
+    });
+    // Heard only where it decides something: subtitles that say their
+    // language, and none named for the recording alone.
+    if found.audio_language.is_none() && found.has_audio {
+        let named: Vec<_> = beside
+            .iter()
+            .flat_map(|(_, files)| files)
+            .filter_map(|f| subs::sidecar_name(stem, f))
+            .filter(|n| !n.forced)
+            .collect();
+        let settled = named.iter().any(|n| n.language.is_none());
+        let declared = !named.is_empty()
+            || found
+                .tracks
+                .iter()
+                .any(|t| t.language.is_some() && !t.forced && !t.cues.is_empty());
+        if declared && !settled {
+            found.audio_language = tell();
+        }
+    }
+    if let Some((dir, files)) = beside {
         if let Some((name, named)) = subs::sidecar(stem, &files, found.audio_language.as_deref()) {
             let read = std::fs::read(dir.join(name))
                 .map_err(|e| e.to_string())
@@ -1723,12 +1821,7 @@ fn convert_split(
         media_answer(cfg, args)?;
     }
     let ffmpeg = cfg.config.media.ffmpeg();
-    let decoder = fluree_doc_media::Decoder {
-        ffmpeg: ffmpeg.as_ref(),
-        // A file ffmpeg reads itself; a pipe given as one is read already,
-        // and an AIFF is not the WAV it was rewrapped as.
-        path: src.path.filter(|p| p.is_file()),
-    };
+    let decoder = decoder(&ffmpeg, src);
     let split =
         match fluree_doc_media::split_with(r.data, &split_options(r, args, options), &decoder) {
             Ok(split) => split,

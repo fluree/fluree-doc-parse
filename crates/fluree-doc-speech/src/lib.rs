@@ -11,18 +11,15 @@
 //! - the walk that feeds an engine a recording of any length in windows
 //!   ([`transcribe`]), so its memory is bounded by the window, not the
 //!   recording, and the time it takes by [`Options::max_duration_ms`];
-//! - with the `decode` feature, the sound of an audio or video file decoded
-//!   and resampled to those samples ([`decode`], through symphonia and
-//!   rubato);
+//! - the language of a recording's speech, from its first thirty seconds
+//!   ([`detect_language`]);
 //! - with the `whisper` feature, a built-in engine ([`whisper::WhisperEngine`]):
 //!   whisper.cpp through `whisper-rs`, its model a ggml file loaded at run
 //!   time from a path, never built in.
 //!
-//! Placing what was heard as a document's elements is `fluree-doc-media`'s
-//! job, as it is for a model's answer.
+//! Decoding a recording to those samples, and placing what was heard as a
+//! document's elements, are `fluree-doc-media`'s job.
 
-#[cfg(feature = "decode")]
-pub mod decode;
 #[cfg(feature = "whisper")]
 pub mod whisper;
 
@@ -110,6 +107,21 @@ pub trait SpeechEngine: Send + Sync {
     /// from the first sample.
     fn hear(&self, samples: &[f32], language: Option<&str>) -> Result<Heard, String>;
 
+    /// Where `samples` hold speech, `[start, end)` each, in order. By
+    /// default each tenth of a second that is not silence, which music and
+    /// noise are not; an engine with a detector says better.
+    fn speech(&self, samples: &[f32]) -> Result<Vec<(usize, usize)>, String> {
+        Ok(loud(samples))
+    }
+
+    /// The language spoken in `speech`, samples of speech alone, as
+    /// [`Heard::language`] names it; `None` where the engine detects none,
+    /// or is not sure.
+    fn language_of(&self, speech: &[f32]) -> Result<Option<String>, String> {
+        let _ = speech;
+        Ok(None)
+    }
+
     /// The most memory, in bytes, the engine may hold while it hears
     /// `samples` samples: what a caller running other work beside it sets
     /// aside. None of note by default.
@@ -119,8 +131,8 @@ pub trait SpeechEngine: Send + Sync {
     }
 }
 
-/// Where the samples come from: a decoded file ([`decode::Decoder`]), or
-/// samples already in memory ([`Samples`]).
+/// Where the samples come from: a recording being decoded
+/// (`fluree_doc_media::hear`), or samples already in memory ([`Samples`]).
 pub trait PcmSource {
     /// Append at most `max` samples ([`SAMPLE_RATE`], mono) to `out`, and
     /// say how many; `0` once there are no more.
@@ -380,6 +392,61 @@ pub fn transcribe(
     Ok(out)
 }
 
+/// The loudest a sample of sound with nothing in it reaches: -60 dBFS.
+pub(crate) const SILENT_PEAK: f32 = 0.001;
+
+/// The tenths of a second of `samples` that are not silence.
+fn loud(samples: &[f32]) -> Vec<(usize, usize)> {
+    const PIECE: usize = SAMPLE_RATE as usize / 10;
+    samples
+        .chunks(PIECE)
+        .enumerate()
+        .filter(|(_, piece)| piece.iter().any(|s| s.abs() > SILENT_PEAK))
+        .map(|(k, piece)| (k * PIECE, k * PIECE + piece.len()))
+        .collect()
+}
+
+/// The speech a language is told from: thirty seconds, what Whisper reads
+/// at once.
+const LANGUAGE_MS: u64 = 30_000;
+
+/// How far into a recording speech is looked for to tell its language: ten
+/// minutes, past any opening music.
+const LANGUAGE_WITHIN_MS: u64 = 10 * 60 * 1000;
+
+/// The language spoken in what `source` holds, told by `engine` from the
+/// first thirty seconds of speech ([`SpeechEngine::speech`]) in its first
+/// ten minutes; `None` where there is none, or the engine is not sure.
+///
+/// Held: a minute decoded, and the speech found.
+pub fn detect_language(
+    source: &mut dyn PcmSource,
+    engine: &dyn SpeechEngine,
+) -> Result<Option<String>, SpeechError> {
+    let want = (LANGUAGE_MS * PER_MS) as usize;
+    let minute = 60 * SAMPLE_RATE as usize;
+    let mut speech: Vec<f32> = Vec::with_capacity(want);
+    let mut buf: Vec<f32> = Vec::with_capacity(minute);
+    let (mut decoded, mut ended) = (0u64, false);
+    while !ended && speech.len() < want && decoded < LANGUAGE_WITHIN_MS * PER_MS {
+        buf.clear();
+        while !ended && buf.len() < minute {
+            let room = minute - buf.len();
+            ended = source.read(&mut buf, room)? == 0;
+        }
+        decoded += buf.len() as u64;
+        for (a, b) in engine.speech(&buf).map_err(SpeechError::Engine)? {
+            let b = b.min(buf.len()).min(a + want - speech.len());
+            speech.extend_from_slice(buf.get(a..b).unwrap_or_default());
+        }
+    }
+    // Under a second says nothing to tell it by.
+    if speech.len() < SAMPLE_RATE as usize {
+        return Ok(None);
+    }
+    engine.language_of(&speech).map_err(SpeechError::Engine)
+}
+
 /// `s` with its whitespace collapsed and its control characters gone.
 fn clean(s: &str) -> String {
     s.split(|c: char| c.is_whitespace() || c.is_control())
@@ -613,6 +680,50 @@ mod tests {
         for bad in ["French", "e", "en-US", "EN", "e\0"] {
             assert!(o.clone().with_language(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// Says how much speech it was given to tell a language from.
+    struct Telling(Mutex<Vec<usize>>);
+
+    impl SpeechEngine for Telling {
+        fn name(&self) -> &str {
+            "telling"
+        }
+        fn hear(&self, _: &[f32], _: Option<&str>) -> Result<Heard, String> {
+            unreachable!("nothing is heard to tell a language")
+        }
+        fn language_of(&self, speech: &[f32]) -> Result<Option<String>, String> {
+            assert!(speech.iter().all(|s| *s != 0.0), "silence is left out");
+            self.0.lock().unwrap().push(speech.len());
+            Ok(Some("fr".into()))
+        }
+    }
+
+    #[test]
+    fn a_language_is_told_from_the_first_thirty_seconds_of_speech() {
+        let seconds = |n: usize, v: f32| vec![v; n * SAMPLE_RATE as usize];
+        // A minute and a half of silence, then speech on both sides of a pause.
+        let pcm = [
+            seconds(90, 0.0),
+            seconds(20, 0.1),
+            seconds(15, 0.0),
+            seconds(40, 0.1),
+        ]
+        .concat();
+        let engine = Telling(Mutex::new(Vec::new()));
+        let l = detect_language(&mut Samples::new(&pcm), &engine).unwrap();
+        assert_eq!(l.as_deref(), Some("fr"));
+        assert_eq!(*engine.0.lock().unwrap(), [30 * SAMPLE_RATE as usize]);
+        // No speech, or not within ten minutes: none is told, or asked.
+        for pcm in [
+            seconds(5, 0.0),
+            [seconds(601, 0.0), seconds(40, 0.1)].concat(),
+        ] {
+            let l = detect_language(&mut Samples::new(&pcm), &engine).unwrap();
+            // Ten minutes and a second are decoded by whole minutes.
+            assert_eq!(l, None);
+        }
+        assert_eq!(engine.0.lock().unwrap().len(), 1);
     }
 
     #[test]

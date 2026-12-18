@@ -42,6 +42,12 @@ ffmpeg -f lavfi -i testsrc=size=64x48:rate=5:duration=2 -c:v libx264 -preset ult
     -g 5 -movflags frag_keyframe+empty_moov -an fragmented.mp4
 ```
 
+`tone-he.m4a` is `tone.m4a` with its `AudioSpecificConfig` signalling
+HE-AAC: the last byte of `15 88 56 e5 00` made `c0` (spectral band
+replication, 16 kHz). No encoder of HE-AAC is free to ship, so its packets
+carry no replication data: it is decoded as HE-AAC, at twice its core's
+rate, with nothing in the upper band.
+
 `live.webm` is written as a browser's `MediaRecorder` writes one: the
 segment's and the clusters' sizes unknown, no duration. `fragmented.mp4`
 times its samples in movie fragments only.

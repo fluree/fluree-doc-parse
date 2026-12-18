@@ -38,6 +38,7 @@ mod chunk;
 pub(crate) mod demux;
 mod flv;
 mod frames;
+pub(crate) use frames::input;
 pub(crate) mod mkv;
 mod mp4_write;
 mod ogg;

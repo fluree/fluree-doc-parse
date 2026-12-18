@@ -232,6 +232,16 @@ pub(crate) fn key(declared: &str) -> Option<String> {
     }
 }
 
+/// The same language by its two-letter ISO 639-1 code, where it has one.
+pub(crate) fn short(declared: &str) -> Option<String> {
+    let key = key(declared)?;
+    let one = CODES
+        .iter()
+        .find(|(_, t, _)| *t == key)
+        .map(|(one, ..)| *one);
+    Some(one.map_or(key, String::from))
+}
+
 /// Both declarations name a language, and the same one.
 pub fn same_language(a: &str, b: &str) -> bool {
     matches!((key(a), key(b)), (Some(x), Some(y)) if x == y)

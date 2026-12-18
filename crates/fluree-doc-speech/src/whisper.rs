@@ -26,7 +26,7 @@
 //! a recording with long silences and keeps Whisper from writing words
 //! into them.
 
-use crate::{Heard, Segment, SpeechEngine};
+use crate::{Heard, Segment, SpeechEngine, SILENT_PEAK};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
@@ -293,6 +293,11 @@ impl WhisperEngine {
         })
     }
 
+    /// The turn to run whisper.cpp, held while it runs.
+    fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The detector heard with, if any, by its pinned name.
     pub fn vad(&self) -> Option<&str> {
         self.vad.as_ref().map(|v| v.name)
@@ -343,14 +348,13 @@ impl SpeechEngine for WhisperEngine {
         if samples.iter().all(|s| s.abs() <= SILENT_PEAK) {
             return Ok(nothing());
         }
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = self.turn();
         // With a detector, only what holds speech is heard, its stretches
         // put end to end; their times are mapped back after.
         let (heard, map) = match &self.detector {
             None => (std::borrow::Cow::Borrowed(samples), None),
             Some(d) => {
-                let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
-                let regions = speech_regions(&mut d, samples)?;
+                let regions = speech_regions(d, samples)?;
                 if regions.is_empty() {
                     return Ok(nothing());
                 }
@@ -425,6 +429,36 @@ impl SpeechEngine for WhisperEngine {
         })
     }
 
+    /// With the detector, what it finds; else what is not silence.
+    fn speech(&self, samples: &[f32]) -> Result<Vec<(usize, usize)>, String> {
+        match &self.detector {
+            Some(d) => speech_regions(d, samples),
+            None => Ok(crate::loud(samples)),
+        }
+    }
+
+    /// Whisper's own guess, where it gives it [`LANGUAGE_SURE`] or more. A
+    /// `.en` model knows one language, and tells none.
+    fn language_of(&self, speech: &[f32]) -> Result<Option<String>, String> {
+        if !self.multilingual() {
+            return Ok(None);
+        }
+        let _turn = self.turn();
+        let mut state = self
+            .ctx
+            .create_state()
+            .map_err(|e| format!("whisper.cpp could not make a state: {e}"))?;
+        let (id, sure) = state
+            .pcm_to_mel(speech, self.threads)
+            .and_then(|()| state.lang_detect(0, self.threads))
+            .map_err(|e| format!("whisper.cpp could not tell the language: {e}"))?;
+        let sure = usize::try_from(id).ok().and_then(|id| sure.get(id));
+        Ok(sure
+            .filter(|p| **p >= LANGUAGE_SURE)
+            .and_then(|_| whisper_rs::get_lang_str(id))
+            .map(String::from))
+    }
+
     /// The model file, and what hearing a window holds beside it
     /// ([`STATE_MEMORY`]), with the window's own samples.
     fn most_memory(&self, samples: usize) -> u64 {
@@ -442,6 +476,11 @@ impl SpeechEngine for WhisperEngine {
         self.model.bytes + state + window
     }
 }
+
+/// The share of Whisper's guesses a language must have to be told. Under
+/// it, the sound is music, noise or too short: a subtitle track chosen by a
+/// wrong guess is worse than one chosen by none.
+const LANGUAGE_SURE: f32 = 0.5;
 
 /// Whisper's own test of a stretch it heard nothing in: the model rates
 /// it as likely no speech and its words as unlikely. OpenAI's reference
@@ -473,19 +512,16 @@ fn no_speech(seg: &whisper_rs::WhisperSegment<'_>) -> bool {
 /// words ([`no_speech`]). Speech is rated under 0.01.
 const NO_SPEECH_SURE: f32 = 0.9;
 
-/// The loudest a sample of sound with nothing in it reaches: -60 dBFS. A
-/// window no louder is not given to Whisper, which writes words into
-/// silence.
-const SILENT_PEAK: f32 = 0.001;
-
 /// The stretches of `samples` holding speech, as the detector finds them,
 /// each widened by [`SPEECH_PAD_MS`] and those that then touch joined: in
 /// samples, `[start, end)`.
 fn speech_regions(
-    detector: &mut WhisperVadContext,
+    detector: &Mutex<WhisperVadContext>,
     samples: &[f32],
 ) -> Result<Vec<(usize, usize)>, String> {
     let found = detector
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .segments_from_samples(WhisperVadParams::new(), samples)
         .map_err(|e| format!("the voice activity detector failed: {e}"))?;
     let pad = (SPEECH_PAD_MS * 16) as usize;

@@ -8,13 +8,16 @@
 //!   cargo test -p fluree-doc-speech --features whisper --test whisper_engine -- --ignored
 //! ```
 //!
+//! The fixtures are decoded by the ffmpeg installed, which they need.
 //! `FDOC_WHISPER_VAD` is optional; the tests that need it say so and pass
 //! without it.
 #![cfg(feature = "whisper")]
 
-use fluree_doc_speech::decode::{open, Limits};
+use fluree_doc_ffmpeg::{Demuxer, Ffmpeg, Input, Track};
 use fluree_doc_speech::whisper::{WhisperEngine, WhisperOptions};
-use fluree_doc_speech::{transcribe, Options, Samples, SpeechEngine, Transcript, SAMPLE_RATE};
+use fluree_doc_speech::{
+    detect_language, transcribe, Options, Samples, SpeechEngine, Transcript, SAMPLE_RATE,
+};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -46,20 +49,27 @@ fn engine(vad: bool) -> &'static WhisperEngine {
     PLAIN.get_or_init(|| WhisperEngine::open(&model(), &options(None)).unwrap())
 }
 
-fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name),
-    )
-    .unwrap()
+/// The sound of a fixture, decoded.
+fn sound(name: &str) -> Vec<f32> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let ffmpeg = Ffmpeg::find(None, Default::default()).unwrap();
+    let demuxer = if name.ends_with(".mp3") {
+        Demuxer::Mp3
+    } else {
+        Demuxer::Mov
+    };
+    let input = Input::file(&path, demuxer);
+    let mut pcm = ffmpeg.pcm(&input, Track::Nth(0), 60_000).unwrap();
+    let mut out = Vec::new();
+    while pcm.read(&mut out).unwrap() > 0 {}
+    out
 }
 
 fn heard(name: &str, vad: bool) -> Transcript {
-    let data = fixture(name);
-    let ext = name.rsplit('.').next().unwrap();
-    let mut source = open(&data, Some(ext), Limits::default()).unwrap();
-    transcribe(&mut source, engine(vad), &Options::default()).unwrap()
+    let pcm = sound(name);
+    transcribe(&mut Samples::new(&pcm), engine(vad), &Options::default()).unwrap()
 }
 
 fn words(t: &Transcript) -> String {
@@ -107,10 +117,9 @@ fn spoken_words_are_heard_in_english_and_timed_within_the_recording() {
 #[test]
 #[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
 fn the_language_asked_for_is_the_one_heard_in() {
-    let data = fixture("speech.mp3");
-    let mut source = open(&data, Some("mp3"), Limits::default()).unwrap();
+    let pcm = sound("speech.mp3");
     let o = Options::default().with_language(Some("en")).unwrap();
-    let t = transcribe(&mut source, engine(false), &o).unwrap();
+    let t = transcribe(&mut Samples::new(&pcm), engine(false), &o).unwrap();
     assert_eq!(t.language.as_deref(), Some("en"));
     let e = engine(false).hear(&[0.0; 16_000], Some("xx")).unwrap_err();
     assert!(e.contains("not a language Whisper knows"), "{e}");
@@ -148,11 +157,7 @@ fn silence_is_heard_as_no_speech() {
 fn speech_in_a_long_silence_is_heard_across_windows_at_its_time() {
     // The sentence at 70 s into two minutes of silence, heard in windows of
     // a minute: found in the second, at its time from the start.
-    let data = fixture("speech.mp3");
-    let mut pcm = Vec::new();
-    let mut d = open(&data, Some("mp3"), Limits::default()).unwrap();
-    use fluree_doc_speech::PcmSource;
-    while d.read(&mut pcm, 1 << 16).unwrap() > 0 {}
+    let pcm = sound("speech.mp3");
     let mut long = vec![0.0f32; 70 * SAMPLE_RATE as usize];
     long.extend_from_slice(&pcm);
     long.resize(120 * SAMPLE_RATE as usize, 0.0);
@@ -179,4 +184,18 @@ fn speech_in_a_long_silence_is_heard_across_windows_at_its_time() {
         );
         assert!(t.windows >= 2);
     }
+}
+
+#[test]
+#[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
+fn the_language_spoken_is_told_past_a_silence_and_silence_has_none() {
+    let mut pcm = vec![0.0f32; 70 * SAMPLE_RATE as usize];
+    pcm.extend(sound("speech.mp3"));
+    for vad in [false, true] {
+        let l = detect_language(&mut Samples::new(&pcm), engine(vad)).unwrap();
+        assert_eq!(l.as_deref(), Some("en"), "vad {vad}");
+    }
+    let silence = vec![0.0f32; 30 * SAMPLE_RATE as usize];
+    let l = detect_language(&mut Samples::new(&silence), engine(false)).unwrap();
+    assert_eq!(l, None);
 }

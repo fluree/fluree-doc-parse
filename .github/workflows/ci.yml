@@ -55,9 +55,10 @@ jobs:
         env:
           FDOC_OCR_MODELS: ${{ runner.temp }}/ocr-assets
 
-  # Whisper (`--features whisper`, off by default): the decoder over every
-  # fixture, the CLI's choice of engine, and the engine itself on the tiny
-  # model and the detector, fetched and checked by the pinned script. Builds
+  # Whisper (`--features whisper`, off by default): every container and codec
+  # decoded by the ffmpeg installed here, the CLI's choice of engine, and the
+  # engine itself on the tiny model and the detector, fetched and checked by
+  # the pinned script. Builds
   # whisper.cpp from source, which needs cmake and a C++ compiler (both on
   # the runner). GGML_NATIVE=OFF builds for any x86-64, not only the
   # runner's CPU, as a release would be.
@@ -65,8 +66,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GGML_NATIVE: "OFF"
+      FDOC_TEST_FFMPEG: required
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:
@@ -74,9 +77,13 @@ jobs:
           key: fdoc-whisper-assets-${{ hashFiles('tools/whisper-assets/fetch.py') }}
       - run: python3 -I tools/whisper-assets/fetch.py "$RUNNER_TEMP/whisper" --models tiny --vad
       - run: cargo test -p fluree-doc-speech --features whisper
-      - run: cargo test -p fluree-doc-media --features decode --lib hear
+      - run: cargo test -p fluree-doc-media --lib hear
       - run: cargo test -p fluree-doc-cli --features whisper --lib hear
       - run: cargo test -p fluree-doc-speech --features whisper --test whisper_engine -- --ignored
+        env:
+          FDOC_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin
+          FDOC_WHISPER_VAD: ${{ runner.temp }}/whisper/ggml-silero-v6.2.0.bin
+      - run: cargo test -p fluree-doc-cli --features whisper --test media_subtitles -- --ignored
         env:
           FDOC_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin
           FDOC_WHISPER_VAD: ${{ runner.temp }}/whisper/ggml-silero-v6.2.0.bin

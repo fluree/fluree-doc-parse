@@ -17,5 +17,15 @@ ffmpeg -f lavfi -i "testsrc=size=64x48:rate=5" -i speech.flac -ac 1 -ar 16000 \
     -c:v libx264 -preset ultrafast -crf 40 -c:a aac -b:a 16k -shortest speech.mp4
 ```
 
-The two-second tones `tests/decode_fixtures.rs` decodes are
-`fluree-doc-media`'s fixtures, read where they are.
+`speech-subtitled.mkv` is `speech.mp3` with two subtitle tracks, the first,
+in French, the default, and no language on its sound: the language Whisper
+hears is what chooses the second (`fluree-doc-cli`'s
+`tests/media_subtitles.rs`).
+
+```sh
+printf '1\n00:00:00,100 --> 00:00:04,300\nLe port ouvre à neuf heures du matin.\n' >fr.srt
+printf '1\n00:00:00,100 --> 00:00:04,300\nThe harbour opens at nine in the morning.\n' >en.srt
+ffmpeg -i speech.mp3 -i fr.srt -i en.srt -map 0:a -map 1 -map 2 -c:a copy -c:s srt \
+    -metadata:s:s:0 language=fre -metadata:s:s:1 language=eng -disposition:s:0 default \
+    -fflags +bitexact speech-subtitled.mkv
+```

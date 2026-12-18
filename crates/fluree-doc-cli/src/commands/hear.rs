@@ -68,7 +68,6 @@ fn chosen_with(
     args: &ConvertArgs,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<WhisperSettings>, String> {
-    let w = &cfg.config.whisper;
     let asked = match (args.transcribe, env("FDOC_TRANSCRIBE")) {
         (Some(e), _) => Some(e),
         (None, Some(v)) => Some(parse_engine(&v, "FDOC_TRANSCRIBE")?),
@@ -77,11 +76,7 @@ fn chosen_with(
             None => None,
         },
     };
-    let model = args
-        .whisper_model
-        .clone()
-        .or_else(|| env("FDOC_WHISPER_MODEL").map(PathBuf::from))
-        .or_else(|| w.model.clone());
+    let model = model_file(cfg, args, &env);
     match asked {
         Some(TranscribeEngine::Model) => return Ok(None),
         Some(TranscribeEngine::Whisper) => {}
@@ -96,10 +91,43 @@ fn chosen_with(
     if !cfg!(feature = "whisper") {
         return Err(NOT_BUILT.into());
     }
-    let model = model.ok_or(NO_MODEL)?;
+    settings(cfg, args, model.ok_or(NO_MODEL)?, env).map(Some)
+}
+
+/// How Whisper tells the language of a recording's speech, for choosing its
+/// subtitles, whatever reads the speech: `None` where this build has no
+/// Whisper, or no model of it is named.
+pub(crate) fn teller(cfg: &TierConfig, args: &ConvertArgs) -> Option<WhisperSettings> {
+    let model = model_file(cfg, args, &var).filter(|_| cfg!(feature = "whisper"))?;
+    settings(cfg, args, model, var).ok()
+}
+
+/// The Whisper model named: the flag's, the variable's, the config's.
+fn model_file(
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    args.whisper_model
+        .clone()
+        .or_else(|| env("FDOC_WHISPER_MODEL").map(PathBuf::from))
+        .or_else(|| cfg.config.whisper.model.clone())
+}
+
+fn settings(
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    model: PathBuf,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<WhisperSettings, String> {
+    let w = &cfg.config.whisper;
+    // What the command line says of the speech is over what is set for
+    // every recording.
+    let spoken = args.audio_language.as_deref();
     let language = args
         .whisper_language
         .clone()
+        .or_else(|| spoken.and_then(fluree_doc_media::subtitles::engine_code))
         .or_else(|| env("FDOC_WHISPER_LANGUAGE"))
         .or_else(|| w.language.clone());
     // Checked now, so a bad code is said before any recording is decoded.
@@ -116,7 +144,7 @@ fn chosen_with(
     if max_minutes == 0 {
         return Err("whisper.max_minutes: 0 minutes hear nothing".into());
     }
-    Ok(Some(WhisperSettings {
+    Ok(WhisperSettings {
         model,
         vad: env("FDOC_WHISPER_VAD")
             .map(PathBuf::from)
@@ -125,7 +153,7 @@ fn chosen_with(
         threads: w.threads,
         beam_size: w.beam_size,
         max_minutes,
-    }))
+    })
 }
 
 /// The engine of this run, opened on the first recording heard: a failure
@@ -157,7 +185,7 @@ fn warning(kind: &str, count: usize) -> Option<String> {
     let what = match kind {
         h::PICTURE_NOT_READ => "its picture was not read: Whisper hears the sound only".to_string(),
         h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
-        h::UNDECODED_PACKETS => format!("{count} packets of its sound did not decode, skipped"),
+        h::SOUND_DAMAGED => format!("{count} errors decoding its sound, read past"),
         h::CUT_SHORT => "its sound ends in an error: heard to there".to_string(),
         _ => return None,
     };
@@ -170,6 +198,7 @@ fn warning(kind: &str, count: usize) -> Option<String> {
 pub(crate) fn hear(
     data: &[u8],
     stem: &str,
+    hearing: &fluree_doc_media::hear::Hearing<'_>,
     args: &ConvertArgs,
     settings: &WhisperSettings,
     verbose: bool,
@@ -188,7 +217,7 @@ pub(crate) fn hear(
         .with_max_duration_ms(settings.max_minutes.saturating_mul(60_000));
     let started = std::time::Instant::now();
     let reading =
-        fluree_doc_media::hear::hear(data, &options, engine).map_err(|e| e.to_string())?;
+        fluree_doc_media::hear::hear(data, hearing, &options, engine).map_err(|e| e.to_string())?;
     if !quiet {
         for w in &reading.notes.warnings {
             if let Some(w) = warning(&w.kind, w.count) {
@@ -217,11 +246,32 @@ pub(crate) fn hear(
 pub(crate) fn hear(
     _data: &[u8],
     _stem: &str,
+    _hearing: &fluree_doc_media::hear::Hearing<'_>,
     _args: &ConvertArgs,
     _settings: &WhisperSettings,
     _verbose: bool,
     _quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
+    Err(NOT_BUILT.into())
+}
+
+/// The language Whisper tells the speech of `data` to be in, from its first
+/// thirty seconds (`fluree_doc_media::hear::language`).
+#[cfg(feature = "whisper")]
+pub(crate) fn language(
+    data: &[u8],
+    hearing: &fluree_doc_media::hear::Hearing<'_>,
+    settings: &WhisperSettings,
+) -> Result<Option<String>, String> {
+    fluree_doc_media::hear::language(data, hearing, engine(settings)?).map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "whisper"))]
+pub(crate) fn language(
+    _data: &[u8],
+    _hearing: &fluree_doc_media::hear::Hearing<'_>,
+    _settings: &WhisperSettings,
+) -> Result<Option<String>, String> {
     Err(NOT_BUILT.into())
 }
 
@@ -313,6 +363,18 @@ mod tests {
             e.contains("FDOC_TRANSCRIBE") && e.contains("model, whisper"),
             "{e}"
         );
+    }
+
+    #[cfg(feature = "whisper")]
+    #[test]
+    fn the_speech_s_language_is_the_one_whisper_hears_in() {
+        let c = cfg("[whisper]\nmodel = \"/m/a.bin\"\nlanguage = \"de\"\n");
+        let heard_in = |extra: &[&str]| chosen_with(&c, &args(extra), none).unwrap().unwrap();
+        assert_eq!(heard_in(&[]).language.as_deref(), Some("de"));
+        let l = heard_in(&["--audio-language", "fra"]).language;
+        assert_eq!(l.as_deref(), Some("fr"));
+        let both = ["--audio-language", "fra", "--whisper-language", "auto"];
+        assert_eq!(heard_in(&both).language.as_deref(), Some("auto"));
     }
 
     #[cfg(feature = "whisper")]
