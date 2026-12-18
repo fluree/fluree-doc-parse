@@ -414,3 +414,24 @@ mod ffprobe {
         );
     }
 }
+
+#[test]
+fn a_recording_whose_speech_is_not_asked_for_is_cut_into_its_frames_alone() {
+    // Its speech read from its subtitles: no part of its sound is made.
+    let options = SplitOptions::default().with_request(Options::default().with_speech(false));
+    let tone = split(&fixture("tone.mp3"), &options).unwrap_err();
+    assert!(
+        matches!(&tone, MediaError::NotSendable { why, .. } if why.contains("speech is not asked for")),
+        "{tone}"
+    );
+    #[cfg(feature = "vp8")]
+    {
+        let s = split(&fixture("bars.webm"), &options).unwrap();
+        assert!(s.parts.is_empty(), "{:?}", s.parts.len());
+        assert_eq!(
+            s.audio_left_out.as_deref(),
+            Some("its speech is not asked for")
+        );
+        assert!(!s.frames.is_empty());
+    }
+}

@@ -1553,8 +1553,29 @@ fn convert_split(
     if probe.has_audio() && options.speech {
         media_answer(cfg, args)?;
     }
-    let split =
-        fluree_doc_media::split(data, &split_options(args, options)).map_err(|e| e.to_string())?;
+    let split = match fluree_doc_media::split(data, &split_options(args, options)) {
+        Ok(split) => split,
+        // Its speech read from its subtitles and none of its frames
+        // decoded: what it says is kept, and the picture said not read.
+        Err(e @ fluree_doc_media::MediaError::NotSendable { .. }) if subtitles.is_some() => {
+            if !quiet {
+                eprintln!(
+                    "warning: {}: its picture is not read ({e}); its speech is read from its \
+                     subtitles alone",
+                    src.stem
+                );
+            }
+            return Ok(heard(
+                Vec::new(),
+                Default::default(),
+                subtitles,
+                src,
+                args,
+                quiet,
+            ));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     convert_parts(split, src, cfg, args, options, subtitles, quiet)
 }
 
@@ -1575,7 +1596,7 @@ fn convert_parts(
     use fluree_doc_media::Model;
     let stem = src.stem;
     if !quiet {
-        split_notes(stem, &split);
+        split_notes(stem, &split, options.speech);
     }
     let what = match split.cut {
         fluree_doc_media::Cut::Segments => "segment",
@@ -1665,7 +1686,7 @@ fn convert_parts(
 
 /// What cutting a recording came to, on stderr: its parts, its frames, and
 /// why either is missing.
-fn split_notes(stem: &str, s: &fluree_doc_media::Split) {
+fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool) {
     if s.cut == fluree_doc_media::Cut::Segments {
         eprintln!(
             "note: {stem}: cut at its keyframes into {} segment(s), each sent whole, picture and \
@@ -1681,8 +1702,14 @@ fn split_notes(stem: &str, s: &fluree_doc_media::Split) {
         s.frames.len(),
         r.candidates
     );
-    if let Some(why) = &s.audio_left_out {
-        eprintln!("warning: {stem}: its sound is not read: {why}");
+    match &s.audio_left_out {
+        // Its speech read from its subtitles: its sound is left out on
+        // purpose.
+        Some(_) if !speech => {
+            eprintln!("note: {stem}: its sound is not sent: its speech is read from its subtitles")
+        }
+        Some(why) => eprintln!("warning: {stem}: its sound is not read: {why}"),
+        None => {}
     }
     if let Some(why) = &s.frames_left_out {
         eprintln!("warning: {stem}: its pictures are not read: {why}");

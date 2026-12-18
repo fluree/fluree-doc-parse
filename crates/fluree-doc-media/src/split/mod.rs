@@ -300,6 +300,15 @@ pub fn split(data: &[u8], options: &SplitOptions) -> Result<Split, MediaError> {
             }
         }
     };
+    // Its speech not asked for (read from its subtitles), its sound holds
+    // nothing to ask a model: its frames are what is read.
+    let sound = match sound {
+        Some(_) if !options.request.speech => {
+            out.audio_left_out = Some("its speech is not asked for".into());
+            None
+        }
+        s => s,
+    };
     match sound {
         Some(Ok(e)) => {
             let bytes: &[u8] = if alone { data } else { &e.bytes };

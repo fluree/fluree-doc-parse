@@ -40,6 +40,13 @@
   both, and both give the same turns. The file's reading records its cue
   count. A transcript converted on its own is read as before.
 
+- `--on-screen` with a video's speech read from its subtitles works in
+  parts too: `--split=frames` cuts no part of its sound (it failed, the
+  sound alone holding nothing asked for) and reads its frames with no
+  model; with no frame decoded, its subtitles are kept and the picture said
+  not read. In segments each is asked for its picture alone, the subtitles'
+  turns placed once among them.
+
 - A video past one inline request is cut at its keyframes into videos of
   its own (`fluree_doc_media::segment`), each read whole by one call,
   picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as

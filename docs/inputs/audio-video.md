@@ -483,10 +483,14 @@ request (`screen-video-v1`, `screen-video-shots-v1`) asks for the text on
 the screen, and the shots where asked, not for the speech, and turns the
 model gives all the same are dropped and counted `NotAsked`. The subtitles'
 turns are put among what the picture shows by their start (what is shown at
-the same instant first), both readings recorded. Past one request, the
-video is uploaded or cut into segments as when the speech is asked; read in
-parts (`--split=frames`), its sound is not sent and its frames are read by
-OCR alone.
+the same instant first), both readings recorded. Past one request (or
+with `--split`), the video is uploaded or cut into segments as when the
+speech is asked, each segment asked for its picture alone: a segment is the
+video's packets copied, so its sound goes with it, but no turn is taken
+from the answer. Read in parts (`--split=frames`), its sound is not cut or
+sent and no model is called: its frames are read by OCR alone. Where none
+of its frames can be decoded (a codec this build does not decode), the
+subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
 it (forced ones aside) is read with the recording, not converted on its

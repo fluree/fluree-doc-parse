@@ -223,3 +223,90 @@ fn on_screen_asks_the_model_for_the_picture_alone() {
         assert!(doco.contains(needle), "{needle}: {doco}");
     }
 }
+
+/// A SubRip file of the speech of `seg.mp4`'s four seconds: a line at its
+/// first second, two voices at its third.
+const SEG_SRT: &str = "1\n00:00:00,300 --> 00:00:01,200\nFirst line.\n\n\
+2\n00:00:02,500 --> 00:00:03,400\n- Second.\n- Third.\n";
+
+#[test]
+fn on_screen_in_segments_asks_each_for_its_picture_and_keeps_the_subtitles_once() {
+    let answer = |k: u32| {
+        format!(
+            r#"{{"turns": [{{"speaker": "A", "start": "0:00.1", "end": "0:00.5", "text": "Model {k}."}}],
+                 "on_screen": [{{"start": "0:00.0", "end": "0:00.9", "text": "CARD {k}"}}]}}"#
+        )
+    };
+    let dir = workdir("segments", &[]);
+    for k in 1..=3 {
+        std::fs::write(dir.join(format!("answers/seg_media_{k}.json")), answer(k)).unwrap();
+    }
+    std::fs::copy(fixture("seg.mp4"), dir.join("seg.mp4")).unwrap();
+    std::fs::write(dir.join("seg.srt"), SEG_SRT).unwrap();
+    let args = |format: &str| {
+        let mut a = vec!["--on-screen", "--split", "--max-part-seconds", "2"];
+        a.extend(["--tier-results", "answers", "-f", format]);
+        a.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let run = |format: &str| {
+        let a = args(format);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        ok(&convert(&dir, &dir.join("seg.mp4"), &a))
+    };
+    let (text, err) = run("text");
+    assert!(err.contains("into 3 segment(s)"), "{err}");
+    // Each segment's text on the screen at its own offset, the subtitles'
+    // turns among them once, the model's turns not asked for and dropped.
+    let order: Vec<&str> = text.split("\n\n").map(str::trim).collect();
+    assert_eq!(
+        order,
+        [
+            "CARD 1",
+            "First line.",
+            "CARD 2",
+            "Second.",
+            "Third.",
+            "CARD 3"
+        ],
+        "{err}"
+    );
+    assert!(err.contains("NotAsked (3)"), "{err}");
+    let (doco, _) = run("doco");
+    assert_eq!(doco.matches("screen-video-v1").count(), 3, "{doco}");
+    assert!(doco.contains("doc:subtitleReadings"), "{doco}");
+}
+
+#[test]
+fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
+    // No model, no answers: the sound is not sent, the frames are the
+    // picture read (by OCR, here none configured).
+    let dir = workdir("frames", &[]);
+    for video in ["bars.webm", "seg-vp9.webm"] {
+        std::fs::copy(fixture(video), dir.join(video)).unwrap();
+        let stem = video.trim_end_matches(".webm");
+        std::fs::write(dir.join(format!("{stem}.srt")), SEG_SRT).unwrap();
+    }
+    let frames = ["--on-screen", "--split=frames", "-f", "doco"];
+    let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
+    assert!(err.contains("its sound is not sent"), "{err}");
+    assert!(!err.contains("warning: bars: its sound"), "{err}");
+    for needle in [
+        "First line.",
+        "Third.",
+        "doc:subtitleReadings",
+        "doco:Figure",
+        "frame-1.jpg",
+    ] {
+        assert!(doco.contains(needle), "{needle}: {doco}");
+    }
+    assert!(!doco.contains("doc:transcriptionReadings"), "{doco}");
+    // No frame this build decodes (VP9): the subtitles kept, the picture
+    // said not read.
+    let (text, err) = ok(&convert(
+        &dir,
+        &dir.join("seg-vp9.webm"),
+        &["--on-screen", "--split=frames", "-f", "text"],
+    ));
+    assert!(err.contains("its picture is not read"), "{err}");
+    assert_eq!(text.trim(), "First line.\n\nSecond.\n\nThird.");
+}
