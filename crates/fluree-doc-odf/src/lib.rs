@@ -376,6 +376,23 @@ fn frames_in(t: &Tree, id: usize, out: &mut Vec<usize>) {
     }
 }
 
+/// [`frames_in`], and the frames each of those holds in its own text box,
+/// each after the frame holding it: where a frame's text is not read as
+/// flow (a table's cell, a sheet's cell or shapes), its pictures are still
+/// the document's.
+fn frames_within(t: &Tree, id: usize, out: &mut Vec<usize>) {
+    for c in t.elements(id) {
+        match t.node(c).name.as_str() {
+            "frame" => {
+                out.push(c);
+                frames_within(t, c, out);
+            }
+            "note" | "annotation" => {}
+            _ => frames_within(t, c, out),
+        }
+    }
+}
+
 /// A paragraph's text tidied: each line's runs of whitespace one space.
 /// Written as it is read: a list of a line's words is many times the line.
 fn tidy(s: &str) -> String {
@@ -636,9 +653,10 @@ fn flow(
             }
             "table" => {
                 push_table(t, c, page, out, asides, budget)?;
-                // The pictures its cells hold, after it, as a DOCX's.
+                // The pictures its cells hold, after it, as a DOCX's, a
+                // text box's in a cell too.
                 let mut frames = Vec::new();
-                frames_in(t, c, &mut frames);
+                frames_within(t, c, &mut frames);
                 for f in frames {
                     out.extend(pics.figure(t, f, page, budget)?);
                 }
@@ -705,6 +723,27 @@ impl Pictures {
         page: usize,
         budget: &mut Budget,
     ) -> Result<Option<Element>, TooLarge> {
+        let Some((id, alt)) = self.listed(t, frame, page, budget)? else {
+            return Ok(None);
+        };
+        budget.spend_elements(1)?;
+        budget.spend_text(&alt)?;
+        let mut f = element("doco:Figure", alt, None, page);
+        f.figure = Some(id);
+        Ok(Some(f))
+    }
+
+    /// [`Pictures::figure`] before its element is made: the figure's id and
+    /// text, its image listed and spent, for a caller that makes the
+    /// element itself and spends it then (a sheet's, laid out by
+    /// `fluree_doc_xlsx::grid_elements`).
+    pub(crate) fn listed(
+        &mut self,
+        t: &Tree,
+        frame: usize,
+        page: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<(String, String)>, TooLarge> {
         if !self.placing {
             return Ok(None);
         }
@@ -721,8 +760,6 @@ impl Pictures {
         let (desc, title) = (said("desc")?, said("title")?);
         let alt = fluree_doc_ooxml::alt_text(&desc, &title);
         let source = self.names.href("", href, false, budget)?;
-        budget.spend_elements(1)?;
-        budget.spend_text(&alt)?;
         self.count += 1;
         let id = format!("figure-{page}-{}", self.count);
         self.media.push(Media {
@@ -730,9 +767,7 @@ impl Pictures {
             source,
             index: 0,
         });
-        let mut f = element("doco:Figure", alt, None, page);
-        f.figure = Some(id);
-        Ok(Some(f))
+        Ok(Some((id, alt)))
     }
 
     /// `read`, no frame's picture a figure while it runs.

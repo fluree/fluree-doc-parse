@@ -40,10 +40,11 @@ pub(crate) fn elements(
 
 /// The pictures a sheet's frames place, each where it is anchored: to the
 /// cell holding it, the first of a repeated cell or row, or, a frame among
-/// the sheet's shapes (`table:shapes`), to none, after everything on the
-/// sheet. Each figure and its image spent from `budget` as it is made
-/// ([`Pictures::figure`]); the rows are walked once, however many times
-/// they repeat.
+/// the sheet's shapes (`table:shapes`, a group's too), to none, after
+/// everything on the sheet; a frame a text box holds, where the frame
+/// holding it is. Each image listed and spent from `budget`
+/// ([`Pictures::listed`]), each figure when `grid_elements` makes it; the
+/// rows are walked once, however many times they repeat.
 fn figures(
     t: &Tree,
     table: usize,
@@ -54,12 +55,8 @@ fn figures(
     let mut out = Vec::new();
     let mut place = |at: (u32, u32), frames: Vec<usize>, budget: &mut Budget| {
         for f in frames {
-            if let Some(e) = pics.figure(t, f, page, budget)? {
-                out.push(GridFigure {
-                    at,
-                    figure: e.figure.unwrap_or_default(),
-                    text: e.text,
-                });
+            if let Some((figure, text)) = pics.listed(t, f, page, budget)? {
+                out.push(GridFigure { at, figure, text });
             }
         }
         Ok::<(), TooLarge>(())
@@ -82,17 +79,15 @@ fn figures(
                 break;
             }
             let mut frames = Vec::new();
-            crate::frames_in(t, c, &mut frames);
+            crate::frames_within(t, c, &mut frames);
             place((row as u32, col as u32), frames, budget).map_err(OdfError::TooLarge)?;
             col = col.saturating_add(count(t.attr(c, "number-columns-repeated")));
         }
         row = row.saturating_add(count(t.attr(r, "number-rows-repeated")));
     }
     for shapes in t.elements(table).filter(|&c| t.node(c).name == "shapes") {
-        let frames = t
-            .elements(shapes)
-            .filter(|&f| t.node(f).name == "frame")
-            .collect();
+        let mut frames = Vec::new();
+        crate::frames_within(t, shapes, &mut frames);
         place(none, frames, budget).map_err(OdfError::TooLarge)?;
     }
     Ok(out)

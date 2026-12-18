@@ -45,9 +45,10 @@ Read as a [Word file](office-and-web.md#docx) is:
 - `text:s` is a space, a line break a line, a tab a space; the paragraphs
   and list items of a table cell are its text, one after the other.
 
-Not read: drawings (shapes), a text box inside a table cell, tracked
-changes as such (the text as it stands is read), indexes' own generated
-entries beyond their text. Pictures are figures ([below](#pictures)).
+Not read: drawings (shapes), a text box inside a table cell (its pictures
+are figures all the same), tracked changes as such (the text as it stands
+is read), indexes' own generated entries beyond their text. Pictures are
+figures ([below](#pictures)).
 
 ## Spreadsheets (`.ods`)
 
@@ -72,7 +73,8 @@ past 1,048,576 and columns past 16,384 are not read.
 Frozen panes (in `settings.xml`) are not read. A picture is a figure
 ([below](#pictures)) placed by the cell it is anchored to, as an XLSX
 sheet's is: after what starts above it or on its row to its left; one
-anchored to the sheet rather than a cell (`table:shapes`) comes last on it.
+anchored to the sheet rather than a cell (`table:shapes`, grouped or not)
+comes last on it.
 
 ## Presentations (`.odp`)
 
@@ -112,6 +114,10 @@ every format, the elements after it numbered one further.
   package, `../photo.jpg`, a URL) is a figure whose image is not in the file
   (`Missing`): nothing outside the package is read. A part name is matched
   ignoring case where it does not match exactly.
+- A picture in a text box whose text is not read (in a table's cell, in a
+  sheet's cell or among its shapes, in a group of a sheet's shapes) is a
+  figure where the frame holding the text box is placed. A picture in a
+  footnote or an endnote is a figure with its note.
 - An image several frames show is read once, by the first figure's name,
   its text after each of them.
 - Not figures: a picture in the page header or footer (a logo), in a

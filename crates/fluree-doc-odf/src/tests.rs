@@ -1000,3 +1000,93 @@ fn a_documents_many_pictures_are_spent_and_its_one_image_listed_once() {
     let refused = parse_within(&pkg, &mut Budget::new(need, 0)).unwrap_err();
     assert!(matches!(refused, OdfError::TooLarge(_)), "{refused}");
 }
+
+#[test]
+fn a_picture_a_text_box_holds_is_a_figure_where_its_frame_is_not_read_as_flow() {
+    // A text box in a table's cell, in a sheet's cell and among a sheet's
+    // shapes, and a group of shapes there: their text is not read, but the
+    // pictures they hold are the document's.
+    let boxed = |inner: &str| {
+        format!("<draw:frame draw:name=\"b\"><draw:text-box><text:p>Box{inner}</text:p></draw:text-box></draw:frame>")
+    };
+    let body = format!(
+        "<office:text><table:table><table:table-row><table:table-cell><text:p>Cell{}</text:p>\
+         </table:table-cell></table:table-row></table:table><text:p>After</text:p></office:text>",
+        boxed(&picture("Pictures/a.png", "In a cell's box"))
+    );
+    let (els, media) = pictures_of(&package("text", &body, &[]));
+    assert_eq!(
+        kinds_and_texts(&els),
+        [
+            ("doco:Table", "Cell"),
+            ("doco:Figure", "In a cell's box"),
+            ("doco:Paragraph", "After"),
+        ]
+    );
+    assert_eq!(media.len(), 1);
+    let body = format!(
+        "<office:spreadsheet><table:table table:name=\"S\">\
+         <table:shapes><draw:g>{}</draw:g>{}</table:shapes>\
+         <table:table-row><table:table-cell><text:p>Top</text:p></table:table-cell>\
+         <table:table-cell>{}</table:table-cell></table:table-row>\
+         </table:table></office:spreadsheet>",
+        picture("Pictures/a.png", "Grouped"),
+        boxed(&picture("Pictures/a.png", "In a shape's box")),
+        boxed(&picture("Pictures/a.png", "In B1's box")),
+    );
+    let (els, media) = pictures_of(&package("spreadsheet", &body, &[]));
+    let figures: Vec<(&str, Option<&str>)> = els
+        .iter()
+        .filter(|e| e.kind == "doco:Figure")
+        .map(|e| (e.text.as_str(), e.figure.as_deref()))
+        .collect();
+    assert_eq!(
+        figures,
+        [
+            ("In B1's box", Some("figure-0-1")),
+            ("Grouped", Some("figure-0-2")),
+            ("In a shape's box", Some("figure-0-3")),
+        ]
+    );
+    assert_eq!(media.len(), 3);
+}
+
+#[test]
+fn a_sheets_figure_is_spent_once() {
+    // A sheet's figure is listed by the sheet's reader and made by the
+    // grid's layout: its element and its text are spent there alone, so
+    // its text costs what a text's figure's does, which is spent once.
+    let sheet = |frame: &str| {
+        package(
+            "spreadsheet",
+            &format!(
+                "<office:spreadsheet><table:table table:name=\"S\"><table:table-row>\
+                 <table:table-cell><text:p>Top</text:p></table:table-cell>\
+                 <table:table-cell>{frame}</table:table-cell></table:table-row>\
+                 </table:table></office:spreadsheet>"
+            ),
+            &[],
+        )
+    };
+    let text = |frame: &str| {
+        package(
+            "text",
+            &format!("<office:text><text:p>Top{frame}</text:p></office:text>"),
+            &[],
+        )
+    };
+    let spent = |pkg: &[u8]| {
+        let mut b = Budget::default();
+        let left = b.memory_left();
+        let read = parse_within(pkg, &mut b).unwrap();
+        assert!(read.0.iter().any(|e| e.kind == "doco:Figure"));
+        left - b.memory_left()
+    };
+    // What a longer description costs, in each.
+    let longer = |doc: &dyn Fn(&str) -> Vec<u8>| {
+        let (short, long) = ("x".repeat(1_000), "x".repeat(11_000));
+        spent(&doc(&picture("Pictures/a.png", &long)))
+            - spent(&doc(&picture("Pictures/a.png", &short)))
+    };
+    assert_eq!(longer(&sheet), longer(&text));
+}
