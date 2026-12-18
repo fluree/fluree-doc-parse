@@ -270,7 +270,12 @@ What sets the thresholds:
   apart, and the probe does: their lines hold 0.89, 0.31 and 0.41 of their
   ink, where no chart's hold more than 0.24. So where the reading does not
   show a picture to be text, the probe's rule is applied as without OCR,
-  and the decision after OCR leaves to OCR everything the probe did.
+  and the decision after OCR leaves to OCR everything the probe did. It
+  leaves the probe's misses too: a chart whose legend is most of it (a
+  generated bar chart of three bars beside a legend of sixteen entries
+  set at 36 pixels) has 0.35 of its ink in lines over 0.257 of it, a
+  screen to the probe, and is not described, though its reading (17
+  words over 0.148 of it) is a chart's.
 
 ## How it is sent
 
