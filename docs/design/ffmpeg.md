@@ -73,7 +73,8 @@ A recording is untrusted, so each run is bounded:
   picture;
 - it has 2 GiB of memory (`media.ffmpeg_max_memory`), and its output is read
   in bounded pieces: one picture, one window of sound;
-- it is killed, with anything it started, whenever its reader stops.
+- it is killed, with anything it started, whenever its reader stops, and what
+  it started and left running is killed when it ends.
 
 What each system enforces differs:
 
@@ -92,7 +93,8 @@ and has not been run on them.
 
 A file given by its path is read by ffmpeg itself. One that has no path
 (standard input, an e-mail's attachment) is written to a private file in the
-temporary directory, removed after.
+temporary directory, removed after. An `fdoc` interrupted or killed while
+ffmpeg reads it leaves it there.
 
 ## Choosing frames
 

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A recording uploaded through the Files API is deleted on every way out: its
+  state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
+  included; one left there is said on stderr in each case, an upload whose
+  answer was lost among them. The key goes with the file to Google's
+  addresses alone.
+
+- `Speaker 1` at the end of one part and `Speaker 1` at the start of the next
+  are one turn only where speech runs through the cut: each part numbers the
+  speakers it hears afresh. Names are joined as before.
+
+- `talk.hi.srt` beside `talk.mp4` is its Hindi subtitles, not a file for the
+  hard of hearing; `talk.en.hi.srt` still is one. Of a Matroska file's
+  tracks, the first 64 are looked at for subtitles.
+
+- What ffmpeg started and left running when it ended is killed with it, and
+  no longer holds the conversion. It is given no path that names what `fdoc`
+  has open (`/dev/stdin`), nor one whose bytes were rewrapped.
+
 - What is said is timed where it is heard in a recording whose sound starts
   late, stops for a while, or is trimmed: MP4 edit lists (delays and trims),
   Matroska's codec delay, an AVI stream's start and a transport or program
