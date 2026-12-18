@@ -20,14 +20,27 @@ same `Describer` trait a library caller can implement).
 | Source | Request | Named |
 |--------|---------|-------|
 | A bare image (`fdoc convert photo.jpg`) | the file, decoded and shrunk | `p0_full` |
-| A picture a DOCX, an XLSX, a PowerPoint 97-2003 deck or an e-mail places | each distinct part, decoded and shrunk | `m<n>`, as its OCR crop |
+| A picture a DOCX, an XLSX, a PowerPoint deck (`.pptx`, `.ppt`) or an e-mail places | each distinct part, decoded and shrunk | `m<n>`, as its OCR crop |
 | A figure, or an image with no figure, on a PDF page | cut from the page's render at the crop scale a model reads, then shrunk | `p<page>_d<n>` |
 
 An image of a PDF that a figure mostly holds (half its area or more) is
 described as that figure; one no figure holds gains a figure of its own,
-inserted in reading order on its page, if its description is kept. PPTX,
-OpenDocument, EPUB and XPS documents do not list their pictures as media,
-so none of theirs is described.
+inserted in reading order on its page, if its description is kept.
+
+Three readers do not yet list their pictures, so theirs are not described:
+
+- **OpenDocument**: its reader walks the content tree with no picture in
+  it; a frame's `draw:image` needs a figure and a media list threaded
+  through the recursive flow of text, slides and sheets (a sheet anchors
+  its pictures to cells), and a chart or an object keeps a replacement
+  picture beside it, which would make a chart's figure a picture too.
+- **EPUB**: its pages are read by the HTML reader, which makes a figure of
+  an e-mail's `cid:` image only; a book's `<img src>` (and an SVG cover's
+  `<image>`) must be resolved against the page's path in the container.
+- **XPS**: not read as a flow. Its pages go through the PDF pipeline, whose
+  pictures are cut from a page render, and an XPS page has no renderer
+  here; its `ImageBrush` parts would have to be sent whole, through a path
+  of their own.
 
 ## What is sent
 

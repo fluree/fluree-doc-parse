@@ -990,7 +990,7 @@ fn read_source(
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
     // declares what a PDF makes us infer. The images a DOCX, an XLSX or a
-    // PowerPoint 97-2003 deck places in its flow are read as a bare
+    // PowerPoint deck (PPTX or 97-2003) places in its flow are read as a bare
     // image's are, their text placed after their figures.
     let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {

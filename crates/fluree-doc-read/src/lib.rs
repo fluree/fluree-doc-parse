@@ -30,7 +30,7 @@
 //! [`read`] whatever it does not read itself reads the new format without
 //! a change.
 //!
-//! The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in its
+//! The pictures a DOCX, an XLSX or a PowerPoint deck (PPTX or 97-2003) places in its
 //! flow are listed unread unless the caller reads them ([`read_with`] and
 //! an [`ImagesReader`]), as `fdoc` does with OCR or a model.
 //!

@@ -229,7 +229,7 @@ are too, so a field is added without a break: their fields are read and
 set as they are, and they are built by `Hint::named(…)`,
 `.with_media_type(…)`, `Options::default().with_comments(true)` and
 `ImagesRead::default()`. `fluree_doc_read::read_any` is `detect` then
-`read`. The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in
+`read`. The pictures a DOCX, an XLSX or a PowerPoint deck (`.pptx` or `.ppt`) places in
 its flow are listed unread (`notes.unread_images`, `NotRead`) unless an
 `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.
 A `ReadError`'s message says all its cause says, so it has no source and a

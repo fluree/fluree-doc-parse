@@ -355,6 +355,15 @@ point with no value, and a gap stays a blank cell rather than moving the
 values after it onto earlier categories. Of a multi-level category axis, the
 level next to the plot is read.
 
+**Pictures are figures.** A picture on a slide (`p:pic`) is a `doco:Figure`
+where the slide lists it, its text the alternative text it is given (`descr`),
+and its image is read as a DOCX picture's is: OCR or a model reads the text
+in it (see [The text in a picture](#docx)), `--describe-images` describes
+it, and with neither it is listed unread
+([`doc:unreadImages`](../formats/doco.md#images-nothing-read)). A picture
+filling a shape or a slide's background is decoration, and not listed. A
+picture's figure is `figure-<slide>-<n>`, counted through the deck from 1.
+
 **Speaker notes are read.** What the presenter says over a slide is the
 slide's notes page, a part of its own beside the slide. Each slide's notes are
 read as paragraphs and list items carrying `notes_for`, the slide's index.

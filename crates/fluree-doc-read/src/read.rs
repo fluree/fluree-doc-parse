@@ -69,7 +69,7 @@ pub struct ImagesRead {
     pub descriptions: Vec<DescriptionReading>,
 }
 
-/// What reads the images a DOCX, an XLSX or a PowerPoint 97-2003 deck
+/// What reads the images a DOCX, an XLSX or a PowerPoint deck (PPTX or 97-2003)
 /// places in its flow (a pasted screenshot, a scanned page in a workbook):
 /// OCR, a model, readings someone already has. The reader of the document
 /// opens it once, and hands this its pictures with two ways to get at
@@ -292,10 +292,7 @@ pub fn read_with(
             reading(elements, declared(fluree_doc_html::info(&text)))
         }
         Kind::Docx => read_docx(&data, options, images)?,
-        Kind::Pptx => {
-            let (elements, info) = fluree_doc_pptx::parse_with_info(&data).map_err(reader)?;
-            reading(elements, declared(info))
-        }
+        Kind::Pptx => read_pptx(&data, images)?,
         Kind::Xlsx => read_xlsx(&data, images)?,
         // A delimited file: one table under its header row. A `.tsv` is
         // tab-separated; a `.csv`'s delimiter is sniffed.
@@ -428,6 +425,36 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
         media,
         &mut |part| fluree_doc_xlsx::read_media_head(&mut pkg.borrow_mut(), part),
         &mut |part| fluree_doc_xlsx::read_media(&mut pkg.borrow_mut(), part),
+        &mut budget,
+    );
+    fluree_doc_image::place_after_figures(&mut elements, media.read);
+    Ok(Reading {
+        elements,
+        notes: Notes {
+            unread_images: media.unread,
+            ocr: media.ocr,
+            descriptions: media.descriptions,
+            info,
+            ..Default::default()
+        },
+        left_out: Vec::new(),
+    })
+}
+
+/// A PowerPoint deck, a slide a page. A picture on a slide is read as a
+/// DOCX's is, its text placed after its figure, from the package opened
+/// once.
+fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadError> {
+    let mut pkg = fluree_doc_pptx::Package::open(data)
+        .map_err(|e| reader(fluree_doc_pptx::PptxError::Zip(e)))?;
+    let mut budget = Budget::default();
+    let (mut elements, info, media) =
+        fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
+    let pkg = std::cell::RefCell::new(pkg);
+    let media = images.read(
+        media,
+        &mut |part| fluree_doc_pptx::read_media_head(&mut pkg.borrow_mut(), part),
+        &mut |part| fluree_doc_pptx::read_media(&mut pkg.borrow_mut(), part),
         &mut budget,
     );
     fluree_doc_image::place_after_figures(&mut elements, media.read);
