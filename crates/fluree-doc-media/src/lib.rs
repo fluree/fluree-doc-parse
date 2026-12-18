@@ -14,6 +14,10 @@
 //! `doc:Description`; all on one timeline in time order. [`read`] does the
 //! three with a caller's [`Model`].
 //!
+//! A recording can also be heard on this machine, by a local speech
+//! engine such as Whisper, with no model called ([`hear`]): its speech
+//! only, as turns that name no speaker.
+//!
 //! ```no_run
 //! use fluree_doc_media::{read, Model, Options, Request};
 //! struct Provider;
@@ -36,6 +40,7 @@
 
 mod answer;
 mod bytes;
+pub mod hear;
 mod probe;
 mod request;
 
@@ -141,6 +146,9 @@ pub enum MediaError {
     Model(String),
     /// The model's answer is no reading: not JSON, or no list of turns.
     Answer(String),
+    /// Not heard by a local speech engine ([`hear`]): no sound, a container
+    /// or codec not decoded here, too long, or the engine failed.
+    NotHeard { container: Container, why: String },
 }
 
 fn megabytes(n: u64) -> String {
@@ -175,6 +183,7 @@ impl fmt::Display for MediaError {
             ),
             MediaError::Model(why) => write!(f, "the model gave no reading: {why}"),
             MediaError::Answer(why) => write!(f, "the model's answer is no reading of the recording: {why}"),
+            MediaError::NotHeard { container, why } => write!(f, "{container}: not heard: {why}"),
         }
     }
 }
