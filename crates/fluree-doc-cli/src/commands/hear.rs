@@ -147,7 +147,7 @@ fn engine(
             WhisperEngine::open(&settings.model, &options)
         })
         .as_ref()
-        .map_err(|e| format!("--transcribe whisper: {e}"))
+        .map_err(|e| format!("Whisper: {e}"))
 }
 
 /// What a kind of note on a local hearing means, `count` times.

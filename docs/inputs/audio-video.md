@@ -198,7 +198,8 @@ fdoc convert talk.mp3 -f md --transcribe whisper
 run by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in the
 process: the recording's sound is decoded, resampled to 16 kHz mono and
 heard on the machine's CPU. Nothing leaves the machine, nothing is billed,
-and the same file gives the same text on the same build. It is an
+and the same file gives the same text on the same build, model and
+settings. It is an
 alternative to the model, not its equal: it hears **speech only**.
 
 - **No speaker.** Whisper does not tell voices apart. A turn names nobody
@@ -287,7 +288,10 @@ counted (`UndecodedPackets`); a file cut short is heard to where it ends
   (it retries a stretch it cannot read at higher temperatures): the
   detector (`whisper.vad`) keeps it from hearing it at all.
 - One recording is heard at a time per process; `--jobs` runs other
-  documents beside it, not a second hearing.
+  documents beside it, not a second hearing. A recording waiting its turn
+  holds its file and one window decoded, so a batch of many long
+  recordings with many jobs takes a window's 38 MB per job beside the
+  model.
 
 **On AWS Lambda** (900 seconds, up to 10 GB of memory, but 2 GB is common):
 tiny and base fit in 2 GB with room, small needs about 1 GB; time is the
