@@ -573,14 +573,23 @@ size and by bounds of its own:
   `Email::left_out`): its body, a file, or the message whose header alone does
   not fit, with all it would hold. A message too large for what is left is so
   refused before it is read whole, not read and then left out with all it
-  holds, which kept less as the budget grew. Its `.eml` is spent at its size
-  while it is written, and stays spent while it is held; one that does not fit
-  even so (each block's rounding) leaves out the messages attached in it, from
-  the last, then its body, then its files. What a message and those attached
-  in it leave out is said in at most 21 notes, the first 20 then how many
-  more, each message attached whole named by the first 100 characters of its
-  subject, so that a file naming thousands of things it does not hold, deep
-  in long subjects, is not said at thousands of times its size;
+  holds. Each block is spent ahead at no less than the allocator may take for
+  it, up to half as much again and 64 bytes, so that the parts of an `.eml`
+  cover it in one block. A larger budget can still keep somewhat fewer
+  messages: what is met first is kept while it fits, so an early file, or a
+  message deeper down, that a smaller budget leaves out takes the room of
+  several that come after. Of trees of alike messages four to eight deep, two
+  forwarded in each, over budgets from 128 KiB up, each a tenth larger than
+  the last, one kept at least 81% as many messages as any smaller one, and as
+  many of their bodies, where they carry no file, and 43% where each carries
+  one of 4 KB. An `.eml` is spent at its size while it is written, and stays
+  spent while it is held; one that did not fit even so would leave out the
+  messages attached in it, from the last, then its body, then its files. What
+  a message and those attached in it leave out is said in at most 21 notes,
+  the first 20 then how many more, each message attached whole named by the
+  first 100 characters of its subject, so that a file naming thousands of
+  things it does not hold, deep in long subjects, is not said at thousands of
+  times its size;
 - a `winmail.dat` is read in place, each count and length in it held to the
   bytes left; the files it carries are copied, and a message attached in it
   is written back as a `.msg`'s is, down to 8 levels. The lists of properties

@@ -1379,14 +1379,16 @@ pub(crate) mod tests {
     }
 
     /// Of `email` and the messages attached in it, at any depth: how many
-    /// are kept, and how many of those with their body read.
+    /// are kept, and how many of those with their body read. Files are not
+    /// counted.
     fn kept(email: &crate::Email) -> (usize, usize) {
         let read = email
             .elements
             .iter()
             .any(|e| e.text.contains("Quarterly figures"));
         let mut kept = (1, usize::from(read));
-        for a in &email.attachments {
+        let messages = |a: &&crate::AttachedFile| a.info.content_type == "message/rfc822";
+        for a in email.attachments.iter().filter(messages) {
             let (messages, bodies) = self::kept(&crate::parse(&a.bytes).unwrap());
             kept = (kept.0 + messages, kept.1 + bodies);
         }
@@ -1411,33 +1413,109 @@ pub(crate) mod tests {
         assert_eq!(kept(&email), (6, 6));
     }
 
-    /// Not of any tree: what a message attached whole holds is kept as it
-    /// is met while it fits, so a larger budget that keeps an early large
-    /// file can leave out more that comes after. A message forwarding one
-    /// with a file of 300 KB, then 40 each with a body of 19 KB, keeps 21 of
-    /// their bodies under 704 KiB, the file left out, and 9 under 720 KiB,
-    /// the file kept. A tree whose messages are alike keeps no fewer as the
-    /// budget grows.
-    #[test]
-    fn a_larger_budget_keeps_no_fewer_messages_nor_bodies_of_a_tree_of_alike_messages() {
-        // Two forwarded in each, five deep: 63 messages. An `.eml` too
-        // large was once left out with all it held, after all of it was
-        // read, so that a larger budget could keep none.
-        let bytes = forwarding(5, 2, 20, "L0");
-        let mut before = (0, 0);
-        for kib in [256, 512, 768, 1024, 1536, 2048, 4096] {
-            let budget = kib << 10;
-            let email = fluree_doc_model::budget::within(budget, || parse(&bytes)).unwrap();
-            let held: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
-            assert!(held as u64 <= budget, "{kib} KiB: {held} bytes held");
-            let now = kept(&email);
-            assert!(
-                now.0 >= before.0 && now.1 >= before.1,
-                "{kib} KiB: {now:?} after {before:?}"
-            );
-            before = now;
+    /// A message of a short plain body, with a file of `file` bytes unless
+    /// none, forwarding two of its kind, each `depth - 1` deep in turn, each
+    /// named by its place as [`forwarding`]'s are.
+    fn alike(depth: usize, file: usize, name: &str) -> Vec<u8> {
+        let body = format!("Quarterly figures {}", "x".repeat(182));
+        let mut attributes = vec![attribute(
+            1,
+            ATT_MESSAGE_PROPS,
+            &list(&[text(SUBJECT, name), text(mapi::BODY, &body)]),
+        )];
+        for k in 0..if depth > 0 { 2 } else { 0 } {
+            let inner = alike(depth - 1, file, &format!("{name}.{k}"));
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
         }
-        assert_eq!(before, (63, 63));
+        if file > 0 {
+            let properties = list(&[text(ATTACH_LONG_FILENAME, "scan.bin")]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACH_DATA, &vec![7u8; file]));
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        stream(&attributes)
+    }
+
+    /// What a message attached whole holds is kept as it is met while it
+    /// fits, and none is read whole and then left out with all it holds. So
+    /// a larger budget can keep fewer messages only by what it keeps in
+    /// their place, an early file or a message deeper down, each held in the
+    /// `.eml` of every message above it. Of a tree whose messages are alike
+    /// it keeps at least three quarters as many, and as many of their
+    /// bodies, as any smaller one where they carry no file, and two fifths
+    /// where each carries one: the least measured, four to eight deep over
+    /// budgets a tenth apart, were 81% and 43%. Of any tree it is not so: a
+    /// message forwarding one with a file of 300 KB, then 40 each with a
+    /// body of 19 KB, keeps 21 of their bodies under 704 KiB, the file left
+    /// out, and 9 under 720 KiB, the file kept.
+    #[test]
+    fn a_larger_budget_keeps_no_far_fewer_messages_nor_bodies_of_a_tree_of_alike_messages() {
+        for (tree, bytes, messages, (least, of)) in [
+            ("rich, 5 deep", forwarding(5, 2, 20, "L0"), 63, (3, 4)),
+            ("plain, 6 deep", alike(6, 0, "L0"), 127, (3, 4)),
+            ("plain, 8 deep", alike(8, 0, "L0"), 511, (3, 4)),
+            ("files, 6 deep", alike(6, 4_096, "L0"), 127, (2, 5)),
+            ("files, 8 deep", alike(8, 4_096, "L0"), 511, (2, 5)),
+        ] {
+            let mut most = (0, 0);
+            for kib in [256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144] {
+                let at = format!("{tree}, {kib} KiB");
+                let budget = kib << 10;
+                let email = fluree_doc_model::budget::within(budget, || parse(&bytes)).unwrap();
+                let held: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
+                assert!(held as u64 <= budget, "{at}: {held} bytes held");
+                let left_out = &email.left_out;
+                let late = left_out.iter().find(|n| n.contains("left out: with it"));
+                assert_eq!(late, None, "{at}: read, then left out");
+                let now = kept(&email);
+                assert!(
+                    of * now.0 >= least * most.0 && of * now.1 >= least * most.1,
+                    "{at}: {now:?} after {most:?}"
+                );
+                // What is not kept is said.
+                let whole = now == (messages, messages);
+                assert!(whole || !left_out.is_empty(), "{at}: {now:?}");
+                most = (most.0.max(now.0), most.1.max(now.1));
+                if left_out.is_empty() {
+                    break;
+                }
+            }
+            // Room for all but the largest, of 5 MB in the files it holds.
+            if tree != "files, 8 deep" {
+                assert_eq!(most, (messages, messages), "{tree}");
+            }
+        }
+    }
+
+    #[test]
+    fn messages_forwarded_side_by_side_are_each_held_at_their_size_once_written() {
+        // Ten of 100 KB of text, each an `.eml` of 137 KB that grows no
+        // more: held at what was spent ahead for it, the last would find no
+        // room.
+        let forwarded = |n: usize| {
+            let inner = stream(&[attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    text(SUBJECT, &format!("Report {n}")),
+                    text(mapi::BODY, &"x".repeat(100_000)),
+                ]),
+            )]);
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            [
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]
+            .concat()
+        };
+        let bytes = stream(&(0..10).map(forwarded).collect::<Vec<_>>());
+        let email = fluree_doc_model::budget::within(1_600_000, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        assert_eq!(email.attachments.len(), 10);
     }
 
     #[test]

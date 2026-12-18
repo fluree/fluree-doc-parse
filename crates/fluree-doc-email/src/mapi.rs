@@ -600,7 +600,11 @@ fn embed(
     // what it held, given back, made room for.
     let written = written.map(|bytes| {
         let size = block_footprint(bytes.len());
-        let ahead = reserve(bytes.len(), depth);
+        let ahead = match depth {
+            // In no other message's `.eml`: it grows no more.
+            0 => size,
+            _ => reserve(bytes.len(), depth),
+        };
         let more = ahead.saturating_sub(size);
         let held = match budget.attempt(|b| b.spend_blocks(more)) {
             Ok(()) => ahead,
@@ -686,9 +690,9 @@ fn guess_type(filename: Option<&str>) -> &'static str {
 /// its `left_out`: the messages attached in it, from the last, as many as
 /// it takes; then its body, whose text `text_held` is given back; then its
 /// files, `files_held`, its header alone. What it holds was spent ahead as
-/// it was read ([`embed`]), so this is for what that does not foresee, the
-/// rounding of each block's size, or an `.eml` that could not be spent
-/// ahead in full.
+/// it was read ([`embed`]), at no less than its `.eml` takes
+/// ([`block_bound`]), so this is a safeguard, for what that does not
+/// foresee.
 fn write_fitting(
     m: &mut Msg,
     text_held: &mut usize,
@@ -789,13 +793,24 @@ fn leave_out(m: &mut Msg, keep: usize, e: &TooLarge, budget: &mut Budget) {
 /// message attached whole holds is refused before it is read and written
 /// rather than once a message it is in finds its `.eml` too large, when
 /// all of it would be left out. Of the message read itself, depth 0, what
-/// `n` is.
+/// `n` is. Each block is counted at [`block_bound`], so that what a message
+/// holds, spent part by part, covers its `.eml` in one block.
 fn reserve(n: usize, depth: usize) -> usize {
     let grown = |times: usize| (0..times).fold(n, |n, _| base64_lines_len(n));
     match depth {
-        0 => block_footprint(n),
-        d => block_footprint(grown(d - 1)).saturating_add(block_footprint(grown(d))),
+        0 => block_bound(n),
+        d => block_bound(grown(d - 1)).saturating_add(block_bound(grown(d))),
     }
+}
+
+/// At least the [`block_footprint`] of any block of `n` bytes, and never
+/// more for one block than for the same bytes in several. The footprint
+/// itself steps from one of the allocator's sizes to the next, so one block
+/// can take more than those it is made of: an `.eml` that did, spent ahead
+/// at its parts' footprints, was found too large once all it held was read,
+/// and messages were left out of it with all they held.
+fn block_bound(n: usize) -> usize {
+    n.saturating_add((n / 2).min(32 << 10)).saturating_add(64)
 }
 
 /// An embedded message as RFC 5322 bytes: its header, its body, and its own
@@ -1018,6 +1033,33 @@ pub fn encoding(cp: u32) -> &'static Encoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_is_bounded_by_no_less_than_it_takes_and_no_more_than_its_parts() {
+        for n in 1..300_000 {
+            assert!(block_bound(n) >= block_footprint(n), "{n}");
+        }
+        let sizes = [
+            1,
+            57,
+            200,
+            1_000,
+            5_437,
+            12_300,
+            65_000,
+            65_537,
+            131_052,
+            1 << 20,
+        ];
+        for a in sizes {
+            for b in sizes {
+                let (one, two) = (block_bound(a + b), block_bound(a) + block_bound(b));
+                assert!(one <= two, "{a} and {b}: {one} in one, {two} in two");
+            }
+        }
+        // The footprint itself can take more for one block than for two.
+        assert!(block_footprint(20_000) > 2 * block_footprint(10_000));
+    }
 
     /// A `.msg` holding nothing but `streams`, and the storages they are in.
     fn msg(streams: &[(String, &[u8])]) -> Vec<u8> {
