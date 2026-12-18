@@ -1126,6 +1126,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluree-doc-ffmpeg"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fluree-doc-html"
 version = "1.0.0"
 dependencies = [
