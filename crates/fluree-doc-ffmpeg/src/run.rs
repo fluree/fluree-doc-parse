@@ -427,6 +427,7 @@ pub(crate) fn pcm(
     let mut args = sound_args(ffmpeg, input, track)?;
     let most = format!("{}.{:03}", max_ms / 1000, max_ms % 1000);
     args.extend(["-t", &most, "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"].map(OsString::from));
+    args.extend(input.clock());
     Ok(Pcm {
         run: Running::start(&ffmpeg.path, &args, ffmpeg.limits)?,
         buf: vec![0; 64 << 10],
@@ -456,6 +457,7 @@ pub(crate) fn flac(
         ]
         .map(OsString::from),
     );
+    args.extend(input.clock());
     let mut run = Running::start(&ffmpeg.path, &args, ffmpeg.limits)?;
     run.read_to_end(max_bytes)
 }

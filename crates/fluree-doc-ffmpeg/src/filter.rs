@@ -119,6 +119,7 @@ fn args(ffmpeg: &Ffmpeg, input: &Input<'_>, o: &FrameOptions) -> Result<Vec<OsSt
         ]
         .map(OsString::from),
     );
+    args.extend(input.clock());
     Ok(args)
 }
 

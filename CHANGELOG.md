@@ -29,7 +29,9 @@
   Matroska's codec delay, an AVI stream's start and a transport or program
   stream's stamps are followed, in parts and in segments, which keep such a
   sound beside its picture. It was timed as if it ran on from 0. A recording
-  timed from later than 0 is placed on its own clock, frames included.
+  timed from later than 0 is placed on its own clock, frames included. Of a
+  transport or program stream, frames and sound that ffmpeg decodes are timed
+  from the first of the two, not each from its own start.
   Frames of sound laced in one Matroska block follow each other. A file cut
   short claims the time it holds, not the time it states; one whose track
   changes its sample description, or whose transport packets are scrambled,

@@ -99,6 +99,43 @@ fn a_track_is_samples_on_the_recording_s_clock() {
 }
 
 #[test]
+fn what_is_decoded_of_a_stream_is_timed_from_its_first_packet_of_either_track() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let picture = "color=red:s=64x64:r=25:d=2[a];color=blue:s=64x64:r=25:d=2[b];[a][b]concat";
+    let options = FrameOptions {
+        threshold: 0.02,
+        min_gap_ms: 100,
+        max_gap_ms: 60_000,
+        max_frames: 10,
+        max_side: 32,
+    };
+    for (ext, demuxer) in [("ts", Demuxer::MpegTs), ("mpg", Demuxer::MpegPs)] {
+        // One track, then the other, starts 1.5 s after the first.
+        for (name, picture_at, sound_at) in [("sound", "0", "1.5"), ("picture", "1.5", "0")] {
+            let path = made(
+                &ffmpeg,
+                &format!("late-{name}.{ext}"),
+                &[
+                    ["-itsoffset", picture_at, "-f", "lavfi", "-i", picture],
+                    ["-itsoffset", sound_at, "-f", "lavfi", "-i", "sine=d=2"],
+                    ["-c:v", "mpeg2video", "-fps_mode", "vfr", "-c:a", "mp2"],
+                ]
+                .concat(),
+            );
+            let input = Input::file(&path, demuxer);
+            let heard = samples(&ffmpeg, &input, Track::Nth(0), 60_000);
+            let first = heard.iter().position(|s| s.abs() > 0.05).unwrap() / 16;
+            let at = if sound_at == "0" { 0 } else { 1500 };
+            assert!(first.abs_diff(at) < 100, "{name}.{ext}: heard at {first}");
+            let (got, _) = frames_of(&ffmpeg, &input, &options);
+            let change = got.last().unwrap().time_ms;
+            let at = if picture_at == "0" { 2000 } else { 3500 };
+            assert!(change.abs_diff(at) < 100, "{name}.{ext}: shown at {change}");
+        }
+    }
+}
+
+#[test]
 fn channels_mixed_to_one_are_no_louder_than_they_were() {
     let Some(ffmpeg) = ffmpeg() else { return };
     // A tone of 0.89 of full scale in AAC, which decodes to floats.
@@ -197,9 +234,16 @@ fn a_file_s_name_is_never_an_option_a_protocol_or_a_pattern() {
 }
 
 fn frames(ffmpeg: &Ffmpeg, path: &Path, options: &FrameOptions) -> (Vec<Picture>, Option<u64>) {
+    frames_of(ffmpeg, &Input::file(path, Demuxer::Matroska), options)
+}
+
+fn frames_of(
+    ffmpeg: &Ffmpeg,
+    input: &Input<'_>,
+    options: &FrameOptions,
+) -> (Vec<Picture>, Option<u64>) {
     let mut out = Vec::new();
-    let input = Input::file(path, Demuxer::Matroska);
-    let run = ffmpeg.frames(&input, options, &mut |p| out.push(p));
+    let run = ffmpeg.frames(input, options, &mut |p| out.push(p));
     assert_eq!(run.error, None);
     assert_eq!(run.damage, (0, None));
     (out, run.stopped_ms)
