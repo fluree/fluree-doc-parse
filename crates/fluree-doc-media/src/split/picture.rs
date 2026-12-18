@@ -14,6 +14,8 @@ pub(crate) struct Picture {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgb: Vec<u8>,
+    /// The pixels of the frame it was shrunk from: what decoding it cost.
+    pub(crate) source_pixels: u64,
 }
 
 impl std::fmt::Debug for Picture {
@@ -63,6 +65,7 @@ pub(crate) fn shrink(
         width: w,
         height: h,
         rgb,
+        source_pixels: u64::from(width) * u64::from(height),
     }
 }
 

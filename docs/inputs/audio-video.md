@@ -217,8 +217,10 @@ the mean difference of their colours over a 32 × 18 grid:
   before it, up to 3,600 frames on, with a decoder that reads frames
   between keyframes (AV1, H.264); with VP8's, which reads keyframes alone,
   the gap stays and is said;
-- **120 frames** at most, **20,000 decoded** at most: past either, the rest
-  of the video is not looked at, and stderr says from when.
+- **120 frames** at most, **20,000 decoded** at most, and **40 billion
+  pixels decoded** at most (20,000 frames of 1080p: a file listing an 8K
+  keyframe many times costs no more than a long ordinary video): past any,
+  the rest of the video is not looked at, and stderr says from when.
 
 One decoded frame is held at a time, and the one candidate waiting for the
 minute; each frame kept is encoded as a JPEG at once. A frame header stating

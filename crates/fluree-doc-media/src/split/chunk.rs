@@ -266,6 +266,16 @@ fn wav(data: &[u8]) -> Result<Layout, String> {
     if byte_rate == 0 {
         return Err("its format states no byte rate".into());
     }
+    // PCM and its kin are cut anywhere a block ends; a codec whose frames
+    // are not blocks of the format's alignment (MP3 in WAV, align 1) is not
+    // cut, rather than cut through a frame.
+    let tag = Cursor::at(fmt.data, 0).u16_le().unwrap_or(0);
+    if !matches!(tag, 1 | 3 | 6 | 7 | 0xFFFE) && align <= 1 {
+        return Err(format!(
+            "its {} sound is not cut: its frames are not blocks the file states",
+            crate::probe::riff::wave_codec(tag)
+        ));
+    }
     let fmt_chunk: Vec<u8> = fmt.data.to_vec();
     let start = super::demux::offset_in(data, d.data);
     let len = d.data.len() / align * align;

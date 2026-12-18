@@ -20,8 +20,9 @@
 //!   decoder that reads frames between keyframes; with one that reads
 //!   keyframes alone (VP8 here), the gap stays, and is reported.
 //! - **At most [`FrameOptions::max_frames`]** in all, and at most
-//!   [`FrameOptions::max_decoded`] frames decoded: past either, the rest of
-//!   the video is not looked at, and the reading says from when.
+//!   [`FrameOptions::max_decoded`] frames and
+//!   [`FrameOptions::max_decoded_pixels`] pixels decoded: past any, the rest
+//!   of the video is not looked at, and the reading says from when.
 //!
 //! One decoded frame is held at a time, and the one candidate waiting for
 //! the minute to be up, both shrunk to [`FrameOptions::max_side`]; each kept
@@ -66,6 +67,12 @@ pub struct FrameOptions {
     /// The most frames decoded in all, keyframes and the frames decoded
     /// between keyframes to reach a minute: 20,000.
     pub max_decoded: usize,
+    /// The most pixels decoded in all, before shrinking: 40 billion, 20,000
+    /// frames of 1080p. A frame of a video that states 8K pixels costs
+    /// sixteen times one of 1080p to decode, and the count of frames alone
+    /// would let a file of a few such keyframes listed many times take
+    /// hours.
+    pub max_decoded_pixels: u64,
     /// The most frames decoded from one keyframe to reach the minute where
     /// keyframes are sparser than that: 3,600, a minute at 60 frames a second.
     pub max_fill_packets: usize,
@@ -85,6 +92,7 @@ impl Default for FrameOptions {
             max_gap_ms: 60_000,
             max_frames: 120,
             max_decoded: 20_000,
+            max_decoded_pixels: 40_000_000_000,
             max_fill_packets: 3_600,
             threshold: THRESHOLD,
             max_side: 768,
@@ -117,6 +125,14 @@ impl FrameOptions {
         FrameOptions {
             max_decoded: decoded,
             max_fill_packets: fill,
+            ..self
+        }
+    }
+
+    /// The same, at most `pixels` decoded in all, before shrinking.
+    pub fn with_max_decoded_pixels(self, pixels: u64) -> Self {
+        FrameOptions {
+            max_decoded_pixels: pixels,
             ..self
         }
     }
@@ -176,6 +192,8 @@ pub struct FrameReport {
     pub candidates: usize,
     /// Frames decoded, keyframes and frames between them.
     pub decoded: usize,
+    /// The pixels of the frames decoded, before shrinking.
+    pub decoded_pixels: u64,
     /// Frames the decoder could not decode, skipped.
     pub decode_errors: usize,
     /// The first error the decoder gave, if it gave any.
@@ -206,7 +224,10 @@ fn decode_key(
         }
     });
     match got {
-        Ok(Some(p)) => Some(p),
+        Ok(Some(p)) => {
+            report.decoded_pixels = report.decoded_pixels.saturating_add(p.source_pixels);
+            Some(p)
+        }
         Ok(None) => {
             report.decode_errors += 1;
             report
@@ -244,6 +265,7 @@ fn decode_at(
     for (n, p) in s.packets[start..].iter().enumerate() {
         if n >= o.max_fill_packets
             || report.decoded >= o.max_decoded
+            || report.decoded_pixels >= o.max_decoded_pixels
             || (n > 0 && p.time_us > target_us)
         {
             break;
@@ -251,7 +273,10 @@ fn decode_at(
         report.decoded += 1;
         reached = p.time_us;
         match dec.decode(&s.payload(data, p), n == 0) {
-            Ok(Some(pic)) => last = Some((p.time_us, pic)),
+            Ok(Some(pic)) => {
+                report.decoded_pixels = report.decoded_pixels.saturating_add(pic.source_pixels);
+                last = Some((p.time_us, pic));
+            }
             Ok(None) => {}
             Err(e) => {
                 report.decode_errors += 1;
@@ -261,6 +286,7 @@ fn decode_at(
         }
     }
     if let Ok(Some(pic)) = dec.flush() {
+        report.decoded_pixels = report.decoded_pixels.saturating_add(pic.source_pixels);
         last = Some((reached, pic));
     }
     last
@@ -268,12 +294,12 @@ fn decode_at(
 
 /// What selecting has kept so far: the frames, and the last one's time and
 /// signature.
-struct Kept_ {
+struct Selection {
     out: Vec<Frame>,
     last: Option<(u64, Signature)>,
 }
 
-impl Kept_ {
+impl Selection {
     fn keep(
         &mut self,
         t: u64,
@@ -324,18 +350,21 @@ pub(crate) fn select(
         o.max_gap_ms.saturating_mul(1000).max(1),
     );
     let end = end_us.max(s.end_us());
-    let mut k = Kept_ {
+    let mut k = Selection {
         out: Vec::new(),
         last: None,
     };
     // The candidate last decoded and not kept, held for the minute.
     let mut pending: Option<(u64, Picture)> = None;
-    let spent =
-        |k: &Kept_, r: &FrameReport| k.out.len() >= o.max_frames || r.decoded >= o.max_decoded;
+    let spent = |k: &Selection, r: &FrameReport| {
+        k.out.len() >= o.max_frames
+            || r.decoded >= o.max_decoded
+            || r.decoded_pixels >= o.max_decoded_pixels
+    };
     // Hold the minute up to `until`: keep what waits, or decode the frame
     // at the minute, while `until` is more than a minute past the last kept.
     let floor = |until: u64,
-                 k: &mut Kept_,
+                 k: &mut Selection,
                  pending: &mut Option<(u64, Picture)>,
                  dec: &mut dyn Decoder,
                  report: &mut FrameReport| {
@@ -566,6 +595,27 @@ mod tests {
         );
         assert_eq!(f.len(), 10);
         assert_eq!(r.stopped_at_ms, Some(60_000));
+    }
+
+    #[test]
+    fn past_the_pixels_decoded_the_rest_is_not_looked_at() {
+        let cuts: Vec<u64> = (1..100).map(|c| c * 6).collect();
+        let (data, s) = video(600, 6, &cuts);
+        // Each fake frame is 64 × 36: three of them.
+        let o = FrameOptions::default().with_max_decoded_pixels(3 * 64 * 36);
+        let (f, r) = select(
+            &data,
+            &s,
+            &mut Fake {
+                inter: false,
+                decoded: 0,
+            },
+            &o,
+            0,
+        );
+        assert_eq!(f.len(), 3);
+        assert_eq!(r.decoded_pixels, 3 * 64 * 36);
+        assert_eq!(r.stopped_at_ms, Some(18_000));
     }
 
     #[test]
