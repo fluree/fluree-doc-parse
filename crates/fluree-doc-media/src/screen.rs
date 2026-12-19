@@ -90,15 +90,20 @@ pub fn legible(words: &[(&str, Option<f64>)]) -> Vec<bool> {
 }
 
 /// A text as it is compared: its letters and figures in lower case, its
-/// words, and its numbers.
+/// words, and what tells its numbers from others.
 struct Key {
     chars: Vec<char>,
     words: Vec<Vec<char>>,
-    /// Its numbers ([`numbers`]), a letter read for a figure among them.
+    /// Its runs of figures, a letter read for a figure among them.
     numbers: Vec<String>,
-    /// The same, of its figures alone: what tells two texts of the same
-    /// [`Key::chars`] apart, `1.5%` and `15%`, `-5` and `5`.
-    values: Vec<String>,
+    /// Where in `chars` each word begins.
+    starts: Vec<usize>,
+    /// Where in `chars` a decimal mark stands ([`decimals`]).
+    decimals: Vec<usize>,
+    /// Of `numbers`, those after a dash, whatever it is there for.
+    dashed: Vec<String>,
+    /// Of `dashed`, those it can only be the minus of.
+    negative: Vec<String>,
 }
 
 /// `c` as a figure: a digit of any script, a Chinese numeral (`第一章` is
@@ -114,54 +119,70 @@ fn figure(c: char) -> Option<char> {
     }
 }
 
-/// The numbers of `text`, whose figures `of` gives: each with the marks
-/// between its figures (`12.50`, `1,250`, `12:30`, and `5, 2020` as
-/// `5,2020`: an engine drops a space there as often as not), the point it
-/// begins with, and its minus.
-fn numbers(text: &[char], of: impl Fn(usize) -> Option<char>) -> Vec<String> {
-    let inner = |c: char| matches!(c, '.' | ',' | ':' | '/' | '\'' | '’' | '٫' | '٬');
-    let minus = |c: char| matches!(c, '-' | '\u{2212}' | '–');
-    let money = |c: char| matches!(c, '$' | '€' | '£' | '¥');
-    let opens = |i: usize| i == 0 || text[i - 1].is_whitespace() || text[i - 1] == '(';
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < text.len() {
-        if of(i).is_none() {
-            i += 1;
-            continue;
-        }
-        let mut number = String::new();
-        // What it begins with: a minus, a currency's sign, a point.
-        let mut at = i;
-        let point = at > 0 && matches!(text[at - 1], '.' | ',' | '٫');
-        let before = at - usize::from(point);
-        let signed = before - usize::from(before > 0 && money(text[before - 1]));
-        if signed > 0 && minus(text[signed - 1]) && opens(signed - 1) {
-            number.push('-');
-        }
-        if point && (opens(before) || number == "-") {
-            number.push(text[at - 1]);
-        }
-        loop {
-            while let Some(c) = (at < text.len()).then(|| of(at)).flatten() {
-                number.push(c);
-                at += 1;
+/// Where a decimal mark stands in `text`, by how many letters and figures
+/// are before it: a point or a comma, an engine writing one for the other,
+/// right between two figures. Not where it groups thousands (three figures
+/// after it), nor where its number holds it twice, as a date does, or a list.
+fn decimals(text: &[char]) -> Vec<usize> {
+    let mark = |c: char| match c {
+        '.' | '．' | '。' => Some('.'),
+        ',' | '，' | '٫' => Some(','),
+        _ => None,
+    };
+    // Of the number gone through, its marks; and what was read since the last.
+    let (mut out, mut marks) = (Vec::new(), Vec::new());
+    let (mut before, mut figures) = (0, 0);
+    for (i, &c) in text.iter().enumerate() {
+        if c.is_numeric() {
+            figures += 1;
+        } else {
+            if let Some((_, _, after)) = marks.last_mut() {
+                *after = figures;
             }
-            let Some(&mark) = text.get(at).filter(|c| inner(**c)) else {
-                break;
-            };
-            let spaced = matches!(mark, ',' | ':') && text.get(at + 1) == Some(&' ');
-            let next = at + 1 + usize::from(spaced);
-            if next >= text.len() || of(next).is_none() {
-                break;
+            let inside = figures > 0 && text.get(i + 1).is_some_and(|c| c.is_numeric());
+            match mark(c).filter(|_| inside) {
+                Some(m) => marks.push((m, before, 0)),
+                None => out.append(&mut single(&mut marks)),
             }
-            number.push(mark);
-            at = next;
+            figures = 0;
         }
-        out.push(number);
-        i = at;
+        before += usize::from(c.is_alphanumeric());
     }
+    if let Some((_, _, after)) = marks.last_mut() {
+        *after = figures;
+    }
+    out.append(&mut single(&mut marks));
     out
+}
+
+/// Of one number's `marks`, each with its place and the figures after it,
+/// which are emptied: the places of the decimal ones.
+fn single(marks: &mut Vec<(char, usize, usize)>) -> Vec<usize> {
+    let once = |m: char| marks.iter().filter(|(n, ..)| *n == m).count() == 1;
+    let at = (marks.iter())
+        .filter(|(m, _, after)| *after != 3 && once(*m))
+        .map(|(_, at, _)| *at)
+        .collect();
+    marks.clear();
+    at
+}
+
+/// What the dash before the number at `at` of `text` is: `None` where there
+/// is none, and whether it can only be a minus. It is one right before the
+/// number, and not right after a letter (`A-5`), nor after a figure, spaces or
+/// not (`1 -5`), nor what opens a line of several words, as a bullet does.
+fn dash(text: &[char], at: usize) -> Option<bool> {
+    let between = text[..at].iter().rev().take_while(|c| !c.is_alphanumeric());
+    let between: Vec<char> = between.copied().collect();
+    let minus = |c: &char| matches!(c, '-' | '－' | '\u{2212}' | '–');
+    let dash = |c: &char| minus(c) || matches!(c, '\u{2010}'..='\u{2015}' | '﹣');
+    if !between.iter().any(dash) {
+        return None;
+    }
+    let word = (text[..at - between.len()].last()).filter(|_| !between.contains(&'\n'));
+    let joined = between.len() == 1;
+    let alone = !text.iter().any(|c| c.is_whitespace());
+    Some(minus(&between[0]) && word.map_or(alone, |c| !c.is_numeric() && !joined))
 }
 
 impl Key {
@@ -172,44 +193,57 @@ impl Key {
             .filter(|w| !w.is_empty())
             .map(|w| w.chars().collect())
             .collect();
-        // An engine writes a mark as wide as a Chinese character, or not, of
-        // the same text from one frame to the next.
-        let text: Vec<char> = (lower.chars())
-            .map(|c| match c {
-                '，' => ',',
-                '．' => '.',
-                '：' => ':',
-                '／' => '/',
-                '－' => '-',
-                c => c,
-            })
-            .collect();
-        let counts = |c: char| c.is_numeric() || figure(c).is_some_and(|f| f == c);
-        // `I998` and `2O00` are 1998 and 2000 misread: a letter is a figure
-        // in a word that holds one.
-        let mut figures = vec![None; text.len()];
+        let text: Vec<char> = lower.trim().chars().collect();
+        let counts = |c: &char| c.is_numeric() || figure(*c).is_some_and(|f| f == *c);
+        let (mut numbers, mut dashed, mut negative) = (Vec::new(), Vec::new(), Vec::new());
         let mut i = 0;
         while i < text.len() {
-            let word = text[i..].iter().take_while(|c| c.is_alphanumeric()).count();
-            if text[i..i + word].iter().any(|&c| counts(c)) {
-                (i..i + word).for_each(|j| figures[j] = figure(text[j]));
+            let word = text[i..].iter().take_while(|c| c.is_alphanumeric());
+            let word: Vec<char> = word.copied().collect();
+            // `I998` and `2O00` are 1998 and 2000 misread: a letter is a
+            // figure in a word that holds one.
+            if word.iter().any(counts) {
+                let figures: String = word.iter().map(|&c| figure(c).unwrap_or(' ')).collect();
+                let first = numbers.len();
+                numbers.extend(figures.split_whitespace().map(String::from));
+                let sign = dash(&text, i).filter(|_| figure(word[0]).is_some());
+                dashed.extend(sign.map(|_| numbers[first].clone()));
+                negative.extend(sign.filter(|m| *m).map(|_| numbers[first].clone()));
             }
-            i += word.max(1);
+            i += word.len().max(1);
         }
-        let values = |i: usize| figure(text[i]).filter(|_| counts(text[i]));
-        let (numbers, values) = (numbers(&text, |i| figures[i]), numbers(&text, values));
+        let starts = (words.iter())
+            .scan(0, |at, w| Some(std::mem::replace(at, *at + w.len())))
+            .collect();
         Key {
             chars: words.concat(),
             words,
             numbers,
-            values,
+            starts,
+            decimals: decimals(&text),
+            dashed,
+            negative,
         }
     }
 
     /// Whether the two say the same, whatever their spaces, their case and
-    /// the marks between their words; not whatever those in their numbers.
+    /// the marks between their words: not another value ([`Key::revalued`]).
     fn same(&self, other: &Key) -> bool {
-        self.chars == other.chars && self.values == other.values
+        self.chars == other.chars && !self.revalued(other)
+    }
+
+    /// Whether a number of the two, which hold the same figures, is clearly
+    /// not the same value: a decimal mark in one where the other's figures
+    /// touch (`1.5`, `15`), or a minus where the other has no dash (`by -5 %`,
+    /// `by 5 %`). What else an engine may read otherwise from one frame to
+    /// the next (a comma for a point, a space, a grouping, a colon) is not.
+    fn revalued(&self, other: &Key) -> bool {
+        let of = |a: &Key, b: &Key| {
+            let point = |at: &usize| b.starts.binary_search(at).is_err();
+            let lost = |n: &String| b.numbers.contains(n) && !b.dashed.contains(n);
+            a.chars == b.chars && a.decimals.iter().any(point) || a.negative.iter().any(lost)
+        };
+        of(self, other) || of(other, self)
     }
 
     fn size(&self) -> usize {
@@ -241,8 +275,8 @@ const COMPARED: u64 = 64;
 
 /// Whether one of `a` and `b` is the other, or a piece of it, as an engine
 /// may read it: a character in five changed at most, its numbers the same
-/// (`Step 1` is not `Step 2`, nor `1.5 %` `15 %`). A text of under five
-/// letters is to be a word of the other, as it is.
+/// (`Step 1` is not `Step 2`, nor `1.5 %` `15 %`: [`Key::revalued`]). A text
+/// of under five letters is to be a word of the other, as it is.
 ///
 /// What is told by a word more or a letter in a long word is so one text:
 /// `Allowed` then `Not allowed`, `Martina Keller` then `Martino Keller`.
@@ -250,7 +284,8 @@ const COMPARED: u64 = 64;
 /// misread, which are far more often what a video shows.
 fn alike(a: &Key, b: &Key, work: &mut Work) -> bool {
     if a.chars == b.chars {
-        return a.values == b.values;
+        work.take(a.chars.len());
+        return a.same(b);
     }
     let (short, long) = if a.chars.len() <= b.chars.len() {
         (a, b)
@@ -266,7 +301,7 @@ fn alike(a: &Key, b: &Key, work: &mut Work) -> bool {
         let at = numbers.iter().position(|m| *m == n);
         at.map(|i| numbers.swap_remove(i)).is_some()
     });
-    if !same_numbers {
+    if !same_numbers || short.revalued(long) {
         return false;
     }
     if short.size() < 5 {
@@ -530,7 +565,9 @@ fn showings(read: Vec<(usize, Vec<Element>)>, frames: &[Frame], work: &mut Work)
 }
 
 /// `shown`, in order, less what was read once in the place of a text that
-/// the frames before and after show: `Jahn Smith` between two `John Smith`.
+/// the frames before and after show: `Jahn Smith` between two `John Smith`,
+/// or `15 %` where `1.5 %` is read again: a value that stays is in two frames
+/// running.
 fn misread(shown: Vec<Showing>, work: &mut Work) -> Vec<Showing> {
     let mut out: Vec<Showing> = Vec::with_capacity(shown.len());
     // Those a later one may be inside of.
@@ -538,12 +575,15 @@ fn misread(shown: Vec<Showing>, work: &mut Work) -> Vec<Showing> {
     for s in shown {
         let k = s.first();
         around.retain(|&i: &usize| out[i].last() > k);
-        let inside = s.frames.len() == 1
+        let stays = s.frames.windows(2).any(|w| w[1] - w[0] == 1);
+        let inside = !stays
             && around.iter().any(|&i| {
                 let o = &out[i];
+                let (a, b) = (&o.best().key, &s.best().key);
                 o.first() < k
-                    && o.frames.binary_search(&k).is_err()
-                    && alike(&o.best().key, &s.best().key, work)
+                    && o.last() > s.last()
+                    && (s.frames.iter()).all(|k| o.frames.binary_search(k).is_err())
+                    && (a.chars == b.chars || s.frames.len() == 1 && alike(a, b, work))
             });
         if !inside {
             around.push(out.len());
@@ -557,10 +597,11 @@ fn misread(shown: Vec<Showing>, work: &mut Work) -> Vec<Showing> {
 fn marks(shown: Vec<Showing>, frames: usize, work: &mut Work) -> Vec<Showing> {
     // The texts told apart, each with its showings.
     let mut texts: Vec<Vec<usize>> = Vec::new();
-    let mut by_key: HashMap<(&[char], &[String]), usize> = HashMap::new();
+    let mut by_chars: HashMap<&[char], usize> = HashMap::new();
     for (i, s) in shown.iter().enumerate() {
         let key = &s.best().key;
-        let mut at = by_key.get(&(&key.chars[..], &key.values[..])).copied();
+        let mut at = (by_chars.get(&key.chars[..]).copied())
+            .filter(|&t| key.same(&shown[texts[t][0]].best().key));
         for (t, first) in texts.iter().enumerate() {
             if at.is_some() || work.0 == 0 {
                 break;
@@ -571,7 +612,7 @@ fn marks(shown: Vec<Showing>, frames: usize, work: &mut Work) -> Vec<Showing> {
         match at {
             Some(t) => texts[t].push(i),
             None => {
-                by_key.insert((&key.chars, &key.values), texts.len());
+                by_chars.entry(&key.chars).or_insert(texts.len());
                 texts.push(vec![i]);
             }
         }
@@ -842,44 +883,127 @@ mod tests {
     }
 
     #[test]
-    fn a_number_s_point_comma_and_minus_tell_it_from_another() {
+    fn a_decimal_mark_or_a_minus_tells_a_value_from_another() {
         for (a, b) in [
             ("Growth 1.5%", "Growth 15%"),
-            ("-5%", "5%"),
-            ("Change \u{2212}5%", "Change 5%"),
-            ("-$5 million", "$5 million"),
-            (".5 mg", "5 mg"),
+            ("Growth 1,5%", "Growth 15%"),
+            ("Growth 1．5%", "Growth 15%"),
+            ("Growth 1。5%", "Growth 15%"),
             ("Total 12.50", "Total 1,250"),
-            ("Total 1.250", "Total 1,250"),
+            ("Price $1,250.50", "Price $125,050"),
             ("1.5 25", "15.2 5"),
-            ("Scores 1 250", "Scores 12 50"),
-            ("Net loss -5% this year", "Net loss 5% this yaar"),
+            ("-5%", "5%"),
+            ("Change -5%", "Change 5%"),
+            ("Change \u{2212}5%", "Change 5%"),
+            ("Change －5%", "Change 5%"),
+            ("Net (-5%) this year", "Net (5%) this year"),
+            ("Net revenue -5%", "Net revenua 5%"),
         ] {
-            let got = texts(&[&[a], &[a], &[a], &[b], &[b], &[b], &[]]);
-            assert_eq!(got, [one(a, 0, 2000), one(b, 3000, 5000)], "{a} {b}");
-            // Nor is one a misreading of the other, nor one logo with it.
-            let got = texts(&[&[a], &[b], &[a]]);
-            let kept = Key::of(b).letters() >= ALONE_LETTERS;
-            assert_eq!(got.len(), 1 + usize::from(kept), "{got:?}");
-            let mut shown: Vec<&[&str]> = vec![&[]; 30];
-            for (i, t) in [(0, &a), (10, &b), (20, &a)] {
-                shown[i..i + 4].fill(std::slice::from_ref(t));
+            for (a, b) in [(a, b), (b, a)] {
+                let got = texts(&[&[a], &[a], &[a], &[b], &[b], &[b], &[]]);
+                assert_eq!(got, [one(a, 0, 2000), one(b, 3000, 5000)]);
+                // Nor are they one logo.
+                let mut shown: Vec<&[&str]> = vec![&[]; 30];
+                for (i, t) in [(0, &a), (10, &b), (20, &a)] {
+                    shown[i..i + 4].fill(std::slice::from_ref(t));
+                }
+                assert_eq!(texts(&shown).len(), 3, "{a} {b}");
             }
-            assert_eq!(texts(&shown).len(), 3, "{a} {b}");
         }
-        // Read with a space more or less, or a full stop, it is the same.
+        // Never in two frames running, it is the other misread.
+        let (a, b) = ("Growth 1.5%", "Growth 15%");
+        let got = texts(&[&[a], &[b], &[a], &[b], &[a], &[]]);
+        assert_eq!(got, [one(a, 0, 4000)]);
+        let got = texts(&[&[a], &[b], &[b], &[a], &[]]);
+        assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn a_number_read_otherwise_is_the_same_text() {
         for (a, b) in [
-            ("May 5, 2020", "May 5,2020"),
-            ("APRIL 12, 1981", "APRIL 12，1981"),
-            ("iPhone 15", "iPhone15"),
-            ("Hotel 10", "Hotel10"),
+            ("Total 12,50", "Total 12.50"),
+            ("Total 12。50", "Total 12.50"),
+            ("Total 1.250", "Total 1,250"),
+            ("Total 1.250", "Total 1250"),
+            ("Version 1. 5", "Version 1.5"),
+            ("Open at 10:30", "Open at 10.30"),
+            ("Open at 10:30", "Open at 10 : 30"),
+            ("Open at 10\u{2236}30", "Open at 10:30"),
+            ("Open at 10:30", "Open at 1030"),
+            ("April 12, 1981", "April 12 1981"),
+            ("April 12, 1981", "April 12. 1981"),
+            ("April 12, 1981", "April 12，1981"),
+            ("April 12, 1981", "April 12,1981"),
+            ("On 12.05.2020", "On 12. 05. 2020"),
+            ("On 12.05.2020", "On 12052020"),
+            ("Since 1998", "Since .1998"),
             ("Founded in 1998.", "Founded in 1998"),
+            ("1 250 000 people", "1250000 people"),
+            ("1,250,000 people", "1250000 people"),
+            ("Call 06 12 34 56 78", "Call 0612345678"),
+            ("Scores 1-5", "Scores 1 -5"),
+            ("Scores 1 -5", "Scores 1 5"),
             ("2019 - 2020", "2019-2020"),
+            ("- 5 apples", "-5 apples"),
+            ("-5 apples", "5 apples"),
+            ("Buy:\n-5 apples", "Buy:\n5 apples"),
+            ("Gate A-5", "Gate A -5"),
+            ("Gate A-5", "Gate A5"),
+            ("Change [-5%]", "Change [ -5%]"),
+            ("Change -5", "Change \u{2014}5"),
+            ("Change -5", "Change \u{2010}5"),
+            ("-5", "\u{2014}5"),
+            ("Costs -$ 5", "Costs -$5"),
+            ("Height 5'10", "Height 5’10"),
             ("Page 12 \u{2013} Costs", "Page 12\u{2013}Costs"),
+            ("iPhone 15", "iPhone15"),
         ] {
-            let got = texts(&[&[a], &[a], &[b], &[a], &[b], &[]]);
-            assert_eq!(got.len(), 1, "{got:?}");
+            for (a, b) in [(a, b), (b, a)] {
+                let got = texts(&[&[a], &[a], &[b], &[a], &[b], &[a], &[]]);
+                let times: Vec<_> = got.iter().map(|(_, s, e)| (*s, *e)).collect();
+                assert_eq!(times, [(0, 5000)], "{got:?}");
+                // To the last frame that reads it, either way.
+                let got = texts(&[&[a], &[a], &[b], &[]]);
+                let times: Vec<_> = got.iter().map(|(_, s, e)| (*s, *e)).collect();
+                assert_eq!(times, [(0, 2000)], "{got:?}");
+            }
         }
+        // A logo, missed now and then.
+        let mut shown: Vec<&[&str]> = vec![&[]; 60];
+        for i in 0..6 {
+            let t: &[&str] = if i % 2 == 0 { &["4.5"] } else { &["4,5"] };
+            shown[i * 10..i * 10 + 4].fill(t);
+        }
+        assert_eq!(texts(&shown), [one("4.5", 0, 53_000)]);
+    }
+
+    #[test]
+    fn a_number_that_fills_in_or_fades_is_the_same_text() {
+        for (parts, whole) in [
+            (&["April 12"][..], "April 12, 1981"),
+            (&["Monday at 10"], "Monday at 10:30"),
+            (&["Rooms 1", "Rooms 1, 2"], "Rooms 1, 2, 3"),
+            (&["Growth"], "Growth -1.5%"),
+        ] {
+            let mut shown: Vec<&[&str]> = parts.iter().map(std::slice::from_ref).collect();
+            shown.extend([std::slice::from_ref(&whole); 3]);
+            shown.extend(parts.iter().rev().map(std::slice::from_ref));
+            shown.push(&[]);
+            let end = 1000 * (shown.len() as u64 - 2);
+            assert_eq!(texts(&shown), [one(whole, 0, end)]);
+        }
+    }
+
+    #[test]
+    fn two_values_read_of_one_text_are_not_counted_together() {
+        // A minus read once, in a text first read without its number.
+        let (short, minus) = ("Net loss this year", "Net loss -5% this year");
+        let plus = "Net loss 5% this year";
+        let mut shown: Vec<&[&str]> = vec![&[]; 14];
+        shown[..6].fill(std::slice::from_ref(&short));
+        shown[2] = std::slice::from_ref(&minus);
+        shown[6..13].fill(std::slice::from_ref(&plus));
+        assert_eq!(texts(&shown), [one(plus, 0, 12_000)]);
     }
 
     #[test]
@@ -1130,5 +1254,9 @@ mod tests {
         assert!(!alike(&long('a'), &long('b'), &mut work));
         assert_eq!(work.0, 1000 - COMPARED, "not begun");
         assert!(alike(&long('a'), &long('a'), &mut work));
+        // Two values of the same figures are charged as any two texts are.
+        let mut work = Work(1000);
+        assert!(!alike(&Key::of("by 1.5"), &Key::of("by 15"), &mut work));
+        assert!(work.0 < 1000);
     }
 }
