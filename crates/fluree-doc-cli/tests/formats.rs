@@ -1350,3 +1350,71 @@ fn a_screenshot_pasted_in_a_ppt_is_read_as_a_docx_ones_is() {
     assert!(crops.join("deck_m1.png").is_file());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_web_archive_whose_page_holds_no_text_says_so() {
+    let dir = scratch("mhtml-empty");
+    // As Internet Explorer 8 saves a page whose charset it did not know:
+    // labelled `x-user-defined`, which declares none, the page in
+    // Windows-1252.
+    let head = "From: <Saved by Windows Internet Explorer 8>\r\nSubject: Index Pages\r\n\
+                MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+                \tboundary=\"----=_B\"\r\n\r\n------=_B\r\n\
+                Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
+                Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+    let input = dir.join("index.mht");
+    std::fs::write(
+        &input,
+        format!("{head}<p>Caf=E9 cr=E8me br=FBl=E9e</p>\r\n------=_B--\r\n"),
+    )
+    .unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("Café crème brûlée"), "{text}");
+    // Cut short of its page's body, as one may be: read as a message, it
+    // showed a header.
+    std::fs::write(&input, head).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("page holds no text"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_pages_of_a_frameset_that_nothing_opens_are_named_to_a_bound() {
+    let dir = scratch("mhtml-unread");
+    let part = |path: &str, html: &str| {
+        format!(
+            "--B\r\nContent-Type: text/html\r\n\
+             Content-Location: file:///C:/B/{path}\r\n\r\n{html}\r\n"
+        )
+    };
+    let hidden: String = (2..=23)
+        .map(|n| part(&format!("s{n}.htm"), "<p>Hidden</p>"))
+        .collect();
+    let archive = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=B\r\n\r\n{}{}{hidden}--B--\r\n",
+        part("b.htm", "<frameset><frame src=s1.htm></frameset>"),
+        part("s1.htm", "<p>One</p>"),
+    );
+    let input = dir.join("book.mht");
+    std::fs::write(&input, archive).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "One");
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        said.contains("not read: page file:///C:/B/s2.htm, page"),
+        "{said}"
+    );
+    assert!(
+        said.contains("page file:///C:/B/s21.htm, and 2 more"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

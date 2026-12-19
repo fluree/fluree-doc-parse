@@ -366,7 +366,7 @@ reported: a clean document says nothing.
 The same statement for the images a document places in its flow: a picture
 in a DOCX, a picture anchored to an XLSX sheet's cells, a picture on a
 slide (PPTX, `.ppt`, ODP), a picture an OpenDocument text or sheet anchors,
-an image an EPUB's page or an e-mail's body shows, and a picture on an XPS
+an image an EPUB's page, a web archive's page or an e-mail's body shows, and a picture on an XPS
 page that no crop of the page is cut from. Their text is read as a bare
 image's is — by OCR (mode `ocr`, `--ocr-words`), by a model's reading
 supplied (`--tier-results`) or by the configured model (mode `vlm`) — and
@@ -376,7 +376,8 @@ a picture with none.
 
 `figure` joins to the figure's `doc:figure`; `image` is the name its crop
 and its words go by (`<stem>_m1.png`, `<stem>_m1.json`); `part` is where the
-file keeps it: a package part, or for an e-mail the `cid:` URL its body
+file keeps it: a package part, for a web archive the part's
+`Content-Location` (or its `cid:` URL), or for an e-mail the `cid:` URL its body
 names it by, or `attachment <n>` (its place in `doc:attachments`, from 1)
 where no Content-ID names that part alone, never its file name, which two
 images can share. An image several figures draw (a logo

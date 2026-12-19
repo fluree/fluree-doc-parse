@@ -286,7 +286,7 @@ nothing, and never reads the document short:
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
   `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
-  file's, an EPUB's, an e-mail's, and an XPS document's that no crop of its
+  file's, an EPUB's, a web archive's, an e-mail's, and an XPS document's that no crop of its
   page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
@@ -578,6 +578,23 @@ What this layer takes grows with the message's size, and for a `.msg`
 with how deep the messages in it nest, and the CLI sets no bound on an
 input's size.
 
+A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
+part are followed eight deep, each level looking at the bytes of the one
+above once more. Its pages are read within one budget, the archive's, each
+decoded as its turn comes. A part an address may name is counted as 512 bytes
+of it, and each figure drawing one at its address's text. A part's bytes are
+decoded when it is read as a picture, one at a time, at most 64 MiB of them
+and within what one document may have read of its pictures, as a book's are;
+no other part is decoded. An image's source is made absolute from a directory
+of at most 1 KiB: from a longer one, only sources written whole or from the
+root (`/x.png`) of a host no longer are found. A page's frames and the links
+between them are read from a longer one, each copy of it made counted. The
+address its parts share (`Content-Base`, or the `Content-Location` of what
+holds them) is used where it is at most 1 KiB, each copy of it counted too.
+Each page is parsed once, whether to tell which is the root or to be read; a
+page that others link to is read once, however many do. `fdoc` names
+the first 20 of the pages left unread and counts the others.
+
 ## Files an e-mail carries
 
 `--parse-attachments` converts the files an e-mail carries while the
@@ -620,7 +637,7 @@ from a look at its file before it is read:
 |---|---|
 | any | 128 MiB, and 128 bytes for each of its bytes |
 | a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
-| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, and an e-mail's body | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
+| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, an e-mail's body and a web archive's pages | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
 | an image | 8 bytes more for each pixel its header states |
 | an e-mail, with `--parse-attachments` | the largest file it carries more, each counted by this table: they are converted one at a time, while the message is held |
 
