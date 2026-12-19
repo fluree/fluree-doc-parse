@@ -386,8 +386,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let least = ESTIMATE_BASE.min(document_memory(smallest));
     // The OCR engine reads for every document, in memory of its own.
     let ocr = cfg.ocr.as_ref().map_or(0, |e| e.0.most_memory());
+    // So does Whisper, for every recording.
+    let whisper = super::hear::set_aside(cfg, args, &files);
+    let beside = Beside {
+        bytes: ocr.saturating_add(whisper),
+        what: match (ocr, whisper) {
+            (_, 0) => "OCR",
+            (0, _) => "Whisper",
+            _ => "OCR and Whisper",
+        },
+    };
     let free = free_memory();
-    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, least, ocr);
+    let (jobs, lowered) = batch_jobs(args.jobs, cores, free, least, beside);
     // Lowered to no fewer than the files there are, it changes nothing.
     if let Some(why) = lowered.filter(|_| !quiet && jobs < files.len()) {
         eprintln!("note: {why}");
@@ -403,7 +413,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let shorts = AtomicUsize::new(0);
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
-    let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
+    let admission = Admission::new(free.map(|f| f.saturating_sub(beside.bytes)));
     // What each document's content is counted for: its output, the files
     // an e-mail carries where they are converted with it, and the whole
     // budget, past which nothing is counted.
@@ -530,7 +540,7 @@ fn job_need(input: u64, content: &super::content::Content) -> u64 {
 }
 
 /// The memory a batch's documents take at once ([`job_need`]),
-/// within `room`, the memory free less what OCR sets aside: each admitted
+/// within `room`, the memory free less what the engines set aside: each admitted
 /// by its own size, waiting while those in flight leave too little, and
 /// admitted alone when none is. `None`, not known: each admitted at once.
 struct Admission {
@@ -598,10 +608,18 @@ impl Drop for Admitted<'_> {
     }
 }
 
+/// The memory a batch sets aside for the engines its documents share, and
+/// what they are.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    bytes: u64,
+    what: &'static str,
+}
+
 /// How many documents a batch converts at once, and why, where it is fewer
 /// than `requested` (`0`, one per core of `cores`), a document counted at
-/// `document` bytes at the least ([`job_need`]), with `beside` bytes set
-/// aside for an OCR engine the documents share.
+/// `document` bytes at the least ([`job_need`]), with `beside` set
+/// aside for the engines the documents share.
 ///
 /// No more run together than `memory`, the memory free to the process less
 /// `beside`, holds at that, and at least one. Where that is not known, as
@@ -618,7 +636,10 @@ fn batch_jobs(
     cores: usize,
     memory: Option<u64>,
     document: u64,
-    beside: u64,
+    Beside {
+        bytes: beside,
+        what,
+    }: Beside,
 ) -> (usize, Option<String>) {
     let asked = if requested == 0 { cores } else { requested };
     let Some(free) = memory else {
@@ -636,14 +657,14 @@ fn batch_jobs(
         )
     } else if beside >= free {
         format!(
-            "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
+            "{} MiB of memory free, less than the {} MiB set aside for {what}, {} MiB a document",
             free >> 20,
             beside >> 20,
             document >> 20
         )
     } else {
         format!(
-            "{} MiB of memory free, {} MiB of it for OCR, {} MiB a document",
+            "{} MiB of memory free, {} MiB of it for {what}, {} MiB a document",
             free >> 20,
             beside >> 20,
             document >> 20
@@ -5519,6 +5540,10 @@ mod tests {
         assert!(!refusal.past_a_limit, "{}", refusal.message);
     }
 
+    fn for_ocr(bytes: u64) -> Beside {
+        Beside { bytes, what: "OCR" }
+    }
+
     /// [`batch_jobs`] with each document counted at its whole budget, its
     /// input `input` bytes.
     fn batch_jobs_at(
@@ -5528,7 +5553,13 @@ mod tests {
         input: u64,
         beside: u64,
     ) -> (usize, Option<String>) {
-        batch_jobs(requested, cores, memory, document_memory(input), beside)
+        batch_jobs(
+            requested,
+            cores,
+            memory,
+            document_memory(input),
+            for_ocr(beside),
+        )
     }
 
     #[test]
@@ -5651,7 +5682,7 @@ mod tests {
         assert_eq!(free >> 20, 23_101);
         // Sixteen one-page PDFs run sixteen at once in it.
         let one = ESTIMATE_BASE + 128 * 30_000;
-        assert_eq!(batch_jobs(16, 12, Some(free), one, 0), (16, None));
+        assert_eq!(batch_jobs(16, 12, Some(free), one, for_ocr(0)), (16, None));
     }
 
     #[test]
@@ -5671,7 +5702,7 @@ mod tests {
         let (jobs, why) = batch_jobs_at(8, 12, Some(doc), 0, 2 * doc);
         assert_eq!(jobs, 1);
         assert!(why.unwrap().ends_with(&format!(
-            "{} MiB of memory free, less than the {} MiB OCR sets aside, {} MiB a document",
+            "{} MiB of memory free, less than the {} MiB set aside for OCR, {} MiB a document",
             doc >> 20,
             (2 * doc) >> 20,
             doc >> 20
@@ -5734,7 +5765,10 @@ mod tests {
         // Sixteen small PDFs with 11.3 GiB free run sixteen at once, where
         // each counted at its whole budget ran two.
         let free = Some(11_571 * mib);
-        assert_eq!(batch_jobs(16, 16, free, ESTIMATE_BASE, 0), (16, None));
+        assert_eq!(
+            batch_jobs(16, 16, free, ESTIMATE_BASE, for_ocr(0)),
+            (16, None)
+        );
         assert_eq!(batch_jobs_at(16, 16, free, 0, 0).0, 3);
         let room = Admission::new(free);
         let small = job_need(30_000, &stored);

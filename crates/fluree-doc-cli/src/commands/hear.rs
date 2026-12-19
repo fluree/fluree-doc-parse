@@ -102,6 +102,38 @@ pub(crate) fn teller(cfg: &TierConfig, args: &ConvertArgs) -> Option<WhisperSett
     settings(cfg, args, model, var).ok()
 }
 
+/// The most memory Whisper may take as `settings` say, its engine shared by
+/// every recording of the run and hearing one at a time
+/// (`fluree_doc_speech::whisper::most_memory`).
+#[cfg(feature = "whisper")]
+fn most_memory(settings: &WhisperSettings) -> u64 {
+    use fluree_doc_speech::{whisper, DEFAULT_WINDOW_MS, SAMPLE_RATE};
+    let samples = DEFAULT_WINDOW_MS / 1000 * u64::from(SAMPLE_RATE);
+    whisper::most_memory(&settings.model, samples as usize)
+}
+
+#[cfg(not(feature = "whisper"))]
+fn most_memory(_settings: &WhisperSettings) -> u64 {
+    0
+}
+
+/// What a batch over `files` sets aside for Whisper: what it may take where
+/// it hears this run's recordings and there is one, or an e-mail's attached
+/// files, not looked into, are converted too.
+pub(crate) fn set_aside(cfg: &TierConfig, args: &ConvertArgs, files: &[PathBuf]) -> u64 {
+    match chosen(cfg, args) {
+        Ok(Some(w))
+            if args.parse_attachments
+                || files
+                    .iter()
+                    .any(|f| crate::commands::common::is_recording(f)) =>
+        {
+            most_memory(&w)
+        }
+        _ => 0,
+    }
+}
+
 /// The Whisper model named: the flag's, the variable's, the config's.
 fn model_file(
     cfg: &TierConfig,

@@ -233,8 +233,10 @@ cap.
   to 3.9 % and made small four times faster on it in the less loaded run; on
   base it changed little. It costs about 10 MiB. It can lose a word at the join
   of two stretches of speech: "risk" on the report, with small, then and now.
-- **Memory** is the model file, whisper.cpp's state (about 110 MiB tiny,
-  175 base, 380 small) and one window of sound: 15 minutes take 65 to 85 MiB
+- **Memory** is the model file, what is held beside it (whisper.cpp's state,
+  its detector and the process: up to 240 MiB with tiny, 300 base, 500 small,
+  570 large-v3-turbo, 880 medium, which is what a
+  [batch](../reference/limits.md#batches) sets aside) and one window of sound: 15 minutes take 65 to 85 MiB
   more than three. In an older run, the report
   repeated 26 times (59:46, an 86 MB MP3) was heard by base with the
   detector in 2:02 at a peak of 572 MiB, against 408 MiB for 2:17, when

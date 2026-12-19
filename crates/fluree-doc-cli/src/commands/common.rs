@@ -474,26 +474,29 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
     v
 }
 
+/// Whether the file at `path` is an audio or video recording, told as
+/// `convert` tells it, by its name and the first `SNIFFED` bytes.
+pub(crate) fn is_recording(path: &Path) -> bool {
+    use std::io::Read;
+    /// Enough of a file for every container `fluree-doc-media` tells by its
+    /// head, five transport packets and a file-type box included.
+    const SNIFFED: u64 = 64 << 10;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
+        .is_ok()
+        && input_kind(path, &head) == fluree_doc_read::Kind::Media
+}
+
 /// Whether every file `inputs` name, each given or in a directory given,
 /// is an audio or video recording, told as `convert` tells it, by its name
-/// and the first [`SNIFFED`] bytes; `false` for stdin, read only later,
+/// and its first bytes ([`is_recording`]); `false` for stdin, read only later,
 /// for a directory holding records, and for nothing at all.
 ///
 /// A recording is read by a model and by nothing under it: a run of
 /// recordings alone needs no OCR assets for the mode a model's readings
 /// raise it to.
 pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
-    use std::io::Read;
-    /// Enough of a file for every container `fluree-doc-media` tells by its
-    /// head, five transport packets and a file-type box included.
-    const SNIFFED: u64 = 64 << 10;
-    let recording = |p: &Path| {
-        let mut head = Vec::new();
-        std::fs::File::open(p)
-            .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
-            .is_ok()
-            && input_kind(p, &head) == fluree_doc_read::Kind::Media
-    };
     let mut files = Vec::new();
     for input in inputs {
         if input == Path::new("-") {
@@ -508,7 +511,7 @@ pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
             files.push(input.clone());
         }
     }
-    !files.is_empty() && files.iter().all(|f| recording(f))
+    !files.is_empty() && files.iter().all(|f| is_recording(f))
 }
 
 pub(crate) fn stem_of(pdf: &Path) -> &str {

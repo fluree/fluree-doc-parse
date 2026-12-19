@@ -99,21 +99,19 @@ pub const PINNED: &[(&str, &str)] = &[
 /// The pinned files that are voice activity detectors, not Whisper models.
 pub const VAD_MODELS: &[&str] = &["ggml-silero-v6.2.0.bin"];
 
-/// What whisper.cpp's state holds beyond the model file (its key-value
-/// caches and compute buffers) with five beams, measured: the peak resident
-/// memory of `fdoc` hearing a recording of 2:17 with four threads, less
-/// that of the same process refusing it before the model is loaded and less
-/// the model file (`docs/design/speech-engines.md`); rounded up. Greedy
-/// decoding takes less (base 135 MiB, small 260 MiB). A quantized model's
-/// state is its model's: small, q8_0 and q5_1 each held 459 MiB beside
-/// their file, hearing three minutes, the window and process in it. A model
-/// larger than small has not been measured and is counted at small's, which
-/// understates it; the window's samples are counted apart
-/// ([`SpeechEngine::most_memory`]).
+/// What hearing holds beside the model file and the window's samples
+/// ([`most_memory`]): whisper.cpp's state (its key-value caches and compute
+/// buffers) with five beams, its voice activity detector, and the process
+/// around them. From the peak resident memory of `fdoc` hearing eleven and
+/// fifteen minutes (`docs/design/speech-engines.md`), less the two others;
+/// rounded up. Greedy decoding takes less. A quantized model's state is its
+/// model's. A model not listed is counted at the most of them.
 const STATE_MEMORY: &[(&str, u64)] = &[
-    ("ggml-tiny", 110 << 20),
-    ("ggml-base", 175 << 20),
-    ("ggml-small", 380 << 20),
+    ("ggml-tiny", 240 << 20),
+    ("ggml-base", 300 << 20),
+    ("ggml-small", 500 << 20),
+    ("ggml-medium", 880 << 20),
+    ("ggml-large-v3-turbo", 570 << 20),
 ];
 
 /// [`STATE_MEMORY`] of the model file `name`, of any language and
@@ -121,10 +119,28 @@ const STATE_MEMORY: &[(&str, u64)] = &[
 fn state_memory(name: &str) -> u64 {
     let stem = name.trim_end_matches(".bin").trim_end_matches(".en");
     let stem = stem.split_once("-q").map_or(stem, |(model, _)| model);
-    STATE_MEMORY
-        .iter()
-        .find(|(n, _)| *n == stem)
-        .map_or(STATE_MEMORY[2].1, |(_, m)| *m)
+    let listed = STATE_MEMORY.iter().find(|(n, _)| *n == stem);
+    let most = STATE_MEMORY.iter().map(|(_, m)| *m).max();
+    listed.map(|(_, m)| *m).or(most).unwrap_or(0)
+}
+
+/// The most memory, in bytes, hearing `samples` samples at once
+/// ([`crate::DEFAULT_WINDOW_MS`] by default) with the model at `model` may
+/// take, without opening it: its file, what is held beside it, and the
+/// samples with their spectrogram.
+pub fn most_memory(model: &Path, samples: usize) -> u64 {
+    let name = model.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let bytes = std::fs::metadata(model).map_or(0, |m| m.len());
+    memory_of(name, bytes, samples)
+}
+
+/// [`most_memory`] of the model file `name`, of `bytes`.
+fn memory_of(name: &str, bytes: u64, samples: usize) -> u64 {
+    // The samples, and the spectrogram: 80 bands, 100 frames a second.
+    let window = samples as u64 * 4 + samples as u64 / 160 * 80 * 4;
+    bytes
+        .saturating_add(state_memory(name))
+        .saturating_add(window)
 }
 
 /// How the engine runs.
@@ -487,13 +503,9 @@ impl SpeechEngine for WhisperEngine {
             .map(String::from))
     }
 
-    /// The model file, and what hearing a window holds beside it
-    /// ([`STATE_MEMORY`]), with the window's own samples.
+    /// As [`most_memory`] counts it.
     fn most_memory(&self, samples: usize) -> u64 {
-        let state = state_memory(self.model.name);
-        // The samples, and the spectrogram: 80 bands, 100 frames a second.
-        let window = samples as u64 * 4 + samples as u64 / 160 * 80 * 4;
-        self.model.bytes + state + window
+        memory_of(self.model.name, self.model.bytes, samples)
     }
 }
 
@@ -633,16 +645,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_s_state_is_counted_whatever_its_language_and_quantization() {
-        assert_eq!(state_memory("ggml-tiny.en.bin"), 110 << 20);
-        assert_eq!(state_memory("ggml-base.bin"), 175 << 20);
-        for small in [
-            "ggml-small.bin",
-            "ggml-small-q5_1.bin",
-            "ggml-small-q8_0.bin",
+    fn hearing_is_counted_at_no_less_than_it_was_measured_to_take() {
+        let window = crate::DEFAULT_WINDOW_MS as usize * 16;
+        // The file and the peak, in MiB.
+        for (name, file, peak) in [
+            ("ggml-tiny.bin", 74, 353),
+            ("ggml-base.bin", 141, 482),
+            ("ggml-small.bin", 465, 994),
+            ("ggml-small-q8_0.bin", 252, 788),
+            ("ggml-medium.bin", 1463, 2366),
+            ("ggml-large-v3-turbo.bin", 1549, 2151),
         ] {
-            assert_eq!(state_memory(small), 380 << 20, "{small}");
+            let counted = memory_of(name, file << 20, window) >> 20;
+            assert!((peak..peak + 60).contains(&counted), "{name}: {counted}");
         }
+        // Whatever its language; a model not known, at the most.
+        assert_eq!(
+            state_memory("ggml-tiny.en.bin"),
+            state_memory("ggml-tiny.bin")
+        );
+        assert_eq!(state_memory("ggml-large-v3.bin"), 880 << 20);
     }
 
     #[test]

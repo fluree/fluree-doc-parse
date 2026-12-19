@@ -716,6 +716,12 @@ budget, or for many small ones. Set `ocr.max_memory`
 lower to run more documents at once; the engine then reads fewer images at
 a time ([Memory and speed](../cli/ocr.md#memory-and-speed)).
 
+A batch whose recordings Whisper hears sets aside what it may take in the same
+way, once, as it hears one recording at a time: the model file, 240 MiB (tiny)
+to 880 MiB (medium) beside it, and a window of sound, 806 MiB in all for
+`small-q8_0`. It does where one of the files is a recording, or where an
+e-mail's attached files are converted too.
+
 What these figures were measured on is in [How the limits were
 sized](../design/limits.md#batches).
 

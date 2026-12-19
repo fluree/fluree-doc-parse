@@ -656,6 +656,40 @@ fn on_screen_that_cannot_be_honoured_is_an_error_before_anything_is_heard() {
     assert!(!err.contains("none.bin"), "{err}");
 }
 
+/// Counted from its file, here larger than any machine's memory and not
+/// opened: the recordings have subtitles.
+#[cfg(all(feature = "whisper", target_os = "linux"))]
+#[test]
+fn a_batch_of_recordings_whisper_hears_sets_aside_what_it_may_take() {
+    let dir = workdir("whisper-batch", &[]);
+    let model = std::fs::File::create(dir.join("ggml-small.bin")).unwrap();
+    model.set_len(64 << 40).unwrap();
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    for name in ["a.mkv", "b.mkv"] {
+        std::fs::copy(fixture("subs.mkv"), dir.join("in").join(name)).unwrap();
+    }
+    let batch = ["convert", "in", "--out-dir", "out", "-j", "2", "-f", "text"];
+    let whisper = [
+        "--transcribe",
+        "whisper",
+        "--whisper-model",
+        "ggml-small.bin",
+    ];
+    let (_, err) = ok(&fdoc(&dir, &[&batch[..], &whisper].concat()));
+    assert!(err.contains("-j 2 lowered to 1"), "{err}");
+    assert!(err.contains("set aside for Whisper"), "{err}");
+    let (_, err) = ok(&fdoc(&dir, &batch));
+    assert!(!err.contains("lowered"), "{err}");
+    // With no recording, nothing is set aside.
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join("notes").join(name), "Notes.").unwrap();
+    }
+    let notes = [&["convert", "notes"], &batch[2..], &whisper].concat();
+    let (_, err) = ok(&fdoc(&dir, &notes));
+    assert!(!err.contains("lowered"), "{err}");
+}
+
 /// A message carrying `file` as an attachment named `name`.
 fn eml_with(name: &str, file: &[u8]) -> Vec<u8> {
     let mut m = b"From: a@example.org\r\nTo: b@example.org\r\nSubject: Recording\r\n\
