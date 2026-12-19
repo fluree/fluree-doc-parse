@@ -1847,7 +1847,7 @@ mod tests {
         let page = (
             "Content-Type: text/html\r\nContent-Location: https://example.com/news/today\r\n\
              Content-ID: <root>",
-            "<h1>News</h1><iframe width=1 src='../ad#top'></iframe>",
+            "<h1>News</h1><IFRAME width=1 src='../ad#top'></IFRAME>",
         );
         for start in [";\r\n\tstart=\"root\"", "; start=\" <root> \"", ""] {
             let read = opened_from(archive(BLINK, start, &[frame, page])).unwrap();
@@ -2199,6 +2199,9 @@ mod tests {
             // Only the root, and only a page: no other part, nor a file
             // whose first bytes are no page's.
             assert_eq!(read("", &[ad.clone(), root.clone()]), "An advertisement");
+            let text = page(at, html);
+            let text = (text.0.replace("text/html", "text/plain"), text.1);
+            assert_eq!(read("", &[text, ad.clone()]), "An advertisement");
             let css = (root.0, "p { color: red }".to_string());
             assert_eq!(read("", &[css, ad.clone()]), "An advertisement");
         }
@@ -2342,7 +2345,7 @@ mod tests {
             (at, "", "files/y.png", held("files/y.png")),
             ("index.htm", "", "files/y.png", held("files/y.png")),
             // An id in two pairs of brackets is none that a URL gives.
-            (at, "", "cid:<d@x>", outside("cid:<d@x>")),
+            (at, "", "cid:%3Cd@x%3E", outside("cid:%3Cd@x%3E")),
             // Nothing outside the archive.
             (
                 at,
@@ -2770,6 +2773,10 @@ mod tests {
             let inner = (format!("{header}\r\n{field}"), body.clone());
             assert_eq!(read(BLINK, &[inner, sheet(absolute)]), "Sheet", "{field}");
         }
+        // One that is relative says nothing: what holds it does.
+        let inner = (format!("{header}\r\nContent-Location: x/"), body);
+        let outer = "Content-Location: https://e.com/a/\r\n";
+        assert_eq!(read(outer, &[inner, sheet(absolute)]), "Sheet");
         // Its pictures too, and one that is no address is none.
         let drawing = page("X-None: 1", "<p>One</p><img src='s/1.png'>");
         let bytes = |outer: &str| {
