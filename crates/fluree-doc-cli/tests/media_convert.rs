@@ -64,6 +64,10 @@ fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
         "FDOC_TIER_RESULTS",
         "FDOC_VLM_ANCHORS",
         "FDOC_FFMPEG",
+        "FDOC_TRANSCRIBE",
+        "FDOC_WHISPER_MODEL",
+        "FDOC_WHISPER_VAD",
+        "FDOC_WHISPER_LANGUAGE",
     ] {
         cmd.env_remove(var);
     }

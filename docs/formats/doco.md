@@ -395,7 +395,9 @@ one of eight:
 | `NotTexty` | nothing else read it, and the configured model is not sent it, as the pixel probe does not take it for text (a photograph, a chart, a logo); or OCR read it, and what it read was noise, as a photograph or a gradient read for text gives: the rule a [`NotTexty` region](#regions-nothing-read)'s reading is held to, and the reading is listed with `setAside: "noise"` ([OCR readings](#ocr-readings)) | no |
 | `Failed` | its reading failed, or was set aside because its words could not be placed on it (told before the reading is judged noise), the part it names is not there or cannot be read, its part is empty or ends before its format can be told, or its header does not parse, so the configured model is not sent it; stderr says why | yes |
 
-An image read that held no text was read, and is not listed. The pixel
+An image read that held no text was read, and is not listed. A [video's
+frame](../inputs/audio-video.md#frames) whose text OCR sees and reads too
+unsurely to keep is listed, `NotRead`, where no model reads it. The pixel
 probe gates the model's call alone, which is billed and sends the image
 off the machine: an OCR engine (mode `ocr`) reads a placed picture whatever
 the probe makes of it, and a reading supplied for it (`--ocr-words`,
@@ -481,7 +483,9 @@ the conversion; the entries it drops are counted in `doc:parseWarnings`).
 Present for a video whose [frames](../inputs/audio-video.md#frames) were
 read: `time` the stretch looked at, `decoder` the ffmpeg that decoded it,
 the scene score a frame is kept at and the shortest and longest time between
-two, and how many were kept. Another version of ffmpeg may keep others.
+two, and how many were kept. Another version of ffmpeg may keep others. A
+video whose text is [read on the machine](../inputs/audio-video.md#the-picture-on-this-machine)
+has more of them, and no figure for them unless asked.
 
 ## Subtitle readings
 
@@ -503,6 +507,20 @@ its directory; `language` and `name` as declared; `cues` the cues read from
 a track; `default`, `forced` and `hearingImpaired` written when true. A
 video whose picture was read too (`--on-screen`) carries both records.
 
+A recording heard on the machine by a [local speech
+engine](../inputs/audio-video.md#whisper-on-this-machine) is recorded the
+same way, with `engine` (`whisper`), `model` its model file, `language` the
+language it heard in (the one given, or the one it detected), no `prompt`,
+and `sent` what the engine was given: the sound decoded, 16 kHz mono 32-bit
+float, its bytes and duration.
+
+```json
+{ "time": { "start_ms": 0, "end_ms": 137000 }, "engine": "whisper",
+  "model": "ggml-base.bin", "language": "en",
+  "sent": { "mime": "audio/pcm;rate=16000;channels=1;format=f32", "bytes": 8768000,
+            "duration_ms": 137000 } }
+```
+
 ## OCR readings
 
 ```json
@@ -523,7 +541,8 @@ regions first, numbered as a model's crops are, then the small ones no model
 is sent (`Small`), which only an OCR engine reads. A picture placed in a
 document's flow (a DOCX's, an XLSX sheet's, an image an e-mail shows in its
 body) has no `pageIndex`; it goes by `image`, the name its words go by (`m1`,
-`m3_1`). `engine` is the engine the reading names, `words` the words taken,
+`m3_1`). The frames of a video read on the machine, up to 1,200, are one entry,
+`image` `frames`. `engine` is the engine the reading names, `words` the words taken,
 or the lines for an engine that boxes lines rather than words (the built-in
 one does), so the count is not comparable across engines. `meanConfidence`
 and `minConfidence` are over the words (or lines) taken, to four decimals,

@@ -2,6 +2,74 @@
 
 ## Unreleased
 
+- A recording's speech can be heard on the machine by Whisper, with nothing
+  sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
+  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature (off
+  by default; it builds whisper.cpp 1.8.3 through `whisper-rs` 0.16, and
+  needs cmake and a C++ compiler). Unset, `--transcribe` keeps the model
+  where one is configured and picks Whisper where none is (or with
+  `--no-escalate`) and `whisper.model` is set; `FDOC_TRANSCRIBE` and
+  `transcribe` in the config set it too. The new crate `fluree-doc-speech`
+  holds the engine interface (`SpeechEngine`: 16 kHz mono samples heard
+  into timed segments), the walk that feeds an engine ten minutes at a time
+  so the decoded sound held does not grow with the recording, and a duration
+  limit (`whisper.max_minutes`, four hours). The sound is decoded by the
+  ffmpeg the user installs, of any container and codec it reads, from the
+  sound track chosen, and the file is not held: 3.3 GiB were heard in 348 MiB.
+  `fdoc` maps a recording past 64 MiB, whatever reads it. The model file is
+  never built in: it is loaded at
+  run time from a path and checked against the SHA-256 the build pins,
+  `tools/whisper-assets/fetch.py` fetching the pinned ggml models (OpenAI's
+  weights, MIT) and the Silero voice activity detector (`whisper.vad`), with
+  their licence. The document is the model's shape, less what only a model
+  gives: turns with their times and no speaker (Whisper does not tell
+  voices apart) and no shots, provenance `asr`,
+  evidence `speech`; `doc:transcriptionReadings` records `engine`, the model
+  file, the language heard and the sound given, and gains `engine` and
+  `language` (unset for a model's reading, whose output does not change).
+  `fluree-doc-media` hears a recording through any engine (`hear::hear`)
+  and places its transcript (`hear::place_heard`).
+  `docs/design/speech-engines.md` measures seven models against the
+  model's reading, in English, French, German and noise, and in a 2 GB,
+  one- or two-CPU limit like a function's. A batch sets aside the
+  memory Whisper may take before it counts documents, as for OCR. Words
+  repeated over and over, or more than can be said in their time, are kept and
+  warned of (`DoubtfulSpeech`), and so is sound past the limit, heard to there
+  (`SoundPastLimit`). Who hears, who reads the picture and whether a model may
+  be called are decided once for a recording, before it is read.
+
+- A video is read entirely on the machine, with no model: beside the speech
+  Whisper hears, or its subtitles, `--on-screen` (or `--split=frames`) has the
+  text it shows read by OCR in the frames ffmpeg decodes, in mode `ocr` or
+  above with the OCR assets. Without either flag it is not read: beside
+  Whisper, stderr and `PictureNotRead` say so. Where nothing can read it,
+  `--on-screen` is an error. Each text is one
+  element, timed from the first frame that shows it to the last, a channel's
+  logo included; unsure readings and one- or two-letter ones are dropped
+  (`fluree_doc_media::merge_screen_text`, `legible`). The frames
+  `--split=frames` keeps for a model's reading are read by the same rules, and
+  one OCR finds no word in is not sent to the model, whatever its pixels look
+  like. One whose text is seen and read by nobody is in `doc:unreadImages`. A
+  number whose marks alone are read otherwise (`12,50`, `12.50`) is one text;
+  `1.5` and `15`, or `by -5%` and `by 5%`, are two.
+- A recording's flag that can do nothing says so: `--split` and
+  `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
+  `--describe-shots` with `--split=frames`. `--split=frames` asks for the
+  picture with subtitles too, where it was ignored without `--on-screen`
+  ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
+
+- Whisper's small model is pinned in two quantized forms, `small-q8_0` and
+  `small-q5_1`. `small-q8_0` is the one recommended, and what
+  `tools/whisper-assets/fetch.py` fetches unless told otherwise: it kept
+  small's words in 710 MiB of memory against 920
+  ([measured](docs/design/speech-engines.md#small-quantized)).
+
+- With a Whisper model and its voice activity detector named, the language of
+  a recording whose container declares none is told from its first thirty
+  seconds of speech, and the subtitles in that language are read, where the
+  default ones were taken
+  (`fluree_doc_media::hear::language`).
+
 - A recording uploaded through the Files API is deleted on every way out: its
   state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
   included; one left there is said on stderr in each case, an upload whose

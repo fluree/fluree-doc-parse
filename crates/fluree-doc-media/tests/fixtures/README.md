@@ -24,6 +24,8 @@ ffmpeg $A4 -ac 1 -c:a flac -sample_fmt s16 tone.flac
 ffmpeg $A -ac 1 -c:a libmp3lame -b:a 8k tone.mp3
 ffmpeg $A -ac 1 -c:a aac -b:a 8k tone.aac
 ffmpeg $A -ac 1 -c:a aac -b:a 8k tone.m4a
+ffmpeg -itsoffset 6 -i tone.m4a -c copy late.m4a   # an edit list that starts it 6 s in
+ffmpeg -copyts -itsoffset 7 -i tone.opus -c copy late.opus   # its first page timed 7 s in
 ffmpeg $A -ac 1 -c:a libvorbis -q:a 0 tone.ogg
 ffmpeg $A48 -ac 1 -c:a libopus -b:a 6k tone.opus
 ffmpeg $A -ac 1 -c:a libopus -b:a 6k tone.webm
@@ -41,6 +43,12 @@ ffmpeg $V $A -ac 1 -c:v wmv2 -q:v 31 -c:a wmav2 -b:a 24k -shortest bars.wmv
 ffmpeg -f lavfi -i testsrc=size=64x48:rate=5:duration=2 -c:v libx264 -preset ultrafast -crf 40 \
     -g 5 -movflags frag_keyframe+empty_moov -an fragmented.mp4
 ```
+
+`tone-he.m4a` is `tone.m4a` with its `AudioSpecificConfig` signalling
+HE-AAC: the last byte of `15 88 56 e5 00` made `c0` (spectral band
+replication, 16 kHz). No encoder of HE-AAC is free to ship, so its packets
+carry no replication data: it is decoded as HE-AAC, at twice its core's
+rate, with nothing in the upper band.
 
 `live.webm` is written as a browser's `MediaRecorder` writes one: the
 segment's and the clusters' sizes unknown, no duration. `fragmented.mp4`

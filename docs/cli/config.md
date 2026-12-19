@@ -177,6 +177,39 @@ max_small_regions_per_page = 0
 engine does not turn OCR on; the mode does (`mode = "ocr"`). Unlike the model reader, OCR runs on the
 machine and calls nothing outside it.
 
+## Whisper
+
+```toml
+transcribe = "whisper"          # or "model"; unset: the model where one is configured
+
+[whisper]
+model = "/opt/fluree/assets/whisper/ggml-small-q8_0.bin"
+vad = "/opt/fluree/assets/whisper/ggml-silero-v6.2.0.bin"
+language = "auto"
+threads = 4
+beam_size = 5
+max_minutes = 240
+```
+
+| key | means |
+|---|---|
+| `transcribe` | what hears a recording's speech, `model` or `whisper` (top level, not in `[whisper]`). Unset: the model where a provider is configured and called, else Whisper where `whisper.model` is set. `--transcribe` and `FDOC_TRANSCRIBE` override it |
+| `model` | the ggml model file, as `tools/whisper-assets/fetch.py` fetches it, checked against the hash the build pins. `--whisper-model` and `FDOC_WHISPER_MODEL` override it |
+| `vad` | the Silero voice activity detector (`fetch.py --vad`): only what holds speech is heard. `FDOC_WHISPER_VAD` overrides it |
+| `language` | an ISO 639-1 code, or `auto` (the default). `--audio-language` and `--whisper-language` override it |
+| `threads` | whisper.cpp's threads, 1 to 64 (default half the cores, at most 4, and 2 where a batch reads other files than recordings beside it); more [nearly stop on a busy machine](../design/speech-engines.md#threads) |
+| `beam_size` | beams searched, 1 (greedy) to 8 (default 5) |
+| `max_minutes` | the longest recording heard (default 240): refused where it states more, heard to there where it does not |
+
+Whisper runs on the machine and calls nothing outside it, like OCR. Its
+sound is decoded by the ffmpeg of [`[media]`](#recordings). With `model` and
+`vad` set, it also tells the [language of a
+recording](../inputs/audio-video.md#the-language-of-the-speech) that declares
+none, to choose its subtitles, whatever transcribes it. A
+build without the `whisper` feature refuses `--transcribe whisper`, and a
+config that would choose Whisper, saying so. See [Audio and
+video](../inputs/audio-video.md#whisper-on-this-machine).
+
 ## Recordings
 
 ```toml

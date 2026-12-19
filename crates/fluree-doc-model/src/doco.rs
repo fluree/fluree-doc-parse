@@ -5664,8 +5664,10 @@ mod tests {
     fn the_document_node_lists_its_transcription_readings_with_their_duration() {
         let reading = crate::element::TranscriptionReading {
             time: crate::element::TimeSpan::new(0, 90_000),
+            engine: None,
             model: Some("a-model".into()),
             prompt: "transcribe-audio-v1".into(),
+            language: None,
             sent: crate::element::Sent {
                 mime: "audio/mp3".into(),
                 bytes: 360_000,

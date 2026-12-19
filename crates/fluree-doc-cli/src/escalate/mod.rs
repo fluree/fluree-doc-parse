@@ -12,6 +12,7 @@
 pub(crate) mod gemini;
 pub(crate) mod jobs;
 
+use crate::commands::read_by::Provider;
 use crate::config::Config;
 use fluree_doc_pdf::escalate::{self, Crop, CropHints, CropJobs, PageReasons, Readings};
 use fluree_doc_pdf::Document;
@@ -60,8 +61,10 @@ pub(crate) struct MediaReader {
 }
 
 impl MediaReader {
-    /// The configured reader, or why there is none.
-    pub(crate) fn open(config: &Config) -> Result<MediaReader, String> {
+    /// The configured reader, or why there is none, for a recording that may
+    /// be sent to it.
+    pub(crate) fn open(provider: &Provider<'_>) -> Result<MediaReader, String> {
+        let config = provider.config();
         Ok(MediaReader {
             reader: open_reader(config)?,
             model: config.model().to_string(),

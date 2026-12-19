@@ -692,8 +692,10 @@ pub fn place(
         warnings: warnings(tally),
         transcriptions: vec![TranscriptionReading {
             time: TimeSpan::new(0, duration),
+            engine: None,
             model: model.map(String::from),
             prompt: request.prompt_name.into(),
+            language: None,
             sent: Sent {
                 mime: request.mime.into(),
                 bytes: probe.bytes,
@@ -757,6 +759,8 @@ pub(crate) fn place_parts(
                 read.push((p.offset_ms, parsed));
                 let (_, lasts) = p.holes.span(0, p.request.duration_ms);
                 transcriptions.push(TranscriptionReading {
+                    engine: None,
+                    language: None,
                     time: TimeSpan::new(p.offset_ms, p.offset_ms.saturating_add(lasts)),
                     model: model.map(String::from),
                     prompt: p.request.prompt_name.into(),

@@ -110,9 +110,9 @@ pub(crate) struct Running {
     child: Child,
     out: ChildStdout,
     watched: Arc<Watched>,
-    /// The time and the score of each frame it gives, closed when it says
-    /// no more.
-    times: Receiver<(f64, f64)>,
+    /// The time and the score of each frame it gives, with the errors
+    /// reported before it, closed when it says no more.
+    times: Receiver<(f64, f64, u64)>,
     errors: Arc<Mutex<Errors>>,
     memory: u64,
     _on_its_thread: PhantomData<*const ()>,
@@ -166,7 +166,7 @@ impl Running {
                 // Full, the time is lost, and the frame refused for it.
                 Said::Score(s) => {
                     if let Some(t) = time.take() {
-                        let _ = tell.try_send((t, s));
+                        let _ = tell.try_send((t, s, locked(&e).count));
                     }
                 }
                 Said::Error(line) => locked(&e).note(line),
@@ -226,8 +226,9 @@ impl Running {
         Ok(true)
     }
 
-    /// The time and the scene score of the next frame it gives.
-    pub(crate) fn frame_time(&mut self) -> Option<(f64, f64)> {
+    /// The time and the scene score of the next frame it gives, and the
+    /// errors it reported before that frame.
+    pub(crate) fn frame_time(&mut self) -> Option<(f64, f64, u64)> {
         self.waiting(|r| r.times.recv()).ok()
     }
 

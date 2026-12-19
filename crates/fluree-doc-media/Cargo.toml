@@ -12,9 +12,16 @@ fluree-doc-ffmpeg.workspace = true
 fluree-doc-model.workspace = true
 # Speech becomes turns as a caption file's cues do.
 fluree-doc-transcript.workspace = true
+# What hears a recording on the machine (`hear`): an engine's interface, and
+# Whisper behind the feature below.
+fluree-doc-speech.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Matroska text tracks whose blocks are zlib-compressed (MIT or Apache-2.0).
 flate2 = "1"
 # Frames kept are sent as JPEGs (MIT or Apache-2.0). Encoding only.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[features]
+# Whisper, the built-in engine (whisper.cpp, its models loaded at run time).
+whisper = ["fluree-doc-speech/whisper"]

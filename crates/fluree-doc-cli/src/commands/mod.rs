@@ -5,8 +5,11 @@ pub(crate) mod content;
 pub mod convert;
 pub mod dev;
 pub mod forms;
+pub(crate) mod hear;
 pub mod ocr;
+pub(crate) mod read_by;
 pub mod render;
+pub(crate) mod screen;
 pub mod triage;
 
 use crate::cli::{Cli, Commands, ConvertArgs, DevCommands, Format, MdLinks};
@@ -112,6 +115,9 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
         strict: false,
         comments: false,
         describe_shots: false,
+        transcribe: None,
+        whisper_model: None,
+        whisper_language: None,
         transcript: crate::cli::TranscriptFrom::Auto,
         subtitles: None,
         on_screen: false,

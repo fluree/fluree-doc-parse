@@ -14,6 +14,10 @@
 //! `doc:Description`; all on one timeline in time order. [`read`] does the
 //! three with a caller's [`Model`].
 //!
+//! A recording can also be heard on this machine, by a local speech
+//! engine such as Whisper, with no model called ([`hear`]): its speech
+//! only, as turns that name no speaker.
+//!
 //! ```no_run
 //! use fluree_doc_media::{read, Model, Options, Request};
 //! struct Provider;
@@ -36,8 +40,10 @@
 
 mod answer;
 mod bytes;
+pub mod hear;
 mod probe;
 mod request;
+mod screen;
 mod split;
 pub mod subtitles;
 
@@ -55,11 +61,12 @@ pub use request::{
     DEFAULT_MAX_VIDEO_DURATION_MS, ENVELOPE_BYTES, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES,
     VIDEO_TOKENS_PER_SECOND,
 };
+pub use screen::{legible, merge_screen_text, MIN_CONFIDENCE};
 pub use split::{
     frame_figure, frame_part, held_ms, one_sound_track, read_split, segment, sendable, split,
     split_with, time_frame_readings, Cut, Decoder, Frame, FrameOptions, FrameReport, Kept, Part,
-    Split, SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, THRESHOLD,
-    VIDEO_SOUND_PART_MS,
+    Split, SplitOptions, DEFAULT_MAX_SPLIT_DURATION_MS, MAX_PACKETS, MAX_PARTS, TEXT_FRAMES,
+    THRESHOLD, VIDEO_SOUND_PART_MS,
 };
 
 use std::fmt;
@@ -157,6 +164,9 @@ pub enum MediaError {
     Model(String),
     /// The model's answer is no reading: not JSON, or no list of turns.
     Answer(String),
+    /// Not heard by a local speech engine ([`hear`]): no sound, a container
+    /// or codec not decoded here, too long, or the engine failed.
+    NotHeard { container: Container, why: String },
     /// The recording's subtitles, or a subtitle file, could not be read
     /// into turns: why.
     Subtitles(String),
@@ -207,6 +217,7 @@ impl fmt::Display for MediaError {
             ),
             MediaError::Model(why) => write!(f, "the model gave no reading: {why}"),
             MediaError::Answer(why) => write!(f, "the model's answer is no reading of the recording: {why}"),
+            MediaError::NotHeard { container, why } => write!(f, "{container}: not heard: {why}"),
             MediaError::Subtitles(why) => write!(f, "the subtitles are not read: {why}"),
         }
     }

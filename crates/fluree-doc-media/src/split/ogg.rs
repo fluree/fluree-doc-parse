@@ -235,6 +235,41 @@ pub(crate) fn read_page(data: &[u8], at: usize) -> Option<Page> {
     })
 }
 
+/// When the sound of `data`, a file of one Opus stream, starts: what the
+/// first page that ends a packet of sound is timed at, less what it plays.
+/// A Vorbis packet does not say how long it plays: none is told.
+pub(crate) fn opus_starts_ms(data: &[u8]) -> Option<u64> {
+    let first = read_page(data, 0)?;
+    let body = |p: &Page| 27 + usize::from(data[p.at + 26]);
+    let id = &data[first.at + body(&first)..first.end];
+    let skip = u64::from(u16::from_le_bytes(
+        id.strip_prefix(b"OpusHead")?.get(2..4)?.try_into().ok()?,
+    ));
+    let (mut at, mut headers, mut plays) = (first.end, first.completes, 0u64);
+    // The comments may hold a picture, of many pages.
+    for _ in 0..4_096 {
+        let p = read_page(data, at).filter(|p| p.serial == first.serial)?;
+        at = p.end;
+        if headers < 2 {
+            headers += p.completes;
+            continue;
+        }
+        // Of each packet that starts on the page, how long it plays.
+        let (mut from, mut starts) = (p.at + body(&p), p.flags & 1 == 0);
+        for &l in &data[p.at + 27..p.at + body(&p)] {
+            let to = from + usize::from(l);
+            if starts {
+                plays += opus_samples(&data[from..to])?;
+            }
+            (from, starts) = (to, l < 255);
+        }
+        if p.completes > 0 {
+            return Some(p.granule.saturating_sub(plays + skip) / 48);
+        }
+    }
+    None
+}
+
 /// Make a page's checksum again, after its bytes were changed.
 pub(crate) fn rechecksum(page: &mut [u8]) {
     if page.len() < 27 {

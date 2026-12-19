@@ -42,6 +42,8 @@ pub struct Picture {
     pub height: u32,
     /// Its pixels: red, green and blue, eight bits each.
     pub rgb: Vec<u8>,
+    /// The errors ffmpeg reported before it gave this frame.
+    pub errors: u64,
 }
 
 /// How a run over a video's frames ended. The frames given before an error
@@ -159,7 +161,7 @@ fn read(
         if !run.fill(&mut rgb)? {
             break;
         }
-        let Some((time, score)) = run.frame_time() else {
+        let Some((time, score, errors)) = run.frame_time() else {
             return Err(Error::Failed("a frame came without its time".into()));
         };
         let time_ms = (time.max(0.0) * 1000.0).round() as u64;
@@ -180,6 +182,7 @@ fn read(
             width,
             height,
             rgb,
+            errors,
         });
     }
     run.finish()

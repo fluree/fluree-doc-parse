@@ -37,7 +37,7 @@
 //! | memory cap | the kernel's (`RLIMIT_DATA`), set before ffmpeg starts | looked at every 100 ms, and ffmpeg killed past it | the kernel's (a job object), set just after it starts |
 //! | writes no file | the kernel's (`RLIMIT_FSIZE` 0) | the kernel's (`RLIMIT_FSIZE` 0) | by its arguments alone |
 //! | killed with what it started | its process group | its process group | its job |
-//! | if this process is killed | killed by the kernel | ends at its next write, its pipe closed | killed with its job |
+//! | if this process is killed or interrupted | killed by the kernel; what it started is not, and ends at its next write | it and what it started end at their next write, their pipe closed | killed with its job |
 //!
 //! It is not a sandbox: ffmpeg runs as the user, and on no system is it kept
 //! from reading the user's files or the network by anything but its
