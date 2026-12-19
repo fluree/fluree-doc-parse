@@ -174,6 +174,35 @@ it spent most of its time retrying stretches at higher temperatures.
   same time with the detector and without, and left 5.4 % of the words wrong
   with it against 7.4 % without.
 
+### Threads
+
+Measured 2026-12-19 on the same machine (12 logical cores, 6 physical), the
+English report, with the detector, the better of two runs. "Busy" is that many
+processes doing nothing but counting. The text is the same in every run.
+
+| base, threads | idle | 4 busy | 12 busy |
+| ---: | ---: | ---: | ---: |
+| 1 | 16.2 s | 17.7 s | 28.3 s |
+| 2 | 9.4 s | 13.5 s | 32.4 s |
+| 4 | 5.9 s | 9.1 s | 50.1 s |
+| 6 | 5.1 s | 6.5 s | not done in 240 s |
+| 8 | 5.0 s | 6.4 s | not done in 240 s |
+
+whisper.cpp's threads share each step and spin until the last is done: where a
+core is taken from one, all wait. Past four, threads gain a seventh on an idle
+machine and lose everything on a full one, so the default is **half the cores,
+four at most**, and **two** where a batch reads other documents at once. The
+8-bit small was timed while other work shared the machine (load average 13 to
+19), at two to eight threads, with and without 4 busy processes: 22 to 47 s,
+eight threads the fastest with them and no faster without.
+Nothing here tells what a machine of another size does: `whisper.threads`
+sets it.
+
+The detector takes **one thread**, whatever is set. It hears a thirtieth of a
+second at a time, too little to share: on 240 s of sound, four threads took
+0.30 s on an idle machine and over 45 s beside 4 busy processes, where one
+took under a second.
+
 ### A Lambda's share, and a file of gigabytes
 
 A function's resources stood in for by a cgroup: `systemd-run

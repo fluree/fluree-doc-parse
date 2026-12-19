@@ -689,9 +689,9 @@ the same rule.
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
 | `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it: an opening of music can then have the whole recording heard in another language. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
-| `whisper.threads` | the threads whisper.cpp uses (default the cores, at most 8). On a machine shared with other work, fewer: whisper.cpp's threads wait on each other spinning, so a busy machine slows it far more than its share |
+| `whisper.threads` | the threads whisper.cpp uses, 1 to 64 (default half the cores, at most 4, and at most 2 in a batch that reads other documents at once). More are a little faster on an idle machine and nearly stop on a busy one, whisper.cpp's threads spinning while they wait for each other ([measured](../design/speech-engines.md#threads)). The detector takes one |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
-| `whisper.max_minutes` | the longest recording heard (default 240) |
+| `whisper.max_minutes` | the longest recording heard (default 240): one whose container states more is refused, one that runs past it unstated is heard to there (`SoundPastLimit`) |
 
 ### The picture, on this machine
 
@@ -727,28 +727,37 @@ films](../design/ffmpeg.md#reading-the-text-of-frames):
   `2°C` alone on the screen is not kept. Words an engine wrote one by one
   (`--ocr-words`) are judged by the line they are on;
 - a text of under six letters read in one frame, and not in the frames within
-  four seconds of it, is dropped;
-- the same text in one frame after another is **one element**, a character in
-  five misread at most, in the words read most often; up to four seconds
-  without it do not end it. A text whose number (`Step 1`, `Step 2`), letter
-  (`Option A`, `Option B`) or short word (`John`, `Joan`) is another is another
-  text, and so is one shown beside it: a title that holds the channel's name is
-  not its logo;
+  four seconds of it, is dropped, unless it is a number in itself: `19:45`,
+  `€1,250,000` and `5%` are kept, `47158` is not;
+- the same text in one frame after another is **one element**, in the words read
+  most often; up to four seconds without it do not end it. Texts are compared
+  word by word, and the same one is read with **one letter otherwise in words of
+  five letters or more**: `Martina Keller` and `Martino Keller` are one text,
+  `John` and `Joan`, `Step 1` and `Step 2`, `Option A` and `Option B` are two.
+  In Chinese, Japanese, Thai, Lao, Burmese and Khmer, written without spaces,
+  each character is a word, so a caption with another character is another.
+  Words an engine joins or splits (`Good morning`, `Goodmorning`) are the same;
+- a reading in **one frame alone, among those of another text**, a fifth of its
+  characters or less read otherwise, is that text misread. Two captions of one
+  frame each, so alike, are then one;
+- a text read in **two frames running is never lost**: it is an element, or it
+  is in a longer one shown over the same frames. `Our plan covers costs, two
+  hires, main risks` and then `Main risks` alone are two elements, and so are
+  `Allowed` and `Not allowed`, or `Male patients` and `Female patients`;
 - a **number** is another where its figures are, or where the same figures are
   clearly another value: a decimal point or comma in one where they touch in
-  the other (`1.5%`, `15%`; `12.50`, `1,250`), or a minus where the other has no
-  dash (`Change -5%`, `Change 5%`). An engine writes the marks of one number
+  the other (`1.5%`, `15%`; `12.50`, `1,250`), a minus where the other has no
+  dash (`Change -5%`, `Change 5%`), or another unit or none (`$500`, `€500`;
+  `5%`, `5`). An engine writes the marks of one number
   otherwise from a frame to the next, so nothing else tells two apart: `12,50`
   and `12.50`, `1.250` and `1250`, `10:30` and `1030`, `1 5` and `15`, `.5` and
   `5`, `-$5` and `$5`, `-5 apples` (a bullet's dash, perhaps) and `5 apples` are
   each one text. A value seen in single frames among the other's, never in two
   running, is the other misread;
-- a text that replaces another with **a word more, or a letter changed in a
-  long word**, is taken for the same, filled in or misread: of `Allowed` then
-  `Not allowed`, or `Martina Keller` then `Martino Keller`, one is kept, for the
-  time of both;
-- a text that **fills in**, a slide line by line or a title fading in, is one
-  element, its fullest reading, from its first words on;
+- a text that **fills in**, a slide line by line or a title fading in or out, is
+  one element, its fullest reading, from its first words to its last. It fills
+  in where what is there first is how the whole begins, and does not stay once
+  the whole is gone;
 - a text that **moves**, rolling credits or a ticker, is an element again each
   time what is in view of it has lost some words and gained others: all of it
   is read, and some of it more than once. A counter or a clock with words
@@ -791,6 +800,8 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 - `--transcribe whisper` says that nothing of a recording goes to a model:
   with subtitles and `--on-screen` or `--split=frames`, the picture is read by
   OCR though a model is configured. `--no-escalate` sends none of it either.
+  Who hears, who reads the picture and whether a model may be called at all are
+  decided once for a recording, before anything of it is read.
 - `--transcript` says where the words come from before what hears them:
   `auto` takes subtitles first, with either engine; `model` passes over them
   and has the engine chosen, Whisper included, hear the speech; `subtitles`
@@ -822,7 +833,18 @@ its picture says it too). A file that ends early is said to once on stderr,
 however many of these tell it, and all of them are in the notes. Damage to its
 pictures well before that end is said too. Stretches
 Whisper itself marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
-are dropped and counted (`NonSpeech`). With no ffmpeg installed, the
+are dropped and counted (`NonSpeech`).
+
+**Words that were not said.** Over music, noise or a long silence Whisper can
+write a phrase again and again, or a paragraph in a second. What tells itself
+so is **kept, warned of and counted** (`DoubtfulSpeech`): thirty letters or more
+that are the same few said four times running, within a stretch or over
+several, or more than 45 letters a second. A refrain or a chant is counted too.
+What does not tell itself is not seen: a sentence that reads well and nobody
+said, a phrase said three times, a loop whose words change. The detector
+(`whisper.vad`) prevents most of them.
+
+With no ffmpeg installed, the
 conversion fails and says how to install it.
 
 ### The language of the speech
@@ -866,7 +888,8 @@ chord `en` and pink noise `nn`.
 - **Time grows with the sound heard**, so it is bounded by
   `whisper.max_minutes` (four hours by default): a recording whose
   container states more is refused before it is decoded, and one that
-  decodes past it (a container that understates) is stopped there. Sound
+  decodes past it (a container that understates) is heard to there, with a
+  warning and `SoundPastLimit` in `doc:parseWarnings`. Sound
   that is not speech can take Whisper several times longer than speech
   (it retries a stretch it cannot read at higher temperatures): the
   detector (`whisper.vad`) keeps it from hearing it at all.

@@ -616,7 +616,7 @@ be followed, and more for a `.msg` whose messages nest
 | frames read for their text on this machine | 1,200, one a second at most | further apart over a longer video ([The picture, on this machine](../inputs/audio-video.md#the-picture-on-this-machine)) |
 | a picture decoded | 36 million pixels | not decoded |
 | a sound decoded for a model | 512 MiB of FLAC | refused |
-| heard by Whisper | four hours (`whisper.max_minutes`) | refused past it. Ten minutes of sound are held at a time, and the file is not |
+| heard by Whisper | four hours (`whisper.max_minutes`) | refused where the file states more, else heard to there, with a warning. Ten minutes of sound are held at a time, and the file is not |
 | one run of ffmpeg | an hour waited for, 2 GiB of memory, four threads | killed, and what it gave so far kept where it can be; `media.ffmpeg_timeout_seconds` and `media.ffmpeg_max_memory` in the [config](../cli/config.md#recordings) |
 
 ffmpeg's memory is its own process's: it is outside `--max-memory`, and a

@@ -32,7 +32,11 @@
   `docs/design/speech-engines.md` measures seven models against the
   model's reading, in English, French, German and noise, and in a 2 GB,
   one- or two-CPU limit like a function's. A batch sets aside the
-  memory Whisper may take before it counts documents, as for OCR.
+  memory Whisper may take before it counts documents, as for OCR. Words
+  repeated over and over, or more than can be said in their time, are kept and
+  warned of (`DoubtfulSpeech`), and so is sound past the limit, heard to there
+  (`SoundPastLimit`). Who hears, who reads the picture and whether a model may
+  be called are decided once for a recording, before it is read.
 
 - A video is read entirely on the machine, with no model: beside the speech
   Whisper hears, or its subtitles, `--on-screen` (or `--split=frames`) has the
