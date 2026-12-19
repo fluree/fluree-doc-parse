@@ -189,7 +189,7 @@ pub fn parse_within<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<
     // Where `start` names no page, the first that no other frames: a saver
     // may list a frame before the page that sets it.
     if !held.named_root && pages.len() > 1 {
-        let framed = framed(&pages);
+        let framed = framed(&pages, budget)?;
         if let Some(root) = (0..pages.len()).find(|&i| !framed[i]) {
             pages[..=root].rotate_right(1);
         }
@@ -344,7 +344,9 @@ fn show(
         let parsed = fluree_doc_html::Page::parse(&html, budget)?;
         let place = Place::of(page.part.location.as_deref(), parsed.base());
         if parsed.is_frameset() {
-            let frames: Vec<(usize, Option<String>)> = tags(&html, &["frame"], &["src", "name"])
+            let frames = tags(&html, &["frame"], &["src", "name"]);
+            place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
+            let frames: Vec<(usize, Option<String>)> = frames
                 .into_iter()
                 .filter_map(|mut a| {
                     let at = index.find(&place, a[0].as_deref()?).filter(|&f| f != i)?;
@@ -371,6 +373,7 @@ fn show(
             let Some(target) = a[1].take().filter(|t| names.contains(t)) else {
                 continue;
             };
+            place.spend(a[0].as_deref(), budget)?;
             let Some(at) = a[0].as_deref().and_then(|h| index.find(&place, h)) else {
                 continue;
             };
@@ -416,11 +419,10 @@ fn show(
                 at
             }
         }));
-        framed.extend(
-            tags(&html, &["frame", "iframe"], &["src"])
-                .iter()
-                .filter_map(|a| index.find(&place, a[0].as_deref()?)),
-        );
+        let frames = tags(&html, &["frame", "iframe"], &["src"]);
+        let frames = || frames.iter().filter_map(|a| a[0].as_deref());
+        place.spend(frames(), budget)?;
+        framed.extend(frames().filter_map(|src| index.find(&place, src)));
         images.append(elements, parsed, &place.for_images(), budget)?;
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
@@ -597,7 +599,7 @@ fn content_id(id: &str) -> &str {
 /// Which of `pages` another of them sets in a frame (`<frame src>`,
 /// `<iframe src>`): each page decoded once, one at a time, and each frame
 /// looked up once.
-fn framed(pages: &[Page]) -> Vec<bool> {
+fn framed(pages: &[Page], budget: &mut Budget) -> Result<Vec<bool>, TooLarge> {
     let index = Index::of(pages.iter().map(|p| &p.part));
     let mut framed = vec![false; pages.len()];
     for (j, page) in pages.iter().enumerate() {
@@ -605,14 +607,16 @@ fn framed(pages: &[Page]) -> Vec<bool> {
         let base = tags(&html, &["base"], &["href"]);
         let base = base.iter().find_map(|a| a[0].as_deref());
         let place = Place::of(page.part.location.as_deref(), base);
-        for a in tags(&html, &["frame", "iframe"], &["src"]) {
+        let frames = tags(&html, &["frame", "iframe"], &["src"]);
+        place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
+        for a in frames {
             let at = a[0].as_deref().and_then(|src| index.find(&place, src));
             if let Some(i) = at.filter(|&i| i != j) {
                 framed[i] = true;
             }
         }
     }
-    framed
+    Ok(framed)
 }
 
 /// Where a page's relative addresses are taken from.
@@ -623,7 +627,8 @@ struct Place {
     /// Whether a relative address may also name a part that writes its own
     /// so: not where a `<base>` says where it leads.
     as_written: bool,
-    /// The longest [`Self::dir`] that a path relative to it is taken from.
+    /// The longest [`Self::dir`] that a path relative to it is taken from,
+    /// as [`copied`] counts it.
     longest: usize,
 }
 
@@ -673,15 +678,50 @@ impl Place {
 
     /// The directory `src`, relative, is taken from.
     fn dir_of(&self, src: &str) -> Option<&str> {
-        let rooted = src.starts_with(['/', '\\']);
-        let dir = self.dir.as_deref();
-        dir.filter(|dir| rooted || dir.len() <= self.longest)
+        (self.dir.as_deref()).filter(|dir| copied(dir, src) <= self.longest)
+    }
+
+    /// Spend from `budget` the copy of its directory that finding each of
+    /// `sources` makes, where it is longer than [`MAX_DIRECTORY_BYTES`]: a
+    /// page of a few thousand frames is read, whatever its address.
+    fn spend<'s>(
+        &self,
+        sources: impl IntoIterator<Item = &'s str>,
+        budget: &mut Budget,
+    ) -> Result<(), TooLarge> {
+        let Some(dir) = self.dir.as_deref() else {
+            return Ok(());
+        };
+        if dir.len() <= MAX_DIRECTORY_BYTES {
+            return Ok(());
+        }
+        for src in sources {
+            let copied = copied(dir, src.trim());
+            if copied > MAX_DIRECTORY_BYTES {
+                budget.spend_blocks(copied)?;
+            }
+        }
+        Ok(())
     }
 }
 
 /// The longest directory the relative source of an image is taken from:
 /// longer than any saver writes.
 const MAX_DIRECTORY_BYTES: usize = 1 << 10;
+
+/// How much of `dir` the address of `src` taken from it holds, in bytes:
+/// all of it, its scheme and host where `src` is from the root, and none
+/// where it states its own scheme.
+fn copied(dir: &str, src: &str) -> usize {
+    if absolute(src) {
+        return 0;
+    }
+    if !src.starts_with(['/', '\\']) {
+        return dir.len();
+    }
+    let host = dir.find("://").map_or(0, |s| s + 3);
+    dir[host..].find('/').map_or(dir.len(), |end| host + end)
+}
 
 /// The directory of `url`, through its last `/`; a host alone is one.
 fn directory(url: &str) -> Option<String> {
@@ -2196,6 +2236,38 @@ mod tests {
                 assert_eq!(sheets(dir, base, based, root_last), "One Two", "{dir}");
             }
         }
+    }
+
+    #[test]
+    fn frames_by_the_thousand_under_a_long_directory_are_held_to_the_budget() {
+        let archive = |at: &str, frame: &str, n: usize| {
+            let html = format!("<p>One</p>{}", format!("<{frame}></iframe>").repeat(n));
+            archive_of(&[page(&format!("Content-Location: {at}"), &html)])
+        };
+        let long = format!("https://example.com/{}/p", "d".repeat(1 << 20));
+        let host = format!("https://{}/p", "d".repeat(1 << 20));
+        let frame = "iframe src=s.htm";
+        assert_eq!(texts(&parse(&archive(&long, frame, 50)).unwrap()), ["One"]);
+        assert!(matches!(
+            parse(&archive(&long, frame, 5_000)),
+            Err(MhtmlError::TooLarge(_))
+        ));
+        // From the root, the host alone is copied, however long the rest is.
+        let rooted = "iframe src=/s.htm";
+        assert!(parse(&archive(&long, rooted, 5_000)).is_ok());
+        assert!(matches!(
+            parse(&archive(&host, rooted, 5_000)),
+            Err(MhtmlError::TooLarge(_))
+        ));
+        // An image from a host as long is none of the archive's.
+        let bytes = archive_of(&[
+            page(&format!("Content-Location: {host}"), "<img src=/x.png>"),
+            image(&format!(
+                "Content-Location: {}/x.png",
+                &host[..host.len() - 2]
+            )),
+        ]);
+        assert_eq!(parse(&bytes).unwrap().media[0].source, outside("/x.png"));
     }
 
     #[test]
