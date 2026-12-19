@@ -681,6 +681,12 @@ fn on_screen_that_cannot_be_honoured_is_an_error_before_anything_is_heard() {
     let err = failed(&fdoc_without_ffmpeg(&dir, &words));
     assert!(err.contains("frames are decoded by ffmpeg"), "{err}");
     assert!(!err.contains("none.bin"), "{err}");
+    // Of sound alone there is no frame to decode: not the reason given.
+    let tone = fixture("tone.mp3");
+    let sound = [&["convert", tone.to_str().unwrap()], &words[2..]].concat();
+    let err = failed(&fdoc_without_ffmpeg(&dir, &sound));
+    assert!(!err.contains("frames are decoded"), "{err}");
+    assert!(err.contains("no picture shows no text"), "{err}");
 }
 
 /// Counted from its file, here larger than any machine's memory and not

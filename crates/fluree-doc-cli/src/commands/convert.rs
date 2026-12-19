@@ -1328,9 +1328,8 @@ fn convert_media(
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
         // Whisper hears nothing without it either: its model is not loaded.
-        if let (true, Some(_), None, Err(e)) =
-            (args.on_screen, &whisper, subtitles, ffmpeg.as_ref())
-        {
+        let pictured = args.on_screen && probe.has_video();
+        if let (true, Some(_), None, Err(e)) = (pictured, &whisper, subtitles, ffmpeg.as_ref()) {
             return Err(format!(
                 "--on-screen: a video's frames are decoded by ffmpeg: {e}"
             ));
