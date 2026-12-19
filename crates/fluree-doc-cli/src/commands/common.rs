@@ -387,6 +387,15 @@ pub(crate) fn listed(items: &[String], sep: &str) -> String {
     shown.join(sep)
 }
 
+/// The warning of what a reader left out of `stem`, each note once. The
+/// reader bounds its own notes and what they name, and counts those past
+/// the first 20 in one more: [`listed`], that count would be taken for an
+/// item, and said beside another.
+pub(crate) fn not_read(stem: &str, left_out: &[String]) -> String {
+    let notes = counted(left_out).join(", ");
+    format!("warning: {stem}: not read: {notes}")
+}
+
 /// Each of `items` once, in the order first met, with how many times it is
 /// there where that is more than one.
 pub(crate) fn counted(items: &[String]) -> Vec<String> {

@@ -17,9 +17,10 @@ use std::ops::Range;
 pub const MAX_DEPTH: usize = 8;
 
 /// The most notes [`crate::Email::left_out`] keeps of an Outlook message,
-/// the rest counted in one more ([`LeftOut`]). A file can name far more that
-/// it does not hold than anyone reads, and each message attached whole
-/// lifts its notes into those of the message it is in.
+/// and [`crate::mhtml::Archive::left_out`] of a web archive, the rest
+/// counted in one more ([`LeftOut`]). A file can name far more that it does
+/// not hold than anyone reads, and each message attached whole lifts its
+/// notes into those of the message it is in.
 pub const MAX_NOTES: usize = 20;
 
 /// The most characters of a name a note gives ([`noted`]): a subject of
@@ -1048,7 +1049,7 @@ fn embed(
 
 /// `name` as a note gives it: its first [`NOTED_CHARS`] characters, and
 /// `…` where it goes on.
-fn noted(name: &str) -> Cow<'_, str> {
+pub(crate) fn noted(name: &str) -> Cow<'_, str> {
     match name.char_indices().nth(NOTED_CHARS) {
         Some((at, _)) => Cow::Owned(format!("{}…", &name[..at])),
         None => Cow::Borrowed(name),

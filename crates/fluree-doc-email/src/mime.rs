@@ -18,8 +18,9 @@ impl Headers {
     pub fn parse(text: &str) -> Headers {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut joined_location: Option<String> = None;
-        // Whether the field above is the first `Content-Location`.
-        let mut in_location = false;
+        // Whether a `Content-Location` is met, and the field above is the
+        // first.
+        let (mut located, mut in_location) = (false, false);
         for line in text.lines() {
             // A line that starts with whitespace continues the field above:
             // unfolding removes the line break and keeps the whitespace.
@@ -43,8 +44,8 @@ impl Headers {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 continue;
             }
-            let location = |name: &str| name.eq_ignore_ascii_case("content-location");
-            in_location = location(name) && !out.iter().any(|(n, _)| location(n));
+            in_location = !located && name.eq_ignore_ascii_case("content-location");
+            located |= in_location;
             out.push((name.to_string(), value.to_string()));
         }
         Headers {
