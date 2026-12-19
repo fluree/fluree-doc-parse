@@ -992,10 +992,10 @@ fn read_source(
         .map_err(|e| common::refused(&e))?;
     // What a document holds and its reader leaves out (a Word 97-2003
     // one's headers and footers, whose list of stories does not read; the
-    // pages of a saved web page no frame shows) is said, rather than lost without a word.
+    // pages of a saved web page no frame shows) is said, rather than lost
+    // without a word.
     if !read.left_out.is_empty() && !quiet {
-        let left_out = common::listed(&common::counted(&read.left_out), ", ");
-        eprintln!("warning: {}: not read: {left_out}", src.stem);
+        eprintln!("{}", common::not_read(src.stem, &read.left_out));
     }
     // A transcript with no cues converts to nothing, and says so, because
     // that output is otherwise indistinguishable from a file that was not
@@ -1272,8 +1272,7 @@ fn convert_email(
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     if !email.left_out.is_empty() && !quiet {
-        let left_out = common::listed(&common::counted(&email.left_out), ", ");
-        eprintln!("warning: {stem}: not read: {left_out}");
+        eprintln!("{}", common::not_read(stem, &email.left_out));
     }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of

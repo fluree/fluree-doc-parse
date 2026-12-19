@@ -41,7 +41,7 @@ pub enum Kind {
     Mhtml,
     /// A WebVTT or SubRip transcript.
     Transcript,
-    /// An `.eml` or `.msg` message.
+    /// An `.eml` or `.msg` message, or the `winmail.dat` of one.
     Email,
     /// A PNG, JPEG, TIFF, GIF, BMP or WebP image.
     Image,
@@ -269,7 +269,12 @@ const MEDIA_TYPES: &[(Kind, &[&str])] = &[
     ),
     (
         Kind::Email,
-        &["message/rfc822", "application/vnd.ms-outlook"],
+        &[
+            "message/rfc822",
+            "application/vnd.ms-outlook",
+            "application/ms-tnef",
+            "application/vnd.ms-tnef",
+        ],
     ),
     (
         Kind::Image,

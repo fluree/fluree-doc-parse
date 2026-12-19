@@ -472,7 +472,8 @@ fn whole(src: &mut (impl Read + Seek), len: u64) -> Option<Vec<u8>> {
 
 /// The elements and cells an e-mail's own body makes, `(elements, cells)`,
 /// counted as a file of its kind is ([`text_nodes`]): its plain text by its
-/// lines, its HTML by its start tags. Its bytes alone count a body sent
+/// lines, its HTML by its start tags, its rich text by its paragraphs' and
+/// its cells' ends. Its bytes alone count a body sent
 /// base64 or quoted-printable, or a dense HTML table, short. `None` where
 /// it is not a message or has no body.
 fn body_nodes(bytes: &[u8]) -> Option<(u64, u64)> {
@@ -487,6 +488,11 @@ fn body_nodes(bytes: &[u8]) -> Option<(u64, u64)> {
             let mut tags = Tags::default();
             tags.read(&html);
             Some((tags.elements + 1, tags.cells))
+        }
+        fluree_doc_email::Body::Rtf(rtf) => {
+            // The words that end one: `\par` counts `\pard` too, never too few.
+            let words = |w: &[u8]| rtf.windows(w.len()).filter(|s| *s == w).count() as u64;
+            Some((words(b"\\par") + 2, words(b"\\cell")))
         }
         fluree_doc_email::Body::None => None,
     }
