@@ -703,7 +703,8 @@ fn on_screen_that_cannot_be_honoured_is_an_error_before_anything_is_heard() {
 fn a_batch_of_recordings_whisper_hears_sets_aside_what_it_may_take() {
     let dir = workdir("whisper-batch", &[]);
     let model = std::fs::File::create(dir.join("ggml-small.bin")).unwrap();
-    model.set_len(64 << 40).unwrap();
+    // The most one file of ext4 holds is 16 TiB.
+    model.set_len(8 << 40).unwrap();
     std::fs::create_dir_all(dir.join("in")).unwrap();
     for name in ["a.mkv", "b.mkv"] {
         std::fs::copy(fixture("subs.mkv"), dir.join("in").join(name)).unwrap();
