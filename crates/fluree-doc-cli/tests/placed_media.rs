@@ -528,6 +528,115 @@ fn screen(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// The package or web archive `bytes`, each PNG it holds replaced by `image`, its part's
+/// name kept: a picture's format is told by its content.
+fn with_pictures(bytes: &[u8], image: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    if !bytes.starts_with(b"PK") {
+        // A web archive, its image a line of base64.
+        use base64::Engine;
+        let image = base64::engine::general_purpose::STANDARD.encode(image);
+        let archive = std::str::from_utf8(bytes).unwrap();
+        let lines = archive.split("\r\n").map(|line| match line {
+            png if png.starts_with("iVBOR") => image.as_str(),
+            other => other,
+        });
+        return lines.collect::<Vec<_>>().join("\r\n").into_bytes();
+    }
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut to = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let mut part = from.by_index(i).unwrap();
+        let mut body = Vec::new();
+        part.read_to_end(&mut body).unwrap();
+        if body.starts_with(b"\x89PNG") {
+            body = image.to_vec();
+        }
+        // An OpenDocument file's and a book's `mimetype` is stored as it is.
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(part.compression());
+        to.start_file(part.name().unwrap(), options).unwrap();
+        to.write_all(&body).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_gif_a_bmp_and_a_webp_a_document_places_are_read_as_a_png_is() {
+    // One capture in each format, placed in each kind of file: read by
+    // OCR's words, listed with the same reason, and sent the model, as the
+    // PNG is. A model is configured whose key it cannot use, so nothing
+    // leaves the machine.
+    let shot = image::load_from_memory(&screen(600, 200))
+        .unwrap()
+        .to_rgb8();
+    let as_format = |format| {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(shot.clone())
+            .write_to(&mut std::io::Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    };
+    use image::ImageFormat::{Bmp, Gif, Png, WebP};
+    for path in [
+        "pptx/seed_deck.pptx",
+        "odf/seed_text.odt",
+        "odf/seed_deck.odp",
+        "epub/seed.epub",
+        "mhtml/seed.mht",
+        "xps/seed.xps",
+    ] {
+        let dir = scratch(&format!("formats-{}", path.replace('/', "-")));
+        let input = dir.join(Path::new(path).file_name().unwrap());
+        let stem = input.file_stem().unwrap().to_str().unwrap().to_string();
+        let package = std::fs::read(seed(path)).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = home.join("config.toml");
+        let key = home.join("key.json");
+        std::fs::write(&key, "{}").unwrap();
+        let ocr = dir.join("words");
+        std::fs::create_dir_all(&ocr).unwrap();
+        words(&ocr, &format!("{stem}_m1"), "Quarterly revenue grew");
+        let read = |format| {
+            std::fs::write(&input, with_pictures(&package, &as_format(format))).unwrap();
+            let run = |format: &str, extra: &[&std::ffi::OsStr]| {
+                let out = convert(&dir, &input, format, extra);
+                let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                assert!(out.status.success(), "{path}: {err}");
+                (out.stdout, err)
+            };
+            let _ = std::fs::remove_file(&config);
+            let (plain, _) = run("doco", &[]);
+            let (text, _) = run("text", &["--ocr-words".as_ref(), ocr.as_os_str()]);
+            std::fs::write(
+                &config,
+                format!(
+                    "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n\
+                     [escalation.gemini]\ncredentials = {:?}\n",
+                    key.to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            let none = dir.join("no-words");
+            std::fs::create_dir_all(&none).unwrap();
+            let (_, sent) = run("text", &["--ocr-words".as_ref(), none.as_os_str()]);
+            (
+                unread(&document(&plain)),
+                String::from_utf8(text).unwrap(),
+                sent.matches("the configured model").count(),
+            )
+        };
+        let png = read(Png);
+        assert!(png.1.contains("Quarterly revenue grew"), "{path}: {png:?}");
+        assert!(png.2 > 0, "{path}: {png:?}");
+        for format in [Gif, Bmp, WebP] {
+            assert_eq!(read(format), png, "{path}: {format:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn an_xps_documents_pages_and_figures_are_sent_the_model_within_one_limit() {
     // A page that is a picture, then a page of text with a screenshot on

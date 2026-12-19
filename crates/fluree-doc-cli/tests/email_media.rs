@@ -157,17 +157,12 @@ fn an_inline_image_nothing_read_is_listed_unread() {
 
 #[test]
 fn a_logo_no_engine_decodes_is_listed_but_not_counted() {
-    // A signature's GIF logo, with words written for it: OCR cannot decode
-    // it, so it is listed unread, but nearly every signed message carries
-    // one, and the note on stderr leaves it out.
-    let gif: &[u8] = &[
-        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff,
-        0xff, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02,
-        0x02, 0x44, 0x01, 0x00, 0x3b,
-    ];
+    // A logo kept as a WMF drawing, with words written for it: OCR cannot
+    // decode it, so it is listed unread, and the note on stderr leaves it
+    // out.
     let dir = scratch("logo");
     let input = dir.join("mail.eml");
-    std::fs::write(&input, eml_of("image/gif", gif)).unwrap();
+    std::fs::write(&input, eml_of("image/x-wmf", WMF)).unwrap();
     let words = dir.join("words");
     std::fs::create_dir_all(&words).unwrap();
     std::fs::write(
@@ -198,11 +193,12 @@ fn a_logo_no_engine_decodes_is_listed_but_not_counted() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A message showing a screenshot (PNG) and a signature's logo (GIF).
+/// The start of a placeable Windows metafile: a drawing no engine decodes.
+const WMF: &[u8] = b"\xd7\xcd\xc6\x9a\0\0\0\0\0\0\x40\0\x20\0\x60\0\0\0\0\0\x01\0\x09\0";
+
+/// A message showing a screenshot (PNG) and a signature's logo (WMF).
 fn eml_with_logo() -> Vec<u8> {
-    let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00\
-\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
-    with_logo(eml(), "image/gif", gif)
+    with_logo(eml(), "image/x-wmf", WMF)
 }
 
 /// The message `m` of [`eml_of`], showing after its text a signature's
@@ -234,15 +230,54 @@ fn with_logo(mut m: Vec<u8>, content_type: &str, logo: &[u8]) -> Vec<u8> {
 /// A PNG of `w` × `h` pixels: lines of dark marks on white, which look
 /// like text to the probe a model's images are chosen by.
 fn screen(w: u32, h: u32) -> Vec<u8> {
+    screen_as(image::ImageFormat::Png, w, h)
+}
+
+/// [`screen`]'s picture, stored as `format`.
+fn screen_as(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
     let img = image::GrayImage::from_fn(w, h, |x, y| {
         let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
         image::Luma([if ink { 20 } else { 250 }])
     });
     let mut out = Vec::new();
     image::DynamicImage::ImageLuma8(img)
-        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .to_rgb8()
+        .write_to(&mut std::io::Cursor::new(&mut out), format)
         .unwrap();
     out
+}
+
+#[test]
+fn a_gif_a_bmp_or_a_webp_shown_in_a_message_is_read_as_a_png_is() {
+    use image::ImageFormat::{Bmp, Gif, WebP};
+    let dir = scratch("other-rasters");
+    let input = dir.join("mail.eml");
+    let words = dir.join("words");
+    std::fs::create_dir_all(&words).unwrap();
+    std::fs::write(
+        words.join("mail_m1.json"),
+        r#"{"width":600,"height":200,"words":[{"text":"Approved","box":[40,40,200,64]}]}"#,
+    )
+    .unwrap();
+    for format in [Gif, Bmp, WebP] {
+        let mail = eml_of(format.to_mime_type(), &screen_as(format, 600, 200));
+        std::fs::write(&input, mail).unwrap();
+        let args = ["--ocr-words".as_ref(), words.as_os_str()];
+        let out = convert(&dir, &input, &args);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("Approved"), "{format:?}: {said}");
+        // With nothing to read it, it is counted as a PNG is, not set aside
+        // as a drawing.
+        let out = convert(&dir, &input, &["-f".as_ref(), "doco".as_ref()]);
+        assert_eq!(reasons(&out.stdout), ["NotRead"], "{format:?}");
+        // A model is sent it: refused here for its key, not its format.
+        with_model(&dir);
+        let out = convert(&dir, &input, &["-f".as_ref(), "doco".as_ref()]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("the configured model"), "{format:?}: {err}");
+        std::fs::remove_dir_all(dir.join("home")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -250,7 +285,7 @@ fn a_signatures_logo_is_not_sent_to_the_model_and_a_screenshot_is() {
     // A screenshot and a logo, both of text, with a model configured whose
     // key it cannot use: the screenshot is sent (and refused), the logo,
     // under the pixels an image with no page must have, is not; it is
-    // listed, with why, and not counted on stderr, as a GIF logo is not:
+    // listed, with why, and not counted on stderr:
     // only the screenshot the model failed on is.
     let dir = scratch("logo-model");
     let input = dir.join("mail.eml");

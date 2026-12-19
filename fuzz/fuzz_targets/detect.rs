@@ -47,6 +47,9 @@ const NAMES: &[&str] = &[
     "f.json",
     "f.axf",
     "f.epub",
+    "f.gif",
+    "f.bmp",
+    "f.webp",
     "-",
 ];
 

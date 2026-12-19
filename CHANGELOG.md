@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- GIF, BMP and WebP images are read, on their own or placed in a document,
+  as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
+  `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
+  read; an animated WebP is refused. The configured model is sent a GIF or a
+  BMP as a PNG, of no more pixels than a page is rendered with
+  (`--max-render-pixels`): a larger one is reduced to fit them, as a page is
+  drawn at the scale that fits, and `--verbose` says so. What decoding,
+  reducing and making that PNG hold, up to 24 bytes a pixel, is charged to
+  the document's memory (`--max-memory`) while it is made, and the PNG's
+  size to the 512 MiB of images one document sends. A
+  GIF or BMP logo, listed `UnsupportedFormat` until now, is listed, and
+  counted on stderr, as a PNG one is. `fluree_doc_image::may_decode` tells
+  from its header whether an image may be decoded, `fitted_size` the size it
+  is reduced to for a number of pixels, and `reduced` reduces it (an area
+  average). `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a
+  BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
   page.mht`): the page a browser, Word or Excel saved in one file, by the
   HTML reader, as its `.html` would be, and a frameset's frames in its
