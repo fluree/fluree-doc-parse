@@ -346,21 +346,16 @@ fn show(
         };
         let place = Place::of(&page.part, read.base());
         if read.is_frameset() {
-            place.spend(read.frames().iter().map(|f| f.address.as_str()), budget)?;
-            let frames: Vec<(usize, Option<String>)> = (read.frames().iter())
-                .filter_map(|f| {
-                    let at = index.find(&place, &f.address).filter(|&at| at != i)?;
-                    Some((at, f.frame.clone()))
-                })
-                .collect();
+            let frames = index.pages(&place, read.frames(), i, budget)?;
             if !frames.is_empty() {
-                read.discard(budget);
                 for (at, name) in frames.into_iter().rev() {
+                    let name = name.map(str::to_string);
                     names.extend(name.clone());
                     frame_of[at] = frame_of[at].take().or(name);
                     set[at] = true;
                     next.push(at);
                 }
+                read.discard(budget);
                 continue;
             }
         }
@@ -369,16 +364,12 @@ fn show(
         // where there is one, it is navigation.
         let own = frame_of[i].clone();
         let mut links = Vec::new();
-        for link in read.links() {
-            let Some(target) = link.frame.clone().filter(|t| names.contains(t)) else {
-                continue;
-            };
-            place.spend([link.address.as_str()], budget)?;
-            let Some(at) = index.find(&place, &link.address) else {
-                continue;
-            };
-            if at != i {
-                links.push((at, (own.as_ref() != Some(&target)).then_some(target)));
+        if !names.is_empty() {
+            for (at, target) in index.pages(&place, read.links(), i, budget)? {
+                if let Some(target) = target.filter(|&t| names.contains(t)) {
+                    let other = own.as_deref() != Some(target);
+                    links.push((at, other.then(|| target.to_string())));
+                }
             }
         }
         // A page opened is read whatever it links to: a news page that
@@ -419,9 +410,8 @@ fn show(
                 at
             }
         }));
-        let frames = || read.frames().iter().map(|f| f.address.as_str());
-        place.spend(frames(), budget)?;
-        framed.extend(frames().filter_map(|src| index.find(&place, src)));
+        let frames = index.pages(&place, read.frames(), i, budget)?;
+        framed.extend(frames.into_iter().map(|(at, _)| at));
         images.append(elements, read, &place.for_images(), budget)?;
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
@@ -622,12 +612,8 @@ fn root_of(
         }
         let read = page.parse(&html, budget)?;
         let place = Place::of(&page.part, read.base());
-        place.spend(read.frames().iter().map(|f| f.address.as_str()), budget)?;
-        for frame in read.frames() {
-            let at = index.find(&place, &frame.address);
-            if let Some(at) = at.filter(|&at| at != i) {
-                framed[at] = true;
-            }
+        for (at, _) in index.pages(&place, read.frames(), i, budget)? {
+            framed[at] = true;
         }
         parsed[i] = Some(read);
     }
@@ -637,64 +623,59 @@ fn root_of(
 /// Where a page's relative addresses are taken from.
 struct Place {
     /// The directory its `<base>` gives, else that of where it says it was
-    /// saved from, through its last `/`.
-    dir: Option<String>,
+    /// saved from, through its last `/`; then the same from its address
+    /// without what a fold put in it.
+    dirs: Vec<String>,
     /// Whether a relative address may also name a part that writes its own
     /// so: not where a `<base>` leads elsewhere than the page's own
     /// directory, unless the page does not say where that is.
     as_written: bool,
-    /// The longest [`Self::dir`] that a path relative to it is taken from,
-    /// as [`copied`] counts it.
+    /// The longest of [`Self::dirs`] that a path relative to it is taken
+    /// from, as [`copied`] counts it.
     longest: usize,
-    /// The same from its address without what a fold put in it.
-    joined: Option<Box<Place>>,
 }
 
 impl Place {
-    /// Of the page saved from `location` whose `<base>` gives `base`, which
-    /// alone counts where it gives an address, as in a browser.
+    /// Of the page saved from where `page` says, whose `<base>` gives
+    /// `base`, which alone counts where it gives an address, as in a
+    /// browser.
     fn of(page: &Part, base: Option<&str>) -> Self {
-        let joined = page.joined.as_deref();
-        Place {
-            joined: joined.map(|l| Box::new(Self::at(Some(l), base))),
-            ..Self::at(page.location.as_deref(), base)
-        }
-    }
-
-    fn at(location: Option<&str>, base: Option<&str>) -> Self {
-        let located = Place {
-            dir: location.and_then(directory),
+        let mut place = Place {
+            dirs: Vec::new(),
             as_written: true,
             longest: usize::MAX,
-            joined: None,
         };
+        let joined = page.joined.as_deref();
+        for location in std::iter::once(page.location.as_deref()).chain(joined.map(Some)) {
+            let (dir, as_written) = Self::at(location, base);
+            place.dirs.extend(dir);
+            place.as_written &= as_written;
+        }
+        place
+    }
+
+    /// The directory of a page saved from `location`, and
+    /// [`Self::as_written`].
+    fn at(location: Option<&str>, base: Option<&str>) -> (Option<String>, bool) {
+        let located = location.and_then(directory);
         // A browser takes no base that holds its own data or a script.
         let opaque = |b: &&str| ["data:", "javascript:"].iter().any(|s| has_scheme(b, s));
         let Some(base) = base.map(str::trim).filter(|b| !opaque(b)) else {
-            return located;
+            return (located, true);
         };
-        let base = resolve(located.dir.as_deref(), &slashes(base));
+        let base = resolve(located.as_deref(), &slashes(base));
         // Nothing tells a part's relative address from what the base gives
         // where the page does not say where it is.
         let placed = location.is_some_and(absolute);
-        let own = |dir: &str| {
-            let own = located.dir.as_deref().map(normalized);
-            own.is_some_and(|own| own == normalized(dir))
-        };
         match directory(&base) {
-            Some(dir) => Place {
-                as_written: !placed || own(&dir),
-                dir: Some(dir),
-                ..located
-            },
+            Some(dir) => {
+                let own = located.is_some_and(|l| normalized(&l) == normalized(&dir));
+                (Some(dir), !placed || own)
+            }
             // One that names no directory leaves the page's, none; from one
             // of no path (`cid:`), a relative address leads nowhere.
-            None if absolute(&base) => Place {
-                dir: None,
-                as_written: !placed,
-                ..located
-            },
-            None => located,
+            None if absolute(&base) => (None, !placed),
+            None => (located, true),
         }
     }
 
@@ -706,38 +687,23 @@ impl Place {
     fn for_images(self) -> Self {
         Place {
             longest: MAX_DIRECTORY_BYTES,
-            joined: self.joined.map(|p| Box::new(p.for_images())),
             ..self
         }
     }
 
-    /// The directory `src`, relative, is taken from.
-    fn dir_of(&self, src: &str) -> Option<&str> {
-        (self.dir.as_deref()).filter(|dir| copied(dir, src) <= self.longest)
+    /// The directories `src`, relative, is taken from.
+    fn dirs_of<'s>(&'s self, src: &'s str) -> impl Iterator<Item = &'s str> {
+        let dirs = self.dirs.iter().map(String::as_str);
+        dirs.filter(move |dir| copied(dir, src) <= self.longest)
     }
 
-    /// Spend from `budget` the copy of its directory that finding each of
-    /// `sources` makes, where it is longer than [`MAX_DIRECTORY_BYTES`]: a
-    /// page of a few thousand frames is read, whatever its address.
-    fn spend<'s>(
-        &self,
-        sources: impl IntoIterator<Item = &'s str> + Clone,
-        budget: &mut Budget,
-    ) -> Result<(), TooLarge> {
-        if let Some(joined) = &self.joined {
-            joined.spend(sources.clone(), budget)?;
-        }
-        let Some(dir) = self.dir.as_deref() else {
-            return Ok(());
-        };
-        if dir.len() <= MAX_DIRECTORY_BYTES {
-            return Ok(());
-        }
-        for src in sources {
-            let copied = copied(dir, src.trim());
-            if copied > MAX_DIRECTORY_BYTES {
-                budget.spend_blocks(copied)?;
-            }
+    /// Spend from `budget` the copies of its directories that finding `src`
+    /// makes, where they are longer than [`MAX_DIRECTORY_BYTES`]: a page of
+    /// a few thousand frames is read, whatever its address.
+    fn spend(&self, src: &str, budget: &mut Budget) -> Result<(), TooLarge> {
+        let copies = self.dirs.iter().map(|dir| copied(dir, src.trim()));
+        for copied in copies.filter(|&copied| copied > MAX_DIRECTORY_BYTES) {
+            budget.spend_blocks(copied)?;
         }
         Ok(())
     }
@@ -922,31 +888,51 @@ impl<'p> Index<'p> {
         index
     }
 
-    /// The part `src` names from a page at `place`: by its address
-    /// ([`resolve`]), else as it is written; or, as `cid:`, by its
-    /// `Content-ID`. One whose address is written so, its fragment too,
-    /// comes first, then one written so less the fragment, then one whose
-    /// address means the same ([`normalized`]).
+    /// The pages `named` are, from a page at `place` ([`Self::find`]), each
+    /// with its frame's name, but for those not held and for `own`, the page
+    /// itself. The copies that finding them makes are spent from `budget`
+    /// before one is made.
+    fn pages<'n>(
+        &self,
+        place: &Place,
+        named: &'n [fluree_doc_html::Named],
+        own: usize,
+        budget: &mut Budget,
+    ) -> Result<Vec<(usize, Option<&'n str>)>, TooLarge> {
+        for n in named {
+            place.spend(&n.address, budget)?;
+        }
+        let found = named.iter().filter_map(|n| {
+            let at = self.find(place, &n.address).filter(|&at| at != own)?;
+            Some((at, n.frame.as_deref()))
+        });
+        Ok(found.collect())
+    }
+
+    /// The part `src` names from a page at `place`: by its address from each
+    /// of the page's directories ([`resolve`]), else as it is written; or,
+    /// as `cid:`, by its `Content-ID`.
     fn find(&self, place: &Place, src: &str) -> Option<usize> {
         let src = src.trim();
         let whole = src.split('#').next().filter(|s| !s.is_empty())?;
         let fragment = &src[whole.len()..];
-        let as_written =
-            || (self.at(src).or_else(|| self.at(whole))).or_else(|| self.near(whole, fragment));
         if absolute(whole) {
-            return as_written();
+            return self.named(whole, fragment);
         }
-        let from_dir = place.dir_of(whole).and_then(|dir| {
-            let mut to = resolve(Some(dir), whole);
-            let len = to.len();
-            to.push_str(fragment);
-            self.at(&to)
-                .or_else(|| self.at(&to[..len]))
-                .or_else(|| self.near(&resolve(Some(dir), &slashes(whole)), fragment))
-        });
-        from_dir
-            .or_else(|| place.as_written.then(as_written)?)
-            .or_else(|| self.find(place.joined.as_deref()?, src))
+        let path = slashes(whole);
+        place
+            .dirs_of(whole)
+            .find_map(|dir| self.named(&resolve(Some(dir), &path), fragment))
+            .or_else(|| place.as_written.then(|| self.named(whole, fragment))?)
+    }
+
+    /// The part of this `address`: one whose own is written so, its
+    /// `fragment` (its `#` included) too, then one written so less the
+    /// fragment, then one whose address means the same ([`normalized`]).
+    fn named(&self, address: &str, fragment: &str) -> Option<usize> {
+        self.at(&format!("{address}{fragment}"))
+            .or_else(|| self.at(address))
+            .or_else(|| self.near(address, fragment))
     }
 
     /// The first part whose address means what this one does: one of the
