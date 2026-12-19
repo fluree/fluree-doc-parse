@@ -137,6 +137,32 @@ fn groups_into(record: &Record, budget: &mut Budget) -> Result<BTreeSet<String>,
     Ok(out)
 }
 
+/// The groups of `record`'s kind: those this record shows
+/// ([`groups_within`]) and `known`, those a consumer gathered over the
+/// kind's records, as [`tables`] takes their union. Spent on `budget` as
+/// [`groups_within`] spends, each name of `known` the record does not show
+/// at what [`groups_footprint`] counts for it, before it is copied in: what
+/// stays spent is the set's footprint.
+pub(crate) fn groups_known_within(
+    record: &Record,
+    known: &[String],
+    budget: &mut Budget,
+) -> Result<BTreeSet<String>, RecordError> {
+    crate::record::attempt(budget, |budget| {
+        let mut out = groups_within(record, budget)?;
+        for g in known {
+            if !out.contains(g) {
+                if out.is_empty() {
+                    budget.charge(heap(SET_NODE))?;
+                }
+                budget.charge(group_footprint(g))?;
+                out.insert(g.clone());
+            }
+        }
+        Ok(out)
+    })
+}
+
 /// What a set of groups holds in memory, by the estimate [`groups_within`]
 /// spends while it fills one: the set's first node, then each name and its
 /// slot, at three times its size for the nodes' free slots and the inner
@@ -262,60 +288,16 @@ fn build(
     }
     let mut columns: Vec<HashSet<String>> = vec![HashSet::new(); out.len()];
 
-    // An occurrence to its row: by its table, the row it occurs in, and
-    // the indices of the steps from that row's group to it. The steps'
-    // names are the group's name, so the indices are all that tell two
-    // occurrences in one row apart: a key the size of a few numbers, not
-    // of the path.
-    let mut occurrences: HashMap<(usize, usize, String), usize> = HashMap::new();
-    // How many rows a table holds inside a parent row: the next position.
-    let mut held: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut placing = Placing::default();
     for f in &record.fields {
         // The field's steps, given back once the field is put.
         let steps = steps_within(record.syntax, f, budget)?;
-        // Where the field sits: the root row, then each group it is inside.
-        let (mut table, mut row_at) = (0, 0);
-        // The first step since the last group reached.
-        let mut since = 0;
-        for (at, step) in steps.iter().enumerate() {
-            let Some(&group) = table_of.get(&f.name[..step.name_end]) else {
-                continue;
-            };
-            let key = (group, row_at, occurrence(&steps[since..=at], budget)?);
-            since = at + 1;
-            row_at = match occurrences.get(&key) {
-                Some(&at) => {
-                    budget.release(heap(key.2.capacity()));
-                    at
-                }
-                None => {
-                    // The row, as its table's list grows, and the entries
-                    // that find it again, their key's indices charged as
-                    // they were told. A table grown leaves its old block,
-                    // given back once the entry is in.
-                    let mut left = budget.insert::<((usize, usize, String), usize)>(
-                        occurrences.len(),
-                        occurrences.capacity(),
-                        &[],
-                    )?;
-                    if !held.contains_key(&(group, row_at)) {
-                        left += budget.insert::<((usize, usize), usize)>(
-                            held.len(),
-                            held.capacity(),
-                            &[],
-                        )?;
-                    }
-                    let next = held.entry((group, row_at)).or_default();
-                    let rows = &mut out[group].rows;
-                    budget.push(rows, row(*next, Some(row_at)), &[])?;
-                    *next += 1;
-                    occurrences.insert(key, rows.len() - 1);
-                    budget.release(left);
-                    rows.len() - 1
-                }
-            };
-            table = group;
-        }
+        let (table, row_at) =
+            placing.place(f, &steps, &table_of, budget, |budget, group, at| {
+                let rows = &mut out[group].rows;
+                budget.push(rows, row(at.position, Some(at.parent)), &[])?;
+                Ok(rows.len() - 1)
+            })?;
         put(&mut out[table], &mut columns[table], row_at, f, budget)?;
         budget.release(steps_block(&steps));
     }
@@ -360,6 +342,259 @@ fn build(
         budget.push(&mut out, t, &[])?;
     }
     Ok(out)
+}
+
+/// A row of a group's table about to be made: its place among the rows of
+/// its table inside its parent row ([`RecordRow::position`]), and that
+/// parent row's index in its own table ([`RecordRow::parent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RowAt {
+    pub(crate) position: usize,
+    pub(crate) parent: usize,
+}
+
+/// The occurrences of a record's groups met so far, as its fields are
+/// placed one after another, in the record's order: what [`build`] puts
+/// every field in its row by, and what the document reader states a
+/// field's occurrence by ([`occurrences_within`]), so that the two number
+/// every occurrence alike.
+#[derive(Default)]
+struct Placing {
+    /// An occurrence to its row: by its table, the row it occurs in, and
+    /// the indices of the steps from that row's group to it. The steps'
+    /// names are the group's name, so the indices are all that tell two
+    /// occurrences in one row apart: a key the size of a few numbers, not
+    /// of the path.
+    occurrences: HashMap<(usize, usize, String), usize>,
+    /// How many rows a table holds inside a parent row: the next position.
+    held: HashMap<(usize, usize), usize>,
+}
+
+impl Placing {
+    /// The table and the row `field` sits in: the root's (0, 0), or the
+    /// row of the innermost group of `table_of` it is inside, made by
+    /// `new_row` the first time a field of the occurrence is placed.
+    /// `steps` are the field's ([`steps_within`]), and `table_of` gives
+    /// each group its table, the root's being 0. `new_row` adds a row to a
+    /// table and returns its index there, charging `budget` for it; what
+    /// the lookups keep is charged here, before it is allocated, a key
+    /// found again given back.
+    fn place(
+        &mut self,
+        field: &Field,
+        steps: &[Step<'_>],
+        table_of: &HashMap<&str, usize>,
+        budget: &mut Budget,
+        mut new_row: impl FnMut(&mut Budget, usize, RowAt) -> Result<usize, RecordError>,
+    ) -> Result<(usize, usize), RecordError> {
+        // Where the field sits: the root row, then each group it is inside.
+        let (mut table, mut row_at) = (0, 0);
+        // The first step since the last group reached.
+        let mut since = 0;
+        for (at, step) in steps.iter().enumerate() {
+            let Some(&group) = table_of.get(&field.name[..step.name_end]) else {
+                continue;
+            };
+            let key = (group, row_at, occurrence(&steps[since..=at], budget)?);
+            since = at + 1;
+            row_at = match self.occurrences.get(&key) {
+                Some(&at) => {
+                    budget.release(heap(key.2.capacity()));
+                    at
+                }
+                None => {
+                    // The row, as its table's list grows, and the entries
+                    // that find it again, their key's indices charged as
+                    // they were told. A table grown leaves its old block,
+                    // given back once the entry is in.
+                    let mut left = budget.insert::<((usize, usize, String), usize)>(
+                        self.occurrences.len(),
+                        self.occurrences.capacity(),
+                        &[],
+                    )?;
+                    if !self.held.contains_key(&(group, row_at)) {
+                        left += budget.insert::<((usize, usize), usize)>(
+                            self.held.len(),
+                            self.held.capacity(),
+                            &[],
+                        )?;
+                    }
+                    let next = self.held.entry((group, row_at)).or_default();
+                    let made = new_row(
+                        budget,
+                        group,
+                        RowAt {
+                            position: *next,
+                            parent: row_at,
+                        },
+                    )?;
+                    *next += 1;
+                    self.occurrences.insert(key, made);
+                    budget.release(left);
+                    made
+                }
+            };
+            table = group;
+        }
+        Ok((table, row_at))
+    }
+}
+
+/// Where each field of a record sits among the occurrences of its groups,
+/// as [`tables`] places it, without the tables: for the document reader,
+/// which states the occurrence of each element's field and copies no
+/// value. Made by [`occurrences_within`].
+pub(crate) struct Occurrences<'g> {
+    /// Each table's group, by its index: the root's (0) is empty.
+    names: Vec<&'g str>,
+    /// Each table's parent table: the root's for a top-level group.
+    parents: Vec<usize>,
+    /// Each table's rows, as [`tables`] makes them: the root's is none.
+    rows: Vec<Vec<RowAt>>,
+    /// Each field's table and row, in the record's order.
+    fields: Vec<(usize, usize)>,
+}
+
+impl<'g> Occurrences<'g> {
+    /// The group field `index` of the record is in, the innermost, and the
+    /// length of its occurrence's place ([`Occurrences::position`]), or
+    /// nothing for a field outside every group.
+    pub(crate) fn of(&self, index: usize) -> Option<(&'g str, usize)> {
+        let (table, row) = *self.fields.get(index)?;
+        if table == 0 {
+            return None;
+        }
+        let (mut len, mut at) = (0, Some((table, row)));
+        while let Some((table, row)) = at {
+            len += usize::from(len > 0) + digits(self.rows[table][row].position + 1);
+            at = self.up(table, row);
+        }
+        Some((self.names[table], len))
+    }
+
+    /// The place of field `index`'s occurrence ([`Occurrences::of`]): each
+    /// occurrence's place among the rows of its table inside its parent
+    /// row, counted from 1, outermost first, joined by `.`. `len` is its
+    /// length, as `of` gives it: the string is that long, allocated once.
+    pub(crate) fn position(&self, index: usize, len: usize) -> String {
+        let (table, row) = self.fields[index];
+        // Written from its end: the innermost place is known first.
+        let mut out = vec![b'.'; len];
+        let (mut end, mut at) = (len, Some((table, row)));
+        while let Some((table, row)) = at {
+            let mut n = self.rows[table][row].position + 1;
+            loop {
+                end -= 1;
+                out[end] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            // The `.` before it, when there is one, is in place.
+            end = end.saturating_sub(1);
+            at = self.up(table, row);
+        }
+        String::from_utf8(out).expect("digits and dots")
+    }
+
+    /// The row a group's row is inside, when it is a group's and not the
+    /// root's.
+    fn up(&self, table: usize, row: usize) -> Option<(usize, usize)> {
+        let parent = self.parents[table];
+        (parent != 0).then(|| (parent, self.rows[table][row].parent))
+    }
+
+    /// What it holds: its lists at their capacities, what
+    /// [`occurrences_within`] leaves spent for it.
+    pub(crate) fn footprint(&self) -> usize {
+        heap(self.names.capacity() * size_of::<&str>())
+            + heap(self.parents.capacity() * size_of::<usize>())
+            + heap(self.rows.capacity() * size_of::<Vec<RowAt>>())
+            + self
+                .rows
+                .iter()
+                .map(|r| heap(r.capacity() * size_of::<RowAt>()))
+                .sum::<usize>()
+            + heap(self.fields.capacity() * size_of::<(usize, usize)>())
+    }
+}
+
+/// How many decimal digits `n` is written in.
+fn digits(mut n: usize) -> usize {
+    let mut d = 1;
+    while n >= 10 {
+        n /= 10;
+        d += 1;
+    }
+    d
+}
+
+/// Where each field of `record` sits among the occurrences of `groups`
+/// ([`Occurrences`]), placed as [`tables`] places it, so a field's
+/// occurrence is the row the tables put it in. Spent on `budget`, which
+/// holds the record and `groups`, as [`tables_within`] spends: each list
+/// before it is allocated, each field's steps given back once it is
+/// placed, and the lookups that place a field given back once every field
+/// is: what stays spent is what the result holds. The work is linear in
+/// the record's fields' paths and names.
+pub(crate) fn occurrences_within<'g>(
+    record: &Record,
+    groups: &'g BTreeSet<String>,
+    budget: &mut Budget,
+) -> Result<Occurrences<'g>, RecordError> {
+    crate::record::attempt_kept(
+        budget,
+        |budget| {
+            // The tables: the root's, then each group's, in lexical order,
+            // which puts a group before the groups inside it, as `build`
+            // numbers them.
+            let n = groups.len() + 1;
+            budget.charge(
+                hash_table::<(&str, usize)>(groups.len())
+                    + heap(n * size_of::<&str>())
+                    + heap(n * size_of::<usize>())
+                    + heap(n * size_of::<Vec<RowAt>>())
+                    + heap(record.fields.len() * size_of::<(usize, usize)>()),
+            )?;
+            let mut table_of: HashMap<&str, usize> = HashMap::with_capacity(groups.len());
+            let mut names: Vec<&str> = Vec::with_capacity(n);
+            names.push("");
+            for g in groups {
+                table_of.insert(g.as_str(), names.len());
+                names.push(g.as_str());
+            }
+            // A group's parent is the longest other group its name is
+            // under, as [`build`] finds it: one lookup for each `/`.
+            let mut parents: Vec<usize> = Vec::with_capacity(n);
+            parents.push(0);
+            parents.extend(groups.iter().map(|g| {
+                g.rmatch_indices('/')
+                    .find_map(|(at, _)| table_of.get(&g[..at]).copied())
+                    .unwrap_or(0)
+            }));
+            let mut rows: Vec<Vec<RowAt>> = Vec::with_capacity(n);
+            rows.resize_with(n, Vec::new);
+            let mut fields = Vec::with_capacity(record.fields.len());
+            let mut placing = Placing::default();
+            for f in &record.fields {
+                let steps = steps_within(record.syntax, f, budget)?;
+                let placed = placing.place(f, &steps, &table_of, budget, |budget, group, at| {
+                    budget.push(&mut rows[group], at, &[])?;
+                    Ok(rows[group].len() - 1)
+                })?;
+                fields.push(placed);
+                budget.release(steps_block(&steps));
+            }
+            Ok(Occurrences {
+                names,
+                parents,
+                rows,
+                fields,
+            })
+        },
+        Occurrences::footprint,
+    )
 }
 
 /// The name of a record's root table, read with `groups` (see [`tables`]).

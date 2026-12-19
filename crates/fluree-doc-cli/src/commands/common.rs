@@ -26,6 +26,7 @@ pub(crate) struct XpsCrop {
 
 /// A crop of an XPS page before its picture is decoded: the picture, and
 /// the region of it the crop shows (`None`: all of it).
+#[derive(Clone)]
 pub(crate) struct XpsCropPlan<'x> {
     pub page: usize,
     pub crop: fluree_doc_pdf::ocr::Crop,
@@ -60,7 +61,10 @@ impl XpsCropPlan<'_> {
 }
 
 /// The crops of an XPS document's pages (all, or those `pages` keeps), in
-/// page order, before any picture is decoded.
+/// page order, before any picture is decoded. Each page's pictures are
+/// found among its own, the document's grouped by page once: a walk of all
+/// of them for each page made a document of many pages of small pictures
+/// cost their product.
 pub(crate) fn xps_crop_plans<'x>(
     xps: &'x fluree_doc_xps::Xps,
     pages: Option<&[usize]>,
@@ -68,14 +72,27 @@ pub(crate) fn xps_crop_plans<'x>(
     use fluree_doc_pdf::escalate::CropReason;
     use fluree_doc_pdf::ocr::Crop;
     use fluree_doc_pdf::route::{decide, ocr_regions, Route};
+    let mut by_page: std::collections::HashMap<usize, Vec<&fluree_doc_xps::PageImage>> =
+        std::collections::HashMap::new();
+    for im in &xps.images {
+        by_page.entry(im.page).or_default().push(im);
+    }
     let mut out = Vec::new();
     for p in &xps.doc.pages {
         if pages.is_some_and(|keep| !keep.contains(&p.index)) {
             continue;
         }
+        let on_page = by_page.get(&p.index).map_or(&[][..], Vec::as_slice);
         match decide(p).0 {
             Route::Vlm(reason) => {
-                if let Some(image) = xps.page_image(p.index) {
+                // The page's largest picture, as `Xps::page_image` finds it.
+                let area =
+                    |b: &fluree_doc_pdf::geom::BBox| b.width().max(0.0) * b.height().max(0.0);
+                let largest = on_page
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| area(&a.bbox).total_cmp(&area(&b.bbox)));
+                if let Some(image) = largest {
                     out.push(XpsCropPlan {
                         page: p.index,
                         crop: Crop::Page,
@@ -91,10 +108,10 @@ pub(crate) fn xps_crop_plans<'x>(
                         (b.x1.min(region.x1) - b.x0.max(region.x0)).max(0.0)
                             * (b.y1.min(region.y1) - b.y0.max(region.y0)).max(0.0)
                     };
-                    let Some(image) = xps
-                        .images
+                    let Some(image) = on_page
                         .iter()
-                        .filter(|im| im.page == p.index && area(&im.bbox) > 0.0)
+                        .copied()
+                        .filter(|im| area(&im.bbox) > 0.0)
                         .max_by(|a, b| area(&a.bbox).total_cmp(&area(&b.bbox)))
                     else {
                         continue;
@@ -116,6 +133,24 @@ pub(crate) fn xps_crop_plans<'x>(
         }
     }
     out
+}
+
+/// The pictures of an XPS document's pages that none of its crops
+/// (`plans`, of every page) is cut from: one beside a page's own
+/// picture, one a page of text holds outside its routed regions or under a
+/// larger one there, any on a page the router reads as text. Each is read
+/// whole, as a figure, as a DOCX's pictures are
+/// ([`fluree_doc_xps::place_figures`]).
+pub(crate) fn xps_figure_pictures<'x>(
+    xps: &'x fluree_doc_xps::Xps,
+    plans: &[XpsCropPlan<'x>],
+) -> Vec<&'x fluree_doc_xps::PageImage> {
+    let cropped: std::collections::HashSet<*const fluree_doc_xps::PageImage> =
+        plans.iter().map(|p| std::ptr::from_ref(p.image)).collect();
+    xps.images
+        .iter()
+        .filter(|im| !cropped.contains(&std::ptr::from_ref(*im)))
+        .collect()
 }
 
 /// The most pixels the pictures one page of an XPS document's crops are cut
@@ -1094,9 +1129,98 @@ mod tests {
         );
     }
 
+    /// An XPS package of `pages` (each a `FixedPage`), holding `parts`.
+    fn xps_package(pages: &[String], parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let contents: String = (0..pages.len())
+            .map(|n| format!("<PageContent Source=\"/p{n}.fpage\"/>"))
+            .collect();
+        let mut all: Vec<(String, Vec<u8>)> = vec![
+            (
+                "_rels/.rels".into(),
+                b"<Relationships><Relationship Id=\"R0\" Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/s.fdseq\"/></Relationships>".to_vec(),
+            ),
+            (
+                "s.fdseq".into(),
+                b"<FixedDocumentSequence><DocumentReference Source=\"/d.fdoc\"/></FixedDocumentSequence>".to_vec(),
+            ),
+            (
+                "d.fdoc".into(),
+                format!("<FixedDocument>{contents}</FixedDocument>").into_bytes(),
+            ),
+        ];
+        for (n, page) in pages.iter().enumerate() {
+            all.push((format!("p{n}.fpage"), page.clone().into_bytes()));
+        }
+        all.extend(parts.iter().cloned());
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        for (name, body) in &all {
+            z.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(body).unwrap();
+        }
+        z.finish().unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn an_xps_documents_crops_and_figures_are_found_in_time_linear_in_its_pictures() {
+        // Pages that are each a picture, with small ones on them: each
+        // page's crop is its largest, and the small ones are figures, found
+        // among the page's own pictures, not the document's.
+        let path = |x: u32, y: u32, w: u32, h: u32| {
+            format!(
+                "<Path Data=\"M {x},{y} L {r},{y} L {r},{b} L {x},{b} Z\"><Path.Fill>\
+                 <ImageBrush ImageSource=\"/i.png\" Viewbox=\"0,0,8,6\" ViewboxUnits=\"Absolute\" \
+                 Viewport=\"{x},{y},{w},{h}\" ViewportUnits=\"Absolute\"/></Path.Fill></Path>",
+                r = x + w,
+                b = y + h
+            )
+        };
+        let page = |small: usize| {
+            let logos: String = (0..small as u32)
+                .map(|k| path(10 + 20 * k, 10, 8, 8))
+                .collect();
+            format!(
+                "<FixedPage Width=\"816\" Height=\"1056\">{}{logos}</FixedPage>",
+                path(48, 48, 700, 900)
+            )
+        };
+        let mut png = Vec::new();
+        image::GrayImage::from_pixel(8, 6, image::Luma([255u8]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let parts = [("i.png".to_string(), png)];
+        let small = xps_package(&[page(3), page(0)], &parts);
+        let xps = fluree_doc_xps::parse(&small).unwrap();
+        let plans = xps_crop_plans(&xps, None);
+        let crops: Vec<(usize, f64)> = plans.iter().map(|p| (p.page, p.image.bbox.x0)).collect();
+        // In PDF units: three quarters of the page's.
+        assert_eq!(crops, [(0, 36.0), (1, 36.0)]);
+        let figures: Vec<(usize, f64)> = xps_figure_pictures(&xps, &plans)
+            .iter()
+            .map(|im| (im.page, im.bbox.x0))
+            .collect();
+        assert_eq!(figures, [(0, 7.5), (0, 22.5), (0, 37.5)]);
+        assert_eq!(xps_crop_plans(&xps, Some(&[1])).len(), 1);
+        fluree_doc_model::scaling::assert_linear(
+            "an XPS document's crops among many pages of pictures",
+            50,
+            |n| {
+                let pages: Vec<String> = (0..n).map(|_| page(8)).collect();
+                fluree_doc_xps::parse(&xps_package(&pages, &parts)).unwrap()
+            },
+            |xps| {
+                let plans = xps_crop_plans(xps, None);
+                assert_eq!(plans.len(), xps.doc.pages.len());
+                assert_eq!(xps_figure_pictures(xps, &plans).len(), 8 * plans.len());
+            },
+        );
+    }
+
     #[test]
     fn an_xps_documents_pictures_are_read_within_a_pixel_budget() {
-        use std::io::Write;
         // Three pages, each only a picture of 10 × 10 pixels.
         let mut png = Vec::new();
         image::GrayImage::from_pixel(10, 10, image::Luma([255u8]))
@@ -1108,33 +1232,9 @@ mod tests {
                  <Path.Fill><ImageBrush ImageSource=\"/i{n}.png\" Viewport=\"0,0,816,1056\"/></Path.Fill></Path></FixedPage>"
             )
         };
-        let mut parts: Vec<(String, Vec<u8>)> = vec![
-            (
-                "_rels/.rels".into(),
-                b"<Relationships><Relationship Id=\"R0\" Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/s.fdseq\"/></Relationships>".to_vec(),
-            ),
-            (
-                "s.fdseq".into(),
-                b"<FixedDocumentSequence><DocumentReference Source=\"/d.fdoc\"/></FixedDocumentSequence>".to_vec(),
-            ),
-            (
-                "d.fdoc".into(),
-                b"<FixedDocument><PageContent Source=\"/p0.fpage\"/><PageContent Source=\"/p1.fpage\"/><PageContent Source=\"/p2.fpage\"/></FixedDocument>".to_vec(),
-            ),
-        ];
-        for n in 0..3 {
-            parts.push((format!("p{n}.fpage"), page(n).into_bytes()));
-            parts.push((format!("i{n}.png"), png.clone()));
-        }
-        let mut buf = std::io::Cursor::new(Vec::new());
-        let mut z = zip::ZipWriter::new(&mut buf);
-        for (name, body) in &parts {
-            z.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
-                .unwrap();
-            z.write_all(body).unwrap();
-        }
-        z.finish().unwrap();
-        let data = buf.into_inner();
+        let parts: Vec<(String, Vec<u8>)> =
+            (0..3).map(|n| (format!("i{n}.png"), png.clone())).collect();
+        let data = xps_package(&(0..3).map(page).collect::<Vec<_>>(), &parts);
         let xps = fluree_doc_xps::parse(&data).unwrap();
         let plans = xps_crop_plans(&xps, None);
         assert_eq!(plans.len(), 3);

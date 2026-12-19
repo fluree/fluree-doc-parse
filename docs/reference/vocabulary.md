@@ -87,6 +87,11 @@ A consumer should therefore not branch on either type expecting to see it.
 | `doc:evidence` | all | [which signal classified it](../concepts/provenance.md) |
 | `doc:sourcePath` | elements read from a [record](../inputs/records.md) or a [media asset](../inputs/media-assets.md) | the field or track the element was read from: `/record/body`, `/text/0`, `Meta:MAINTITLE`, `Stratum:SUBTITLES` |
 | `doc:sourceField` | the same elements | the name of the field the text is in, the same for every value of it: `body`, `text`, `MAINTITLE`, `SUBTITLES` |
+| `doc:groupName` | elements read from a record's field inside a repeating group | the innermost group, as the record's tables name it: `authors/author`, `authors`, `AUTHORS` ([group occurrence](../inputs/records.md#group-occurrence)) |
+| `doc:position` | the same elements | string: the occurrence's place, counted from 1 within the enclosing occurrence and prefixed by its place: `2`, `2.1` |
+| `doc:firstSegment` | a media asset's turns and sections | integer: the segment of the track its first words were read from, by its place in the track, from 1 ([segment identity](../inputs/media-assets.md#segment-identity)) |
+| `doc:lastSegment` | the same elements | integer: the segment its last words were read from, numbered alike. Two properties and not a list: a JSON-LD array is unordered |
+| `doc:trackOrdinal` | the same elements | integer: the element's place among those read from its track, from 1; two voices in one caption are two turns, two ordinals |
 | `doc:sourceDocument` | all but table cells, with `--doc-iri` | the document IRI to retract by |
 | `doc:sha256` | `foaf:Document` | the input's bytes as lowercase hex SHA-256 |
 | `doc:sourceName` | `foaf:Document` | what the caller calls the input: its file name, or `--source-name` |
@@ -98,6 +103,8 @@ A consumer should therefore not branch on either type expecting to see it.
 | `doc:ocrReadings` | `foaf:Document` | JSON literal: `[{pageIndex or image, crop, engine?, words, meanConfidence?, minConfidence?, setAside?}]` — the [OCR readings taken](../formats/doco.md#ocr-readings), with the engine's own confidence: information, not a routing signal |
 | `doc:runningText` | `foaf:Document` | JSON literal: the header/footer text stripped from the body |
 | `doc:attachments` | `foaf:Document` | JSON literal: `[{filename?, contentType, size, sha256, inline?}]`, the files the document carries |
+| `doc:recordSyntax` | `foaf:Document` read from a [record](../inputs/records.md) | the record's notation: `xml`, `json` or `axf` |
+| `doc:recordRoot` | the same, but JSON | what the record says it is: an XML record's root element, a media asset's class (`mdclass`) |
 | `dcterms:title` | `foaf:Document` | the title the file declares: a PDF's `/Title`, an Office file's `dc:title`, an HTML `<title>`, an email's subject |
 | `dcterms:creator` | `foaf:Document` | who made it, as the file names them: `/Author`, `dc:creator`, `<meta name="author">`, an email's sender |
 | `dcterms:created` / `dcterms:modified` | `foaf:Document` | `xsd:dateTime` (or `xsd:date`): when it was made and last saved, or an email sent |

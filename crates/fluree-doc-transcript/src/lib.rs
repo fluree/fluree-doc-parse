@@ -20,6 +20,7 @@
 use fluree_doc_model::{Element, Turn};
 use std::borrow::Cow;
 use std::mem::size_of;
+use std::ops::Range;
 
 /// A silence longer than this ends a turn, even when the same speaker goes
 /// on. Captions that name no speaker, as lecture and video subtitles do not,
@@ -206,6 +207,10 @@ struct Cue {
     payload: String,
     /// The source marks this cue as another voice taking over.
     opens: bool,
+    /// The place of what the cue was read from among what was given: the
+    /// caption, for [`caption_turns_within`], whose cues a change of voice
+    /// can cut one caption into; the cue itself, for a file.
+    source: usize,
 }
 
 /// A caption read out of something that is not a caption file: a media
@@ -253,8 +258,48 @@ pub fn caption_turns_within(
     captions: &[Caption],
     meter: &mut dyn Meter,
 ) -> Result<Vec<(Turn, String)>, Refused> {
+    grouped(captions, meter, |turn, text, _| (turn, text))
+}
+
+/// Group captions into speaker turns ([`caption_turns`]), each with the
+/// captions it was assembled from: `(turn, text, captions)`, `captions` the
+/// range of `captions` given that its words were read from, the ones a
+/// rolling caption repeated among them.
+///
+/// For a caller that places a turn in its source by what it was read from,
+/// not by its times: a turn's times are not its identity, since a change
+/// of voice inside one caption makes two turns under one timing, each with
+/// the same range. Turns are in the order spoken, and their ranges in the
+/// order of `captions`, never overlapping but at such a caption.
+///
+/// With no bound: [`caption_turn_spans_within`] past any.
+pub fn caption_turn_spans(captions: &[Caption]) -> Vec<(Turn, String, Range<usize>)> {
+    unbounded(|meter| caption_turn_spans_within(captions, meter))
+}
+
+/// [`caption_turn_spans`], asking `meter` before every block the grouping
+/// allocates and telling it of every block it frees, as
+/// [`caption_turns_within`] does: what the meter was told is still held
+/// when it returns is the turns returned, ranges and all, at their
+/// capacities.
+pub fn caption_turn_spans_within(
+    captions: &[Caption],
+    meter: &mut dyn Meter,
+) -> Result<Vec<(Turn, String, Range<usize>)>, Refused> {
+    grouped(captions, meter, |turn, text, from| (turn, text, from))
+}
+
+/// Captions grouped into turns, each made by `made` from the turn, its
+/// text and the range of the captions it was read from: what
+/// [`caption_turns_within`] and [`caption_turn_spans_within`] share, each
+/// keeping what it returns, so that neither holds a list it does not.
+fn grouped<T: Hold>(
+    captions: &[Caption],
+    meter: &mut dyn Meter,
+    made: impl Fn(Turn, String, Range<usize>) -> T,
+) -> Result<Vec<T>, Refused> {
     let mut cues: Vec<Cue> = Vec::new();
-    for c in captions {
+    for (source, c) in captions.iter().enumerate() {
         // The caption's lines, cut where a line opens with the mark.
         let mut open: Option<Cue> = None;
         for line in c.text.lines() {
@@ -278,6 +323,7 @@ pub fn caption_turns_within(
                         end: c.end_ms,
                         payload,
                         opens,
+                        source,
                     });
                 }
             }
@@ -288,7 +334,7 @@ pub fn caption_turns_within(
     }
     let pieces = or_give_back!(meter, pieces(&cues, meter), cues);
     cues.give_back(meter);
-    turns(pieces, meter)
+    turns(pieces, meter, made)
 }
 
 /// A stretch of speech whose speaker is already known, or known to be
@@ -318,7 +364,7 @@ pub struct Utterance {
 pub fn utterance_turns(utterances: &[Utterance]) -> Vec<(Turn, String)> {
     unbounded(|meter| {
         let mut pieces = Vec::with_capacity(utterances.len());
-        for u in utterances {
+        for (source, u) in utterances.iter().enumerate() {
             let words = collapse(&u.text, meter)?;
             meter.allocate(size_of::<String>())?;
             pieces.push(Piece {
@@ -331,9 +377,10 @@ pub fn utterance_turns(utterances: &[Utterance]) -> Vec<(Turn, String)> {
                 voiced: true,
                 opens: false,
                 lines: vec![words],
+                source,
             });
         }
-        turns(pieces, meter)
+        turns(pieces, meter, |turn, text, _| (turn, text))
     })
 }
 
@@ -474,6 +521,13 @@ impl Hold for (Turn, String) {
     }
 }
 
+impl Hold for (Turn, String, Range<usize>) {
+    fn give_back(self, meter: &mut dyn Meter) {
+        self.0.speaker.give_back(meter);
+        self.1.give_back(meter);
+    }
+}
+
 /// What `$result` holds when it is `Ok`; when the meter refused, the
 /// grouping's way out: each of `$held` given back, in order, and
 /// [`Refused`] returned. `$held` names what the grouping holds at that
@@ -580,6 +634,8 @@ struct Piece {
     /// Another voice takes over here, whoever it is.
     opens: bool,
     lines: Vec<String>,
+    /// What its cue was read from ([`Cue::source`]).
+    source: usize,
 }
 
 /// Read the cues in one blank-line-separated block into `cues`.
@@ -613,6 +669,7 @@ fn read_block(block: &[&str], cues: &mut Vec<Cue>) {
             end,
             payload: block[at + 1..stop].join("\n"),
             opens: false,
+            source: cues.len(),
         });
     }
 }
@@ -620,7 +677,7 @@ fn read_block(block: &[&str], cues: &mut Vec<Cue>) {
 /// Turn the file's cues into elements: preamble notes first, then one
 /// paragraph per speaker turn.
 fn assemble(notes: Vec<String>, cues: Vec<Cue>, format: Format) -> Vec<Element> {
-    let turns = unbounded(|meter| turns(pieces(&cues, meter)?, meter));
+    let turns = unbounded(|meter| turns(pieces(&cues, meter)?, meter, |t, s, _| (t, s)));
     let mut out: Vec<Element> = notes
         .into_iter()
         .map(|n| element(n, None, format))
@@ -681,6 +738,7 @@ fn pieces(cues: &[Cue], meter: &mut dyn Meter) -> Result<Vec<Piece>, Refused> {
                 speaker: this.voice,
                 opens: cue.opens && nth == 0,
                 lines,
+                source: cue.source,
             };
             or_give_back!(
                 meter,
@@ -759,8 +817,13 @@ fn resolve_labels(pieces: &mut [Piece], meter: &mut dyn Meter) -> Result<(), Ref
     Ok(())
 }
 
-/// Group pieces into turns: `(turn, text)` in order.
-fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)>, Refused> {
+/// Group pieces into turns, in order: each made by `made` from the turn,
+/// its text and the range of the sources its pieces were read from.
+fn turns<T: Hold>(
+    pieces: Vec<Piece>,
+    meter: &mut dyn Meter,
+    made: impl Fn(Turn, String, Range<usize>) -> T,
+) -> Result<Vec<T>, Refused> {
     // A file that tags voices tags every cue whose speaker it knows, so an
     // untagged cue there has no known speaker. A file that labels speakers
     // in the text may label only where the speaker changes, so there an
@@ -783,7 +846,7 @@ fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)
         );
         release_lines(meter, p.lines);
         let Some(c) = cur.as_mut() else {
-            cur = Some(Open::new(p.speaker, p.start, p.end, words));
+            cur = Some(Open::new(p.speaker, p.start, p.end, words, p.source));
             continue;
         };
         let gap = p.start.saturating_sub(c.end);
@@ -815,7 +878,7 @@ fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)
         if continues || (words.is_empty() && speaker.is_none()) {
             or_give_back!(
                 meter,
-                c.push(&words, p.end, meter),
+                c.push(&words, p.end, p.source, meter),
                 words,
                 speaker,
                 pieces,
@@ -831,12 +894,12 @@ fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)
         }
         if let Some(c) = cur.take() {
             let finished = c.finish(meter);
-            if let Some(turn) =
+            if let Some((turn, text, from)) =
                 or_give_back!(meter, finished, words, speaker, pieces, Block(block), out)
             {
                 or_give_back!(
                     meter,
-                    push(meter, &mut out, turn),
+                    push(meter, &mut out, made(turn, text, from)),
                     words,
                     speaker,
                     pieces,
@@ -845,11 +908,12 @@ fn turns(pieces: Vec<Piece>, meter: &mut dyn Meter) -> Result<Vec<(Turn, String)
                 );
             }
         }
-        cur = Some(Open::new(speaker, p.start, p.end, words));
+        cur = Some(Open::new(speaker, p.start, p.end, words, p.source));
     }
     if let Some(c) = cur {
         let finished = c.finish(meter);
-        if let Some(turn) = or_give_back!(meter, finished, Block(block), out) {
+        if let Some((turn, text, from)) = or_give_back!(meter, finished, Block(block), out) {
+            let turn = made(turn, text, from);
             or_give_back!(meter, push(meter, &mut out, turn), Block(block), out);
         }
     }
@@ -880,19 +944,29 @@ struct Open {
     start: u64,
     end: u64,
     words: String,
+    /// The sources its pieces were read from ([`Cue::source`]).
+    sources: Range<usize>,
 }
 
 impl Open {
-    fn new(speaker: Option<String>, start: u64, end: u64, words: String) -> Self {
+    fn new(speaker: Option<String>, start: u64, end: u64, words: String, source: usize) -> Self {
         Open {
             speaker,
             start,
             end,
             words,
+            sources: source..source + 1,
         }
     }
 
-    fn push(&mut self, words: &str, end: u64, meter: &mut dyn Meter) -> Result<(), Refused> {
+    fn push(
+        &mut self,
+        words: &str,
+        end: u64,
+        source: usize,
+        meter: &mut dyn Meter,
+    ) -> Result<(), Refused> {
+        self.sources.end = self.sources.end.max(source + 1);
         if !words.is_empty() {
             if !self.words.is_empty() {
                 append(meter, &mut self.words, " ")?;
@@ -903,10 +977,13 @@ impl Open {
         Ok(())
     }
 
-    /// The finished turn, or nothing when no words were said in it: a cue
-    /// holding only a speaker label opens a turn and fills none. Refused,
-    /// the turn is given back.
-    fn finish(self, meter: &mut dyn Meter) -> Result<Option<(Turn, String)>, Refused> {
+    /// The finished turn, its text and its sources, or nothing when no
+    /// words were said in it: a cue holding only a speaker label opens a
+    /// turn and fills none. Refused, the turn is given back.
+    fn finish(
+        self,
+        meter: &mut dyn Meter,
+    ) -> Result<Option<(Turn, String, Range<usize>)>, Refused> {
         if self.words.is_empty() {
             release(meter, self.words);
             if let Some(s) = self.speaker {
@@ -926,7 +1003,11 @@ impl Open {
             }
             None => self.words,
         };
-        Ok(Some((Turn::new(self.speaker, self.start, self.end), text)))
+        Ok(Some((
+            Turn::new(self.speaker, self.start, self.end),
+            text,
+            self.sources,
+        )))
     }
 }
 
@@ -1904,6 +1985,100 @@ mod tests {
                 ("Ten minutes. No more.", 3_000, 5_000),
             ]
         );
+    }
+
+    #[test]
+    fn a_turn_says_which_captions_it_was_read_from() {
+        let captions = [
+            cap(0, 2_000, "Are you coming?\n- Yes, right away."),
+            cap(2_000, 3_000, "Good."),
+            cap(3_000, 5_000, "- Is it far?\n- Ten minutes.\nNo more."),
+            // Nothing said: no turn, and no caption of any turn's.
+            cap(5_000, 6_000, ""),
+            cap(20_000, 21_000, "Later."),
+        ];
+        let spanned = caption_turn_spans(&captions);
+        let read: Vec<(&str, Range<usize>)> = spanned
+            .iter()
+            .map(|(_, text, from)| (text.as_str(), from.clone()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Are you coming?", 0..1),
+                // Opened in the first caption, and carried on in the next.
+                ("Yes, right away. Good.", 0..2),
+                // Two voices in one caption: one caption, two turns.
+                ("Is it far?", 2..3),
+                ("Ten minutes. No more.", 2..3),
+                ("Later.", 4..5),
+            ]
+        );
+        // The turns are those `caption_turns` groups.
+        let turns = caption_turns(&captions);
+        assert_eq!(turns.len(), spanned.len());
+        for ((turn, text), (t, s, _)) in turns.iter().zip(&spanned) {
+            assert_eq!((turn, text), (t, s));
+        }
+    }
+
+    /// A meter holding what it was told is allocated and not freed, that
+    /// refuses past `limit`.
+    struct Holding {
+        now: usize,
+        limit: usize,
+    }
+
+    impl Meter for Holding {
+        fn allocate(&mut self, bytes: usize) -> Result<(), Refused> {
+            if self.now + bytes > self.limit {
+                return Err(Refused);
+            }
+            self.now += bytes;
+            Ok(())
+        }
+
+        fn free(&mut self, bytes: usize) {
+            self.now -= bytes;
+        }
+    }
+
+    // Each grouping holds, once it returns, the turns it returns at their
+    // capacities, and nothing once refused: the spans are counted with the
+    // list that keeps them, and the turns alone hold no list of spans.
+    #[test]
+    fn a_grouping_holds_what_it_returns_and_nothing_refused() {
+        let captions: Vec<Caption> = (0..50)
+            .map(|i| cap(i * 3_000, i * 3_000 + 1_000, "Ada Park: and so on\n- Yes."))
+            .collect();
+        let strings = |turn: &Turn, text: &String| {
+            text.capacity() + turn.speaker.as_ref().map_or(0, String::capacity)
+        };
+        let mut meter = Holding {
+            now: 0,
+            limit: usize::MAX,
+        };
+        let turns = caption_turns_within(&captions, &mut meter).unwrap();
+        let kept = turns.capacity() * size_of::<(Turn, String)>()
+            + turns.iter().map(|(t, s)| strings(t, s)).sum::<usize>();
+        assert_eq!(meter.now, kept);
+        let mut meter = Holding {
+            now: 0,
+            limit: usize::MAX,
+        };
+        let spans = caption_turn_spans_within(&captions, &mut meter).unwrap();
+        let kept = spans.capacity() * size_of::<(Turn, String, Range<usize>)>()
+            + spans.iter().map(|(t, s, _)| strings(t, s)).sum::<usize>();
+        assert_eq!(meter.now, kept);
+        assert!(size_of::<(Turn, String, Range<usize>)>() > size_of::<(Turn, String)>());
+        for limit in (0..kept).step_by(97) {
+            let mut meter = Holding { now: 0, limit };
+            assert_eq!(
+                caption_turn_spans_within(&captions, &mut meter),
+                Err(Refused)
+            );
+            assert_eq!(meter.now, 0, "{limit}");
+        }
     }
 
     #[test]
