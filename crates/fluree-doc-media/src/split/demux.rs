@@ -437,12 +437,10 @@ fn aiff(data: &[u8]) -> Result<Demuxed, NotDemuxed> {
             video: None,
         });
     }
-    let step = (s.rate as usize)
-        .max(1)
-        .saturating_mul(block)
-        .clamp(block, 1 << 20)
-        / block
-        * block;
+    // A second at most, and a megabyte, of whole sample frames: one at least,
+    // which 65,535 channels make larger than that.
+    let second = (s.rate as usize).max(1).saturating_mul(block);
+    let step = second.min(1 << 20).max(block) / block * block;
     let mut at = start;
     while at < end {
         let len = step.min(end - at);
