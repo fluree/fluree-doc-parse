@@ -84,7 +84,12 @@ What each system enforces differs:
 | memory cap | the kernel's, from before it starts (`RLIMIT_DATA`) | looked at every 100 ms, and killed past it: a burst between two looks is not stopped | the kernel's (a job object), from just after it starts |
 | writes no file | the kernel's (`RLIMIT_FSIZE` 0) | the kernel's (`RLIMIT_FSIZE` 0) | by its arguments alone |
 | killed with what it started | its process group | its process group | its job |
-| when `fdoc` itself is killed | killed by the kernel | ends at its next write, its pipe closed | killed with its job |
+| when `fdoc` itself is killed or interrupted | killed by the kernel; what it started is not | it and what it started end at their next write, their pipe closed | killed with its job |
+
+Where `media.ffmpeg` names a script that runs ffmpeg, that ffmpeg is what the
+script started: if `fdoc` is interrupted (Ctrl-C, `SIGTERM`) or killed, it runs
+on until it next writes to the pipe `fdoc` held, or ends. A script that hands
+over with `exec` leaves nothing behind.
 
 **It is not a sandbox.** It runs as the user, and nothing but its arguments
 keeps it from the user's files or the network. Where recordings come from
