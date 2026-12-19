@@ -992,13 +992,10 @@ fn read_source(
         .map_err(|e| common::refused(&e))?;
     // What a document holds and its reader leaves out (a Word 97-2003
     // one's headers and footers, whose list of stories does not read; the
-    // frames of a saved web page) is said, rather than lost without a word.
+    // pages of a saved web page no frame shows) is said, rather than lost without a word.
     if !read.left_out.is_empty() && !quiet {
-        eprintln!(
-            "warning: {}: not read: {}",
-            src.stem,
-            read.left_out.join(", ")
-        );
+        let left_out = common::listed(&common::counted(&read.left_out), ", ");
+        eprintln!("warning: {}: not read: {left_out}", src.stem);
     }
     // A transcript with no cues converts to nothing, and says so, because
     // that output is otherwise indistinguishable from a file that was not

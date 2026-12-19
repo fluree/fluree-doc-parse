@@ -17,36 +17,53 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
 
 - **The page** is the part the body's `start` names (by its `Content-ID`,
   with its angle brackets or without) where that part is HTML, else the
-  first HTML part no other part sets in a frame, also where it is set in a
-  multipart of its own beside its text, as WizMime and Internet Explorer 8
-  may set it. A page in XHTML (`application/xhtml+xml`) is read as XML
-  means it, as an [`.xhtml` page](office-and-web.md#html) is.
+  first HTML part no other part sets in a frame (one it shows itself aside,
+  which may frame the site again), also where it is set in a multipart of its
+  own beside its text, as WizMime and Internet Explorer 8 may set it. A root
+  whose type is not said (no `Content-Type`, or `application/octet-stream`)
+  is the page where it opens as one does (a doctype, `<html>`). A page in
+  XHTML (`application/xhtml+xml`) is read as XML means it, as an
+  [`.xhtml` page](office-and-web.md#html) is.
 - **A frameset** shows other pages and holds none of its own: the pages its
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
-  in turn as its own frames. Excel saves a workbook so, a sheet a frame. A
-  frame whose links open pages the archive holds in another frame is the
-  frameset's navigation, as Excel's sheet tabs and a site's menu are: the
-  pages it opens are read in its place (each sheet of the workbook), each as
-  the page of the frame its link targets, and its links are not. A page whose
-  links open no page the archive holds (a browser saves the pages shown, not
-  the others a menu names) is read as a page. A page so opened is read as a
-  page whatever it links to, never taken for navigation in turn: a news page
-  linking to a sub-menu keeps its text. The pages it opens that nothing else
-  does, in its own frame (a sheet's link to the next, a table of contents'
-  chapters) or in another (the sub-menu, and the articles that opens), are
-  read once the rest is, as pages too: a menu so read gives the text of its
-  links, and no page it opens is lost. A page a frameset sets in a frame is
-  not opened so: an article's link back to its section's menu leaves the
-  menu navigation. A frameset none of whose frames the archive holds is read
-  as the page it is.
+  in turn as its own frames. Excel saves a workbook so, a sheet a frame. One
+  none of whose frames the archive holds is read as the page it is. A frame
+  that shows no HTML (a text file, an image) is not read, and is said.
+- **The pages a page read links to** (`<a>`, an image map's `<area>`), where
+  the archive holds them, are read too, each once, after the page, and after
+  all the frames a frameset shows: a table of contents' chapters, the page a
+  sheet links to. A browser saves no page for a link to it, so one that is
+  held was put there to be read. A sheet's link to another leaves the sheets
+  in the tabs' order.
+- **Navigation**: a frame that shows no text outside its links, one of which
+  opens a page the archive holds in another frame (by its `target`, or the
+  page's `<base target>`), is the frameset's navigation, as Excel's sheet
+  tabs and a site's menu are. The pages it opens in other frames are read in
+  its place (each sheet of the workbook), and its links are not in the
+  output. A frame that shows text of its own (a menu with an address, an
+  essay with a note's link) is read as a page, as is any page that navigation
+  opens.
+- **Addresses**: a frame's, a link's or an image's source names a part by the
+  address its `Content-Location` gives, whichever of the ways to write one
+  address each uses (`%20` or a space, a host's case, `./`, a Windows path,
+  quotes or angle brackets around it, an encoded word). One that is relative,
+  or a page that gives none, is from the `Content-Base` or the
+  `Content-Location` of the multipart or the file that holds it.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
-  widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
-  on stderr (`not read: the pages in its frames`), and a library caller finds
-  it in `Reading::left_out`.
-- **Other HTML parts**, which no frame names, are not read and not said:
-  Word saves a document's page header and footer so (`header.htm`), drawn in
-  through the page's style sheet.
+  widgets, and are left out, as they are from a saved `.html`, but for one
+  that a page read links to as well.
+- **What is not read is said**, on stderr and to a library caller in
+  `Reading::left_out`. Of a page: `not read: the pages in its frames`. Of a
+  frameset, and of a page that shows no text (one whose `<frameset>` is set
+  in its body, where a browser takes none), each HTML part that nothing read
+  shows or links to, by its address (`not read: page
+  file:///C:/Book1_files/sheet004.htm`): a workbook's hidden sheet, a
+  presentation's slides, which a script opens, an `<iframe>`'s page; and each
+  other part a frame shows. `fdoc` names the first 20 and counts the others.
+- **The other HTML parts of a page with text**, which no frame names and no
+  link opens, are not read and not said: Word saves a document's page header
+  and footer so (`header.htm`), drawn in through the page's style sheet.
 - **The message's own header** (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
@@ -118,16 +135,27 @@ after it numbered one further.
 
 An archive opens as a [message](email.md#detection) does, and an HTML message
 with its images is a `multipart/related` too. An archive is told, whatever
-its name, by having been sent to no one (no recipient and no mail route), and
-then by one of two things:
+its name, by holding none of the fields a message has and no archive does (a
+recipient, a `Sender`, a `Reply-To`, a `Message-ID`, a route such as
+`Received`, a newsgroup, or the `X-Unsent` of a draft), and then by one of two
+things:
 
 - What saved it signs it: `From: <Saved by Blink>`, `From: "Saved by Windows
   Internet Explorer 8"`, WizMime's name, or a `Snapshot-Content-Location`.
 - No one sent it (its sender, if it has one, is no address), its page says
-  where it was saved from (`Content-Location`), and no file is attached to it,
+  where it was saved from (`Content-Location`, its own or of what holds it),
+  and no file is attached to it,
   as one is to a message's draft.
 
-A message saved as `.mht` is read as the message it is.
+A message saved as `.mht` is read as the message it is. So is an archive
+written with a message's fields or shape: a wiki's "Export to Word", which
+gives it a `Message-ID`, or one whose body is a `multipart/mixed` or a
+`multipart/alternative`. Its text is read either way, with a message's header
+before it. A plain HTML page or delimited text named `.mht` is read as the
+page or the table it is.
+
+A byte-order mark or blank lines before the first field are passed over. An
+archive whose lines end in a carriage return alone is not read.
 
 An archive with no HTML part is refused (`not a web archive: no HTML part`).
 One whose page holds no text, as one cut short of its page's body does,

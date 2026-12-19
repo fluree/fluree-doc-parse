@@ -512,9 +512,10 @@ fn head_text(data: &[u8]) -> (String, bool) {
 /// the first kilobyte, with a line of binary bytes after it or an
 /// end-of-file marker (beside a NUL, for a file named as a table), unless
 /// the file is named as text or reads as a web page or a table; and, for a
-/// file named as an Office 97-2003 one or named as nothing, a web page or
-/// (named as an Office 97-2003 one, which spreadsheet exports are)
-/// delimited text, an Excel 2003 XML workbook being neither. Then the
+/// file named as an Office 97-2003 one, as a web archive or as nothing, a
+/// web page (what some tools save as `.mht`) or delimited text (what
+/// spreadsheet exports named `.xls` are), an Excel 2003 XML workbook being
+/// neither. Then the
 /// formats a name names, each to its own reader, which says what is wrong
 /// with a file that is not what its name says: never to the PDF reader,
 /// whose `parse: Invalid` would read as a corrupt PDF. A format no reader
@@ -549,12 +550,16 @@ pub fn detect(data: &[u8], hint: &Hint) -> Kind {
     {
         return Kind::Pdf;
     }
-    let office_97 = matches!(kind, Some(Kind::Xls | Kind::Doc | Kind::Ppt));
-    // Delimited text is told by its content where the name is an Office
-    // 97-2003 one, which spreadsheet exports are, or says nothing (stdin, a
-    // file with no extension): read as a PDF, it would fail as a corrupt
-    // one.
-    if (office_97 || kind.is_none()) && !data.starts_with(&COMPOUND_MAGIC) {
+    // A web page and delimited text are told by their content where the name
+    // is one such files are given (an Office 97-2003 one, as spreadsheet
+    // exports are, or a web archive's), or says nothing (stdin, a file with
+    // no extension): read as what it is named, or as a PDF, either would
+    // fail as a corrupt one.
+    let misnamed = matches!(
+        kind,
+        None | Some(Kind::Xls | Kind::Doc | Kind::Ppt | Kind::Mhtml)
+    );
+    if misnamed && !data.starts_with(&COMPOUND_MAGIC) {
         if let Some(k) = by_content(data, true) {
             return k;
         }
@@ -934,6 +939,30 @@ mod tests {
         for name in ["f.mht", "f.mhtml", "f.eml", "f.txt", "f"] {
             assert_eq!(input_kind(Path::new(name), page.as_bytes()), Kind::Mhtml);
             assert_eq!(input_kind(Path::new(name), mail.as_bytes()), Kind::Email);
+        }
+        // What else such a name may hold is read as what it is.
+        let webvtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n";
+        let others = [
+            ("<!DOCTYPE html><html><body><p>One</p>", Kind::Html),
+            ("\u{feff}\n<html><body><p>One</p>", Kind::Html),
+            ("<?xml version=\"1.0\"?><html xmlns=\"x\"/>", Kind::Html),
+            ("site,cost\nLeeds,12\nYork,7\n", Kind::Csv),
+            (webvtt, Kind::Transcript),
+            ("%PDF-1.4\n", Kind::Pdf),
+            ("{\\rtf1 One}", Kind::Rtf),
+            (
+                "<?mso-application progid=\"Excel.Sheet\"?>",
+                Kind::Unsupported,
+            ),
+            // Refused as no web archive, rather than as a corrupt PDF.
+            ("Plain notes.\nMore.\n", Kind::Mhtml),
+        ];
+        for (data, kind) in others {
+            for name in ["f.mht", "f.mhtml"] {
+                assert_eq!(input_kind(Path::new(name), data.as_bytes()), kind, "{data}");
+            }
+            let typed = Hint::default().with_media_type("multipart/related");
+            assert_eq!(detect(data.as_bytes(), &typed), kind, "{data}");
         }
         // Word's has MIME's fields and no other.
         assert_eq!(detect(body.as_bytes(), &Hint::default()), Kind::Mhtml);
