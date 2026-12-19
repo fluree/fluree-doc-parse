@@ -39,9 +39,8 @@
 //!   `Subject`, where a browser repeats the title. Its `Date` is when the
 //!   page was saved, not a date of the page's, and is left out.
 //!
-//! **Bounds.** The pages are read within one budget, the archive's, which
-//! is charged what decoding each image drawn takes too, once however many
-//! times it is drawn. A part is decoded one at a time, into at most about
+//! **Bounds.** The pages are read within one budget, the archive's, each
+//! image drawn at its name. A part is decoded one at a time, into at most about
 //! its size in the file, which MIME does not compress, and an image only
 //! when a caller reads it. Parts nested in a part are followed
 //! [`MAX_NESTED`] deep, each level looking at the bytes of the one above once
@@ -70,9 +69,15 @@ pub struct Archive<'a> {
 
 impl Archive<'_> {
     /// The bytes of an image of [`Archive::media`], decoded, by the part it
-    /// is held under.
+    /// is held under, at most [`MAX_MEDIA_BYTES`].
     pub fn media_bytes(&self, part: &str) -> Result<Vec<u8>, String> {
-        Ok(self.part(part)?.decoded())
+        let p = self.part(part)?;
+        let cap = usize::try_from(MAX_MEDIA_BYTES).unwrap_or(usize::MAX - 1);
+        let bytes = mime::transfer_decode_head(p.body, p.encoding.as_deref(), cap + 1);
+        if bytes.len() > cap {
+            return Err(format!("a picture of more than {MAX_MEDIA_BYTES} bytes"));
+        }
+        Ok(bytes)
     }
 
     /// Its first `n` bytes, no more decoded: enough to tell its format.
@@ -216,6 +221,9 @@ pub fn parse_within<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<
     })
 }
 
+/// The most bytes of one picture that are decoded, as of one in a package.
+pub const MAX_MEDIA_BYTES: u64 = fluree_doc_model::budget::scaled(64 << 20);
+
 /// What a part and its place in the lookups take, in bytes: an archive of
 /// nothing but tiny parts is counted at what it holds, not at its pages.
 const HELD_BYTES: usize = 512;
@@ -240,8 +248,10 @@ impl<'p, 'a> Images<'p, 'a> {
     }
 
     /// Set `page`, read from `place`, after `elements`, its images found.
-    /// What each is named by is spent from `budget` for each figure drawing
-    /// it, and what decoding it takes once.
+    /// What each is named by is spent from `budget`, for each figure drawing
+    /// it. Its bytes are not: they are decoded where a caller reads them,
+    /// within what it allows a document's pictures, and a picture nobody
+    /// reads costs the page nothing.
     fn append(
         &mut self,
         elements: &mut Vec<Element>,
@@ -260,7 +270,6 @@ impl<'p, 'a> Images<'p, 'a> {
                 Some(i) => {
                     let (part, name) = (&parts[i], index.name(i, &parts[i]));
                     if !drawn.contains_key(&name) {
-                        budget.spend_bytes(part.decoded_len())?;
                         drawn.insert(name.clone(), part.clone());
                     }
                     MediaSource::Part(name)
@@ -457,12 +466,6 @@ impl<'a> Part<'a> {
 
     fn decoded(&self) -> Vec<u8> {
         mime::transfer_decode(self.body, self.encoding.as_deref())
-    }
-
-    /// The most bytes [`Part::decoded`] gives: no transfer encoding makes
-    /// more than it is written in.
-    fn decoded_len(&self) -> u64 {
-        self.body.len() as u64
     }
 }
 
@@ -1753,18 +1756,71 @@ mod tests {
             read.media_bytes("https://example.com/x.png").unwrap().len(),
             60_000
         );
-        // Its decoding is spent once, not at each figure.
+        // Its bytes are spent nowhere: nothing asked for them.
         let spent = |bytes: &[u8]| {
             let mut b = Budget::default();
             parse_within(bytes, &mut b).unwrap();
             b.memory_spent()
         };
         let (three, sixty) = (spent(&one), spent(&bytes(20)));
-        let decoding = 80_000 * fluree_doc_model::budget::PART_BYTES;
-        assert!(three > decoding, "{three}");
-        assert!(three < 2 * decoding, "{three}");
-        // Fifty-seven more figures, none of them its bytes again.
+        assert!(three < 80_000, "{three}");
+        // Fifty-seven more figures, none of them its bytes.
         assert!(sixty - three < 57 * 10_000, "{three} {sixty}");
+    }
+
+    #[test]
+    fn pictures_nobody_reads_never_cost_a_page_its_text() {
+        // Two pictures past what the archive may take, within a budget that
+        // reads its page.
+        let mut parts = vec![page(
+            "Content-Location: https://example.com/",
+            "<p>One</p><img src=0.png><img src=1.png>",
+        )];
+        for i in 0..2 {
+            let mut x = image(&format!("Content-Location: https://example.com/{i}.png"));
+            x.1 = "AAAA".repeat(1 << 20);
+            parts.push(x);
+        }
+        let bytes = archive_of(&parts);
+        let read = parse_within(&bytes, &mut Budget::new(2 << 20, 1 << 28)).unwrap();
+        assert_eq!(read.elements[0].text, "One");
+        assert_eq!(read.media.len(), 2);
+    }
+
+    #[test]
+    fn a_picture_is_decoded_to_no_more_than_one_of_a_package_is() {
+        let long = "a".repeat(MAX_MEDIA_BYTES as usize + 1);
+        let of = |len: usize| {
+            let head = "Content-Type: image/png\r\nContent-Location: https://example.com/x.png";
+            let bytes = archive_of(&[
+                page("Content-Location: https://example.com/", "<img src=x.png>"),
+                (head.to_string(), long[..len].to_string()),
+            ]);
+            let read = parse(&bytes).unwrap();
+            read.media_bytes("https://example.com/x.png")
+                .map(|b| b.len())
+        };
+        assert_eq!(of(long.len() - 1), Ok(long.len() - 1));
+        assert!(of(long.len()).unwrap_err().contains("more than"));
+    }
+
+    #[test]
+    fn the_name_of_a_part_is_spent_at_each_figure_drawing_it() {
+        // 400 MB of them, from a file of half a megabyte.
+        let bytes = |n: usize| {
+            let long = format!("https://example.com/{}", "a".repeat(20_000));
+            let at = format!("Content-ID: <x>\r\nContent-Location: {long}");
+            let html = "<img src='cid:x'>".repeat(n);
+            archive_of(&[
+                page("Content-Location: https://example.com/", &html),
+                image(&at),
+            ])
+        };
+        assert_eq!(parse(&bytes(20)).unwrap().media.len(), 20);
+        assert!(matches!(
+            parse(&bytes(20_000)),
+            Err(MhtmlError::TooLarge(_))
+        ));
     }
 
     #[test]

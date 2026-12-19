@@ -582,10 +582,11 @@ A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
 part are followed eight deep, each level looking at the bytes of the one
 above once more. Its pages are read within one budget, the archive's, each
 decoded as its turn comes. A part an address may name is counted as 512 bytes
-of it, and one a page draws as two bytes for each byte it is written in, once
-however many times it is drawn; its bytes are decoded when it is read as a
-picture, one at a time, and no other part is decoded. An address is made
-absolute from a directory of at most 1 KiB: from a longer one, only the
+of it, and each figure drawing one at its address's text. A part's bytes are
+decoded when it is read as a picture, one at a time, at most 64 MiB of them
+and within what one document may have read of its pictures, as a book's are;
+no other part is decoded. An address is
+made absolute from a directory of at most 1 KiB: from a longer one, only the
 addresses a page writes whole are found.
 
 ## Files an e-mail carries

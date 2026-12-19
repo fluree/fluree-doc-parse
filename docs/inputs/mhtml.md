@@ -101,9 +101,9 @@ after it numbered one further.
   once, its text after each figure that draws it. `part` is its
   `Content-Location`, or its `cid:` URL where it has none, or where that is
   an earlier part's. Each figure, its listing and its source are spent from
-  the archive's budget as its other elements are, and the size of each part
-  drawn once; at most 256 pictures are read
-  ([limits](../reference/limits.md)).
+  the archive's budget as its other elements are; its bytes are not, so a
+  picture nobody reads never costs the page its text. At most 256 pictures
+  are read, of 64 MiB each ([limits](../reference/limits.md)).
 
 ## Detection
 
