@@ -613,8 +613,9 @@ between them are read from a longer one, each copy of it made counted. The
 address its parts share (`Content-Base`, or the `Content-Location` of what
 holds them) is used where it is at most 1 KiB, each copy of it counted too.
 Each page is parsed once, whether to tell which is the root or to be read; a
-page that others link to is read once, however many do. `fdoc` names
-the first 20 of the pages left unread and counts the others.
+page that others link to is read once, however many do. The pages left unread
+are said as what a message leaves out is: the first 20, each by the first 100
+characters of its address, then how many more.
 
 ## Files an e-mail carries
 

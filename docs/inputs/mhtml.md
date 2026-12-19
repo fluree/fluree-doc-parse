@@ -60,7 +60,8 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   shows or links to, by its address (`not read: page
   file:///C:/Book1_files/sheet004.htm`): a workbook's hidden sheet, a
   presentation's slides, which a script opens, an `<iframe>`'s page; and each
-  other part a frame shows. `fdoc` names the first 20 and counts the others.
+  other part a frame shows: the first 20 and how many more, each named by the
+  first 100 characters of its address.
 - **The other HTML parts of a page with text**, which no frame names and no
   link opens, are not read and not said: Word saves a document's page header
   and footer so (`header.htm`), drawn in through the page's style sheet.
