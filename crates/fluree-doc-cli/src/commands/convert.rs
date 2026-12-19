@@ -1324,8 +1324,7 @@ fn convert_media(
     if here {
         // What is asked for and cannot be read is said before it is heard.
         let readable = super::screen::readable(cfg);
-        let frames = args.split == Some(SplitHow::Frames);
-        if probe.has_video() && args.on_screen && !frames && !readable {
+        if probe.has_video() && args.on_screen && !readable {
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
         // Whisper hears nothing without it either: its model is not loaded.

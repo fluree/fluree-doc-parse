@@ -300,7 +300,7 @@ fn on_screen_in_segments_asks_each_for_its_picture_and_keeps_the_subtitles_once(
 }
 
 #[test]
-fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
+fn split_in_frames_reads_the_frames_alone_with_no_model() {
     // No model, no answers: the sound is not sent, the frames are the
     // picture read (by OCR, here none configured).
     let dir = workdir("frames", &[]);
@@ -310,14 +310,7 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
         std::fs::write(dir.join(format!("{stem}.srt")), SEG_SRT).unwrap();
     }
     // Without an ffmpeg: the subtitles kept, the picture said not read.
-    let args = [
-        "convert",
-        "seg-vp9.webm",
-        "--on-screen",
-        "--split=frames",
-        "-f",
-        "text",
-    ];
+    let args = ["convert", "seg-vp9.webm", "--split=frames", "-f", "text"];
     let (text, err) = ok(&fdoc_without_ffmpeg(&dir, &args));
     assert!(err.contains("its picture is not read"), "{err}");
     assert!(err.contains("apt install ffmpeg"), "{err}");
@@ -325,10 +318,11 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
     if !ffmpeg() {
         return;
     }
-    let frames = ["--on-screen", "--split=frames", "-f", "doco"];
+    let frames = ["--split=frames", "-f", "doco"];
     let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
     assert!(!err.contains("warning"), "{err}");
     assert!(err.contains("frame(s) were not read: the text"), "{err}");
+    assert!(!err.contains("looked at"), "{err}");
     for needle in [
         "First line.",
         "Third.",
@@ -613,7 +607,12 @@ fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
     let video = slides(&dir);
     std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
     let run = |extra: &[&str]| convert(&dir, &video, &[extra, &["-f", "text"]].concat());
-    for cut in [&[][..], &["--split=segments"], &["--max-part-seconds", "9"]] {
+    for cut in [
+        &[][..],
+        &["--split=segments"],
+        &["--split=frames"],
+        &["--max-part-seconds", "9"],
+    ] {
         let err = failed(&run(&[&["--on-screen"], cut].concat()));
         assert!(err.contains("--mode ocr"), "{err}");
     }

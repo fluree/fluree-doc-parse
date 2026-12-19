@@ -762,13 +762,13 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | | `--split=frames` | OCR, or the model for [a frame OCR sees text in and cannot read](#frames) | `--describe-shots`: a note, no shot is described |
 | Whisper | none | not read | a note that `--on-screen` reads it, and `PictureNotRead` |
 | | `--on-screen` | OCR | without OCR or ffmpeg: an error, before anything is heard |
-| | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note |
+| | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note; with `--on-screen` too, an error |
 | | `--describe-shots` | as without | a note: no shot is described |
 | subtitles | none | not read | `-v` says so |
 | | `--on-screen`, a model | the model | with `--describe-shots`, its shots |
 | | `--on-screen`, no model | OCR | without OCR: an error |
 | | `--split=frames`, a model | OCR, or the model for [a frame OCR sees text in and cannot read](#frames), the frames as figures | `--describe-shots`: a note |
-| | `--split=frames`, no model | OCR, the frames as figures | without OCR: the figures alone, and a note; `--describe-shots`: a note |
+| | `--split=frames`, no model | OCR, the frames as figures | without OCR: the figures alone, and a note; with `--on-screen` too, an error; `--describe-shots`: a note |
 | | `--describe-shots`, a model | the model | and its shots |
 | | `--describe-shots`, no model | | an error: only a model describes shots; where Whisper is [chosen](#choosing-it), a note |
 
