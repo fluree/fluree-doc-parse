@@ -839,6 +839,7 @@ mod tests {
             ("-$5 million", "$5 million"),
             (".5 mg", "5 mg"),
             ("Total 12.50", "Total 1,250"),
+            ("Total 1.250", "Total 1,250"),
             ("1.5 25", "15.2 5"),
             ("Scores 1 250", "Scores 12 50"),
             ("Net loss -5% this year", "Net loss 5% this yaar"),
