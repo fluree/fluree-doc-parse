@@ -413,7 +413,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let shorts = AtomicUsize::new(0);
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
-    let admission = Admission::new(free.map(|f| f.saturating_sub(beside.bytes)));
+    let admission = Admission::new(free, beside);
     // What each document's content is counted for: its output, the files
     // an e-mail carries where they are converted with it, and the whole
     // budget, past which nothing is counted.
@@ -557,9 +557,10 @@ struct Admitted<'a> {
 }
 
 impl Admission {
-    fn new(room: Option<u64>) -> Self {
+    /// Of the memory `free`, what `beside` leaves.
+    fn new(free: Option<u64>, beside: Beside) -> Self {
         Self {
-            room,
+            room: free.map(|f| f.saturating_sub(beside.bytes)),
             taken: std::sync::Mutex::new((0, 0)),
             freed: std::sync::Condvar::new(),
         }
@@ -5718,6 +5719,11 @@ mod tests {
             (2 * doc) >> 20,
             doc >> 20
         )));
+        // Nor is a document admitted into what is set aside.
+        let room = Admission::new(free, for_ocr(doc));
+        let held = (room.try_admit(doc).unwrap(), room.try_admit(doc).unwrap());
+        assert!(room.try_admit(doc).is_none());
+        drop(held);
         // Free memory not known: one per core for `-j 0`, whatever the engine.
         assert_eq!(batch_jobs_at(0, 6, None, 0, doc), (6, None));
     }
@@ -5781,7 +5787,7 @@ mod tests {
             (16, None)
         );
         assert_eq!(batch_jobs_at(16, 16, free, 0, 0).0, 3);
-        let room = Admission::new(free);
+        let room = Admission::new(free, for_ocr(0));
         let small = job_need(30_000, &stored);
         let held: Vec<_> = (0..16).map(|_| room.try_admit(small).unwrap()).collect();
         assert_eq!(held.len(), 16);
@@ -5807,7 +5813,7 @@ mod tests {
         // Room for three small documents: a large input waits for room,
         // runs alone if it needs it, and leaves the others their `-j`.
         let small = document_memory(0);
-        let room = Admission::new(Some(3 * small + (small >> 1)));
+        let room = Admission::new(Some(3 * small + (small >> 1)), for_ocr(0));
         let a = room.try_admit(small).unwrap();
         let b = room.try_admit(small).unwrap();
         let large = document_memory(2 << 30);
@@ -5821,11 +5827,11 @@ mod tests {
         drop(l);
         assert!(room.try_admit(small).is_some());
         // The memory not known: every document at once.
-        let unknown = Admission::new(None);
+        let unknown = Admission::new(None, for_ocr(0));
         let held: Vec<_> = (0..10).map(|_| unknown.try_admit(large).unwrap()).collect();
         assert_eq!(held.len(), 10);
         // A worker waiting is woken as one before it finishes.
-        let room = Admission::new(Some(small));
+        let room = Admission::new(Some(small), for_ocr(0));
         let first = room.admit(small);
         std::thread::scope(|s| {
             let waiting = s.spawn(|| drop(room.admit(small)));

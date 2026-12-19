@@ -474,9 +474,9 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
     v
 }
 
-/// Whether the file at `path` is an audio or video recording, told as
-/// `convert` tells it, by its name and the first `SNIFFED` bytes.
-pub(crate) fn is_recording(path: &Path) -> bool {
+/// What the file at `path` is, told as `convert` tells it, by its name and the
+/// first `SNIFFED` bytes; `None` where it cannot be read.
+pub(crate) fn kind_of(path: &Path) -> Option<fluree_doc_read::Kind> {
     use std::io::Read;
     /// Enough of a file for every container `fluree-doc-media` tells by its
     /// head, five transport packets and a file-type box included.
@@ -484,8 +484,13 @@ pub(crate) fn is_recording(path: &Path) -> bool {
     let mut head = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
-        .is_ok()
-        && input_kind(path, &head) == fluree_doc_read::Kind::Media
+        .ok()?;
+    Some(input_kind(path, &head))
+}
+
+/// Whether the file at `path` is an audio or video recording ([`kind_of`]).
+fn is_recording(path: &Path) -> bool {
+    kind_of(path) == Some(fluree_doc_read::Kind::Media)
 }
 
 /// Whether every file `inputs` name, each given or in a directory given,

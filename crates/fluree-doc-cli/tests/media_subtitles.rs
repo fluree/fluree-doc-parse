@@ -729,6 +729,41 @@ fn a_batch_of_recordings_whisper_hears_sets_aside_what_it_may_take() {
     let notes = [&["convert", "notes"], &batch[2..], &whisper].concat();
     let (_, err) = ok(&fdoc(&dir, &notes));
     assert!(!err.contains("lowered"), "{err}");
+    let saved = ["--attachments", "saved", "--parse-attachments"];
+    let attached = [&notes[..], &saved].concat();
+    let (_, err) = ok(&fdoc(&dir, &attached));
+    assert!(!err.contains("lowered"), "{err}");
+    // An e-mail may carry one, which is not looked for.
+    std::fs::create_dir_all(dir.join("mail")).unwrap();
+    let mkv = std::fs::read(fixture("subs.mkv")).unwrap();
+    for name in ["a.eml", "b.eml"] {
+        std::fs::write(dir.join("mail").join(name), eml_with("talk.mkv", &mkv)).unwrap();
+    }
+    let mail = [&["convert", "mail"], &batch[2..], &whisper].concat();
+    let (_, err) = ok(&fdoc(&dir, &mail));
+    assert!(!err.contains("lowered"), "{err}");
+    let (_, err) = ok(&fdoc(&dir, &[&mail[..], &saved].concat()));
+    assert!(err.contains("set aside for Whisper"), "{err}");
+    // Not what hears them, it may still be asked the language they are in,
+    // with its detector and where no one said it.
+    std::fs::create_dir_all(dir.join("told")).unwrap();
+    for name in ["a.mkv", "b.mkv"] {
+        std::fs::copy(fixture("tracks.mkv"), dir.join("told").join(name)).unwrap();
+    }
+    let tells = ["--transcribe", "model", "--whisper-model", "ggml-small.bin"];
+    let tells = [&["convert", "told"], &batch[2..], &tells].concat();
+    let (_, err) = ok(&fdoc(&dir, &tells));
+    assert!(!err.contains("lowered"), "{err}");
+    std::fs::write(
+        dir.join("home/config.toml"),
+        "[whisper]\nvad = \"vad.bin\"\n",
+    )
+    .unwrap();
+    let (_, err) = ok(&fdoc(&dir, &tells));
+    assert!(err.contains("set aside for Whisper"), "{err}");
+    let said = [&tells[..], &["--whisper-language", "en"]].concat();
+    let (_, err) = ok(&fdoc(&dir, &said));
+    assert!(!err.contains("lowered"), "{err}");
 }
 
 /// A message carrying `file` as an attachment named `name`.

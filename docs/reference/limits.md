@@ -719,8 +719,10 @@ a time ([Memory and speed](../cli/ocr.md#memory-and-speed)).
 A batch whose recordings Whisper hears sets aside what it may take in the same
 way, once, as it hears one recording at a time: the model file, 240 MiB (tiny)
 to 880 MiB (medium) beside it, and a window of sound, some 810 MiB in all for
-`small-q8_0`. It does where one of the files is a recording, or where an
-e-mail's attached files are converted too.
+`small-q8_0`. It does where one of the files is a recording, or an e-mail whose
+attached files are converted too; and as much where Whisper does not hear them
+but may be asked [the language they are
+in](../inputs/audio-video.md#the-language-of-the-speech).
 
 What these figures were measured on is in [How the limits were
 sized](../design/limits.md#batches).

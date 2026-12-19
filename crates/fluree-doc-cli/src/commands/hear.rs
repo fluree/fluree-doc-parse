@@ -12,8 +12,9 @@
 //! The engine is opened once per invocation, on the first recording, and
 //! shared by every recording of the run, which it hears one at a time.
 
-use crate::cli::{ConvertArgs, TranscribeEngine};
-use crate::commands::common::TierConfig;
+use crate::cli::{ConvertArgs, TranscribeEngine, TranscriptFrom};
+use crate::commands::common::{kind_of, TierConfig};
+use fluree_doc_read::Kind;
 use std::path::PathBuf;
 
 /// How Whisper hears this run's recordings, as the command line, the
@@ -118,19 +119,25 @@ fn most_memory(_settings: &WhisperSettings) -> u64 {
 }
 
 /// What a batch over `files` sets aside for Whisper: what it may take where
-/// it hears this run's recordings and there is one, or an e-mail's attached
-/// files, not looked into, are converted too.
+/// it hears this run's recordings, or may tell their language ([`teller`]), and
+/// there is one, or an e-mail whose attached files, not looked into, are
+/// converted too.
 pub(crate) fn set_aside(cfg: &TierConfig, args: &ConvertArgs, files: &[PathBuf]) -> u64 {
-    match chosen(cfg, args) {
-        Ok(Some(w))
-            if args.parse_attachments
-                || files
-                    .iter()
-                    .any(|f| crate::commands::common::is_recording(f)) =>
-        {
-            most_memory(&w)
-        }
-        _ => 0,
+    let said = args.whisper_language.as_deref().map(str::trim);
+    let told =
+        args.transcript == TranscriptFrom::Model || said.is_some_and(|l| !matches!(l, "" | "auto"));
+    let tells = || teller(cfg, args).filter(|w| w.vad.is_some() && !told);
+    let Some(w) = chosen(cfg, args).ok().flatten().or_else(tells) else {
+        return 0;
+    };
+    let opens = |f: &PathBuf| match kind_of(f) {
+        Some(Kind::Media) => true,
+        Some(Kind::Email) => args.parse_attachments,
+        _ => false,
+    };
+    match files.iter().any(opens) {
+        true => most_memory(&w),
+        false => 0,
     }
 }
 
