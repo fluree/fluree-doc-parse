@@ -156,6 +156,7 @@ const MAILED: [&str; 13] = [
 /// it was saved from (`Content-Location`), with no file attached to it: what
 /// a mail program writes of a draft may say that of its body too.
 pub fn is_mhtml(bytes: &[u8]) -> bool {
+    let bytes = past_lead(bytes);
     if !eml::looks_like(bytes) {
         return false;
     }
@@ -190,7 +191,7 @@ pub fn parse(bytes: &[u8]) -> Result<Archive<'_>, MhtmlError> {
 
 /// [`parse`], spending from `budget`, the archive's.
 pub fn parse_within<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<'a>, MhtmlError> {
-    let (headers, body) = opened(bytes);
+    let (headers, body) = opened(past_lead(bytes));
     let held = Held::of(&headers, body);
     budget.spend_blocks(held.parts.len().saturating_mul(HELD_BYTES))?;
     let pages = held.pages;
@@ -402,13 +403,21 @@ fn show(
 /// time: for a caller that sizes what reading the archive takes before
 /// reading it.
 pub fn for_each_page(bytes: &[u8], each: &mut dyn FnMut(&str)) {
-    let (headers, body) = opened(bytes);
+    let (headers, body) = opened(past_lead(bytes));
     for page in Held::of(&headers, body).pages {
         each(&page.html());
     }
 }
 
-/// The file's header fields and the body under them.
+/// The file from its first header field: past the byte-order mark or the
+/// blank lines an editor or a gateway may leave before it.
+fn past_lead(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let lead = bytes.iter().take_while(|b| matches!(b, b'\r' | b'\n'));
+    &bytes[lead.count()..]
+}
+
+/// The header fields of the file or of a part, and the body under them.
 fn opened(bytes: &[u8]) -> (Headers, &[u8]) {
     let (head, body) = mime::split(bytes);
     (Headers::parse(&mime::header_text(head)), body)
@@ -473,6 +482,26 @@ impl<'a> Page<'a> {
             part: Part::of(headers, body),
             charset: kind.get("charset").map(str::to_string),
             xhtml,
+        })
+    }
+
+    /// The part under `headers`, the root, where what it is, is not said (no
+    /// `Content-Type`, or `application/octet-stream`) and it opens as a web
+    /// page does.
+    fn untyped(headers: &Headers, body: &'a [u8]) -> Option<Self> {
+        let kind = Params::parse(headers.get("content-type").unwrap_or_default());
+        if !matches!(kind.value.as_str(), "" | "application/octet-stream") {
+            return None;
+        }
+        let part = Part::of(headers, body);
+        let head = mime::transfer_decode_head(body, part.encoding.as_deref(), 1 << 10);
+        let head = fluree_doc_html::decode(&head).to_ascii_lowercase();
+        let head = head.trim_start();
+        let opens = ["<!doctype html", "<html", "<head", "<body"];
+        opens.iter().any(|tag| head.starts_with(tag)).then(|| Page {
+            part,
+            charset: None,
+            xhtml: false,
         })
     }
 
@@ -549,9 +578,16 @@ impl<'a> Held<'a> {
             self.attached |= headers
                 .get("content-disposition")
                 .is_some_and(|d| Params::parse(d).value == "attachment");
+            let named = start.is_some() && headers.get("content-id").map(content_id) == start;
             let kind = Params::parse(headers.get("content-type").unwrap_or_default());
             if !kind.value.starts_with("multipart/") {
-                self.pages.extend(Page::of(&headers, body));
+                // The root is the part `start` names, else the first.
+                let first = self.pages.is_empty() && self.parts.is_empty();
+                let mut page = Page::of(&headers, body);
+                if page.is_none() && (named || first) {
+                    page = Page::untyped(&headers, body);
+                }
+                self.pages.extend(page);
                 let part = Part::of(&headers, body);
                 if part.location.is_some() || part.id.is_some() {
                     self.parts.push(part);
@@ -561,7 +597,6 @@ impl<'a> Held<'a> {
             }
             // The part named, where it is a page or holds one: a part that
             // is not names none, and the root is found as without `start`.
-            let named = start.is_some() && headers.get("content-id").map(content_id) == start;
             if named && self.pages.len() > before {
                 root = Some(before);
             }
@@ -1999,6 +2034,48 @@ mod tests {
             assert!(!is_mhtml(&message), "{field}");
             assert_eq!(Format::sniff(&message), Some(Format::Eml), "{field}");
         }
+    }
+
+    #[test]
+    fn what_stands_before_the_first_header_field_is_passed_over() {
+        let whole = archive(BLINK, "", &[PAGE, IMAGE]);
+        for lead in ["\u{feff}", "\r\n", "\n\n", "\u{feff}\r\n"] {
+            let bytes = [lead.as_bytes(), &whole].concat();
+            assert!(is_mhtml(&bytes), "{lead:?}");
+            assert_eq!(Format::sniff(&bytes), None);
+            assert_eq!(parse(&bytes).unwrap().elements[0].text, "Café rates");
+            let mut pages = 0;
+            for_each_page(&bytes, &mut |_| pages += 1);
+            assert_eq!(pages, 1);
+        }
+    }
+
+    #[test]
+    fn a_root_whose_type_is_not_said_is_told_by_how_it_opens() {
+        let at = "Content-Location: https://example.com/";
+        let ad = page(&format!("{at}ad"), "<p>An advertisement</p>");
+        let image = image(&format!("{at}x.png"));
+        let html = "\r\n<HTML><body><p>News</p></body></html>";
+        let read = |start: &str, parts: &[(String, String)]| {
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            let read = opened_from(archive(BLINK, start, &parts)).unwrap();
+            texts(&read).join("/")
+        };
+        for kind in ["", "\r\nContent-Type: application/octet-stream"] {
+            let root = (format!("{at}{kind}"), html.to_string());
+            assert_eq!(read("", &[root.clone(), image.clone(), ad.clone()]), "News");
+            let named = (format!("{}\r\nContent-ID: <r>", root.0), root.1.clone());
+            assert_eq!(read("; start=\"<r>\"", &[ad.clone(), named]), "News");
+            // Only the root, and only a page: no other part, nor a file
+            // whose first bytes are no page's.
+            assert_eq!(read("", &[ad.clone(), root.clone()]), "An advertisement");
+            let css = (root.0, "p { color: red }".to_string());
+            assert_eq!(read("", &[css, ad.clone()]), "An advertisement");
+        }
+        // In the transfer encoding it declares.
+        let b64 = format!("{at}\r\nContent-Transfer-Encoding: base64");
+        let root = (b64, "PGh0bWw+PHA+TmV3czwvcD4=".to_string());
+        assert_eq!(read("", &[root, ad]), "News");
     }
 
     #[test]
