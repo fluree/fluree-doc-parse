@@ -16,8 +16,11 @@ impl Headers {
             // A line that starts with whitespace continues the field above:
             // unfolding removes the line break and keeps the whitespace.
             if line.starts_with([' ', '\t']) {
-                if let Some(last) = out.last_mut() {
-                    last.1.push_str(line);
+                if let Some((name, value)) = out.last_mut() {
+                    // An address holds no space: what a fold adds to one is
+                    // none of it (RFC 2557, 4.4.1).
+                    let address = name.eq_ignore_ascii_case("content-location");
+                    value.push_str(if address { line.trim_start() } else { line });
                 }
                 continue;
             }

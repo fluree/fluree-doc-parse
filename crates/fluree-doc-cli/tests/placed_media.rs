@@ -201,7 +201,7 @@ fn a_web_archives_images_are_read_from_it_alone_by_what_they_hold() {
     .into_bytes();
     archive.extend(png(8, 6));
     archive.extend(
-        b"\r\n--B\r\nContent-Type: image/png\r\nContent-ID: <text>\r\n\r\nno image\r\n--B--\r\n",
+        b"\r\n--B\r\nContent-Type: image/png\r\nContent-ID: <text>\r\n\r\nthis part holds no image\r\n--B--\r\n",
     );
     std::fs::write(&input, archive).unwrap();
     let ocr = dir.join("words");
