@@ -372,9 +372,12 @@ fn show(
                 }
             }
         }
-        // A page opened is read whatever it links to: a news page that
-        // links to a sub-menu would lose its text, taken for navigation.
-        let navigation = !opened[i] && links.iter().any(|(_, target)| target.is_some());
+        // One that shows text beside its links is a page that has some: an
+        // essay with a note's, a menu with an address. So is one opened,
+        // whatever it shows.
+        let navigation = !opened[i]
+            && !read.has_text_outside_links()
+            && links.iter().any(|(_, target)| target.is_some());
         // A page opened is set in the frame its link targets, where no
         // frame sets it already: a link it holds to that frame is then its
         // own, and does not make it navigation in turn.
@@ -1420,6 +1423,65 @@ mod tests {
                 "S two text"
             ]
         );
+    }
+
+    #[test]
+    fn a_page_that_shows_text_beside_its_links_is_never_navigation() {
+        let two = |first: &'static str, second: &'static str, pages: [(&str, &str); 2]| {
+            let frameset =
+                format!("<frameset><frame src={first} name={first}><frame src={second} name={second}></frameset>");
+            let read = site_of(&frameset, &pages);
+            assert!(read.left_out.is_empty());
+            texts(&read).join("/")
+        };
+        // An essay and its notes, each linking to the other.
+        let essay = "<p>The essay<a href=notes#1 target=notes>1</a> goes on.</p>";
+        let notes = "<p><a name=1></a>The note. <a href=essay target=essay>Back</a></p>";
+        assert_eq!(
+            two("essay", "notes", [("essay", essay), ("notes", notes)]),
+            "The essay1 goes on./The note. Back"
+        );
+        // A home page that links back to the menu, which comes first, last.
+        let home = "<p>Welcome.</p><p><a href=menu target=menu>Menu</a></p>";
+        let menu = "<a href=home target=home>Home</a>";
+        let pages = [("home", home), ("menu", menu)];
+        assert_eq!(two("menu", "home", pages), "Welcome./Menu");
+        assert_eq!(two("home", "menu", pages), "Welcome./Menu");
+        // A document and its contents, which says so in a heading.
+        let toc = "<h2>Contents</h2><a href=body#2 target=body>Section 2</a>";
+        let body = "<p>Section 2 text</p><a href=toc target=toc>Contents</a>";
+        assert_eq!(
+            two("toc", "body", [("toc", toc), ("body", body)]),
+            "Contents/Section 2/Section 2 text/Contents"
+        );
+        // A menu that holds an address and opening hours: what it opens
+        // comes after it.
+        let menu = "<p>12 Mill Lane, open nine to five</p>\
+                    <a href=home target=main>Home</a> | <a href=news target=main>News</a>";
+        let read = site(&[
+            ("menu", menu),
+            ("home", "<p>Home text</p>"),
+            ("news", "<p>News text</p>"),
+        ]);
+        assert_eq!(
+            texts(&read),
+            [
+                "12 Mill Lane, open nine to five",
+                "Home | News",
+                "Home text",
+                "News text"
+            ]
+        );
+        // One that shows its links alone, set apart, is a menu.
+        let read = site(&[
+            (
+                "menu",
+                "<img src=logo.png><a href=news target=main>News</a> | ",
+            ),
+            ("home", "<p>Home text</p>"),
+            ("news", "<p>News text</p>"),
+        ]);
+        assert_eq!(texts(&read), ["News text", "Home text"]);
     }
 
     #[test]

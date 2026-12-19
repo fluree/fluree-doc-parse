@@ -444,6 +444,8 @@ struct Around {
     base: Option<String>,
     frames: Vec<Named>,
     links: Vec<Named>,
+    /// Whether it shows text outside its links.
+    text: bool,
 }
 
 impl Around {
@@ -465,15 +467,34 @@ impl Around {
             budget.spend_blocks(std::mem::size_of::<Named>() + held)?;
             Ok(Some(Named { address, frame }))
         };
-        let mut next = vec![dom.document.clone()];
-        while let Some(h) = next.pop() {
-            match tag_of(&h).as_deref() {
+        // The nodes to go down to, each with whether text in it is looked
+        // for (not in a link, nor where the reading leaves it out) and
+        // whether it is in an article.
+        let mut next = vec![(dom.document.clone(), true, false)];
+        while let Some((h, mut loose, mut in_article)) = next.pop() {
+            let tag = tag_of(&h);
+            if let Some(tag) = tag.as_deref().filter(|_| loose && !around.text) {
+                let link = tag == "a" && attr_of(&h, "href").is_some();
+                loose = !link && !left_out(&h, tag, in_article);
+                in_article |= matches!(tag, "article" | "section");
+            }
+            if let (NodeData::Text { contents }, true) = (&h.data, loose) {
+                // What sets links apart (`|`, `-`) is no text.
+                around.text |= contents.borrow().chars().any(char::is_alphanumeric);
+            }
+            match tag.as_deref() {
                 Some("base") if around.base.is_none() => around.base = attr_of(&h, "href"),
                 Some("frame" | "iframe") => around.frames.extend(named(&h, "src", "name")?),
                 Some("a") => around.links.extend(named(&h, "href", "target")?),
                 _ => {}
             }
-            next.extend(h.children.borrow().iter().rev().cloned());
+            let children = h.children.borrow();
+            next.extend(
+                children
+                    .iter()
+                    .rev()
+                    .map(|c| (c.clone(), loose, in_article)),
+            );
         }
         Ok(around)
     }
@@ -522,6 +543,12 @@ impl Page {
     /// The pages its links open (`<a href>`), in its order.
     pub fn links(&self) -> &[Named] {
         &self.around.links
+    }
+
+    /// Whether it shows text outside its links, beyond what sets them apart
+    /// (`|`): a menu or a bar of tabs shows none.
+    pub fn has_text_outside_links(&self) -> bool {
+        self.around.text
     }
 
     /// Set its elements after `elements`, those of the pages read before
@@ -4235,6 +4262,31 @@ mod tests {
         assert!(!page.is_frameset());
         assert_eq!(page.links(), [named("1", Some("main")), named("2", None)]);
         assert_eq!(page.frames(), [named("3", None)]);
+    }
+
+    #[test]
+    fn a_page_of_links_alone_is_told_from_one_that_shows_text() {
+        for (html, text) in [
+            ("<a href=1>One</a> | <a href=2><b>Two</b></a>&nbsp;-", false),
+            ("<title>T</title><style>p{}</style><a href=1>One</a>", false),
+            (
+                "<p hidden>Not shown</p><a href=1>One</a><img src=x alt=Logo>",
+                false,
+            ),
+            ("<a href=1>One</a> Open from nine", true),
+            ("<h2>Contents</h2><a href=1>One</a>", true),
+            ("<p>See<a href=#n>1</a></p>", true),
+            ("<a name=n>One</a>", true),
+            (
+                "<article><aside>A fact</aside></article><a href=1>One</a>",
+                true,
+            ),
+            ("<aside>Other stories</aside><a href=1>One</a>", false),
+            ("<a href=1>One</a><p>\u{5e73}\u{6210}</p>", true),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.has_text_outside_links(), text, "{html}");
+        }
     }
 
     #[test]
