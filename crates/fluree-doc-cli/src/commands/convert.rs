@@ -3646,7 +3646,16 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     eprintln!("warning: {name}: {e}");
                 }
                 p.failure.get_or_insert((why, e));
-            } else if max == 0 || self.asked < max {
+            } else {
+                // A frame's text, seen and not kept, is read by the model or
+                // by nobody: it is listed where the model does not.
+                if cfg.frames {
+                    p.read = None;
+                }
+                if max > 0 && self.asked >= max {
+                    self.over_budget += 1;
+                    return Ok(p);
+                }
                 // Only an image a model is sent as it is (PNG, JPEG, TIFF):
                 // a drawing kept as EMF or WMF is not. Its bytes are read
                 // again when it is sent, not held until then, and charged to
@@ -3661,8 +3670,6 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                         p.send = Some(format.mime());
                     }
                 }
-            } else {
-                self.over_budget += 1;
             }
         }
         Ok(p)
@@ -6565,54 +6572,79 @@ mod tests {
         assert_eq!(p.failure.map(|f| f.0), Some("NotTexty"));
     }
 
-    #[test]
-    fn a_frame_is_sent_to_the_model_only_where_ocr_saw_text_it_could_not_read() {
-        use fluree_doc_model::PictureReader;
-        /// An engine that reads one word, so surely; or none.
-        struct One(Option<f64>);
-        impl fluree_doc_vision::OcrEngine for One {
-            fn name(&self) -> &str {
-                "one"
-            }
-            fn read(
-                &self,
-                image: &fluree_doc_vision::Pixels,
-            ) -> Result<fluree_doc_vision::WordReading, String> {
-                let words: Vec<_> = (self.0.iter())
-                    .map(
-                        |c| serde_json::json!({"text": "Agenda", "box": [9, 9, 99, 29], "conf": c}),
-                    )
-                    .collect();
-                let (w, h) = (image.width, image.height);
-                let json = serde_json::json!({"width": w, "height": h, "words": words});
-                fluree_doc_vision::WordReading::from_json(&json.to_string())
-            }
+    /// An engine that reads one word, so surely; or none.
+    struct One(Option<f64>);
+    impl fluree_doc_vision::OcrEngine for One {
+        fn name(&self) -> &str {
+            "one"
         }
-        // Lines of marks: text, to the probe.
-        let png = {
-            let img = image::RgbImage::from_fn(600, 400, |x, y| {
-                let ink = y % 24 < 12 && x % 8 < 4;
-                image::Rgb([if ink { 0 } else { 255 }; 3])
-            });
-            let mut out = Vec::new();
-            image::DynamicImage::ImageRgb8(img)
-                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-                .unwrap();
-            out
-        };
-        assert_eq!(fluree_doc_image::looks_like_text(&png), Some(true));
-        let sent = |conf: Option<f64>, frames: bool| {
-            let cfg = TierConfig {
+        fn read(
+            &self,
+            image: &fluree_doc_vision::Pixels,
+        ) -> Result<fluree_doc_vision::WordReading, String> {
+            let words: Vec<_> = (self.0.iter())
+                .map(|c| serde_json::json!({"text": "Agenda", "box": [9, 9, 99, 29], "conf": c}))
+                .collect();
+            let (w, h) = (image.width, image.height);
+            let json = serde_json::json!({"width": w, "height": h, "words": words});
+            fluree_doc_vision::WordReading::from_json(&json.to_string())
+        }
+    }
+
+    /// Lines of marks: text, to the pixel probe.
+    fn marks_png() -> Vec<u8> {
+        let img = image::RgbImage::from_fn(600, 400, |x, y| {
+            let ink = y % 24 < 12 && x % 8 < 4;
+            image::Rgb([if ink { 0 } else { 255 }; 3])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_frame_whose_text_nobody_read_is_listed_unread() {
+        let png = marks_png();
+        let media: Vec<_> = (1..=3)
+            .map(|i| fluree_doc_model::Media {
+                figure: format!("figure-0-{i}"),
+                source: fluree_doc_model::MediaSource::Part(format!("frame-{i}.jpg")),
+                index: 0,
+            })
+            .collect();
+        let unread = |conf: Option<f64>, frames: bool| -> Vec<String> {
+            let mut cfg = TierConfig {
                 escalate: true,
                 frames,
                 ocr: Some(common::OcrHandle(std::sync::Arc::new(One(conf)))),
                 ..Default::default()
             };
+            // Two are sent a model that cannot be had; the third is past them.
+            cfg.config.escalation.max_crops = 2;
+            let mut budget = fluree_doc_model::budget::Budget::default();
+            let bytes = |_: &str| Ok(&png[..]);
+            let got = read_media("talk", media.clone(), &bytes, &mut budget, &cfg, true);
+            got.unread.into_iter().map(|u| u.reason).collect()
+        };
+        assert_eq!(unread(Some(0.5), true), ["Failed", "Failed", "NotRead"]);
+        // Read surely, or with nothing there to read: not listed.
+        assert!(unread(Some(0.97), true).is_empty());
+        assert!(unread(None, true).is_empty());
+    }
+
+    #[test]
+    fn a_frame_is_sent_to_the_model_only_where_ocr_saw_text_it_could_not_read() {
+        use fluree_doc_model::PictureReader;
+        let png = marks_png();
+        assert_eq!(fluree_doc_image::looks_like_text(&png), Some(true));
+        let ask = |cfg: &TierConfig| {
             let mut head = |_: &str| Ok(Vec::new());
             let mut budget = fluree_doc_model::budget::Budget::default();
             let mut reader = MediaReader {
                 stem: "talk",
-                cfg: &cfg,
+                cfg,
                 head: &mut head,
                 given: None,
                 asked: 0,
@@ -6634,12 +6666,46 @@ mod tests {
             };
             reader.read(&picture, &png).unwrap().send.is_some()
         };
+        let sent = |conf: Option<f64>, frames: bool| {
+            ask(&TierConfig {
+                escalate: true,
+                frames,
+                ocr: Some(common::OcrHandle(std::sync::Arc::new(One(conf)))),
+                ..Default::default()
+            })
+        };
         // Read; seen, and read too unsurely to keep; nothing there.
         assert!(!sent(Some(0.97), true));
         assert!(sent(Some(0.5), true));
         assert!(!sent(None, true));
         // A document's picture is sent by the probe alone.
         assert!(sent(None, false));
+        // The same of words an engine wrote (`--ocr-words`); a frame it
+        // wrote none for is sent by the probe.
+        let dir = std::env::temp_dir().join(format!("fdoc-frame-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let given = |words: Option<&str>, frames: bool| {
+            let file = dir.join("talk_m1.json");
+            let _ = std::fs::remove_file(&file);
+            if let Some(words) = words {
+                let json = format!(r#"{{"width": 600, "height": 400, "words": [{words}]}}"#);
+                std::fs::write(&file, json).unwrap();
+            }
+            ask(&TierConfig {
+                escalate: true,
+                frames,
+                ocr_words: Some(dir.clone()),
+                ..Default::default()
+            })
+        };
+        let word =
+            |conf: f64| format!(r#"{{"text": "Agenda", "box": [9, 9, 99, 29], "conf": {conf}}}"#);
+        assert!(!given(Some(&word(0.97)), true));
+        assert!(given(Some(&word(0.5)), true));
+        assert!(!given(Some(""), true));
+        assert!(given(Some(""), false));
+        assert!(given(None, true));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
