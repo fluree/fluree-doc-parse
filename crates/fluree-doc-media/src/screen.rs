@@ -172,7 +172,18 @@ impl Key {
             .filter(|w| !w.is_empty())
             .map(|w| w.chars().collect())
             .collect();
-        let text: Vec<char> = lower.chars().collect();
+        // An engine writes a mark as wide as a Chinese character, or not, of
+        // the same text from one frame to the next.
+        let text: Vec<char> = (lower.chars())
+            .map(|c| match c {
+                '，' => ',',
+                '．' => '.',
+                '：' => ':',
+                '／' => '/',
+                '－' => '-',
+                c => c,
+            })
+            .collect();
         let counts = |c: char| c.is_numeric() || figure(c).is_some_and(|f| f == c);
         // `I998` and `2O00` are 1998 and 2000 misread: a letter is a figure
         // in a word that holds one.
@@ -859,6 +870,7 @@ mod tests {
         // Read with a space more or less, or a full stop, it is the same.
         for (a, b) in [
             ("May 5, 2020", "May 5,2020"),
+            ("APRIL 12, 1981", "APRIL 12，1981"),
             ("iPhone 15", "iPhone15"),
             ("Hotel 10", "Hotel10"),
             ("Founded in 1998.", "Founded in 1998"),
