@@ -230,8 +230,8 @@ set as they are, and they are built by `Hint::named(…)`,
 `.with_media_type(…)`, `Options::default().with_comments(true)` and
 `ImagesRead::default()`. `fluree_doc_read::read_any` is `detect` then
 `read`. The pictures a DOCX, an XLSX, a PowerPoint deck (`.pptx` or
-`.ppt`), an OpenDocument file or an EPUB places in its flow are listed
-unread (`notes.unread_images`, `NotRead`) unless an
+`.ppt`), an OpenDocument file, an EPUB or a web archive places in its flow
+are listed unread (`notes.unread_images`, `NotRead`) unless an
 `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.
 A `ReadError`'s message says all its cause says, so it has no source and a
 chain of sources says each cause once; `ReadError::limit_passed` gives the
@@ -452,7 +452,9 @@ build them.
   every field needs (`..`). New: `fluree_doc_pptx::parse_package_within`,
   `fluree_doc_odf::parse_package_within` (`Odf`),
   `fluree_doc_epub::parse_package_within`,
-  `fluree_doc_html::parse_with_images_within` (`IMAGE_SOURCE`),
+  `fluree_doc_html::parse_with_images_within` (`IMAGE_SOURCE`, resolved by
+  `fluree_doc_html::Pictures`), `fluree_doc_email::mhtml::Archive` (`media`,
+  `media_bytes`, `media_head`),
   `fluree_doc_xps::place_figures`, `fluree_doc_ooxml::href_part`,
   `PartNames::href` and `PartNames::find`, and `read_media`,
   `read_media_head` and `Package` re-exported by the PPTX, OpenDocument

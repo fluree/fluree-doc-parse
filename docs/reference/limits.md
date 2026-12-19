@@ -286,7 +286,7 @@ nothing, and never reads the document short:
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
   `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
-  file's, an EPUB's, an e-mail's, and an XPS document's that no crop of its
+  file's, an EPUB's, a web archive's, an e-mail's, and an XPS document's that no crop of its
   page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
@@ -602,7 +602,13 @@ input's size.
 A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
 part are followed eight deep, each level looking at the bytes of the one
 above once more. Its pages are read within one budget, the archive's, each
-decoded as its turn comes, and its other parts are not decoded.
+decoded as its turn comes. A part an address may name is counted as 512 bytes
+of it, and each figure drawing one at its address's text. A part's bytes are
+decoded when it is read as a picture, one at a time, at most 64 MiB of them
+and within what one document may have read of its pictures, as a book's are;
+no other part is decoded. An image's source is made absolute from a directory
+of at most 1 KiB: from a longer one, only sources written whole or from the
+root (`/x.png`) are found. A page's frames and links have no such bound.
 
 ## Files an e-mail carries
 

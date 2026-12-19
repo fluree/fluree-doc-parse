@@ -187,12 +187,12 @@ complete on its own, so the limit truncates rather than fails; see [how many
 readings a document asks for](../concepts/escalation.md#how-many-readings-a-document-asks-for).
 
 The images a document places in its flow (a DOCX's, an XLSX's, a
-presentation's, an OpenDocument file's, an EPUB's, an XPS document's, an
-e-mail's) are also held to the bytes they send: at most 512 MiB of them for
-one document, counted as each is sent, a GIF or a BMP by the PNG it is sent
-as. A part's header can state a few pixels for 64 MiB of bytes, and one that
-does not decode is sent all the same, so their pixels do not bound what goes
-out.
+presentation's, an OpenDocument file's, an EPUB's, a web archive's, an XPS
+document's, an e-mail's) are also held to the bytes they send: at most
+512 MiB of them for one document, counted as each is sent, a GIF or a BMP by
+the PNG it is sent as. A part's header can state a few pixels for 64 MiB of
+bytes, and one that does not decode is sent all the same, so their pixels do
+not bound what goes out.
 Past it the rest are not sent, are listed as `NotRead`, and a note says how
 many:
 

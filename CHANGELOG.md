@@ -44,6 +44,9 @@
   in rich text as, is read as a `.msg` is: its header where it has one, its
   body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
   `--parse-attachments` follows it for the files it holds.
+  Its 8-bit strings and its HTML body are decoded as a `.msg`'s are, the
+  code page the stream states (`attOemCodepage`) before those its
+  properties name.
 - A `.msg` whose body is in compressed RTF alone is read from it
   (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
   read as having no body.
@@ -88,6 +91,22 @@
   said to on stderr. A page, in an archive or not, whose `<meta>` declares
   `x-user-defined` is read as Windows-1252, as a browser reads it, not as
   private-use characters.
+- **Output changes (web archives):** an image a page of an `.mht` draws
+  (`<img src>`, an SVG `<image>`) is a `doco:Figure` as an EPUB page's is,
+  its text its `alt`, its id `figure-0-<n>`, `n` counted through the archive
+  past any id a page names itself; its image is listed as media and read as a
+  DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a model), the text
+  read after the figure, or listed in `doc:unreadImages`. Its source names a
+  part of the archive by `Content-Location` (from the page's `<base>` where
+  it has one, else from where the page was saved) or by `cid:`, and a frame's
+  source and a link to another page are found so too, whichever of the ways
+  to write one address each uses (`%20` or a space, a host's case, `./`, a
+  Windows path). A source naming no part is a figure
+  whose image is not in the file, never fetched or opened. The part is read
+  once however many times it is drawn, its format told from its bytes.
+  `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
+  `media_head`, and borrows the archive. `fdoc dev render-routed` writes the
+  images as `<stem>_m<n>.png`.
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a
@@ -199,7 +218,30 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read.
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  page of the language it states where its declared code page does not
+  read it, the message's strings deciding together, and where it declares
+  none. Its HTML body, where the message names no code page for it, or one
+  unknown, is read in the charset its `<meta>` declares, else in the page
+  its 8-bit strings are found in; where no string past ASCII tells (a
+  message of Unicode strings), in the page it declares for them, or in its
+  language's where that is Windows-1252; it was read as Windows-1252,
+  unless valid UTF-8. Under UTF-16 the same, unless its bytes show UTF-16
+  from their first character, and under US-ASCII, Latin-1 or Windows-1252
+  valid UTF-8 and its `<meta>` come first. Code pages 51949 (EUC-KR) and
+  38598 (Hebrew) are read.
+- An HTML file, and an Outlook message's HTML body, that declares UTF-8 in
+  its `<meta>` and of which UTF-8 reads next to nothing (a page in
+  Windows-1252 saved under a template's `<meta charset="utf-8">`) is read as
+  declaring nothing: an HTML file in Windows-1252, a message's body in the
+  page its strings are found in, where most of its accented letters were
+  U+FFFD; so is one of Windows-1250 whose capitals read as letters of
+  another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
+  first that declares one known and fitting: `charset=` in a page's text, or
+  in a description, declares nothing, nor does a tag in a comment.
+  `iso-2022-kr` and the other labels of
+  the `replacement` encoding declare nothing, where they made the page one
+  U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -211,7 +253,8 @@
   takes the document's `&mut Budget` and returns
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
+  files, as a pair; `fluree_doc_ooxml::short_name` and
+  `fluree_doc_html::decode_or` are new.
 - XLSX: a number format that asks for more decimals than the 30 Excel's
   Format Cells dialog offers no longer panics the reader, or spells its
   zeros into every cell it styles. Such a format is read at 30 decimals, and
