@@ -342,7 +342,7 @@ fn show(
         // Parsed once, whether it is read or, a frameset or navigation, its
         // memory given back.
         let parsed = fluree_doc_html::Page::parse(&html, budget)?;
-        let place = Place::of(page.part.location.as_deref(), parsed.base());
+        let place = Place::of(&page.part, parsed.base());
         if parsed.is_frameset() {
             let frames = tags(&html, &["frame"], &["src", "name"]);
             place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
@@ -451,6 +451,8 @@ struct Part<'a> {
     encoding: Option<String>,
     /// Where it says it was saved from.
     location: Option<String>,
+    /// The same, without what a fold put in it ([`Headers::joined_location`]).
+    joined: Option<String>,
     /// Its `Content-ID`, by which a `cid:` address names it.
     id: Option<String>,
 }
@@ -463,6 +465,9 @@ impl<'a> Part<'a> {
             location: headers
                 .get("content-location")
                 .map(|l| l.trim().to_string()),
+            joined: (headers.joined_location())
+                .filter(|&l| headers.get("content-location") != Some(l))
+                .map(str::to_string),
             id: headers.get("content-id").map(|i| content_id(i).to_string()),
         }
     }
@@ -604,9 +609,7 @@ fn framed(pages: &[Page], budget: &mut Budget) -> Result<Vec<bool>, TooLarge> {
     let mut framed = vec![false; pages.len()];
     for (j, page) in pages.iter().enumerate() {
         let html = page.html();
-        let base = tags(&html, &["base"], &["href"]);
-        let base = base.iter().find_map(|a| a[0].as_deref());
-        let place = Place::of(page.part.location.as_deref(), base);
+        let place = Place::of(&page.part, base_href(&html).as_deref());
         let frames = tags(&html, &["frame", "iframe"], &["src"]);
         place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
         for a in frames {
@@ -625,21 +628,33 @@ struct Place {
     /// saved from, through its last `/`.
     dir: Option<String>,
     /// Whether a relative address may also name a part that writes its own
-    /// so: not where a `<base>` says where it leads.
+    /// so: not where a `<base>` leads elsewhere than the page's own
+    /// directory, unless the page does not say where that is.
     as_written: bool,
     /// The longest [`Self::dir`] that a path relative to it is taken from,
     /// as [`copied`] counts it.
     longest: usize,
+    /// The same from its address without what a fold put in it.
+    joined: Option<Box<Place>>,
 }
 
 impl Place {
     /// Of the page saved from `location` whose `<base>` gives `base`, which
     /// alone counts where it gives an address, as in a browser.
-    fn of(location: Option<&str>, base: Option<&str>) -> Self {
+    fn of(page: &Part, base: Option<&str>) -> Self {
+        let joined = page.joined.as_deref();
+        Place {
+            joined: joined.map(|l| Box::new(Self::at(Some(l), base))),
+            ..Self::at(page.location.as_deref(), base)
+        }
+    }
+
+    fn at(location: Option<&str>, base: Option<&str>) -> Self {
         let located = Place {
             dir: location.and_then(directory),
             as_written: true,
             longest: usize::MAX,
+            joined: None,
         };
         // A browser takes no base that holds its own data or a script.
         let opaque = |b: &&str| ["data:", "javascript:"].iter().any(|s| has_scheme(b, s));
@@ -647,17 +662,24 @@ impl Place {
             return located;
         };
         let base = resolve(located.dir.as_deref(), &slashes(base));
+        // Nothing tells a part's relative address from what the base gives
+        // where the page does not say where it is.
+        let placed = location.is_some_and(absolute);
+        let own = |dir: &str| {
+            let own = located.dir.as_deref().map(normalized);
+            own.is_some_and(|own| own == normalized(dir))
+        };
         match directory(&base) {
             Some(dir) => Place {
+                as_written: !placed || own(&dir),
                 dir: Some(dir),
-                as_written: false,
                 ..located
             },
             // One that names no directory leaves the page's, none; from one
             // of no path (`cid:`), a relative address leads nowhere.
             None if absolute(&base) => Place {
                 dir: None,
-                as_written: false,
+                as_written: !placed,
                 ..located
             },
             None => located,
@@ -672,6 +694,7 @@ impl Place {
     fn for_images(self) -> Self {
         Place {
             longest: MAX_DIRECTORY_BYTES,
+            joined: self.joined.map(|p| Box::new(p.for_images())),
             ..self
         }
     }
@@ -686,9 +709,12 @@ impl Place {
     /// page of a few thousand frames is read, whatever its address.
     fn spend<'s>(
         &self,
-        sources: impl IntoIterator<Item = &'s str>,
+        sources: impl IntoIterator<Item = &'s str> + Clone,
         budget: &mut Budget,
     ) -> Result<(), TooLarge> {
+        if let Some(joined) = &self.joined {
+            joined.spend(sources.clone(), budget)?;
+        }
         let Some(dir) = self.dir.as_deref() else {
             return Ok(());
         };
@@ -866,7 +892,9 @@ impl<'p> Index<'p> {
             normalized: Default::default(),
             identified: Default::default(),
         };
+        let mut joined = Vec::new();
         for (i, p) in parts.into_iter().enumerate() {
+            joined.extend(p.joined.as_deref().map(|l| (l, i)));
             if let Some(l) = p.location.as_deref() {
                 index.located.entry(l).or_insert(i);
             }
@@ -875,44 +903,65 @@ impl<'p> Index<'p> {
                 index.identified.entry(id).or_insert(i);
             }
         }
+        // After every address as it is written.
+        for (l, i) in joined {
+            index.located.entry(l).or_insert(i);
+        }
         index
     }
 
     /// The part `src` names from a page at `place`: by its address
-    /// ([`resolve`]), less its fragment, else as it is written; or, as
-    /// `cid:`, by its `Content-ID`. One whose address is written so comes
-    /// before one whose address means the same ([`normalized`]).
+    /// ([`resolve`]), else as it is written; or, as `cid:`, by its
+    /// `Content-ID`. One whose address is written so, its fragment too,
+    /// comes first, then one written so less the fragment, then one whose
+    /// address means the same ([`normalized`]).
     fn find(&self, place: &Place, src: &str) -> Option<usize> {
         let src = src.trim();
         let whole = src.split('#').next().filter(|s| !s.is_empty())?;
+        let fragment = &src[whole.len()..];
+        let as_written =
+            || (self.at(src).or_else(|| self.at(whole))).or_else(|| self.near(whole, fragment));
         if absolute(whole) {
-            return self
-                .at(whole)
-                .or_else(|| self.at(src))
-                .or_else(|| self.near(whole));
+            return as_written();
         }
         let from_dir = place.dir_of(whole).and_then(|dir| {
-            self.at(&resolve(Some(dir), whole))
-                .or_else(|| self.near(&resolve(Some(dir), &slashes(whole))))
+            let mut to = resolve(Some(dir), whole);
+            let len = to.len();
+            to.push_str(fragment);
+            self.at(&to)
+                .or_else(|| self.at(&to[..len]))
+                .or_else(|| self.near(&resolve(Some(dir), &slashes(whole)), fragment))
         });
-        let as_written = || (self.at(whole).or_else(|| self.at(src))).or_else(|| self.near(whole));
-        from_dir.or_else(|| place.as_written.then(as_written)?)
+        from_dir
+            .or_else(|| place.as_written.then(as_written)?)
+            .or_else(|| self.find(place.joined.as_deref()?, src))
     }
 
-    /// The first part whose address means what this one does.
-    fn near(&self, address: &str) -> Option<usize> {
+    /// The first part whose address means what this one does: one of the
+    /// same `fragment` (its `#` included), else of any.
+    fn near(&self, address: &str, fragment: &str) -> Option<usize> {
         if has_scheme(address, "cid:") {
             return None;
         }
         let index = self.normalized.get_or_init(|| {
             let mut index = HashMap::new();
-            for (l, &i) in &self.located {
-                let first = index.entry(normalized(l)).or_insert(i);
+            let mut first = |address, i: usize| {
+                let first = index.entry(address).or_insert(i);
                 *first = i.min(*first);
+            };
+            for (l, &i) in &self.located {
+                let address = normalized(l);
+                if let Some(at) = l.find('#') {
+                    first([&address, l[at..].as_bytes()].concat(), i);
+                }
+                first(address, i);
             }
             index
         });
-        index.get(&normalized(address)).copied()
+        let mut address = normalized(address);
+        let len = address.len();
+        address.extend(fragment.as_bytes());
+        (index.get(&address).or_else(|| index.get(&address[..len]))).copied()
     }
 
     /// The part of this whole address.
@@ -958,13 +1007,45 @@ fn tags(html: &str, names: &[&str], attrs: &[&str]) -> Vec<Vec<Option<String>>> 
         if named {
             let value = |a: &&str| {
                 let r = attribute(&tag[..end], a)?;
-                Some(html[open + r.start..open + r.end].to_string())
+                // The one reference addresses hold: between two parameters.
+                Some(html[open + r.start..open + r.end].replace("&amp;", "&"))
             };
             out.push(attrs.iter().map(value).collect());
         }
         at = open + end;
     }
     out
+}
+
+/// The first `<base href>` of a page, as its parser finds it
+/// ([`fluree_doc_html::Page::base`]), for one not parsed: none of what a
+/// comment, a script, a style or text alone holds is a tag.
+fn base_href(html: &str) -> Option<String> {
+    const TEXT: [&str; 6] = ["script", "style", "template", "title", "textarea", "xmp"];
+    let lower = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(lt) = lower[at..].find('<') {
+        let open = at + lt;
+        let tag = &lower[open + 1..];
+        let named = |n: &&str| {
+            let after = tag.strip_prefix(*n);
+            after.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_whitespace() || c == '>'))
+        };
+        let end = open + 1 + tag.find('>')?;
+        at = if tag.starts_with("!--") {
+            // `<!-->` is a whole one.
+            open + 3 + lower[open + 2..].find("-->")? + 2
+        } else if let Some(name) = TEXT.iter().find(|n| named(n)) {
+            end + lower[end..].find(&format!("</{name}"))? + 1
+        } else {
+            let base = tags(&html[open..=end], &["base"], &["href"]);
+            if let Some(href) = base.into_iter().find_map(|mut a| a[0].take()) {
+                return Some(href);
+            }
+            end
+        };
+    }
+    None
 }
 
 /// Where the value of the attribute `name` stands in `tag` (lowercased, the
@@ -2136,7 +2217,7 @@ mod tests {
             let source = &read.media[0].source;
             assert_eq!(
                 source.part(),
-                Some(part.replace("\r\n ", "").as_str()),
+                Some(part.replace("\r\n", "").as_str()),
                 "{page_at} {src}"
             );
             let frames = format!("<frameset><frame src='{src}'></frameset>");
@@ -2235,6 +2316,245 @@ mod tests {
                 let based = ["1.htm", "2.htm#b"];
                 assert_eq!(sheets(dir, base, based, root_last), "One Two", "{dir}");
             }
+        }
+    }
+
+    /// The texts of a frameset at `location` whose head is `head` and whose
+    /// frames are `frames`, with `parts` beside it, the frameset first and
+    /// last; and the parts that its frames' addresses find as images.
+    fn framed_and_drawn(
+        location: &str,
+        head: &str,
+        frames: &[&str],
+        parts: &[&str],
+    ) -> [Vec<String>; 3] {
+        let at = |l: &str| match l {
+            "" => "X-None: 1".to_string(),
+            l => format!("Content-Location: {l}"),
+        };
+        let each = |tag: &str| -> String {
+            let tags = frames.iter().map(|f| format!("<{tag} src='{f}'>"));
+            tags.collect()
+        };
+        let root = page(
+            &at(location),
+            &format!("<head>{head}</head><frameset>{}</frameset>", each("frame")),
+        );
+        let sheets = (parts.iter().enumerate()).map(|(i, l)| page(&at(l), &format!("<p>{i}</p>")));
+        let sheets: Vec<_> = sheets.collect();
+        let first = [&[root.clone()], &sheets[..]].concat();
+        let last = [&sheets[..], &[root]].concat();
+        let read = |parts: &[(String, String)]| {
+            let bytes = archive_of(parts);
+            let read = parse(&bytes).unwrap();
+            texts(&read).iter().map(|t| t.to_string()).collect()
+        };
+        let mut drawing = vec![page(
+            &at(location),
+            &format!("<head>{head}</head><p>One</p>{}", each("img")),
+        )];
+        drawing.extend(parts.iter().map(|l| image(&at(l))));
+        let bytes = archive_of(&drawing);
+        let drawn = parse(&bytes).unwrap().media;
+        let place = |m: &Media| {
+            let written = |l: &&str| m.source == held(&l.replace("\r\n", ""));
+            let at = parts.iter().position(|l| written(&l));
+            at.map_or("none".to_string(), |i| i.to_string())
+        };
+        [read(&first), read(&last), drawn.iter().map(place).collect()]
+    }
+
+    #[test]
+    fn an_address_folded_at_a_space_of_its_own_keeps_it() {
+        for (location, frames, parts) in [
+            // At its own space, beside one not folded.
+            (
+                "file:///C:/My Docs/b.htm",
+                ["b_files/1.htm", "b_files/2.htm"],
+                [
+                    "file:///C:/My\r\n Docs/b_files/1.htm",
+                    "file:///C:/My Docs/b_files/2.htm",
+                ],
+            ),
+            // The page's own, at its space and where it has none.
+            (
+                "file:///C:/My\r\n Docs/b.htm",
+                ["b_files/1.htm", "b_files/2.htm"],
+                [
+                    "file:///C:/My Docs/b_files/1.htm",
+                    "file:///C:/My%20Docs/b_files/2.htm",
+                ],
+            ),
+            (
+                "https://example.com/aaaa/\r\n bbbb/b.htm",
+                ["1.htm", "2.htm"],
+                [
+                    "https://example.com/aaaa/bbbb/1.htm",
+                    "https://example.com/aaaa/\r\n\tbbbb/\r\n 2.htm",
+                ],
+            ),
+        ] {
+            let read = framed_and_drawn(location, "", &frames, &parts);
+            assert_eq!(read, [["0", "1"]; 3], "{location}");
+        }
+        // Written so comes before folded so, wherever it stands.
+        let parts = ["https://e.com/a/\r\n 1.htm", "https://e.com/a/1.htm"];
+        let read = framed_and_drawn("https://e.com/a/b.htm", "", &["1.htm"], &parts);
+        // The page comes first: last, the part no frame names would.
+        assert_eq!([&read[0], &read[2]], [&["1"]; 2]);
+    }
+
+    #[test]
+    fn a_base_that_leads_to_the_page_s_own_directory_changes_nothing() {
+        let page_at = "https://e.com/a/b.htm";
+        let frames = ["files/1.htm", "2.htm#x"];
+        let written = ["files/1.htm", "2.htm"];
+        let absolute = ["https://e.com/a/files/1.htm", "https://e.com/a/2.htm"];
+        for base in [
+            page_at,
+            "https://e.com/a/",
+            "https://E.com/a/./",
+            "./",
+            "",
+            "b.htm",
+            "../a/",
+            "/a/",
+            "//e.com/a/",
+        ] {
+            let head = format!("<base href='{base}'>");
+            for parts in [written, absolute] {
+                let read = framed_and_drawn(page_at, &head, &frames, &parts);
+                assert_eq!(read, [["0", "1"]; 3], "{base} {parts:?}");
+            }
+            // Nothing says that a relative address is not the base's.
+            for location in ["", "b.htm"] {
+                let read = framed_and_drawn(location, &head, &frames, &written);
+                assert_eq!(read, [["0", "1"]; 3], "{location} {base}");
+            }
+        }
+        // One that leads elsewhere, or nowhere, names no part beside the
+        // page; what it gives comes first where the page is nowhere.
+        for base in ["/b/", "files/", "https://cdn.example/", "cid:", "cid:x"] {
+            let head = format!("<base href='{base}'>");
+            let read = framed_and_drawn(page_at, &head, &["2.htm"], &written);
+            assert_eq!(read[2], ["none"], "{base}");
+            let read = framed_and_drawn("", &head, &["2.htm"], &written);
+            assert_eq!([&read[0], &read[2]], [&["1"]; 2], "{base}");
+        }
+        let parts = ["1.htm", "files/1.htm"];
+        let read = framed_and_drawn("", "<base href='files/'>", &["1.htm"], &parts);
+        // The page comes first: last, the part no frame names would.
+        assert_eq!([&read[0], &read[2]], [&["1"]; 2]);
+    }
+
+    #[test]
+    fn two_parts_of_one_address_are_told_apart_by_their_fragments() {
+        let at = "https://e.com/a/b.htm";
+        let of = |dir: &str| [1, 2].map(|i| format!("{dir}s.htm#{i}"));
+        for (location, frames, parts) in [
+            (at, "", "https://e.com/a/"),
+            (at, "https://e.com/a/", "https://e.com/a/"),
+            (at, "https://E.com/a/", "https://e.com/a/"),
+            (at, "./", "https://E.com/a/"),
+            (at, "", ""),
+            ("", "", ""),
+            ("", "./", ""),
+        ] {
+            let (frames, parts) = (of(frames), of(parts));
+            let read = framed_and_drawn(
+                location,
+                "",
+                &[&*frames[0], &*frames[1]],
+                &[&*parts[0], &*parts[1]],
+            );
+            assert_eq!(read, [["0", "1"]; 3], "{location} {frames:?} {parts:?}");
+        }
+        // The one of its fragment, then the one of none, then any.
+        let parts = ["https://e.com/a/s.htm", "https://e.com/a/s.htm#1"];
+        let read = framed_and_drawn(at, "", &["s.htm#2", "s.htm#1"], &parts);
+        assert_eq!(read, [["0", "1"]; 3]);
+        let parts = ["s.htm#1", "s.htm"];
+        let read = framed_and_drawn("", "", &["s.htm#1", "s.htm#2"], &parts);
+        assert_eq!(read, [["0", "1"]; 3]);
+    }
+
+    #[test]
+    fn the_base_that_tells_the_first_page_is_a_tag_of_its_own() {
+        for head in [
+            "<script>document.write(\"<base href='/no/'>\")</script>",
+            "<SCRIPT type=a>if (a > b) s = '<base href=/no/>'</SCRIPT>",
+            "<!-- a > b <base href='/no/'> -->",
+            "<!--><base href='files/'><!-- -->",
+            "<style>/* <base href='/no/'> */</style>",
+            "<title><base href='/no/'></title>",
+            "<template><base href='/no/'></template>",
+            "<base target=_top>",
+        ] {
+            let head = format!("{head}<base href='files/'>");
+            let parts = ["https://e.com/files/1.htm", "https://e.com/files/2.htm"];
+            let read = framed_and_drawn("https://e.com/b.htm", &head, &["1.htm", "2.htm"], &parts);
+            assert_eq!(read, [["0", "1"]; 3], "{head}");
+        }
+        assert_eq!(base_href("<script>'<base href=a>'"), None);
+        assert_eq!(base_href("<!-- <base href=a>"), None);
+        assert_eq!(base_href("<base href=a"), None);
+    }
+
+    #[test]
+    fn a_frame_s_address_holds_no_reference() {
+        let parts = ["https://e.com/s?a=1&b=2"];
+        let read = framed_and_drawn("https://e.com/b.htm", "", &["s?a=1&amp;b=2"], &parts);
+        assert_eq!(read, [["0"]; 3]);
+    }
+
+    #[test]
+    fn the_copies_of_a_long_directory_are_counted_wherever_one_is_made() {
+        let long = format!("https://example.com/{}/", "d".repeat(1 << 20));
+        let at = |id: &str, l: &str| format!("Content-ID: <{id}>\r\nContent-Location: {l}");
+        let read = |start: &str, parts: &[(String, String)]| {
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            parse(&archive(BLINK, start, &parts)).map(|read| read.elements.len())
+        };
+        let start = "; start=\"<root>\"";
+        for (n, refused) in [(50, false), (5_000, true)] {
+            let check = |read: Result<usize, MhtmlError>| match read {
+                Ok(n) => assert!(!refused && n > 0),
+                Err(e) => assert!(refused && matches!(e, MhtmlError::TooLarge(_))),
+            };
+            // A frameset's frames, each found.
+            let frames = format!("<frameset>{}</frameset>", "<frame src=1.htm>".repeat(n));
+            check(read(
+                start,
+                &[
+                    page(&at("root", &format!("{long}b.htm")), &frames),
+                    page(&at("1", &format!("{long}1.htm")), "<p>One</p>"),
+                ],
+            ));
+            // The links of its navigation.
+            let links = "<a href=1.htm target=main>1</a>".repeat(n);
+            check(read(
+                start,
+                &[
+                    page(
+                        &at("root", "https://example.com/b.htm"),
+                        "<frameset><frame src='cid:nav' name=nav><frame src='cid:1' name=main></frameset>",
+                    ),
+                    page(&at("nav", &format!("{long}nav.htm")), &links),
+                    page(&at("1", &format!("{long}1.htm")), "<p>One</p>"),
+                ],
+            ));
+            // The frames of a page that no other reads, looked at to tell
+            // which page is first.
+            check(read(
+                "",
+                &[
+                    page(&at("root", "https://example.com/b.htm"), "<p>One</p>"),
+                    page(
+                        &at("other", &format!("{long}o.htm")),
+                        &"<iframe src=1.htm></iframe>".repeat(n),
+                    ),
+                ],
+            ));
         }
     }
 
