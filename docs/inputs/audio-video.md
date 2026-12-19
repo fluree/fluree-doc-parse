@@ -263,7 +263,10 @@ keyframe every 5 s or so), read by `gemini-3-flash-preview`:
 | uploaded, one call | 1 | 66,440 | 14,059 | 85 s | 95 % | within 1 s | 52, of which 8 name captions said again where none was shown |
 | 6 segments of about 2 minutes | 6 | 68,342 | 21,731 | 99 s | 97 % | within 1 s | 48, every name caption checked shown |
 | `--split=frames`, its sound in one part | 1 sound + 9 frames | 31,322 | 6,350 | 36 s | 95 % | up to 104 s early | 48, from OCR and the model on 46 frames |
-| `--split=frames`, as it is now: parts of a minute, 116 frames | 13 sound + 19 frames | 48,528 | 14,288, and 7,108 of thinking | 122 s | 97 % | within 1.3 s | 141, from OCR and the model |
+| `--split=frames`, parts of a minute, 116 frames, on 2026-12-18 | 13 sound + 19 frames | 48,528 | 14,288, and 7,108 of thinking | 122 s | 97 % | within 1.3 s | 141, from OCR and the model |
+
+That last run sent the model some frames in which OCR had found no word. Since
+2026-12-19 it is [not sent them](#frames): fewer calls, not measured again.
 
 Speakers in the segments were named from the captions shown with them;
 uploaded whole, the same people were nine unnamed speakers. The sound read

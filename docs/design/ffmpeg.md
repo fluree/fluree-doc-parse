@@ -253,7 +253,7 @@ test finds some. Of the documentary's 116 frames kept for that, 25 went; in 14
 of them OCR had found no word, sure or not. Looked at one by one, eleven show
 nothing to read (faces, a launch pad, an orbit), two a name painted on a hull,
 in part, and one screens too small to read. So a frame OCR finds no word in is
-not sent, and 11 go. What that leaves out is what those two show.
+not sent, and 11 go. What that leaves out is what those last three show.
 
 ## Keeping times near the frames
 
