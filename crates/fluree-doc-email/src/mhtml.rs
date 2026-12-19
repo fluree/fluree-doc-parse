@@ -185,25 +185,28 @@ pub fn parse_within<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<
     let (headers, body) = opened(bytes);
     let held = Held::of(&headers, body);
     budget.spend_blocks(held.parts.len().saturating_mul(HELD_BYTES))?;
-    let mut pages = held.pages;
+    let pages = held.pages;
+    let mut parsed: Vec<Option<fluree_doc_html::Page>> = pages.iter().map(|_| None).collect();
     // Where `start` names no page, the first that no other frames: a saver
     // may list a frame before the page that sets it.
-    if !held.named_root && pages.len() > 1 {
-        let framed = framed(&pages, budget)?;
-        if let Some(root) = (0..pages.len()).find(|&i| !framed[i]) {
-            pages[..=root].rotate_right(1);
-        }
-    }
-    let root = pages.first().ok_or(MhtmlError::NoPage)?;
-    let html = root.read(budget)?;
-    let mut info = fluree_doc_html::info(&html);
+    let root = match held.named_root {
+        true => 0,
+        false => root_of(&pages, &mut parsed, budget)?,
+    };
+    let first = pages.get(root).ok_or(MhtmlError::NoPage)?;
+    let first = match parsed[root].take() {
+        Some(read) => read,
+        None => first.parse(&first.html(), budget)?,
+    };
+    let mut info = first.info().clone();
+    parsed[root] = Some(first);
     if info.title.is_none() {
         info.title = eml::subject(&headers);
     }
     let mut elements = Vec::new();
     let mut left_out = Vec::new();
     let mut images = Images::of(&held.parts);
-    if show(&pages, html, &mut elements, &mut images, budget)? {
+    if show(&pages, parsed, root, &mut elements, &mut images, budget)? {
         left_out.push("the pages in its frames");
     }
     let Images {
@@ -302,7 +305,8 @@ impl<'p, 'a> Images<'p, 'a> {
 /// page read sets in a frame a page the archive holds that is not read.
 fn show(
     pages: &[Page],
-    html: String,
+    mut parsed: Vec<Option<fluree_doc_html::Page>>,
+    root: usize,
     elements: &mut Vec<Element>,
     images: &mut Images,
     budget: &mut Budget,
@@ -313,8 +317,7 @@ fn show(
     let mut frame_of: Vec<Option<String>> = vec![None; pages.len()];
     let mut names = std::collections::HashSet::new();
     let mut framed = Vec::new();
-    let mut root = Some(html);
-    let mut next = vec![0];
+    let mut next = vec![root];
     // The pages read pages open, read once all else is.
     let mut later: Vec<usize> = Vec::new();
     // Whether a page is opened by a link, of navigation or of a page read
@@ -335,26 +338,23 @@ fn show(
             continue;
         }
         let page = &pages[i];
-        let html = match root.take() {
-            Some(html) => html,
-            None => page.read(budget)?,
-        };
         // Parsed once, whether it is read or, a frameset or navigation, its
         // memory given back.
-        let parsed = fluree_doc_html::Page::parse(&html, budget)?;
-        let place = Place::of(&page.part, parsed.base());
-        if parsed.is_frameset() {
-            let frames = tags(&html, &["frame"], &["src", "name"]);
-            place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
-            let frames: Vec<(usize, Option<String>)> = frames
-                .into_iter()
-                .filter_map(|mut a| {
-                    let at = index.find(&place, a[0].as_deref()?).filter(|&f| f != i)?;
-                    Some((at, a[1].take()))
+        let read = match parsed[i].take() {
+            Some(read) => read,
+            None => page.parse(&page.html(), budget)?,
+        };
+        let place = Place::of(&page.part, read.base());
+        if read.is_frameset() {
+            place.spend(read.frames().iter().map(|f| f.address.as_str()), budget)?;
+            let frames: Vec<(usize, Option<String>)> = (read.frames().iter())
+                .filter_map(|f| {
+                    let at = index.find(&place, &f.address).filter(|&at| at != i)?;
+                    Some((at, f.frame.clone()))
                 })
                 .collect();
             if !frames.is_empty() {
-                parsed.discard(budget);
+                read.discard(budget);
                 for (at, name) in frames.into_iter().rev() {
                     names.extend(name.clone());
                     frame_of[at] = frame_of[at].take().or(name);
@@ -369,12 +369,12 @@ fn show(
         // where there is one, it is navigation.
         let own = frame_of[i].clone();
         let mut links = Vec::new();
-        for mut a in tags(&html, &["a"], &["href", "target"]) {
-            let Some(target) = a[1].take().filter(|t| names.contains(t)) else {
+        for link in read.links() {
+            let Some(target) = link.frame.clone().filter(|t| names.contains(t)) else {
                 continue;
             };
-            place.spend(a[0].as_deref(), budget)?;
-            let Some(at) = a[0].as_deref().and_then(|h| index.find(&place, h)) else {
+            place.spend([link.address.as_str()], budget)?;
+            let Some(at) = index.find(&place, &link.address) else {
                 continue;
             };
             if at != i {
@@ -395,7 +395,7 @@ fn show(
             at
         };
         if navigation {
-            parsed.discard(budget);
+            read.discard(budget);
             next.extend(
                 links
                     .into_iter()
@@ -419,11 +419,10 @@ fn show(
                 at
             }
         }));
-        let frames = tags(&html, &["frame", "iframe"], &["src"]);
-        let frames = || frames.iter().filter_map(|a| a[0].as_deref());
+        let frames = || read.frames().iter().map(|f| f.address.as_str());
         place.spend(frames(), budget)?;
         framed.extend(frames().filter_map(|src| index.find(&place, src)));
-        images.append(elements, parsed, &place.for_images(), budget)?;
+        images.append(elements, read, &place.for_images(), budget)?;
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
 }
@@ -497,15 +496,15 @@ impl<'a> Page<'a> {
         })
     }
 
-    /// Its text, for the HTML reader: [`Page::html`], rewritten as XML
-    /// means it where it is XHTML (`fluree_doc_html::xhtml`), what that adds
-    /// spent from `budget`.
-    fn read(&self, budget: &mut Budget) -> Result<String, TooLarge> {
-        let html = self.html();
+    /// Its tree read, from its text `html` ([`Page::html`]), rewritten as
+    /// XML means it where it is XHTML (`fluree_doc_html::xhtml`), what that
+    /// adds spent from `budget`.
+    fn parse(&self, html: &str, budget: &mut Budget) -> Result<fluree_doc_html::Page, TooLarge> {
         if !self.xhtml {
-            return Ok(html);
+            return fluree_doc_html::Page::parse(html, budget);
         }
-        Ok(fluree_doc_html::xhtml(&html, budget)?.into_owned())
+        let html = fluree_doc_html::xhtml(html, budget)?;
+        fluree_doc_html::Page::parse(&html, budget)
     }
 
     /// Its text: in the charset its part declares, else decoded as a saved
@@ -601,25 +600,38 @@ fn content_id(id: &str) -> &str {
         .trim()
 }
 
-/// Which of `pages` another of them sets in a frame (`<frame src>`,
-/// `<iframe src>`): each page decoded once, one at a time, and each frame
-/// looked up once.
-fn framed(pages: &[Page], budget: &mut Budget) -> Result<Vec<bool>, TooLarge> {
+/// The first of `pages` that no other sets in a frame (`<frame src>`,
+/// `<iframe src>`), the first where each is set in one. A page that writes
+/// no frame is decoded for that alone; one that does is parsed, and kept in
+/// `parsed` for [`show`].
+fn root_of(
+    pages: &[Page],
+    parsed: &mut [Option<fluree_doc_html::Page>],
+    budget: &mut Budget,
+) -> Result<usize, TooLarge> {
+    if pages.len() < 2 {
+        return Ok(0);
+    }
     let index = Index::of(pages.iter().map(|p| &p.part));
     let mut framed = vec![false; pages.len()];
-    for (j, page) in pages.iter().enumerate() {
+    for (i, page) in pages.iter().enumerate() {
         let html = page.html();
-        let place = Place::of(&page.part, base_href(&html).as_deref());
-        let frames = tags(&html, &["frame", "iframe"], &["src"]);
-        place.spend(frames.iter().filter_map(|a| a[0].as_deref()), budget)?;
-        for a in frames {
-            let at = a[0].as_deref().and_then(|src| index.find(&place, src));
-            if let Some(i) = at.filter(|&i| i != j) {
-                framed[i] = true;
+        let word = b"frame";
+        if !(html.as_bytes().windows(word.len())).any(|w| w.eq_ignore_ascii_case(word)) {
+            continue;
+        }
+        let read = page.parse(&html, budget)?;
+        let place = Place::of(&page.part, read.base());
+        place.spend(read.frames().iter().map(|f| f.address.as_str()), budget)?;
+        for frame in read.frames() {
+            let at = index.find(&place, &frame.address);
+            if let Some(at) = at.filter(|&at| at != i) {
+                framed[at] = true;
             }
         }
+        parsed[i] = Some(read);
     }
-    Ok(framed)
+    Ok(framed.iter().position(|framed| !framed).unwrap_or(0))
 }
 
 /// Where a page's relative addresses are taken from.
@@ -988,98 +1000,6 @@ impl<'p> Index<'p> {
             (_, id) => format!("cid:{}", id.as_deref().unwrap_or_default()),
         }
     }
-}
-
-/// The start tags of `html` named one of `names` (lowercase), each as the
-/// value, as written, of each of `attrs` (lowercase) it sets.
-fn tags(html: &str, names: &[&str], attrs: &[&str]) -> Vec<Vec<Option<String>>> {
-    let lower = html.to_ascii_lowercase();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(lt) = lower[at..].find('<') {
-        let open = at + lt + 1;
-        let tag = &lower[open..];
-        let end = tag.find('>').unwrap_or(tag.len());
-        let named = names.iter().any(|n| {
-            tag.strip_prefix(n)
-                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_whitespace()))
-        });
-        if named {
-            let value = |a: &&str| {
-                let r = attribute(&tag[..end], a)?;
-                // The one reference addresses hold: between two parameters.
-                Some(html[open + r.start..open + r.end].replace("&amp;", "&"))
-            };
-            out.push(attrs.iter().map(value).collect());
-        }
-        at = open + end;
-    }
-    out
-}
-
-/// The first `<base href>` of a page, as its parser finds it
-/// ([`fluree_doc_html::Page::base`]), for one not parsed: none of what a
-/// comment, a script, a style or text alone holds is a tag.
-fn base_href(html: &str) -> Option<String> {
-    const TEXT: [&str; 6] = ["script", "style", "template", "title", "textarea", "xmp"];
-    let lower = html.to_ascii_lowercase();
-    let mut at = 0;
-    while let Some(lt) = lower[at..].find('<') {
-        let open = at + lt;
-        let tag = &lower[open + 1..];
-        let named = |n: &&str| {
-            let after = tag.strip_prefix(*n);
-            after.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_whitespace() || c == '>'))
-        };
-        let end = open + 1 + tag.find('>')?;
-        at = if tag.starts_with("!--") {
-            // `<!-->` is a whole one.
-            open + 3 + lower[open + 2..].find("-->")? + 2
-        } else if let Some(name) = TEXT.iter().find(|n| named(n)) {
-            end + lower[end..].find(&format!("</{name}"))? + 1
-        } else {
-            let base = tags(&html[open..=end], &["base"], &["href"]);
-            if let Some(href) = base.into_iter().find_map(|mut a| a[0].take()) {
-                return Some(href);
-            }
-            end
-        };
-    }
-    None
-}
-
-/// Where the value of the attribute `name` stands in `tag` (lowercased, the
-/// text of a start tag after its `<`), quoted or not.
-fn attribute(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
-    let bytes = tag.as_bytes();
-    let mut from = 0;
-    while let Some(at) = tag[from..].find(name) {
-        let at = from + at;
-        from = at + name.len();
-        let before = at.checked_sub(1).map(|b| bytes[b]);
-        if !before.is_some_and(|b| b.is_ascii_whitespace()) {
-            continue;
-        }
-        let rest = tag[from..].trim_start();
-        let Some(value) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let value = value.trim_start();
-        let start = tag.len() - value.len();
-        return Some(match value.chars().next() {
-            Some(q @ ('"' | '\'')) => {
-                let len = value[1..].find(q).unwrap_or(value.len() - 1);
-                start + 1..start + 1 + len
-            }
-            _ => {
-                let len = value
-                    .find(|c: char| c.is_ascii_whitespace())
-                    .unwrap_or(value.len());
-                start..start + len
-            }
-        });
-    }
-    None
 }
 
 /// The address `src` names from the directory or the page `base`: as it is where it
@@ -1735,15 +1655,6 @@ mod tests {
             assert_eq!(resolve(base, src), to, "{src}");
         }
         assert_eq!(resolve(None, "ad"), "ad");
-        let html =
-            "<FRAME SRC=\"A.htm\" Name=Main><iframe data-src=x src=b><frameset src=c><frame>";
-        assert_eq!(
-            tags(html, &["frame", "iframe"], &["src", "name"]),
-            [
-                vec![Some("A.htm".to_string()), Some("Main".to_string())],
-                vec![Some("b".to_string()), None]
-            ]
-        );
     }
 
     #[test]
@@ -2495,16 +2406,77 @@ mod tests {
             let read = framed_and_drawn("https://e.com/b.htm", &head, &["1.htm", "2.htm"], &parts);
             assert_eq!(read, [["0", "1"]; 3], "{head}");
         }
-        assert_eq!(base_href("<script>'<base href=a>'"), None);
-        assert_eq!(base_href("<!-- <base href=a>"), None);
-        assert_eq!(base_href("<base href=a"), None);
+        for left_open in [
+            "<script>'<base href=a/>'",
+            "<!-- <base href=a/>",
+            "<base href=a/",
+        ] {
+            let read = opened_from(archive_of(&[
+                page(
+                    "Content-Location: https://e.com/b.htm",
+                    &format!("<p>One</p><img src=1.png>{left_open}"),
+                ),
+                image("Content-Location: https://e.com/1.png"),
+            ]));
+            assert_eq!(
+                read.unwrap().media[0].source,
+                held("https://e.com/1.png"),
+                "{left_open}"
+            );
+        }
     }
 
     #[test]
-    fn a_frame_s_address_holds_no_reference() {
-        let parts = ["https://e.com/s?a=1&b=2"];
-        let read = framed_and_drawn("https://e.com/b.htm", "", &["s?a=1&amp;b=2"], &parts);
-        assert_eq!(read, [["0"]; 3]);
+    fn a_frame_is_the_tag_its_parser_finds() {
+        let at = "https://e.com/b.htm";
+        let parts = ["https://e.com/s?a=1&b=2", "https://e.com/a.htm"];
+        for reference in ["&amp;", "&#38;", "&#x26;", "&AMP;"] {
+            let address = format!("s?a=1{reference}b=2");
+            let read = framed_and_drawn(at, "", &[&address], &parts[..1]);
+            assert_eq!(read, [["0"]; 3], "{address}");
+        }
+        let script = "<script>document.write(\"<frame src='a.htm'>\")</script>";
+        let read = framed_and_drawn(at, script, &["s?a=1&amp;b=2"], &parts);
+        assert_eq!(read[0], ["0"]);
+        for frame in [
+            "<frame title=\"a > b\" src=a.htm>",
+            "<frame/src=a.htm>",
+            "<frame src = 'a.htm'>",
+            "<FRAME\r\nsrc=\"a&#46;htm\">",
+        ] {
+            let root = page(
+                &format!("Content-Location: {at}"),
+                &format!("<frameset>{frame}</frameset>"),
+            );
+            let sheet = page("Content-Location: https://e.com/a.htm", "<p>One</p>");
+            for parts in [[root.clone(), sheet.clone()], [sheet.clone(), root.clone()]] {
+                let read = opened_from(archive_of(&parts)).unwrap();
+                assert_eq!(texts(&read), ["One"], "{frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_is_parsed_once_to_tell_the_root_and_to_be_read() {
+        // Each tag's attributes most of the work: the budget of one parse.
+        let attrs: String = (0..2_000).map(|n| format!(" a{n}=1")).collect();
+        let site = [
+            page(
+                "Content-Location: https://e.com/a",
+                "<p>An advertisement</p>",
+            ),
+            page(
+                "Content-Location: https://e.com/",
+                &format!("<p{attrs}>News</p><iframe src=a></iframe>"),
+            ),
+        ];
+        let work = |parts: &[(String, String)]| {
+            let bytes = archive_of(parts);
+            (1..)
+                .map(|n| n * 100_000)
+                .find(|&work| parse_within(&bytes, &mut Budget::new(1 << 30, work)).is_ok())
+        };
+        assert_eq!(work(&site), work(&site[1..]));
     }
 
     #[test]
