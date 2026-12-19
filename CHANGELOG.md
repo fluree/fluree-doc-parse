@@ -88,7 +88,12 @@
   `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
   page is the part `start` names, else the first HTML part no other sets in a
   frame; one in XHTML is read as XML means it, and one that holds no text is
-  said to on stderr. A page, in an archive or not, whose `<meta>` declares
+  said to on stderr. The pages held that a page read links to are read after it
+  and after a frameset's frames, or in the place of a frame that shows links
+  alone (Excel's sheet tabs, a menu). Each part of a frameset, or of a page
+  with no text, that nothing read shows or opens (a hidden sheet) is named on
+  stderr and in `Reading::left_out`, now a `Vec<String>`. A web page or delimited text named `.mht` is read as what it
+  is. A page, in an archive or not, whose `<meta>` declares
   `x-user-defined` is read as Windows-1252, as a browser reads it, not as
   private-use characters.
 - **Output changes (web archives):** an image a page of an `.mht` draws
