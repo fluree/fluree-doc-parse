@@ -2002,6 +2002,75 @@ mod tests {
     }
 
     #[test]
+    fn the_root_is_found_more_than_one_multipart_down() {
+        // `start` names a page three multiparts down, after another page at
+        // each level, and before one.
+        let named = (
+            "Content-Type: text/html\r\nContent-ID: <root>",
+            "<p>Root</p>",
+        );
+        let other = ("Content-Type: text/html", "<p>Other</p>");
+        let mut inner = nested(&[other, named, other]);
+        for i in 0..2 {
+            // Each with a boundary of its own.
+            let (head, body) = inner;
+            let deeper = (
+                head.replace("--N", &format!("--N{i}")),
+                body.replace("--N", &format!("--N{i}")),
+            );
+            inner = nested(&[other, (&deeper.0, &deeper.1), other]);
+        }
+        let bytes = archive(BLINK, "; start=root", &[other, (&inner.0, &inner.1), other]);
+        assert_eq!(texts(&opened_from(bytes).unwrap()), ["Root"]);
+    }
+
+    #[test]
+    fn framesets_in_framesets_are_read_to_the_last() {
+        let depth = 40;
+        let pages: Vec<(String, String)> = (0..depth)
+            .map(|i| {
+                let html = format!(
+                    "<frameset><frame src=p{i}><frame src=f{}></frameset>",
+                    i + 1
+                );
+                (format!("f{i}"), html)
+            })
+            .chain((0..depth).map(|i| (format!("p{i}"), format!("<p>{i}</p>"))))
+            .chain([(format!("f{depth}"), "<p>Last</p>".to_string())])
+            .collect();
+        let pages: Vec<(&str, &str)> = pages.iter().map(|(p, h)| (&**p, &**h)).collect();
+        let read = site_of("<frameset><frame src=f0></frameset>", &pages);
+        let expected: Vec<String> = (0..depth)
+            .map(|i| i.to_string())
+            .chain(["Last".into()])
+            .collect();
+        assert_eq!(texts(&read), expected);
+    }
+
+    #[test]
+    fn navigation_gives_back_the_memory_it_took() {
+        // Each menu within the budget, all of them past it, kept.
+        let menu = "<a href=home target=main>Home</a> ".repeat(200);
+        let bytes = |n: usize| {
+            let frames: String = (0..n).map(|i| format!("<frame src=m{i}>")).collect();
+            let at = "Content-Location: http://x/";
+            let mut parts = vec![page(
+                at,
+                &format!("<frameset>{frames}<frame src=home name=main></frameset>"),
+            )];
+            parts.extend((0..n).map(|i| page(&format!("{at}m{i}"), &menu)));
+            parts.push(page(&format!("{at}home"), "<p>Home text</p>"));
+            archive_of(&parts)
+        };
+        let budget = || Budget::new(2 << 20, 1 << 28);
+        for n in [1, 40] {
+            let bytes = bytes(n);
+            let read = parse_within(&bytes, &mut budget()).unwrap();
+            assert_eq!(texts(&read), ["Home text"], "{n}");
+        }
+    }
+
+    #[test]
     fn multiparts_are_followed_only_so_deep() {
         let deep = |depth: usize| {
             let mut part = "Content-Type: text/html\r\n\r\n<p>Deep</p>".to_string();
@@ -2272,6 +2341,8 @@ mod tests {
             // A part's own relative address.
             (at, "", "files/y.png", held("files/y.png")),
             ("index.htm", "", "files/y.png", held("files/y.png")),
+            // An id in two pairs of brackets is none that a URL gives.
+            (at, "", "cid:<d@x>", outside("cid:<d@x>")),
             // Nothing outside the archive.
             (
                 at,
@@ -2294,6 +2365,7 @@ mod tests {
                 page(&format!("Content-Location: {location}"), &html),
                 image("Content-Location: https://example.com/x.png"),
                 image("Content-ID: <a+b@x>"),
+                image("Content-ID: <<d@x>>"),
                 image("Content-Location: files/y.png"),
             ]);
             let read = parse(&bytes).unwrap();
@@ -2452,6 +2524,12 @@ mod tests {
                 at,
                 "/aaaa/bbbb.png",
                 "https://example.com/aaaa/\r\n bbbb.png",
+            ),
+            // With a space before its end of line too.
+            (
+                at,
+                "/aaaa/cccc.png",
+                "https://example.com/aaaa/ \r\n cccc.png",
             ),
             // A fragment on either side, whatever the page says of itself.
             (at, "/s.svg#icon", "https://example.com/s.svg#icon"),
