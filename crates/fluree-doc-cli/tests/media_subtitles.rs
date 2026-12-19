@@ -511,7 +511,8 @@ fn a_picture_cut_short_ends_where_its_file_does_and_damage_before_it_is_said() {
 #[cfg(unix)]
 fn failing_ffmpeg(dir: &Path, frames: usize, then: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(format!("ffmpeg-{}", then.replace(' ', "-")));
+    let name: String = then.chars().filter(|c| c.is_alphanumeric()).collect();
+    let path = dir.join(format!("ffmpeg-{frames}-{name}"));
     let bytes = frames * ("P6\n320 180\n255\n".len() + 320 * 180 * 3);
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in\n*scene_score*) ffmpeg \"$@\" | {{ head -c {bytes}; cat >/dev/null; }}; {then};;\n\
@@ -522,7 +523,8 @@ fn failing_ffmpeg(dir: &Path, frames: usize, then: &str) -> PathBuf {
     path
 }
 
-/// Of a file cut short too, whose end is said and is no reason for it.
+/// Of a file cut short too, whose end is said and is no reason for it, up to
+/// its last pictures; but not the damage ffmpeg finds at that end.
 #[cfg(unix)]
 #[test]
 fn an_ffmpeg_that_fails_or_hangs_partway_is_said_of_a_file_cut_short_too() {
@@ -532,21 +534,52 @@ fn an_ffmpeg_that_fails_or_hangs_partway_is_said_of_a_file_cut_short_too() {
     let dir = workdir("ffmpeg-partway", &[]);
     let whole = downloadable(&dir);
     std::fs::write(dir.join("cut.mp4"), &whole[..whole.len() * 7 / 10]).unwrap();
-    std::fs::write(dir.join("cut.srt"), SEG_SRT).unwrap();
+    // One picture a second, where ffmpeg reads most of a minute ahead.
+    let slow = dir.join("slow-whole.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-i", dir.join("whole.mp4").to_str().unwrap()])
+        .args(["-r", "1", "-c:v", "mpeg4", "-g", "5"])
+        .args(["-movflags", "+faststart"])
+        .arg(&slow)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let slow = std::fs::read(slow).unwrap();
+    std::fs::write(dir.join("slow.mp4"), &slow[..slow.len() * 7 / 10]).unwrap();
+    for name in ["cut", "slow"] {
+        std::fs::write(dir.join(name).with_extension("srt"), SEG_SRT).unwrap();
+    }
     std::fs::create_dir_all(dir.join("words")).unwrap();
     let home = dir.join("home/config.toml");
     std::fs::write(home, "[media]\nffmpeg_timeout_seconds = 3\n").unwrap();
-    let args = ["convert", "cut.mp4", "--ocr-words", "words", "--on-screen"];
-    for (then, why) in [
-        ("exit 1", "ffmpeg failed"),
-        ("sleep 60", "stopped after 3 s"),
+    let args = |file| ["convert", file, "--ocr-words", "words", "--on-screen"];
+    // After the fourth picture, the twentieth, and all there are.
+    for (file, frames, then, why) in [
+        ("cut.mp4", 4, "exit 1", "ffmpeg failed"),
+        ("cut.mp4", 4, "sleep 60", "stopped after 3 s"),
+        ("slow.mp4", 20, "exit 1", "ffmpeg failed"),
+        ("slow.mp4", 20, "sleep 60", "stopped after 3 s"),
+        ("slow.mp4", 999, "sleep 60", "stopped after 3 s"),
     ] {
-        let ffmpeg = failing_ffmpeg(&dir, 4, then);
-        let (_, err) = ok(&run(&dir, &args, ffmpeg.to_str()));
+        let ffmpeg = failing_ffmpeg(&dir, frames, then);
+        let (_, err) = ok(&run(&dir, &args(file), ffmpeg.to_str()));
         assert!(err.contains("cut short: it states"), "{err}");
-        assert!(err.contains("no frame is kept past 0:0"), "{err}");
+        assert!(err.contains("no frame is kept past "), "{err}");
         assert!(err.contains(why), "{err}");
     }
+    let at_end = failing_ffmpeg(&dir, 999, "echo 'Invalid data found' >&2; exit 1");
+    for file in ["cut.mp4", "slow.mp4"] {
+        let (_, err) = ok(&run(&dir, &args(file), at_end.to_str()));
+        assert_eq!(err.matches("warning").count(), 1, "{err}");
+    }
+    // Failing there with no damage told, it is not the end that failed it.
+    let mute = failing_ffmpeg(&dir, 998, "exit 1");
+    let told =
+        r#"{ ffmpeg "$@" 2>&1 >&3 | grep --line-buffered -E '^(frame:|lavfi)' >&2; } 3>&1 |"#;
+    let script = std::fs::read_to_string(&mute).unwrap();
+    std::fs::write(&mute, script.replace("ffmpeg \"$@\" |", told)).unwrap();
+    let (_, err) = ok(&run(&dir, &args("cut.mp4"), mute.to_str()));
+    assert!(err.contains("ffmpeg failed: exit status: 1"), "{err}");
 }
 
 /// What keeps the picture from being read is said once, with why.

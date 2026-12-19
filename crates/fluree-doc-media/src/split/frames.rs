@@ -181,8 +181,9 @@ pub struct FrameReport {
     pub error: Option<String>,
     /// It ended before the video did: the frames kept are the ones before.
     pub cut_short: bool,
-    /// It did before the last pictures there are, so that what ended it is
-    /// not where its file ends, and pictures there are were not looked at.
+    /// It did for another reason than damage where its file ends: it was
+    /// stopped, it failed with no error told of what it decoded, or pictures
+    /// there are, further than two frames kept may be apart, were not looked at.
     /// As [`FrameReport::cut_short`] where its pictures are not listed.
     pub cut_inside: bool,
     /// Where the video stopped being looked at, past
@@ -289,6 +290,13 @@ fn select_within(
         }
     });
     let stopped_ms = full_ms.or(run.stopped_ms);
+    // The damage where a file ends is told, and the pictures before it given.
+    let at_end = matches!(run.error, Some(ffmpeg::Error::Failed(_)))
+        && run.damage.0 > 0
+        && inside_ms.is_some()
+        && out
+            .last()
+            .is_some_and(|f| f.time_ms + o.max_gap_ms >= end_ms);
     // What comes after a failure is not seen: the last is an instant.
     let end_ms = match run.error {
         Some(_) => 0,
@@ -304,8 +312,7 @@ fn select_within(
         decode_errors,
         errors_inside,
         cut_short: run.error.is_some(),
-        cut_inside: run.error.is_some()
-            && inside_ms.is_none_or(|t| out.last().is_none_or(|f| f.time_ms < t)),
+        cut_inside: run.error.is_some() && !at_end,
         error: run.error.map(|e| e.to_string()).or(unwritten).or(last),
         stopped_at_ms: stopped_ms,
     };
