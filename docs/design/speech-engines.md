@@ -191,10 +191,12 @@ processes doing nothing but counting. The text is the same in every run.
 whisper.cpp's threads share each step and spin until the last is done: where a
 core is taken from one, all wait. Past four, threads gain a seventh on an idle
 machine and lose everything on a full one, so the default is **half the cores,
-four at most**, and **two** where a batch reads other documents at once. The
-8-bit small was timed while other work shared the machine (load average 13 to
-19), at two to eight threads, with and without 4 busy processes: 22 to 47 s,
-eight threads the fastest with them and no faster without.
+four at most**. The 8-bit small gains more from eight: 13.1 s against 17.3 s
+with four, a quarter less, on the idle machine (2026-12-19).
+
+One recording is heard at a time, so a batch of recordings keeps that default:
+its other workers wait for their turn. Where it reads other files too, whose
+work takes the cores, it is **two**.
 Nothing here tells what a machine of another size does: `whisper.threads`
 sets it.
 

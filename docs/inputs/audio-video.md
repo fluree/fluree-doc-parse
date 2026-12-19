@@ -689,7 +689,7 @@ the same rule.
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
 | `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it: an opening of music can then have the whole recording heard in another language. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
-| `whisper.threads` | the threads whisper.cpp uses, 1 to 64 (default half the cores, at most 4, and at most 2 in a batch that reads other documents at once). More are a little faster on an idle machine and nearly stop on a busy one, whisper.cpp's threads spinning while they wait for each other ([measured](../design/speech-engines.md#threads)). The detector takes one |
+| `whisper.threads` | the threads whisper.cpp uses, 1 to 64 (default half the cores, at most 4, and at most 2 in a batch that reads other files than recordings at once). More are a little faster on an idle machine and nearly stop on a busy one, whisper.cpp's threads spinning while they wait for each other ([measured](../design/speech-engines.md#threads)). The detector takes one |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240): one whose container states more is refused, one that runs past it unstated is heard to there (`SoundPastLimit`) |
 
@@ -728,14 +728,18 @@ films](../design/ffmpeg.md#reading-the-text-of-frames):
   (`--ocr-words`) are judged by the line they are on;
 - a text of under six letters read in one frame, and not in the frames within
   four seconds of it, is dropped, unless it is a number in itself: `19:45`,
-  `€1,250,000` and `5%` are kept, `47158` is not;
+  `€1,250,000` and `5%` are kept, `47158` is not. Nor is a number that runs: a
+  clock, a timecode, a timer or a price alone on its line, where a frame within
+  four seconds shows another written the same but for its figures. It is read
+  where it stops, in two frames running;
 - the same text in one frame after another is **one element**, in the words read
   most often; up to four seconds without it do not end it. Texts are compared
   word by word, and the same one is read with **one letter otherwise in words of
   five letters or more**: `Martina Keller` and `Martino Keller` are one text,
   `John` and `Joan`, `Step 1` and `Step 2`, `Option A` and `Option B` are two.
   In Chinese, Japanese, Thai, Lao, Burmese and Khmer, written without spaces,
-  each character is a word, so a caption with another character is another.
+  each character is a word, so a caption with another character is another,
+  unless one frame alone reads it so right after a caption that stays.
   Words an engine joins or splits (`Good morning`, `Goodmorning`) are the same;
 - a reading in **one frame alone, among those of another text**, a fifth of its
   characters or less read otherwise, is that text misread. Two captions of one
@@ -822,7 +826,10 @@ The sound is decoded by [the ffmpeg you install](#ffmpeg), which Whisper
 always needs: every container in the [table above](#formats), and every codec
 that ffmpeg reads, Opus, HE-AAC, AC-3, DTS and WMA among them. It is made
 16 kHz mono, its channels mixed into one, a stretch the container leaves
-empty kept as silence so that times stay the recording's. Of several sound
+empty kept as silence so that times stay the recording's. Sound that starts
+late is timed so in every container but an Ogg of Vorbis, or of several
+streams: what starts late there is timed from 0, and said to be shorter than
+it states. Of several sound
 tracks [the one chosen](#several-sound-tracks) is heard.
 
 Errors ffmpeg reports while decoding are counted (`SoundDamaged`); a file
