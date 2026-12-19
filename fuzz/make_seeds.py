@@ -287,6 +287,11 @@ def xps() -> list[tuple[str, bytes]]:
         '<Glyphs OriginX="0" OriginY="140" FontRenderingEmSize="11" UnicodeString="Alpha"/>'
         '<Glyphs OriginX="200" OriginY="140" FontRenderingEmSize="11" UnicodeString="42"/>'
         '<Glyphs OriginX="0" OriginY="160" FontRenderingEmSize="11" BidiLevel="1" UnicodeString="שלום"/>'
+        # A picture beside the text, which no crop of the page is cut from:
+        # a figure, its image read whole.
+        '<Path AutomationProperties.Name="Seed logo" Data="M 0,200 L 120,200 L 120,290 L 0,290 Z">'
+        '<Path.Fill><ImageBrush ImageSource="/Resources/img.png" Viewbox="0,0,8,6" ViewboxUnits="Absolute" '
+        'Viewport="0,200,120,90" ViewportUnits="Absolute"/></Path.Fill></Path>'
         "</Canvas></FixedPage>"
     ).encode()
     page2 = (
@@ -311,7 +316,10 @@ def xps() -> list[tuple[str, bytes]]:
 def epub() -> list[tuple[str, bytes]]:
     """A book of two chapters read in the spine's order, not the manifest's,
     one under an escaped name, a page the spine skips (`linear="no"`), a
-    cover that is no page, and the package's title, creators and dates."""
+    cover that is no page, and the package's title, creators and dates.
+    Its pages draw a picture twice, by a source relative to the page and
+    one from the package's root, and name images it does not hold: one
+    past its root, one on the web."""
     container = (
         '<?xml version="1.0"?><container version="1.0" '
         'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
@@ -342,12 +350,15 @@ def epub() -> list[tuple[str, bytes]]:
     one = page.format(
         "One",
         "<h1>Chapter One</h1><p>The pilot starts in <em>May</em>.</p>"
-        "<ul><li>sign the order</li><li>book the kickoff</li></ul>",
+        "<ul><li>sign the order</li><li>book the kickoff</li></ul>"
+        '<p>The site <img src="../images/site%20plan.png" alt="Site plan"/></p>'
+        '<p><img src="../../../etc/passwd"/><img src="https://example.org/a.png"/></p>',
     )
     two = page.format(
         "Two",
         "<h1>Chapter Two</h1><p>It runs to June.</p><table><tr><th>Region</th>"
-        "<th>Amount</th></tr><tr><td>North</td><td>12</td></tr></table>",
+        "<th>Amount</th></tr><tr><td>North</td><td>12</td></tr></table>"
+        '<div><img src="/OEBPS/images/site plan.png"/></div>',
     )
     parts = [
         ("mimetype", b"application/epub+zip"),
@@ -357,13 +368,16 @@ def epub() -> list[tuple[str, bytes]]:
         ("OEBPS/text/chapter two.xhtml", two.encode()),
         ("OEBPS/text/note.xhtml", page.format("Note", "<p>A footnote page.</p>").encode()),
         ("OEBPS/images/cover.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        ("OEBPS/images/site plan.png", png(8, 6)),
     ]
     return [("seed.epub", zipped(parts, stored_first=True))]
 
 
 def mhtml() -> list[tuple[str, bytes]]:
-    """A page as Chrome saves one, with its image and a frame; and a
-    workbook as Excel saves one, a frameset whose sheets are its frames."""
+    """A page as Chrome saves one, its image drawn twice (by its address and
+    by its id), one it does not hold, and a frame; and a workbook as Excel
+    saves one, a frameset whose sheets are its frames, one drawing a picture
+    beside it whose declared type is not its own."""
 
     def archive(head: list[str], parts: list[tuple[list[str], str]]) -> bytes:
         lines = [*head, "MIME-Version: 1.0",
@@ -377,10 +391,11 @@ def mhtml() -> list[tuple[str, bytes]]:
           "Content-Transfer-Encoding: quoted-printable", "Content-Location: https://example.com/rates"],
          "<!DOCTYPE html><html><head><title>Rates</title></head><body><h1>Caf=C3=A9 rates</h1>"
          '<p>Opens <a href=3D"https://example.com/m=\r\nay">in May</a>.</p><ul><li>One<li>Two</ul>'
-         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
+         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><img src=3D"cid:x@mhtml.blink">'
+         '<img src=3D"/gone.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
          "</iframe></body></html>"),
         (["Content-Type: image/png", "Content-Transfer-Encoding: base64",
-          "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
+          "Content-ID: <x@mhtml.blink>", "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
         (["Content-Type: text/html", "Content-ID: <frame-B@mhtml.blink>"], "<p>An advertisement</p>"),
     ]
     book = [
@@ -391,7 +406,9 @@ def mhtml() -> list[tuple[str, bytes]]:
           "Content-Transfer-Encoding: base64"],
          base64.b64encode("<table><tr><th>Site<th>Coût<tr><td>Leeds<td>12</table>".encode("cp1252")).decode()),
         (["Content-Location: file:///C:/A1/Book1_files/sheet002.htm", "Content-Type: text/html"],
-         "<p>Second sheet</p>"),
+         '<p>Second sheet</p><img src="image001.gif" alt="Chart">'),
+        (["Content-Location: file:///C:/A1/Book1_files/image001.gif", "Content-Type: image/gif",
+          "Content-Transfer-Encoding: base64"], base64.b64encode(png()).decode()),
     ]
     blink = ["From: <Saved by Blink>", "Snapshot-Content-Location: https://example.com/rates",
              "Subject: =?utf-8?Q?Rates?=", "Date: Fri, 17 Jul 2026 18:48:00 -0000"]

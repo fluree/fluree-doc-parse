@@ -285,7 +285,9 @@ nothing, and never reads the document short:
   are kept whole. Spent before the tables' copies,
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
-  `.docx`'s, an `.xlsx`'s, a `.ppt`'s, an e-mail's), by OCR or a model:
+  `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
+  file's, an EPUB's, a web archive's, an e-mail's, and an XPS document's that no crop of its
+  page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
   the pictures before it, left, in the order they are first drawn (a
@@ -295,8 +297,9 @@ nothing, and never reads the document short:
   counted on stderr with `--max-memory` to raise it, and no model is
   sent it; the document and the pictures before it are kept. Each picture
   spent from a budget of its own, a document of 256 pictures could take
-  256 times what one document may. An XPS document's pictures are read
-  into its pages, and spent with them, as above. 24 pages of a
+  256 times what one document may. An XPS document's pictures a page's
+  own crop is cut from (a page that is a picture, a raster region of a
+  page of text) are read into its pages, and spent with them, as above. 24 pages of a
 ruled table of 40 rows, each a header of three 46-character names, read in
 2 MiB as Markdown and the text, and to page 15 as DoCO. Only DoCO makes
 these copies: converted to text, a value merged down is counted once a row,
@@ -513,7 +516,9 @@ read: a 9 KB `.docx` whose three main parts each declared 1.3 GB for 1 MB
 was refused under a 3 GB address space as though it were that large. The parts read beside the document (relationships, core
 properties, settings, notes, comments) have a bound of their own, 64 MiB.
 A document whose relationships pass it is refused, naming the part: read
-as none, its headers, notes and pictures were left out without a word.
+as none, its headers, notes and pictures were left out without a word. So
+is one whose relationships' targets, each resolved against its part's
+directory, come to more than 64 MiB together, in any one part.
 The core properties past it are read as saying nothing.
 
 What an `.xlsx` keeps of its parts while its sheets are read is spent as
@@ -561,13 +566,16 @@ size and by bounds of its own:
   attached in it, down to 8 levels, is written back as an `.eml` of its own,
   its body and files in base64 at 76 characters a line, so that it reaches its
   reader as a forwarded message does: what a message nested 8 levels deep
-  carries is written about twelve times its size into the outermost one,
-  (4/3 × 78/76)^8. A message's own body is read before the files it carries,
-  the outermost's made into its elements, so that the messages it forwards
-  take what it leaves rather than leave it no room and the message refused.
-  What a message attached whole holds, its header, its body and each of its
-  files, is spent from the message's budget as it is read, at the most it
-  comes to be held at once: in base64 in its own `.eml` and in that of each
+  carries is written about twelve times its size into the outermost one, (4/3
+  × 78/76)^8. The streams may share their bytes in the file: a message whose
+  streams come to more than twice its file is refused. The bytes read are
+  counted, not the size a stream states: one that states more than it holds is
+  left out, and said so. A message's own body is read before the files it
+  carries, the outermost's made into its elements, so that the messages it
+  forwards take what it leaves rather than leave it no room and the message
+  refused. What a message attached whole holds, its header, its body and each
+  of its files, is spent from the message's budget as it is read, at the most
+  it comes to be held at once: in base64 in its own `.eml` and in that of each
   message it is in, up to the one the outermost carries, whose writing holds
   it twice. What does not fit is left out before more is read (said in
   `Email::left_out`): its body, a file, or the message whose header alone does
@@ -580,14 +588,14 @@ size and by bounds of its own:
   message deeper down, that a smaller budget leaves out takes the room of
   several that come after. Of trees of alike messages four to eight deep, two
   forwarded in each, over budgets from 128 KiB up, each a tenth larger than
-  the last, one kept at least 81% as many messages as any smaller one, and as
-  many of their bodies, where they carry no file, and 43% where each carries
-  one of 4 KB. An `.eml` is spent at its size while it is written, and stays
-  spent while it is held; one that did not fit even so would leave out the
-  messages attached in it, from the last, then its body, then its files. What
-  a message and those attached in it leave out is said in at most 21 notes,
-  the first 20 then how many more, each message attached whole named by the
-  first 100 characters of its subject, so that a file naming thousands of
+  the last, one kept at least 80% as many messages as any smaller one, and as
+  many of their bodies, where they carry no file, and at least 42% where each
+  carries one of 4 KB. An `.eml` is spent at its size while it is written, and
+  stays spent while it is held; one that did not fit even so would leave out
+  the messages attached in it, from the last, then its body, then its files.
+  What a message and those attached in it leave out is said in at most 21
+  notes, the first 20 then how many more, each message attached whole named by
+  the first 100 characters of its subject, so that a file naming thousands of
   things it does not hold, deep in long subjects, is not said at thousands of
   times its size;
 - a `winmail.dat` is read in place, each count and length in it held to the
@@ -616,7 +624,14 @@ input's size.
 A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
 part are followed eight deep, each level looking at the bytes of the one
 above once more. Its pages are read within one budget, the archive's, each
-decoded as its turn comes, and its other parts are not decoded.
+decoded as its turn comes. A part an address may name is counted as 512 bytes
+of it, and each figure drawing one at its address's text. A part's bytes are
+decoded when it is read as a picture, one at a time, at most 64 MiB of them
+and within what one document may have read of its pictures, as a book's are;
+no other part is decoded. An image's source is made absolute from a directory
+of at most 1 KiB: from a longer one, only sources written whole or from the
+root (`/x.png`) of a host no longer are found. A page's frames and the links
+between them are read from a longer one, each copy of it made counted.
 
 ## Files an e-mail carries
 

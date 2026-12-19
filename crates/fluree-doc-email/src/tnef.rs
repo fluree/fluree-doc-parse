@@ -42,7 +42,7 @@ pub fn is_tnef(bytes: &[u8]) -> bool {
 }
 
 pub fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
-    let m = Object::message(bytes)
+    let m = Object::message(bytes, Of::File)
         .ok_or_else(|| EmailError::Msg("it is cut short or damaged".into()))?;
     let mut read = Read::of(&m, "tnef", reading);
     if read.header.is_empty()
@@ -142,7 +142,10 @@ struct Object<'a> {
     fixed: HashMap<u16, [u8; 8]>,
     /// The values that state their length, by id and type.
     sized: HashMap<(u16, u16), &'a [u8]>,
-    codepage: &'static Encoding,
+    /// The page the stream states its 8-bit strings are in
+    /// (`attOemCodepage`), its recipients' and files' with them.
+    container: Option<&'static Encoding>,
+    pages: Pages,
     /// A message's recipients, a list of properties each.
     recipients: Reader<'a>,
     /// How many of them read, the last perhaps in part ([`End::Unknown`]).
@@ -182,11 +185,12 @@ fn passed_over(what: &str, ty: u16, then: &str) -> String {
 }
 
 impl<'a> Object<'a> {
-    fn new(codepage: &'static Encoding) -> Self {
+    fn new(container: Option<&'static Encoding>, pages: Pages) -> Self {
         Object {
             fixed: HashMap::new(),
             sized: HashMap::new(),
-            codepage,
+            container,
+            pages,
             recipients: Reader(&[]),
             recipient_rows: 0,
             attributes: Vec::new(),
@@ -196,8 +200,9 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// The message a whole stream holds.
-    fn message(bytes: &'a [u8]) -> Option<Self> {
+    /// The message a whole stream holds, its 8-bit strings read to find
+    /// their page ([`Pages::vote`]).
+    fn message(bytes: &'a [u8], of: Of) -> Option<Self> {
         if !is_tnef(bytes) {
             return None;
         }
@@ -206,10 +211,11 @@ impl<'a> Object<'a> {
             return None;
         }
         let first = |id| attributes.iter().find(|a| a.0 == id).map(|a| a.1);
-        let codepage = first(ATT_OEM_CODEPAGE)
+        let container = first(ATT_OEM_CODEPAGE)
             .and_then(|b| Reader(b).u32())
-            .map_or(encoding_rs::WINDOWS_1252, mapi::encoding);
-        let mut m = Object::new(codepage);
+            .and_then(mapi::encoding);
+        let pages = Pages::stated(&HashMap::new(), container, of);
+        let mut m = Object::new(container, pages);
         m.unread = unread;
         for (at, &(id, value)) in attributes.iter().enumerate() {
             match id {
@@ -227,7 +233,7 @@ impl<'a> Object<'a> {
                     let mut read = 0;
                     for _ in 0..rows.u32()? {
                         read += 1;
-                        let end = Object::new(codepage).properties(&mut rows)?;
+                        let end = Object::new(container, pages).properties(&mut rows)?;
                         if let End::Unknown(ty) = end {
                             // Nothing says where the next row starts.
                             let what = "a recipient's properties";
@@ -260,15 +266,36 @@ impl<'a> Object<'a> {
         // A file damaged is the whole refused, as a recipient is. Each is
         // read here only to see that it reads, and let go.
         m.attributes = attributes;
-        let reads = |f: &Range<usize>| Object::file(&m.attributes[f.clone()], codepage).is_some();
-        m.files.iter().all(reads).then_some(m)
+        m.pages = Pages::stated(&m.fixed, container, of);
+        if !m.files.iter().all(|f| m.file(f).is_some()) {
+            return None;
+        }
+        if m.pages.undecided() {
+            m.pages.vote(&m.voters());
+        }
+        Some(m)
     }
 
-    /// The file `attributes` describe, those of the message among them
-    /// passed over.
-    fn file(attributes: &[Attribute<'a>], codepage: &'static Encoding) -> Option<Self> {
-        let mut f = Object::new(codepage);
-        for &(id, value) in attributes {
+    /// The 8-bit strings that tell a message's page ([`VOTERS`]), each where
+    /// it has no UTF-16 value.
+    fn voters(&self) -> Vec<&'a [u8]> {
+        fn eight_bit<'a>(of: &Object<'a>, id: u16) -> Option<&'a [u8]> {
+            let sized = |ty| of.sized.get(&(id, ty)).copied();
+            sized(STRING8).filter(|_| sized(UNICODE).is_none())
+        }
+        let own = VOTERS.iter().filter_map(|&id| eight_bit(self, id));
+        let to = self.recipients();
+        let to = to.filter_map(|r| eight_bit(&r, DISPLAY_NAME));
+        let files = self.attachments();
+        let files = files.flat_map(|f| ATTACH_NAMES.map(|id| eight_bit(&f, id)));
+        own.chain(to).chain(files.flatten()).collect()
+    }
+
+    /// The file the attributes at `range` describe, those of the message
+    /// among them passed over.
+    fn file(&self, range: &Range<usize>) -> Option<Self> {
+        let mut f = Object::new(self.container, self.pages);
+        for &(id, value) in &self.attributes[range.clone()] {
             match id {
                 ATT_ATTACH_DATA => f.legacy(ATTACH_DATA, BINARY, value),
                 ATT_ATTACH_TITLE => f.legacy(ATTACH_FILENAME, STRING8, value),
@@ -281,6 +308,7 @@ impl<'a> Object<'a> {
                 _ => {}
             }
         }
+        f.pages = Pages::stated(&f.fixed, f.container, Of::Part(&self.pages));
         Some(f)
     }
 
@@ -391,29 +419,32 @@ impl Properties for Object<'_> {
         self.fixed.get(&id).copied()
     }
 
-    fn codepage(&self) -> &'static Encoding {
-        self.codepage
+    fn pages(&self) -> &Pages {
+        &self.pages
     }
 
     fn recipients(&self) -> impl Iterator<Item = Self> {
-        let (mut rows, codepage) = (Reader(self.recipients.0), self.codepage);
+        let mut rows = Reader(self.recipients.0);
+        let (container, pages) = (self.container, self.pages);
         // The last read may be read in part, and what follows it is not.
         (0..self.recipient_rows).map_while(move |_| {
-            let mut row = Object::new(codepage);
-            row.properties(&mut rows).map(|_| row)
+            let mut row = Object::new(container, pages);
+            row.properties(&mut rows)?;
+            row.pages = Pages::stated(&row.fixed, container, Of::Part(&pages));
+            Some(row)
         })
     }
 
     fn attachments(&self) -> impl Iterator<Item = Self> {
-        let codepage = self.codepage;
-        self.files
-            .iter()
-            .filter_map(move |f| Object::file(&self.attributes[f.clone()], codepage))
+        self.files.iter().filter_map(|f| self.file(f))
     }
 
     fn embedded(&self) -> Option<Self> {
         let object = self.sized.get(&(ATTACH_DATA, OBJECT))?;
-        Object::message(object.strip_prefix(&IID_MESSAGE)?)
+        Object::message(
+            object.strip_prefix(&IID_MESSAGE)?,
+            Of::Attached(&self.pages),
+        )
     }
 
     fn unread(&self) -> Option<&'static str> {
@@ -488,6 +519,99 @@ pub(crate) mod tests {
     /// Opens a file's attributes.
     fn opens_file() -> Vec<u8> {
         attribute(2, ATT_ATTACH_REND_DATA, &[0; 14])
+    }
+
+    /// The message that `streams`, those of a `.msg` by their paths, hold,
+    /// as a `winmail.dat`: the same properties, each in its list, under the
+    /// code page `oem` where one is stated.
+    pub fn of_msg(streams: &[(&str, Vec<u8>)], oem: Option<u32>) -> Vec<u8> {
+        stored(streams, "", 32, oem)
+    }
+
+    /// The message in the storage `dir` of `streams`, whose property stream
+    /// opens with `header_len` bytes.
+    fn stored(
+        streams: &[(&str, Vec<u8>)],
+        dir: &str,
+        header_len: usize,
+        oem: Option<u32>,
+    ) -> Vec<u8> {
+        let under = |prefix: &str| {
+            let prefix = format!("{dir}/{prefix}");
+            let mut dirs: Vec<String> = (streams.iter())
+                .filter_map(|(path, _)| {
+                    let rest = path.strip_prefix(&prefix)?;
+                    Some(format!("{prefix}{}", rest.split_once('/')?.0))
+                })
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            dirs
+        };
+        let mut out = vec![attribute(1, 0x9006, &[0, 0, 1, 0])];
+        out.extend(oem.map(|cp| {
+            let pages = [cp.to_le_bytes(), [0; 4]].concat();
+            attribute(1, ATT_OEM_CODEPAGE, &pages)
+        }));
+        let rows = under("__recip_version1.0_");
+        if !rows.is_empty() {
+            let mut table = (rows.len() as u32).to_le_bytes().to_vec();
+            table.extend(rows.iter().flat_map(|r| properties_in(streams, r, 8)));
+            out.push(attribute(1, ATT_RECIPIENT_TABLE, &table));
+        }
+        let own = properties_in(streams, dir, header_len);
+        out.push(attribute(1, ATT_MESSAGE_PROPS, &own));
+        for file in under("__attach_version1.0_") {
+            out.push(opens_file());
+            let properties = properties_in(streams, &file, 8);
+            out.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        stream(&out)
+    }
+
+    /// The list of the properties in the storage `dir` of `streams`, a
+    /// message attached whole among them.
+    fn properties_in(streams: &[(&str, Vec<u8>)], dir: &str, header_len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let object = format!("{dir}/__substg1.0_{ATTACH_DATA:04X}{OBJECT:04X}");
+        let inside = format!("{object}/");
+        if streams.iter().any(|(path, _)| path.starts_with(&inside)) {
+            let inner = stored(streams, &object, 24, None);
+            out.push(sized(
+                ATTACH_DATA,
+                OBJECT,
+                &[&IID_MESSAGE[..], &inner].concat(),
+            ));
+        }
+        for (path, bytes) in streams {
+            let Some(name) = path.strip_prefix(dir).and_then(|p| p.strip_prefix('/')) else {
+                continue;
+            };
+            if name == "__properties_version1.0" {
+                for rec in bytes[header_len.min(bytes.len())..].chunks_exact(16) {
+                    // Not a named one, whose name the list would hold.
+                    if u16::from_le_bytes([rec[2], rec[3]]) >= 0x8000 {
+                        continue;
+                    }
+                    let size = match u16::from_le_bytes([rec[0], rec[1]]) {
+                        0x0002 | 0x0003 | 0x000B => 4,
+                        0x0040 => 8,
+                        // A string's, which says its length alone.
+                        _ => continue,
+                    };
+                    out.push([&rec[..4], &rec[8..8 + size]].concat());
+                }
+            } else if let Some(tag) = (name.strip_prefix("__substg1.0_"))
+                .filter(|t| t.len() == 8)
+                .and_then(|t| u32::from_str_radix(t, 16).ok())
+            {
+                let (id, ty) = ((tag >> 16) as u16, tag as u16);
+                if id < 0x8000 && [STRING8, UNICODE, BINARY].contains(&ty) {
+                    out.push(sized(id, ty, bytes));
+                }
+            }
+        }
+        list(&out)
     }
 
     /// What Outlook sends as `winmail.dat`: a body in rich text only, two
@@ -608,6 +732,56 @@ pub(crate) mod tests {
         let inner = parse(&fwd.bytes).unwrap();
         assert_eq!(inner.info.title.as_deref(), Some("Kickoff"));
         assert_eq!(inner.elements[1].text, "See you Tuesday.");
+    }
+
+    #[test]
+    fn the_code_page_a_stream_states_comes_before_its_messages() {
+        use encoding_rs::{UTF_8, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252};
+        let russian = "Отчёт за июль";
+        let german = "Grüße aus Köln";
+        for (oem, cpid, locale, page, text) in [
+            // Over a page its properties state, and its language's.
+            (Some(1251), 65001, None, WINDOWS_1251, russian),
+            (Some(1251), 1252, Some(1031), WINDOWS_1251, russian),
+            (Some(1252), 1251, Some(1049), WINDOWS_1252, german),
+            (Some(65001), 1252, Some(1031), UTF_8, german),
+            // One that reads the strings not whole: its language's is.
+            (Some(65001), 1251, Some(1031), WINDOWS_1252, german),
+            // One unknown, the system's (0), or UTF-16's states none: the
+            // properties', then the language's.
+            (Some(437), 1251, None, WINDOWS_1251, russian),
+            (Some(0), 1250, Some(1033), WINDOWS_1250, "Dział sprzedaży"),
+            (Some(1200), 0, Some(1049), WINDOWS_1251, russian),
+            (None, 1251, None, WINDOWS_1251, russian),
+        ] {
+            let bytes = || page.encode(text).0.into_owned();
+            let mut properties = vec![long(INTERNET_CPID, cpid)];
+            properties.extend(locale.map(|l| long(MESSAGE_LOCALE, l)));
+            let to = [
+                &1u32.to_le_bytes()[..],
+                &list(&[sized(DISPLAY_NAME, STRING8, &bytes())]),
+            ];
+            let stated = oem.map(|cp: u32| attribute(1, ATT_OEM_CODEPAGE, &cp.to_le_bytes()));
+            let attributes = [
+                attribute(1, ATT_SUBJECT, &bytes()),
+                attribute(1, ATT_BODY, &bytes()),
+                attribute(1, ATT_RECIPIENT_TABLE, &to.concat()),
+                attribute(1, ATT_MESSAGE_PROPS, &list(&properties)),
+                opens_file(),
+                attribute(2, ATT_ATTACH_TITLE, &bytes()),
+                attribute(2, ATT_ATTACH_DATA, b"x"),
+            ];
+            let all: Vec<Vec<u8>> = stated.into_iter().chain(attributes).collect();
+            let email = parse(&stream(&all)).unwrap();
+            let head = email.elements[0].message.as_deref().unwrap();
+            let read = [
+                head.subject.as_deref(),
+                Some(email.elements[1].text.as_str()),
+                head.to[0].name.as_deref(),
+                email.attachments[0].info.filename.as_deref(),
+            ];
+            assert_eq!(read, [Some(text); 4], "{oem:?} {cpid} {locale:?}");
+        }
     }
 
     #[test]
@@ -1447,7 +1621,7 @@ pub(crate) mod tests {
     /// it keeps at least three quarters as many, and as many of their
     /// bodies, as any smaller one where they carry no file, and two fifths
     /// where each carries one: the least measured, four to eight deep over
-    /// budgets a tenth apart, were 81% and 43%. Of any tree it is not so: a
+    /// budgets a tenth apart, were 80.6% and 42.9%. Of any tree it is not so: a
     /// message forwarding one with a file of 300 KB, then 40 each with a
     /// body of 19 KB, keeps 21 of their bodies under 704 KiB, the file left
     /// out, and 9 under 720 KiB, the file kept.

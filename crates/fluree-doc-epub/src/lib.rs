@@ -27,6 +27,15 @@
 //!   `publication` or of none, and `dcterms:modified` the modification
 //!   date, or else the first real `dc:date` of event `modification`.
 //!   OEB 1's form (`dc-metadata`, `dc:Title`) is read as well.
+//! * **Pictures**: an image a page draws (`<img src>`, an SVG `<image>`) is a
+//!   `doco:Figure` where the HTML reader draws it, its alternative text its
+//!   text, numbered through the book (`figure-0-<n>`, past any id a page
+//!   names itself), and listed as
+//!   [`Media`] by the part its source names from the page's own directory
+//!   ([`fluree_doc_ooxml::href_part`]), for a caller to read as a DOCX's
+//!   pictures are read. A source naming anything outside the package (a
+//!   URL, a path climbing above its root) is listed as such, and never
+//!   read; one whose bytes it holds itself (`data:`) is no figure.
 //! * **Provenance** is `epub`; the evidence is the HTML reader's.
 //!
 //! No geometry and no pages: `bbox` is `None` and `page` is 0, as for HTML.
@@ -40,8 +49,12 @@
 //! [`MAX_SPINE_ITEMS`] pages are read.
 
 use fluree_doc_model::budget::{Budget, Limit, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element};
-use fluree_doc_ooxml::{attr, local, resolve_part, Package, MAX_XML_BYTES};
+use fluree_doc_model::{DocumentInfo, Element, Media};
+use fluree_doc_ooxml::{attr, local, resolve_part, MAX_XML_BYTES};
+/// The opened package [`parse_package_within`] reads, and the bytes of an
+/// image part it lists, whole or only its first, as the DOCX reader gives
+/// them.
+pub use fluree_doc_ooxml::{read_media, read_media_head, Package};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::{HashMap, HashSet};
@@ -126,6 +139,9 @@ pub struct Epub {
     /// What its spine and its metadata name and this reader leaves out, in
     /// words.
     pub left_out: Vec<&'static str>,
+    /// The images its pages draw, each a figure among `elements`, with
+    /// where its image is.
+    pub media: Vec<Media>,
 }
 
 /// Read a book: its pages' elements and what it declares.
@@ -136,6 +152,12 @@ pub fn parse(bytes: &[u8]) -> Result<Epub, EpubError> {
 /// [`parse`], spending from `budget`, the book's.
 pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError> {
     let mut pkg = Package::open(bytes).map_err(EpubError::Zip)?;
+    parse_package_within(&mut pkg, budget)
+}
+
+/// [`parse_within`] of an opened package, whose image parts a caller
+/// reads from it ([`read_media`]).
+pub fn parse_package_within(pkg: &mut Package<'_>, budget: &mut Budget) -> Result<Epub, EpubError> {
     // Both decoded as a page is: they are XML, which may declare another
     // encoding than UTF-8.
     let container = pkg
@@ -151,7 +173,9 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
             "{opf_path}: its spine names no page"
         )));
     }
-    let encrypted = encrypted_parts(&mut pkg);
+    let encrypted = encrypted_parts(pkg);
+    let names = fluree_doc_ooxml::PartNames::new(pkg);
+    let mut pictures = fluree_doc_html::Pictures::default();
     let dir = opf_path.rsplit_once('/').map_or("", |(d, _)| d);
     let mut elements: Vec<Element> = Vec::new();
     let mut left = LeftOut::default();
@@ -185,8 +209,15 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
         drop(page);
         // XML, whatever its media type says: EPUB has no other HTML.
         let src = fluree_doc_html::xhtml(&src, budget)?;
-        fluree_doc_html::parse_after(&mut elements, &src, budget)?;
+        let read = fluree_doc_html::parse_with_images_within(&src, budget)?;
+        // Each image it draws, by the part its source names from the
+        // page's directory.
+        let page_dir = part.rsplit_once('/').map_or("", |(d, _)| d);
+        pictures.append(&mut elements, read, |src| {
+            names.href(page_dir, src, true, budget)
+        })?;
     }
+    let media = pictures.name(&mut elements);
     left.past_the_cap = book.spine.len() > MAX_SPINE_ITEMS;
     left.creators_past_the_cap = book.creators_past_the_cap;
     for e in &mut elements {
@@ -196,6 +227,7 @@ pub fn parse_within(bytes: &[u8], budget: &mut Budget) -> Result<Epub, EpubError
         elements,
         info: book.info,
         left_out: left.named(),
+        media,
     })
 }
 

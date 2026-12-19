@@ -87,12 +87,13 @@ pub struct Email {
     /// and its pictures are bounded together.
     pub budget: Budget,
     /// What the file holds that is not read, in words: an Outlook message's
-    /// body whose RTF does not read, or an attachment it names and does not
-    /// hold (a file kept online). For a caller to say, rather than have it
-    /// lost without a word. Of an Outlook message, with what the messages
-    /// attached whole in it leave out, the first 20 are said and the rest
-    /// counted (`and 12 more`); a message attached whole is named by the
-    /// first 100 characters of its subject.
+    /// body, attachment or recipient whose data does not read, or an
+    /// attachment it names and does not hold (a file kept online). For a
+    /// caller to say, rather than have it lost without a word. Of an Outlook
+    /// message, with what the messages attached whole in it leave out, the
+    /// first 20 are said and the rest counted (`and 12 more`); a file, a
+    /// recipient and a message are named by the first 100 characters of
+    /// their name or subject.
     pub left_out: Vec<String>,
 }
 
@@ -216,7 +217,8 @@ pub enum EmailError {
     /// A compound file that is not an Outlook message, or one, or a
     /// `winmail.dat`, that could not be read.
     Msg(String),
-    /// A body that makes more than one document may.
+    /// A body that makes more than one document may, or an Outlook message
+    /// whose streams come to more than twice its file.
     TooLarge(TooLarge),
 }
 
@@ -225,7 +227,7 @@ impl std::fmt::Display for EmailError {
         match self {
             Self::NotAnEmail => write!(f, "not an email: no message headers"),
             Self::Msg(e) => write!(f, "not a readable Outlook message: {e}"),
-            Self::TooLarge(e) => write!(f, "email too large: its body, {e}"),
+            Self::TooLarge(e) => write!(f, "email too large: {e}"),
         }
     }
 }
@@ -284,8 +286,9 @@ pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
 /// a file to read. Of an Outlook message, not always what [`parse`] lists:
 /// [`parse`] makes the body into elements before it reads the files, and
 /// the messages attached whole take what the body leaves of the budget, so
-/// one whose body takes much of it keeps less of them there than here.
-pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailError> {
+/// one whose body takes much of it keeps less of them there than here. With
+/// the files, [`Email::left_out`], of this reading.
+pub(crate) fn attachments_of(bytes: &[u8]) -> Result<(Vec<AttachedFile>, Vec<String>), EmailError> {
     let mut read = read(bytes, Reading::Files)?;
     if let Body::Html(html) = &read.body {
         match fluree_doc_html::cid_ids_within(html, &mut read.budget) {
@@ -295,7 +298,7 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<Vec<AttachedFile>, EmailErr
     }
     read_set_aside(&mut read);
     mark_shown(&mut read);
-    Ok(read.attachments)
+    Ok((read.attachments, read.left_out.into_vec()))
 }
 
 /// Read the HTML versions the body is not for the images they show: shown
@@ -339,7 +342,7 @@ pub(crate) struct Read {
     /// [`fluree_doc_html::CidIds`]).
     pub around: Vec<String>,
     /// [`Email::left_out`].
-    pub left_out: Vec<String>,
+    pub left_out: mapi::LeftOut,
     pub provenance: &'static str,
     /// The elements of a formatted body, and how many cited quotations
     /// enclose each, where the reader made them before reading the files
@@ -366,13 +369,10 @@ impl Read {
             shown_unread: false,
             budget,
             around: Vec::new(),
-            left_out: Vec::new(),
+            left_out: m.left_out,
             provenance,
             formatted: None,
         };
-        // What it leaves out, bounded with what the messages in it do; a
-        // body that does not read adds to it as it is made.
-        let mut notes = m.left_out;
         // The body is made into elements before the files are read: the
         // `.eml`s written of the messages attached whole in it stay spent
         // while they are held, and take what the body leaves, rather than
@@ -385,9 +385,7 @@ impl Read {
             // files are not read for nothing.
             let refused = made.is_err();
             read.formatted = Some(made);
-            notes.extend(std::mem::take(&mut read.left_out));
             if refused {
-                read.left_out = notes.into_vec();
                 return read;
             }
         }
@@ -397,12 +395,11 @@ impl Read {
             properties,
             0,
             &mut read.budget,
-            &mut notes,
+            &mut read.left_out,
             &mut nested,
             &mut ahead,
         );
-        notes.extend(properties.unread().map(String::from));
-        read.left_out = notes.into_vec();
+        read.left_out.extend(properties.unread().map(String::from));
         read
     }
 }
@@ -438,7 +435,7 @@ fn formatted(body: &Body, read: &mut Read) -> Result<Formatted, EmailError> {
     match body {
         Body::Html(html) => {
             let (els, depths, ids) = fluree_doc_html::parse_message_within(html, &mut read.budget)
-                .map_err(EmailError::TooLarge)?;
+                .map_err(|e| EmailError::TooLarge(e.within("its HTML body,")))?;
             read.shown.extend(ids.shown);
             read.around.extend(ids.around);
             Ok((els, depths))
@@ -446,9 +443,14 @@ fn formatted(body: &Body, read: &mut Read) -> Result<Formatted, EmailError> {
         Body::Rtf(rtf) => {
             let mut els = match fluree_doc_rtf::parse_within(rtf, &mut read.budget) {
                 Ok((els, _)) => els,
-                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => return Err(EmailError::TooLarge(e)),
+                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => {
+                    return Err(EmailError::TooLarge(e.within("its rich text body,")))
+                }
                 Err(e) => {
-                    read.left_out.push(mapi::unread_body(&e));
+                    // Made once its recipients are read, each of which may
+                    // have lost something, the body is said first all the
+                    // same: it is what matters most.
+                    read.left_out.push_first(mapi::unread_body(&e));
                     Vec::new()
                 }
             };
@@ -612,12 +614,13 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
             creators: own.from.iter().map(|m| m.display()).collect(),
             created: own.date.clone(),
             modified: None,
+            ..Default::default()
         },
         attachments: read.attachments,
         media,
         media_at,
         budget: read.budget,
-        left_out: read.left_out,
+        left_out: read.left_out.into_vec(),
     })
 }
 

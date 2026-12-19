@@ -31,7 +31,9 @@ no positions, and its text cannot tell the screen's title from the page's
 own, a cover's title drawn in outlines (no text layer) or a caption that
 repeats the screen's name.
 
-An image a DOCX, an XLSX or an e-mail places in its flow has no page: its
+An image a document places in its flow (a DOCX, an XLSX, a PPTX or
+`.ppt`, an OpenDocument file, an EPUB, a web archive, an e-mail; an XPS
+document's picture no crop of its page is cut from) has no page of its own: its
 crop name is `m{n}` (`m{n}_{k}` for a figure's later images), the name
 `render-routed` gives its crop, `{stem}_m{n}.png`. Its reading is read as a
 whole page's is, its headings read as paragraphs as a pasted screen's are,

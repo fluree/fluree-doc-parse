@@ -501,11 +501,13 @@ impl<'a> Reader<'a> {
                 return;
             }
             "annotation" => {
-                let author = self.atn_author.trim().to_string();
-                let label = if author.is_empty() {
-                    String::new()
-                } else {
-                    format!("{author}:")
+                // Its author is written before it, and is that comment's
+                // alone: one that names none does not take the last one's.
+                self.flush_bytes();
+                let author = std::mem::take(&mut self.atn_author);
+                let label = match author.trim() {
+                    "" => String::new(),
+                    author => format!("{author}:"),
                 };
                 self.open_flow("comment", label);
                 return;

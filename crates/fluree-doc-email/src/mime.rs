@@ -2,21 +2,35 @@
 //! and the text in it.
 
 use encoding_rs::Encoding;
+use std::collections::HashMap;
 
 /// A message's or a part's header fields, in order, values unfolded but
 /// otherwise as written.
 #[derive(Debug, Default)]
-pub struct Headers(Vec<(String, String)>);
+pub struct Headers {
+    fields: Vec<(String, String)>,
+    /// The first `Content-Location` with none of the whitespace its folds
+    /// put in it, where it is folded.
+    joined_location: Option<String>,
+}
 
 impl Headers {
     pub fn parse(text: &str) -> Headers {
         let mut out: Vec<(String, String)> = Vec::new();
+        let mut joined_location: Option<String> = None;
+        // Whether the field above is the first `Content-Location`.
+        let mut in_location = false;
         for line in text.lines() {
             // A line that starts with whitespace continues the field above:
             // unfolding removes the line break and keeps the whitespace.
             if line.starts_with([' ', '\t']) {
-                if let Some(last) = out.last_mut() {
-                    last.1.push_str(line);
+                if let Some((_, value)) = out.last_mut() {
+                    if in_location {
+                        let joined = joined_location.get_or_insert_with(|| value.clone());
+                        joined.truncate(joined.trim_end().len());
+                        joined.push_str(line.trim_start());
+                    }
+                    value.push_str(line);
                 }
                 continue;
             }
@@ -29,21 +43,33 @@ impl Headers {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 continue;
             }
+            let location = |name: &str| name.eq_ignore_ascii_case("content-location");
+            in_location = location(name) && !out.iter().any(|(n, _)| location(n));
             out.push((name.to_string(), value.to_string()));
         }
-        Headers(out)
+        Headers {
+            fields: out,
+            joined_location,
+        }
+    }
+
+    /// The `Content-Location` read as if its folds had put whitespace in an
+    /// address that holds none (RFC 2557, 4.4.1), where it is folded: one
+    /// folded at a space of its own is what [`Self::get`] gives.
+    pub fn joined_location(&self) -> Option<&str> {
+        self.joined_location.as_deref().map(str::trim)
     }
 
     /// The first field of this name, trimmed. Names are case-insensitive.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0
+        self.fields
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.trim())
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.fields.len()
     }
 }
 
@@ -173,12 +199,23 @@ pub struct Params {
     list: Vec<(String, String)>,
 }
 
+/// One writing of a parameter: whole, or a section of it (RFC 2231).
+#[derive(Debug)]
+struct Part {
+    section: Option<u32>,
+    /// Percent-encoded, in the charset the first section names.
+    extended: bool,
+    value: String,
+}
+
 impl Params {
     pub fn parse(field: &str) -> Params {
         let mut pieces = split_unquoted(field, ';').into_iter();
         let value = pieces.next().unwrap_or_default().trim().to_lowercase();
-        // (name, section, extended, value) before RFC 2231 reassembly.
-        let mut raw: Vec<(String, Option<u32>, bool, String)> = Vec::new();
+        // Each name with its parts, in the order first written, before
+        // RFC 2231 reassembly.
+        let mut named: Vec<(String, Vec<Part>)> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
         for piece in pieces {
             let Some((name, v)) = piece.split_once('=') else {
                 continue;
@@ -197,24 +234,31 @@ impl Params {
                 }
                 _ => None,
             };
-            raw.push((name, section, extended, unquote(v.trim())));
+            let part = Part {
+                section,
+                extended,
+                value: unquote(v.trim()),
+            };
+            match places.get(&name) {
+                Some(&at) => named[at].1.push(part),
+                None => {
+                    places.insert(name.clone(), named.len());
+                    named.push((name, vec![part]));
+                }
+            }
         }
-        // Each parameter once, its sections together: by a sort, since a
-        // header naming a hundred thousand took a search through all of
-        // them for each.
-        raw.sort_by(|a, b| a.0.cmp(&b.0));
-        let list = raw
-            .chunk_by(|a, b| a.0 == b.0)
-            .map(|same| {
-                let mut parts: Vec<&(String, Option<u32>, bool, String)> =
-                    same.iter().filter(|p| p.1.is_some() || p.2).collect();
-                let assembled = if parts.is_empty() {
-                    decode_words(&same[0].3)
-                } else {
-                    parts.sort_by_key(|p| p.1.unwrap_or(0));
+        let list = named
+            .into_iter()
+            .map(|(name, mut parts)| {
+                let sectioned = |p: &Part| p.section.is_some() || p.extended;
+                let assembled = if parts.iter().any(sectioned) {
+                    parts.retain(sectioned);
+                    parts.sort_by_key(|p| p.section.unwrap_or(0));
                     rfc2231(&parts)
+                } else {
+                    decode_words(&parts[0].value)
                 };
-                (same[0].0.clone(), assembled)
+                (name, assembled)
             })
             .collect();
         Params { value, list }
@@ -231,15 +275,15 @@ impl Params {
 /// Reassemble an RFC 2231 parameter: `utf-8''na%C3%AFve.pdf`, possibly in
 /// sections, the extended ones percent-encoded in the charset the first
 /// names.
-fn rfc2231(parts: &[&(String, Option<u32>, bool, String)]) -> String {
+fn rfc2231(parts: &[Part]) -> String {
     let mut charset: Option<String> = None;
     let mut bytes: Vec<u8> = Vec::new();
-    for (i, (_, _, extended, v)) in parts.iter().enumerate() {
-        if !extended {
+    for (i, part) in parts.iter().enumerate() {
+        let mut v = part.value.as_str();
+        if !part.extended {
             bytes.extend_from_slice(v.as_bytes());
             continue;
         }
-        let mut v = v.as_str();
         if i == 0 {
             if let Some((cs, rest)) = v.split_once('\'') {
                 if let Some((_lang, rest)) = rest.split_once('\'') {
@@ -307,12 +351,29 @@ pub fn transfer_decode(body: &[u8], encoding: Option<&str>) -> Vec<u8> {
     }
 }
 
+/// The first `n` bytes of [`transfer_decode`], decoding no more than that.
+pub fn transfer_decode_head(body: &[u8], encoding: Option<&str>, n: usize) -> Vec<u8> {
+    match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("base64") => base64_head(body, n),
+        Some("quoted-printable") => quoted_printable_head(body, n),
+        _ => body[..body.len().min(n)].to_vec(),
+    }
+}
+
 /// Base64, read leniently: line breaks and stray characters skipped, padding
 /// optional, as mail software writes it.
 pub fn base64(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    base64_head(input, usize::MAX)
+}
+
+/// The first `n` bytes of [`base64`].
+fn base64_head(input: &[u8], n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity((input.len() * 3 / 4).min(n));
     let (mut acc, mut bits) = (0u32, 0u32);
     for &c in input {
+        if out.len() >= n {
+            break;
+        }
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -335,9 +396,14 @@ pub fn base64(input: &[u8]) -> Vec<u8> {
 /// Quoted-printable: `=XX` is a byte, `=` at the end of a line joins it to
 /// the next.
 pub fn quoted_printable(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
+    quoted_printable_head(input, usize::MAX)
+}
+
+/// The first `n` bytes of [`quoted_printable`].
+fn quoted_printable_head(input: &[u8], n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len().min(n));
     let mut i = 0;
-    while i < input.len() {
+    while i < input.len() && out.len() < n {
         if input[i] != b'=' {
             out.push(input[i]);
             i += 1;
@@ -456,6 +522,24 @@ mod tests {
     }
 
     #[test]
+    fn each_parameter_is_read_once_however_many_there_are() {
+        // Each name went over every parameter and every name before it:
+        // 80,000 of them, a 949 KB .eml, took 13 s.
+        fluree_doc_model::scaling::assert_linear(
+            "parameters",
+            2_000,
+            |n| (0..n).map(|i| format!(";p{i}=a")).collect::<String>(),
+            |field| assert_eq!(Params::parse(field).get("p7"), Some("a")),
+        );
+        // The first writing of a name is the one kept, and the sections of
+        // one are put in order wherever they are.
+        let p = Params::parse("x; a=1; n*1=two; b=2; a=3; n*0=one; n=plain");
+        assert_eq!(p.get("a"), Some("1"));
+        assert_eq!(p.get("b"), Some("2"));
+        assert_eq!(p.get("n"), Some("onetwo"));
+    }
+
+    #[test]
     fn parameters_unquote_and_reassemble() {
         let p = Params::parse(r#"text/plain; charset="utf-8"; format=flowed; name="a \"b\".txt""#);
         assert_eq!(p.value, "text/plain");
@@ -491,6 +575,21 @@ mod tests {
             decode_charset(&[0x93, 0xfa, 0x96, 0x7b], Some("shift_jis")),
             "日本"
         );
+    }
+
+    #[test]
+    fn a_head_is_what_the_whole_decodes_to_first() {
+        for (body, encoding) in [
+            (&b"iVBO Rw0K\r\n!GgoAAAANSUhEUg=="[..], Some("Base64")),
+            (b"GIF=38=\r\n9a=3Drest", Some("quoted-printable")),
+            (b"BM plain", None),
+        ] {
+            let whole = transfer_decode(body, encoding);
+            for n in 0..whole.len() + 2 {
+                let head = transfer_decode_head(body, encoding, n);
+                assert_eq!(head, whole[..n.min(whole.len())], "{encoding:?} {n}");
+            }
+        }
     }
 
     #[test]

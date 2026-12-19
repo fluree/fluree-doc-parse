@@ -2,13 +2,14 @@
 //! ([`crate::msg`]) and the `winmail.dat` it sends ([`crate::tnef`]) store
 //! the same properties, each its own way, and are read here alike.
 
-use crate::mime::{self, Headers};
+use crate::mime::Headers;
 use crate::{address, date, eml, markup, rtf, AttachedFile, Body};
-use encoding_rs::Encoding;
+use encoding_rs::{DecoderResult, Encoding};
 use fluree_doc_model::budget::{block_footprint, Budget, TooLarge};
 use fluree_doc_model::{Mailbox, Message};
 use fluree_doc_rtf::RtfError;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// An embedded message nests a whole message inside an attachment; a bound
@@ -59,7 +60,10 @@ pub const DELIVERY_TIME: u16 = 0x0E06;
 pub const CREATION_TIME: u16 = 0x3007;
 pub const INTERNET_CPID: u16 = 0x3FDE;
 pub const MESSAGE_CODEPAGE: u16 = 0x3FFD;
+pub const MESSAGE_LOCALE: u16 = 0x3FF1;
 pub const ATTACHMENT_HIDDEN: u16 = 0x7FFE;
+/// An attachment's names, the first that reads standing for it.
+pub const ATTACH_NAMES: [u16; 3] = [ATTACH_LONG_FILENAME, ATTACH_FILENAME, DISPLAY_NAME];
 
 // Property types ([MS-OXCDATA]) of the values that state their length: an
 // 8-bit string, a UTF-16 one, bytes, and an object.
@@ -77,9 +81,9 @@ pub trait Properties: Sized {
     /// The value of a property of a fixed size, in its first bytes.
     fn fixed(&self, id: u16) -> Option<[u8; 8]>;
 
-    /// The encoding of its 8-bit strings, which predate Unicode in both
-    /// formats.
-    fn codepage(&self) -> &'static Encoding;
+    /// The code pages its 8-bit strings, which predate Unicode in both
+    /// formats, are read in.
+    fn pages(&self) -> &Pages;
 
     /// A message's recipients.
     fn recipients(&self) -> impl Iterator<Item = Self>;
@@ -98,6 +102,14 @@ pub trait Properties: Sized {
         None
     }
 
+    /// Whether a value the container holds did not read since this was last
+    /// asked, of this object or of any other in the same container: asked
+    /// once an object's values are read, for what was lost to be said as
+    /// its own, in [`Msg::left_out`].
+    fn take_damaged(&self) -> bool {
+        false
+    }
+
     /// The properties its container holds and that were passed over, each
     /// list from one whose value nothing says the length of, said in
     /// [`Msg::left_out`]: of a file as of it, prefixed with the file's name.
@@ -113,8 +125,8 @@ pub trait Properties: Sized {
             Some(b) => utf16le(&b),
             None => {
                 let b = self.sized(id, STRING8)?;
-                let (text, _) = self.codepage().decode_without_bom_handling(&b);
-                text.into_owned()
+                let page = self.pages().of_string(id, &b);
+                page.decode_without_bom_handling(&b).0.into_owned()
             }
         };
         let s = s.trim_end_matches('\0').trim();
@@ -133,6 +145,301 @@ pub trait Properties: Sized {
     fn time(&self, id: u16) -> Option<String> {
         self.fixed(id)
             .and_then(|v| date::filetime(u64::from_le_bytes(v)))
+    }
+}
+
+/// Where an object stands, which it takes its code pages from where it
+/// states none.
+#[derive(Clone, Copy)]
+pub enum Of<'p> {
+    /// The file's own message.
+    File,
+    /// A message attached whole to the message of these pages: its 8-bit
+    /// strings are found to be in its language's page apart.
+    Attached(&'p Pages),
+    /// A recipient or an attachment of the message of these pages: its
+    /// strings go with the message's.
+    Part(&'p Pages),
+}
+
+/// The code pages the 8-bit strings of a message are read in, and those of
+/// its recipients and attachments with them.
+#[derive(Debug, Clone, Copy)]
+pub struct Pages {
+    /// The one declared for the 8-bit strings, else the one of the message
+    /// or the object it stands in ([`Of`]).
+    declared: Option<&'static Encoding>,
+    /// The one declared, else that of the language, else Windows-1252.
+    codepage: &'static Encoding,
+    /// For the 8-bit strings [`Self::codepage`] does not read: that of the
+    /// message's language, where it or the object it stands in states one.
+    locale: Option<&'static Encoding>,
+    /// Whether the message's 8-bit strings together are in [`Self::locale`]:
+    /// a name of two characters does not tell, the body or the names beside
+    /// it do.
+    all_in_locale: bool,
+    /// Whether one of those strings has a byte past ASCII.
+    told: bool,
+}
+
+impl Pages {
+    /// The pages that the fixed-size properties of an object standing at
+    /// `of` state. `container` is the page its container states for every
+    /// 8-bit string it holds, as a `winmail.dat` does (`attOemCodepage`):
+    /// the strings read are the container's, so it comes before the
+    /// properties, which say it of the message where that was stored.
+    pub fn stated(
+        fixed: &HashMap<u16, [u8; 8]>,
+        container: Option<&'static Encoding>,
+        of: Of,
+    ) -> Self {
+        let long = |id| {
+            let v: &[u8; 8] = fixed.get(&id)?;
+            Some(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        };
+        let (around, part) = match of {
+            Of::File => (None, None),
+            Of::Attached(p) => (Some(p), None),
+            Of::Part(p) => (Some(p), Some(p)),
+        };
+        let own_locale = long(MESSAGE_LOCALE).and_then(locale_encoding);
+        // UTF-16 is the page of the Unicode strings, not of the 8-bit ones;
+        // a page unknown, or the system's (0), is none declared. A message
+        // attached whole that states its language and no page is in its
+        // language's, not in a page of another language its message
+        // declares; UTF-8, which any language's text may be in, it takes,
+        // its strings then telling which of the two they are in.
+        let declared = [MESSAGE_CODEPAGE, INTERNET_CPID]
+            .into_iter()
+            .filter_map(|id| long(id).and_then(encoding));
+        let declared = (container.into_iter().chain(declared))
+            .find(|&page| page != encoding_rs::UTF_16LE && page != encoding_rs::UTF_16BE)
+            .or_else(|| match of {
+                Of::Attached(_) if own_locale.is_some() => around
+                    .and_then(|p| p.declared)
+                    .filter(|&page| page == encoding_rs::UTF_8),
+                _ => around.and_then(|p| p.declared),
+            });
+        let locale = own_locale.or(around.and_then(|p| p.locale));
+        Pages {
+            declared,
+            codepage: declared.or(locale).unwrap_or(encoding_rs::WINDOWS_1252),
+            locale,
+            all_in_locale: part.is_some_and(|p| p.all_in_locale),
+            told: part.is_some_and(|p| p.told),
+        }
+    }
+
+    /// Whether the message's strings have yet to tell whether they are in
+    /// the page of its language: it states one, or the message it is
+    /// attached to does.
+    pub fn undecided(&self) -> bool {
+        self.locale.is_some()
+    }
+
+    /// Find that out from `strings`, the message's 8-bit strings that tell
+    /// its page ([`VOTERS`]).
+    pub fn vote(&mut self, strings: &[&[u8]]) {
+        if let Some(page) = self.locale {
+            self.all_in_locale = kept_in(page, self.codepage, strings);
+            self.told = strings.iter().any(|b| !b.is_ascii());
+        }
+    }
+
+    /// The page the 8-bit value `b` of the string property `id` is in.
+    fn of_string(&self, id: u16, b: &[u8]) -> &'static Encoding {
+        // The message decides those its declared page does not tell. The
+        // internet headers are as the message was sent, and are long: a
+        // stray byte among them does not move them.
+        self.locale
+            .filter(|&page| match (self.all_in_locale, id) {
+                (true, TRANSPORT_HEADERS) => !told_past_loss(page, self.codepage, b),
+                (true, _) => !told(page, self.codepage, b),
+                (false, _) => kept_in(page, self.codepage, &[b]),
+            })
+            .unwrap_or(self.codepage)
+    }
+
+    /// The page the message's 8-bit strings were found in, for text that
+    /// tells none itself and is not UTF-8: its language's, where its strings
+    /// past ASCII were found to be in it; else the one it declares, where
+    /// that reads bytes past ASCII other than UTF-8 does (not UTF-8, which
+    /// the text is not in, nor a page of seven bits); else its language's,
+    /// where it states one; else Windows-1252. With no 8-bit string past
+    /// ASCII, as in a message of Unicode strings, nothing was found either
+    /// way, and the page declared stands, as the strings' does, unless it is
+    /// Windows-1252, a default stated for a message of any language: its
+    /// language's is then taken.
+    fn eight_bit_page(&self) -> &'static Encoding {
+        let declared = self
+            .declared
+            .filter(|&page| page != encoding_rs::UTF_8 && page.is_ascii_compatible());
+        match (self.locale, declared) {
+            (Some(locale), _) if self.all_in_locale => locale,
+            (_, Some(page)) if self.told || page != encoding_rs::WINDOWS_1252 => page,
+            (locale, _) => locale.unwrap_or(encoding_rs::WINDOWS_1252),
+        }
+    }
+}
+
+/// The strings that tell a message's page, each where it has no UTF-16
+/// value: its subject, its sender's name and its body; beside them, the
+/// names of its recipients ([`DISPLAY_NAME`]) and of its attachments
+/// ([`ATTACH_NAMES`]).
+pub const VOTERS: [u16; 3] = [SUBJECT, SENDER_NAME, BODY];
+
+/// Whether `texts` are in `locale`, the code page of their message's
+/// language, and not in `declared`, the one the message names: that may be
+/// the one it was sent in (UTF-8, ISO-2022-JP), where Outlook kept the
+/// strings in the language's own.
+///
+/// Of the texts `declared` does not read whole, it does not read half of
+/// what they hold past ASCII, and `locale` reads more of it. In a page of
+/// two bytes a character, half is enough: by chance, two bytes of a Chinese
+/// or Korean character often are a character of UTF-8. A text `declared`
+/// reads but for a character cut at its end does not tell, and stays in
+/// it; one with a damaged character stays in it too, where it is not half
+/// lost in a page of two bytes: Windows-1252 reads any bytes, as other
+/// text.
+fn kept_in(locale: &'static Encoding, declared: &'static Encoding, texts: &[&[u8]]) -> bool {
+    let (mut lost, mut past_ascii, mut left) = (0, 0, 0);
+    for b in texts {
+        let n = unread(declared, b);
+        // One read whole, or but for its end, does not tell, as [`told`]
+        // says (and one read whole has no loss to count).
+        if n > 0 && !cut_short(declared, b) {
+            lost += n;
+            past_ascii += b.iter().filter(|c| !c.is_ascii()).count();
+            left += unread(locale, b);
+        }
+    }
+    let enough = match locale.is_single_byte() {
+        true => 2 * lost > past_ascii,
+        false => 2 * lost >= past_ascii,
+    };
+    enough && left < lost
+}
+
+/// Whether `declared` tells the text `b` is in it, beside a message whose
+/// other strings are in `locale`: it reads the whole of it, or all but a
+/// character cut at its end, and not by chance. A page of one byte a
+/// character reads most texts whole, so its doing so says nothing. Text of
+/// one is seldom UTF-8 or of any page of more, where the characters past
+/// ASCII it reads tell; that of a Chinese, Japanese or Korean page often
+/// is, in part, in characters below U+0800, which are two bytes of UTF-8,
+/// seldom in those past. Text all ASCII reads alike in both; that of
+/// ISO-2022-JP holding Japanese is told.
+fn told(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> bool {
+    !declared.is_single_byte() && cut_short(declared, b) && telling(locale, declared, b) > 0
+}
+
+/// Whether `declared` tells the long text `b` is in it, past a byte or two
+/// it does not read: the characters that tell, as [`told`] counts them,
+/// outnumber the bytes lost.
+///
+/// Beside text in a Chinese, Japanese or Korean page, only characters past
+/// U+07FF tell, so headers in UTF-8 whose only letters past ASCII are Latin
+/// or Cyrillic do not stay in it: `From: Zoé Durand` is read `Zo茅 Durand`
+/// in a message found to be in GBK, `José` reads `Jos챕` in one in EUC-KR.
+/// Their bytes are those of short headers of that page that UTF-8 happens
+/// to read (`通知` is two characters of UTF-8 below U+0800), which are read
+/// in the page as they should be; nothing in the bytes tells the two apart.
+fn told_past_loss(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> bool {
+    !declared.is_single_byte() && telling(locale, declared, b) > unread(declared, b)
+}
+
+/// How many of the characters `declared` reads in `b` tell it is in
+/// `declared` beside text in `locale`: past ASCII, or past U+07FF where
+/// `locale` is of two bytes a character.
+fn telling(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> usize {
+    let past = match locale.is_single_byte() {
+        true => '\u{80}',
+        false => '\u{800}',
+    };
+    declared
+        .decode_without_bom_handling(b)
+        .0
+        .chars()
+        .filter(|&c| c >= past && c != char::REPLACEMENT_CHARACTER)
+        .count()
+}
+
+/// Whether `page` reads all of `b`, or all but a character cut at its end,
+/// as a text cut short does, and some character past ASCII before them.
+/// A character cut after two of its bytes or more is a cut in any page.
+///
+/// A text of a page of one byte a character often ends in a letter that
+/// starts a character of UTF-8 (`Zoé`, `Мёд`), the rest all ASCII or read:
+/// one byte alone is no cut, but in UTF-8 where it starts a character of
+/// two bytes (`C2` to `DF`) of the script of one before it: one whose first
+/// byte is the same or beside it (`D0` or `D1` in Cyrillic), or in Latin,
+/// where both are of `C3` to `C5`, as a Latin or Cyrillic name cut inside
+/// its last letter ends (`Zoé Lef` and the first byte of `è`, `Jan Kova`
+/// and that of `ř`). Cyrillic letters past `D1` are of another block: a
+/// Kazakh name cut inside `Қ` (`D2`) after letters of `D0` alone is no cut,
+/// as `D3` starts the character two letters of Windows-1250 read as
+/// (`ÓŁ`). Two letters of a page of one byte
+/// often read as a character of UTF-8, but seldom as one that starts as the
+/// last letter, or beside it: `ÚŽASNÉ` in Windows-1250 (`ÚŽ` reads `ڎ`,
+/// then `É`, `C9`), `ВІД` in Windows-1251, are no cut. Where they do, the
+/// text is taken for one cut: `NESCAFÉ® FRAPPÉ` in Windows-1252, whose
+/// `É®` reads `ɮ`, `C9 AE`, and which ends in `É`, `C9`.
+fn cut_short(page: &'static Encoding, b: &[u8]) -> bool {
+    let mut decoder = page.new_decoder_without_bom_handling();
+    let mut text = [0u8; 1024];
+    let (mut at, mut past_ascii) = (0, false);
+    loop {
+        let (result, read, written) =
+            decoder.decode_to_utf8_without_replacement(&b[at..], &mut text, false);
+        at += read;
+        past_ascii |= !text[..written].is_ascii();
+        match result {
+            DecoderResult::InputEmpty => break,
+            DecoderResult::OutputFull => {}
+            DecoderResult::Malformed(..) => return false,
+        }
+    }
+    // The bytes of a character it holds back, which only the end tells.
+    let held = match decoder.decode_to_utf8_without_replacement(&[], &mut text, true) {
+        (DecoderResult::Malformed(bad, _), _, _) => usize::from(bad),
+        _ => 0,
+    };
+    // Where one byte is held it starts a character (C0 and C1 start none),
+    // of two bytes below E0. Every byte before it was read, so one of them
+    // of its script starts a character of UTF-8: the same byte or one beside
+    // it, or any of C3 to C5 where it is one of them, Latin letters (`á` and
+    // `ř` of `Kovář`). E0, beside DF, starts one of three bytes, and is
+    // taken as well.
+    let latin = |c: u8| (0xC3..=0xC5).contains(&c);
+    let two_byte_lead = page == encoding_rs::UTF_8
+        && match b.split_last() {
+            Some((&last @ ..=0xDF, before)) => before
+                .iter()
+                .any(|&c| c.abs_diff(last) <= 1 || latin(c) && latin(last)),
+            _ => false,
+        };
+    past_ascii && (held != 1 || two_byte_lead)
+}
+
+/// How many of the bytes of `b` past ASCII `page` does not read.
+fn unread(page: &'static Encoding, b: &[u8]) -> usize {
+    let mut decoder = page.new_decoder_without_bom_handling();
+    let mut text = [0u8; 1024];
+    let (mut at, mut unread) = (0, 0);
+    loop {
+        let (result, read, _) =
+            decoder.decode_to_utf8_without_replacement(&b[at..], &mut text, true);
+        at += read;
+        match result {
+            DecoderResult::InputEmpty => return unread,
+            DecoderResult::OutputFull => {}
+            // Bytes not read, then bytes read past them.
+            DecoderResult::Malformed(bad, past) => {
+                let end = at - usize::from(past);
+                let bad = &b[end - usize::from(bad)..end];
+                unread += bad.iter().filter(|c| !c.is_ascii()).count();
+            }
+        }
     }
 }
 
@@ -172,6 +479,20 @@ impl LeftOut {
         } else {
             self.more += 1;
         }
+    }
+
+    /// A note said before all the others, however many there are: the one
+    /// on the message's own body, made once its recipients are read. Past
+    /// the bound, the last kept is counted instead.
+    ///
+    /// Only before the messages attached whole are read: each is kept with
+    /// the places of its notes ([`Nested`]), which this would move.
+    pub(crate) fn push_first(&mut self, note: String) {
+        if self.said.len() == MAX_NOTES {
+            self.said.pop();
+            self.more = self.more.saturating_add(1);
+        }
+        self.said.insert(0, note);
     }
 
     /// The notes of a message attached whole in this one, or of a list of
@@ -246,8 +567,15 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
             own.from = vec![Mailbox { name, address }];
         }
     }
+    // Said after what the message itself lost, its body above all, which
+    // many recipients would otherwise put past the bound.
+    let mut of_recipients = LeftOut::default();
+    let mut damaged = false;
     if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
-        recipients(props, &mut own);
+        // What the message's own values lost is told apart from a
+        // recipient's.
+        damaged = props.take_damaged();
+        recipients(props, &mut own, &mut of_recipients);
     }
     if own.date.is_none() {
         own.date = [CLIENT_SUBMIT_TIME, DELIVERY_TIME, CREATION_TIME]
@@ -291,7 +619,12 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
         (Some(p), _) => Body::Plain(p),
         (None, Some(h)) => Body::Html(h),
         (None, None) => match props.binary(RTF_COMPRESSED).map(|b| rtf::inflate(&b)) {
-            Some(Some(r)) => Body::Rtf(r),
+            // Outlook ends what it compresses with a NUL, or with several:
+            // no text, and a paragraph where one is taken for it.
+            Some(Some(mut r)) => {
+                r.truncate(r.iter().rposition(|&b| b != 0).map_or(0, |at| at + 1));
+                Body::Rtf(r)
+            }
             Some(None) => {
                 left_out.push("the body (its compressed RTF does not read)".into());
                 Body::None
@@ -299,6 +632,13 @@ pub fn message(props: &impl Properties, budget: &mut Budget) -> Msg {
             None => Body::None,
         },
     };
+    if props.take_damaged() || damaged {
+        left_out.push_with(|| {
+            let of = noted(own.subject.as_deref().unwrap_or("with no subject"));
+            format!("part of message {of}")
+        });
+    }
+    left_out.lift(&of_recipients, str::to_string);
     if let Some(dropped) = props.dropped() {
         left_out.lift(dropped, str::to_string);
     }
@@ -333,7 +673,7 @@ fn sender_address(props: &impl Properties) -> Option<String> {
         })
 }
 
-fn recipients(props: &impl Properties, own: &mut Message) {
+fn recipients(props: &impl Properties, own: &mut Message, left_out: &mut LeftOut) {
     for r in props.recipients() {
         let name = r.string(DISPLAY_NAME);
         let address = r.string(SMTP_ADDRESS).or_else(|| {
@@ -342,7 +682,14 @@ fn recipients(props: &impl Properties, own: &mut Message) {
                 .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
             smtp.then(|| r.string(EMAIL_ADDRESS)).flatten()
         });
-        if name.is_none() && address.is_none() {
+        let none = name.is_none() && address.is_none();
+        if r.take_damaged() || none {
+            left_out.push_with(|| match &name {
+                Some(n) => format!("part of recipient {}", noted(n)),
+                None => "a recipient with no name or SMTP address that reads".into(),
+            });
+        }
+        if none {
             continue;
         }
         let mailbox = Mailbox { name, address };
@@ -370,14 +717,80 @@ fn recipients(props: &impl Properties, own: &mut Message) {
 /// form.
 fn html(props: &impl Properties) -> Option<String> {
     if let Some(b) = props.binary(HTML) {
-        let cp = props.long(INTERNET_CPID).map(encoding);
-        let text = match cp {
-            Some(e) => e.decode(&b).0.into_owned(),
-            None => mime::decode_charset(&b, None),
+        let cpid = props.long(INTERNET_CPID);
+        // US-ASCII, Latin-1 and Windows-1252 are stated as often for UTF-8,
+        // as in mail (`mime::decode_charset`): UTF-8 where the bytes are, or
+        // the charset the page declares, else Windows-1252, which all three
+        // are read as. Other pages are believed.
+        let weak =
+            cpid == Some(20127) || cpid.and_then(encoding) == Some(encoding_rs::WINDOWS_1252);
+        let text = match cpid {
+            // UTF-16 is the page of the Unicode strings, and may be stated
+            // for those and not for these bytes, which then are read as in
+            // a page of none, unless they show it: a byte-order mark, or
+            // NULs beside many of their bytes, those of ASCII characters.
+            Some(1200 | 1201) => match unmarked_utf16(&b) {
+                Some((page, units)) => page.decode_without_bom_handling(units).0.into_owned(),
+                None => fluree_doc_html::decode_or(&b, props.pages().eight_bit_page()),
+            },
+            _ if weak => fluree_doc_html::decode_or(&b, encoding_rs::WINDOWS_1252),
+            // One unknown, or the system's (0), is none: a byte-order mark
+            // tells, else UTF-8 where the bytes are valid, else the charset
+            // the page declares, else the page the message's 8-bit strings
+            // are found in.
+            _ => match cpid.and_then(encoding) {
+                Some(page) => page.decode(&b).0.into_owned(),
+                None => fluree_doc_html::decode_or(&b, props.pages().eight_bit_page()),
+            },
         };
         return Some(text).filter(|t| !t.trim().is_empty());
     }
     props.string(HTML)
+}
+
+/// The UTF-16 that bytes with no byte-order mark show they are in, and the
+/// bytes of its units: NULs at odd places (little-endian, the high bytes of
+/// ASCII characters) or at even ones (big-endian), at least four times as
+/// many as at the others and at an eighth of the units or more, as markup
+/// in UTF-16 has beside Chinese, Japanese or Korean text, whose units hold
+/// few, and a first unit that is an ASCII character, as the `<` of markup
+/// is (`<\0` little-endian, `\0<` big-endian): 8-bit text
+/// with a piece of UTF-16 in it, such as a file's name, starts with two
+/// characters of one byte. NULs that end the bytes, padding or a
+/// terminator, are left out but for the high byte of the last unit, and so
+/// is a byte alone past it.
+pub fn unmarked_utf16(b: &[u8]) -> Option<(&'static Encoding, &[u8])> {
+    if Encoding::for_bom(b).is_some() {
+        return None;
+    }
+    let text = b.len() - b.iter().rev().take_while(|&&c| c == 0).count();
+    let units = &b[..(text + 1).min(b.len()) & !1];
+    let n = units.len() / 2;
+    let nuls = |from: usize| {
+        units
+            .iter()
+            .skip(from)
+            .step_by(2)
+            .filter(|&&c| c == 0)
+            .count()
+    };
+    // Whether the first unit, in this order of its bytes, is an ASCII
+    // character.
+    let starts_ascii = |unit: fn([u8; 2]) -> u16| {
+        units
+            .first_chunk::<2>()
+            .is_some_and(|&u| (1..0x80).contains(&unit(u)))
+    };
+    let (odd, even) = (nuls(1), nuls(0));
+    // No units at all show nothing: they have no first unit.
+    let shows = |one: usize, other: usize| one >= 4 * other && 8 * one >= n;
+    if shows(odd, even) && starts_ascii(u16::from_le_bytes) {
+        Some((encoding_rs::UTF_16LE, units))
+    } else if shows(even, odd) && starts_ascii(u16::from_be_bytes) {
+        Some((encoding_rs::UTF_16BE, units))
+    } else {
+        None
+    }
 }
 
 /// The files the message `props` holds carries, `depth` being how many
@@ -398,7 +811,7 @@ pub fn files(
 ) -> Vec<AttachedFile> {
     let mut out = Vec::new();
     for a in props.attachments() {
-        let filename = [ATTACH_LONG_FILENAME, ATTACH_FILENAME, DISPLAY_NAME]
+        let filename = ATTACH_NAMES
             .iter()
             .find_map(|&id| a.string(id))
             .and_then(|n| crate::base_name(&n));
@@ -407,7 +820,13 @@ pub fn files(
         if let Some(dropped) = a.dropped() {
             left_out.lift(dropped, of);
         }
-        if let Some(embedded) = a.embedded().filter(|_| depth < MAX_DEPTH) {
+        // Whether its name did not read, told apart from its data.
+        let name_damaged = a.take_damaged();
+        let part = || format!("part of attachment {name}");
+        // Opened once: what it reads is counted.
+        let embedded = a.embedded();
+        let attached_whole = embedded.is_some();
+        if let Some(embedded) = embedded.filter(|_| depth < MAX_DEPTH) {
             // A message attached whole comes back as an `.eml` of its own,
             // so it reaches its reader as any forwarded message does.
             let (inner, written) = embed(&embedded, depth, budget);
@@ -442,6 +861,9 @@ pub fn files(
             }
             // The `.eml` written has no place to say it.
             let (from, counted) = (left_out.len(), left_out.more);
+            if name_damaged {
+                left_out.push_with(part);
+            }
             left_out.lift(&inner.left_out, |what| format!("in {stem}.eml: {what}"));
             nested.push(Nested {
                 at: out.len(),
@@ -452,14 +874,18 @@ pub fn files(
             out.push(file);
             continue;
         }
-        let Some(bytes) = a.binary(ATTACH_DATA) else {
+        let data = a.binary(ATTACH_DATA);
+        let data_damaged = a.take_damaged();
+        let Some(bytes) = data else {
             // A file kept elsewhere, by its path or its address, is named
             // and no more.
-            let why = match a.embedded() {
-                Some(_) => format!("messages attached more than {MAX_DEPTH} deep"),
-                None => "the message does not hold it".into(),
-            };
-            left_out.push(format!("attachment {name} ({why})"));
+            left_out.push_with(|| match (attached_whole, data_damaged) {
+                (true, _) => {
+                    format!("attachment {name} (messages attached more than {MAX_DEPTH} deep)")
+                }
+                (_, true) => format!("attachment {name} (it does not read)"),
+                _ => format!("attachment {name} (the message does not hold it)"),
+            });
             continue;
         };
         let content_type = a
@@ -468,6 +894,7 @@ pub fn files(
             .unwrap_or_else(|| guess_type(filename.as_deref()).to_string());
         let hidden = a.fixed(ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
         let content_id = a.string(ATTACH_CONTENT_ID);
+        let damaged = a.take_damaged() || name_damaged;
         let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
         // What it comes to in its `.eml` is spent before its bytes are
         // copied out of the container: a file refused is never held.
@@ -476,6 +903,10 @@ pub fn files(
         if let Err(e) = spend_part(&named, Some(bytes.len()), depth, budget, ahead) {
             left_out.push(format!("attachment {name} ({e})"));
             continue;
+        }
+        // Said of a file kept: one left out is said to be, and no more.
+        if damaged {
+            left_out.push_with(part);
         }
         let mut file = AttachedFile::new(
             named.info.filename,
@@ -541,7 +972,7 @@ fn embed(
                 Body::Plain(text)
             }
             Err(e) => {
-                m.left_out.push(unread_body(&e));
+                m.left_out.push_first(unread_body(&e));
                 Body::None
             }
         };
@@ -555,7 +986,7 @@ fn embed(
         if matches!(m.body, Body::None) {
             return (m, Err(e));
         }
-        m.left_out.push(format!("the body ({e})"));
+        m.left_out.push_first(format!("the body ({e})"));
         m.body = Body::None;
         budget.free_blocks(std::mem::take(&mut text_held));
         ahead = ahead_of(&m);
@@ -993,16 +1424,20 @@ fn utf16le(b: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// A Windows code page's encoding, for the ones mail is written in.
-pub fn encoding(cp: u32) -> &'static Encoding {
+/// A Windows code page's encoding, for the ones mail is written in; `None`
+/// for one unknown, and for 0, which stands for the system's.
+pub fn encoding(cp: u32) -> Option<&'static Encoding> {
     use encoding_rs::*;
-    match cp {
+    Some(match cp {
         65001 | 20127 => UTF_8,
         1200 => UTF_16LE,
+        1201 => UTF_16BE,
+        866 => IBM866,
+        1252 | 28591 => WINDOWS_1252,
         874 => WINDOWS_874,
         932 => SHIFT_JIS,
         936 => GBK,
-        949 => EUC_KR,
+        949 | 51949 => EUC_KR,
         950 => BIG5,
         1250 => WINDOWS_1250,
         1251 => WINDOWS_1251,
@@ -1021,13 +1456,71 @@ pub fn encoding(cp: u32) -> &'static Encoding {
         28596 => ISO_8859_6,
         28597 => ISO_8859_7,
         28598 => ISO_8859_8,
+        38598 => ISO_8859_8_I,
         28603 => ISO_8859_13,
         28605 => ISO_8859_15,
         50220..=50222 => ISO_2022_JP,
         51932 => EUC_JP,
         54936 => GB18030,
-        _ => WINDOWS_1252,
-    }
+        _ => return None,
+    })
+}
+
+/// The code page Windows gives a locale's 8-bit text, by its language and
+/// script; `None` for a locale of no language (neutral, the user's or the
+/// system's default), for a language Windows gives none (Hindi, Georgian,
+/// Armenian), and for a locale this table does not list: those of fewer
+/// speakers, such as Hawaiian or Inuktitut in Latin script, are left out.
+fn locale_encoding(lcid: u32) -> Option<&'static Encoding> {
+    let cp = match (lcid & 0x3FF, lcid & 0xFFFF) {
+        // The invariant locale's.
+        (_, 0x007F) => 1252,
+        // Chinese: simplified in China and Singapore, else traditional.
+        (0x04, 0x0804 | 0x1004 | 0x0004 | 0x7804) => 936,
+        (0x04, _) => 950,
+        (0x11, _) => 932,
+        (0x12, _) => 949,
+        (0x1E, _) => 874,
+        (0x2A, _) => 1258,
+        // Serbian and Bosnian in Cyrillic script share their language's
+        // number with Croatian.
+        (0x1A, 0x0C1A | 0x1C1A | 0x201A | 0x281A | 0x301A | 0x641A | 0x6C1A) => 1251,
+        // Azerbaijani, Uzbek and Mongolian in Cyrillic script.
+        (_, 0x082C | 0x742C | 0x0843 | 0x7843 | 0x0050 | 0x7850) => 1251,
+        // Punjabi and Sindhi in Arabic script; Central Kurdish.
+        (_, 0x0846 | 0x7C46 | 0x0859 | 0x7C59) | (0x92, _) => 1256,
+        // Czech, Hungarian, Polish, Romanian, Croatian, Slovak, Albanian,
+        // Slovenian, Turkmen.
+        (0x05 | 0x0E | 0x15 | 0x18 | 0x1A | 0x1B | 0x1C | 0x24 | 0x42, _) => 1250,
+        // Bulgarian, Russian, Ukrainian, Belarusian, Tajik, Macedonian,
+        // Kazakh, Kyrgyz, Tatar, Bashkir, Yakut, Mongolian in Cyrillic.
+        (0x02 | 0x19 | 0x22 | 0x23 | 0x28 | 0x2F | 0x3F | 0x40 | 0x44 | 0x6D | 0x85, _)
+        | (_, 0x0450) => 1251,
+        (0x08, _) => 1253,
+        // Turkish; Azerbaijani and Uzbek in Latin script.
+        (0x1F | 0x2C | 0x43, _) => 1254,
+        (0x0D, _) => 1255,
+        // Arabic, Urdu, Persian, Uyghur, Dari.
+        (0x01 | 0x20 | 0x29 | 0x80 | 0x8C, _) => 1256,
+        // Estonian, Latvian, Lithuanian.
+        (0x25..=0x27, _) => 1257,
+        // Catalan, Danish, German, English, Spanish, Finnish, French,
+        // Icelandic, Italian, Dutch, Norwegian, Portuguese, Romansh,
+        // Swedish, Indonesian.
+        (0x03 | 0x06 | 0x07 | 0x09..=0x0C | 0x0F | 0x10 | 0x13 | 0x14 | 0x16 | 0x17, _)
+        | (0x1D | 0x21, _)
+        // Basque, Sorbian, Tswana, Xhosa, Zulu, Afrikaans, Faroese, Sami,
+        // Irish, Malay, Swahili, Welsh, Galician, Frisian, Filipino.
+        | (0x2D | 0x2E | 0x32 | 0x34..=0x36 | 0x38 | 0x3B | 0x3C | 0x3E | 0x41, _)
+        | (0x52 | 0x56 | 0x62 | 0x64, _)
+        // Hausa, Yoruba, Quechua, Sotho, Luxembourgish, Greenlandic, Igbo,
+        // Mapudungun, Mohawk, Breton, Occitan, Corsican, Alsatian, K'iche',
+        // Kinyarwanda, Wolof, Scottish Gaelic.
+        | (0x68 | 0x6A..=0x6C | 0x6E..=0x70 | 0x7A | 0x7C | 0x7E, _)
+        | (0x82..=0x84 | 0x86..=0x88 | 0x91, _) => 1252,
+        _ => return None,
+    };
+    encoding(cp)
 }
 
 #[cfg(test)]
@@ -1302,8 +1795,135 @@ mod tests {
         }
         assert_eq!(base64_lines(b"Hello"), "SGVsbG8=");
         assert_eq!(
-            mime::base64(base64_lines(&[7u8; 200]).as_bytes()),
+            crate::mime::base64(base64_lines(&[7u8; 200]).as_bytes()),
             vec![7u8; 200]
         );
+    }
+
+    #[test]
+    fn the_bytes_not_read_are_those_of_the_damaged_character_alone() {
+        // A GB18030 sequence broken by its third byte, read past and put
+        // back: the é after it is not among those lost.
+        let damaged = b"\x81\x30!\xa8\xa6 end";
+        assert_eq!(unread(encoding_rs::GB18030, damaged), 1);
+        assert_eq!(unread(encoding_rs::UTF_8, "été".as_bytes()), 0);
+    }
+
+    #[test]
+    fn one_byte_alone_is_a_cut_where_it_starts_a_character_of_two_bytes_of_utf8() {
+        use encoding_rs::{GBK, UTF_8, WINDOWS_1251};
+        let inside = |text: &str| text.as_bytes()[..text.len() - 1].to_vec();
+        assert!(cut_short(UTF_8, &inside("Иван Петров")));
+        assert!(cut_short(UTF_8, &inside("Zoé Lefè")));
+        assert!(cut_short(UTF_8, &inside("Jan Kovář")));
+        assert!(cut_short(UTF_8, &inside("报告")));
+        // A letter of a page of one byte that starts one of three bytes.
+        assert!(!cut_short(UTF_8, &WINDOWS_1251.encode("Мёд").0));
+        assert!(!cut_short(UTF_8, &WINDOWS_1251.encode("Пёс").0));
+        assert!(!cut_short(UTF_8, &GBK.encode("涓办").0));
+        assert!(!cut_short(
+            UTF_8,
+            &encoding_rs::WINDOWS_1252.encode("Zoé").0
+        ));
+        // One that starts one of two bytes, where two letters before it
+        // read as a character of UTF-8 of another script.
+        for (page, text) in [
+            (encoding_rs::WINDOWS_1250, "ÚŽASNÉ"),
+            (WINDOWS_1251, "ВІД"),
+            (WINDOWS_1251, "ДІМ"),
+            (encoding_rs::WINDOWS_1250, "DÓŁ Ń"),
+            (encoding_rs::WINDOWS_1253, "ΚΊ Σ"),
+        ] {
+            let b = page.encode(text).0;
+            assert!((0xC2..=0xDF).contains(&b[b.len() - 1]), "{text}");
+            assert!(!cut_short(UTF_8, &b), "{text}");
+        }
+        // Where the two read as one of the same script, it is taken for a
+        // cut: what nothing tells apart.
+        assert!(cut_short(
+            UTF_8,
+            &encoding_rs::WINDOWS_1252.encode("NESCAFÉ® FRAPPÉ").0
+        ));
+        // The script of one before it is that of its first byte or of one
+        // beside it, from C2 to DF, or in Latin any of C3 to C5; beside DF,
+        // E0 is taken as well.
+        let ending = |text: &str, last: u8| [text.as_bytes(), &[last]].concat();
+        assert!(cut_short(UTF_8, &ending("ёсть ", 0xD0)));
+        assert!(cut_short(UTF_8, &ending("Zoé ", 0xC2)));
+        assert!(cut_short(UTF_8, &ending("Zoé ", 0xC5)));
+        assert!(cut_short(UTF_8, &ending("ř ", 0xC3)));
+        assert!(cut_short(UTF_8, &ending("\u{7c0} ", 0xDF)));
+        assert!(cut_short(UTF_8, &ending("\u{800} ", 0xDF)));
+        assert!(!cut_short(UTF_8, &ending("ёсть ", 0xCF)));
+        assert!(!cut_short(UTF_8, &ending("Zoé ", 0xC1)));
+        assert!(!cut_short(UTF_8, &ending("© ", 0xC1)));
+        assert!(!cut_short(UTF_8, &ending("© ", 0xC4)));
+        assert!(!cut_short(UTF_8, &ending("ƀ ", 0xC3)));
+        assert!(!cut_short(UTF_8, &ending("\u{7c0} ", 0xE0)));
+        // Cyrillic past D1 is another block: what is not told apart from
+        // `DÓŁ Ń`, whose `ÓŁ` reads as a character of D3.
+        assert!(!cut_short(UTF_8, &inside("Иван Қ")));
+        // Nor where no character past ASCII is before it.
+        assert!(!cut_short(UTF_8, b"Zoe \xc3"));
+        // In a page of two bytes a character, a byte alone is no cut, even
+        // one that would start a character of two bytes of UTF-8.
+        let gbk = GBK.encode("王伟").0;
+        assert_eq!(gbk[gbk.len() - 2], 0xCE);
+        assert!(!cut_short(GBK, &gbk[..gbk.len() - 1]));
+    }
+
+    #[test]
+    fn a_language_is_read_in_the_page_windows_gives_it() {
+        for (page, lcids) in [
+            ("GBK", &[0x0804, 0x1004, 0x0004][..]),
+            ("Big5", &[0x0404, 0x0C04, 0x1404]),
+            ("Shift_JIS", &[0x0411]),
+            ("EUC-KR", &[0x0412]),
+            ("windows-874", &[0x041E]),
+            (
+                "windows-1250",
+                &[0x0405, 0x040E, 0x0415, 0x041A, 0x081A, 0x0424, 0x0442],
+            ),
+            (
+                "windows-1251",
+                &[0x0402, 0x0419, 0x0422, 0x043F, 0x0440, 0x0444, 0x0450],
+            ),
+            (
+                "windows-1251",
+                &[
+                    0x082C, 0x742C, 0x0843, 0x7843, 0x0C1A, 0x6C1A, 0x641A, 0x0050, 0x7850,
+                ],
+            ),
+            (
+                "windows-1252",
+                &[
+                    0x0407, 0x0409, 0x040C, 0x080C, 0x0413, 0x0816, 0x0436, 0x007F,
+                ],
+            ),
+            ("windows-1253", &[0x0408]),
+            ("windows-1254", &[0x041F, 0x042C, 0x0443]),
+            ("windows-1255", &[0x040D]),
+            (
+                "windows-1256",
+                &[
+                    0x0401, 0x0420, 0x0429, 0x0480, 0x048C, 0x0846, 0x0859, 0x0492,
+                ],
+            ),
+            ("windows-1257", &[0x0425, 0x0426, 0x0427]),
+            ("windows-1258", &[0x042A]),
+        ] {
+            for &lcid in lcids {
+                assert_eq!(
+                    locale_encoding(lcid).map(Encoding::name),
+                    Some(page),
+                    "{lcid:04X}"
+                );
+            }
+        }
+        // Neutral, the user's, the system's; Hindi, Georgian, Armenian, and
+        // Mongolian in its own script.
+        for lcid in [0, 0x0400, 0x0800, 0x0439, 0x0437, 0x042B, 0x0850] {
+            assert_eq!(locale_encoding(lcid), None, "{lcid:04X}");
+        }
     }
 }

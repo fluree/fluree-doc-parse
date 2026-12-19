@@ -30,9 +30,10 @@
 //! [`read`] whatever it does not read itself reads the new format without
 //! a change.
 //!
-//! The pictures a DOCX, an XLSX or a PowerPoint 97-2003 deck places in its
-//! flow are listed unread unless the caller reads them ([`read_with`] and
-//! an [`ImagesReader`]), as `fdoc` does with OCR or a model.
+//! The pictures a DOCX, an XLSX, a PowerPoint deck (PPTX or 97-2003), an
+//! OpenDocument file, an EPUB or a web archive places in its flow are listed
+//! unread unless the caller reads them ([`read_with`] and an [`ImagesReader`]), as `fdoc`
+//! does with OCR or a model.
 //!
 //! Records are told here too: [`route`] says where a file of the kind
 //! [`detect`] told goes once records are looked for, to the record reader

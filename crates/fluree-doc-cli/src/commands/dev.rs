@@ -1181,9 +1181,11 @@ pub(crate) fn render_routed(
         // tells it. A bare image is one page of pixels: its crop is the
         // image itself, decoded upright, at its own resolution. A DOCX's
         // crops are the images placed in its flow, one per figure; an
-        // XLSX's, the pictures anchored to its sheets' cells; an e-mail's,
-        // the images its body shows. A source with no pixels to crop
-        // (Markdown, HTML, a transcript, a deck) has none.
+        // XLSX's, the pictures anchored to its sheets' cells; a deck's, the
+        // pictures on its slides; an OpenDocument file's, the pictures its
+        // frames place; an e-mail's, the images its body shows. A
+        // source with no pixels to crop (Markdown, HTML, a transcript) has
+        // none.
         let bytes = match std::fs::read(f) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -1199,6 +1201,10 @@ pub(crate) fn render_routed(
             Kind::Email => Some(email_crops),
             Kind::Xps => Some(xps_crops),
             Kind::Ppt => Some(ppt_crops),
+            Kind::Pptx => Some(pptx_crops),
+            Kind::Odf => Some(odf_crops),
+            Kind::Epub => Some(epub_crops),
+            Kind::Mhtml => Some(mhtml_crops),
             _ => None,
         };
         if let Some(crops) = crops {
@@ -1549,6 +1555,73 @@ fn ppt_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
     media_crops(media, &mut |part| deck.read(part), stem, outdir)
 }
 
+/// A PPTX deck's crops ([`media_crops`]): each picture on a slide,
+/// `<stem>_m<n>.png` for the figure `figure-<slide>-<n>`, with its package
+/// part, read from its package, opened once.
+fn pptx_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_pptx::Package::open(bytes)
+        .map_err(|e| fluree_doc_pptx::PptxError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let (_, _, media) =
+        fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget).map_err(|e| e.to_string())?;
+    media_crops(
+        media,
+        &mut |part| fluree_doc_pptx::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// An OpenDocument file's crops ([`media_crops`]): each picture its frames
+/// place, `<stem>_m<n>.png` for the figure `figure-<page>-<n>`, with its
+/// package part, read from its package, opened once.
+fn odf_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let format = fluree_doc_odf::Format::sniff(bytes)
+        .ok_or_else(|| fluree_doc_odf::OdfError::NotOdf.to_string())?;
+    let mut pkg = fluree_doc_odf::Package::open(bytes)
+        .map_err(|e| fluree_doc_odf::OdfError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let odf = fluree_doc_odf::parse_package_within(&mut pkg, format, &mut budget)
+        .map_err(|e| e.to_string())?;
+    media_crops(
+        odf.media,
+        &mut |part| fluree_doc_odf::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// An EPUB's crops ([`media_crops`]): each image its pages draw,
+/// `<stem>_m<n>.png` for the figure `figure-0-<n>`, with its package part,
+/// read from its package, opened once; one outside the package is never
+/// read.
+fn epub_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut pkg = fluree_doc_epub::Package::open(bytes)
+        .map_err(|e| fluree_doc_epub::EpubError::Zip(e).to_string())?;
+    let mut budget = fluree_doc_model::budget::Budget::default();
+    let book =
+        fluree_doc_epub::parse_package_within(&mut pkg, &mut budget).map_err(|e| e.to_string())?;
+    media_crops(
+        book.media,
+        &mut |part| fluree_doc_epub::read_media(&mut pkg, part),
+        stem,
+        outdir,
+    )
+}
+
+/// A web archive's crops ([`media_crops`]): each image its pages draw that
+/// it holds, `<stem>_m<n>.png` for the figure `figure-0-<n>`, its `part`
+/// the `Content-Location` or the `cid:` URL the archive holds it under.
+fn mhtml_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut read = fluree_doc_email::mhtml::parse(bytes).map_err(|e| e.to_string())?;
+    media_crops(
+        std::mem::take(&mut read.media),
+        &mut |part| read.media_bytes(part),
+        stem,
+        outdir,
+    )
+}
+
 /// An XLSX's crops ([`media_crops`]): each picture anchored to a sheet's
 /// cells, `<stem>_m<n>.png` for the figure `figure-<sheet>-<n>`, with its
 /// package part, read from its package, opened once.
@@ -1693,6 +1766,8 @@ fn write_png_file(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result
 /// names its words and readings are looked up by. Each is written as it is
 /// cut, a page's pictures at a time, and its record carries the box on the
 /// page it shows, whole picture or part: a picture rarely fills its page.
+/// Then each picture none of those is cut from, as its figure's image
+/// ([`media_crops`]), `<stem>_m<n>.png`.
 fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let xps = fluree_doc_xps::parse(bytes).map_err(|e| e.to_string())?;
     let plans = crate::commands::common::xps_crop_plans(&xps, None);
@@ -1718,6 +1793,24 @@ fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
         eprintln!("warning: {stem}: {e}");
     }
     written?;
+    // The pictures no crop is cut from, each read whole as a figure's
+    // image, as `convert` reads them.
+    let placed = crate::commands::common::xps_figure_pictures(&xps, &plans);
+    let media = fluree_doc_xps::place_figures(
+        &mut Vec::new(),
+        &placed,
+        &mut fluree_doc_model::budget::Budget::default(),
+    )
+    .map_err(|e| fluree_doc_xps::XpsError::TooLarge(e).to_string())?;
+    if !media.is_empty() {
+        let mut pkg = fluree_doc_ooxml::Package::open(bytes)?;
+        out.extend(media_crops(
+            media,
+            &mut |part| fluree_doc_ooxml::read_media(&mut pkg, part),
+            stem,
+            outdir,
+        )?);
+    }
     Ok(out)
 }
 

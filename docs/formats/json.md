@@ -52,6 +52,8 @@ A flat array of [elements](../concepts/element-model.md) in reading order.
 | `source_path` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the path of the field or track the element was read from: `/record/body`, `/text/0`, `Stratum:SUBTITLES` |
 | `source_field` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | the name of the field the text is in, shared by every value of it: `body`, `text`, `SUBTITLES` |
 | `in_place` | [records](../inputs/records.md), [media assets](../inputs/media-assets.md) | `true` on a title or heading read from a field: it names its own value and governs nothing after it, so DoCO writes it where it stands and opens no `doco:Section` for it |
+| `group` | [records](../inputs/records.md#group-occurrence), [media assets](../inputs/media-assets.md) | `{name, position}`, on an element read from a field inside a repeating group: the innermost group, as the record's tables name it (`authors/author`, `authors`, `AUTHORS`), and the occurrence's place, counted from 1 within the enclosing occurrence and prefixed by its place (`2.1`) |
+| `track_span` | [media assets](../inputs/media-assets.md#segment-identity) | `{first_segment, last_segment, ordinal}`, on a turn or a section read from a track: the segments it was assembled from, numbered from 1 by their place in the track, and its place among the track's elements |
 
 Absent fields are **omitted**, not null. `bbox` in particular: an element with
 no geometry has no `bbox` key, and this is load-bearing — see [Measured vs
