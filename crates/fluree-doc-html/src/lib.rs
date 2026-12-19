@@ -442,6 +442,7 @@ pub struct Named {
 struct Around {
     frameset: bool,
     base: Option<String>,
+    target: Option<String>,
     frames: Vec<Named>,
     links: Vec<Named>,
     /// Whether it shows text outside its links.
@@ -483,9 +484,13 @@ impl Around {
                 around.text |= contents.borrow().chars().any(char::is_alphanumeric);
             }
             match tag.as_deref() {
-                Some("base") if around.base.is_none() => around.base = attr_of(&h, "href"),
+                // The first of each, on one `<base>` or two.
+                Some("base") => {
+                    around.base = around.base.or_else(|| attr_of(&h, "href"));
+                    around.target = around.target.or_else(|| attr_of(&h, "target"));
+                }
                 Some("frame" | "iframe") => around.frames.extend(named(&h, "src", "name")?),
-                Some("a") => around.links.extend(named(&h, "href", "target")?),
+                Some("a" | "area") => around.links.extend(named(&h, "href", "target")?),
                 _ => {}
             }
             let children = h.children.borrow();
@@ -540,7 +545,14 @@ impl Page {
         &self.around.frames
     }
 
-    /// The pages its links open (`<a href>`), in its order.
+    /// The name of the frame that its links open in where they name none, as
+    /// its first `<base target>` gives it.
+    pub fn target(&self) -> Option<&str> {
+        self.around.target.as_deref()
+    }
+
+    /// The pages its links open (`<a href>`, an image map's `<area href>`),
+    /// in its order.
     pub fn links(&self) -> &[Named] {
         &self.around.links
     }
@@ -4255,12 +4267,15 @@ mod tests {
         ];
         assert_eq!(page.frames(), frames);
         let page = read(
-            "<p><a name=n>N</a><A HREF=1 Target=main>1</A><nav><a href=2>2</a></nav>\
+            "<base target=side><base href=/ target=no><map><area href=0 shape=rect></map>\
+             <p><a name=n>N</a><A HREF=1 Target=main>1</A><nav><a href=2>2</a></nav>\
              <script>'<a href=no>'</script><!--<a href=no>--><frame src=no>\
              <iframe data-src=no src=3><a href=no></a></iframe>",
         );
         assert!(!page.is_frameset());
-        assert_eq!(page.links(), [named("1", Some("main")), named("2", None)]);
+        let links = [named("0", None), named("1", Some("main")), named("2", None)];
+        assert_eq!(page.links(), links);
+        assert_eq!((page.base(), page.target()), (Some("/"), Some("side")));
         assert_eq!(page.frames(), [named("3", None)]);
     }
 

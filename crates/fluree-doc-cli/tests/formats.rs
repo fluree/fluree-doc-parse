@@ -1384,3 +1384,37 @@ fn a_web_archive_whose_page_holds_no_text_says_so() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_pages_of_a_frameset_that_nothing_opens_are_named_to_a_bound() {
+    let dir = scratch("mhtml-unread");
+    let part = |path: &str, html: &str| {
+        format!(
+            "--B\r\nContent-Type: text/html\r\n\
+             Content-Location: file:///C:/B/{path}\r\n\r\n{html}\r\n"
+        )
+    };
+    let hidden: String = (2..=23)
+        .map(|n| part(&format!("s{n}.htm"), "<p>Hidden</p>"))
+        .collect();
+    let archive = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=B\r\n\r\n{}{}{hidden}--B--\r\n",
+        part("b.htm", "<frameset><frame src=s1.htm></frameset>"),
+        part("s1.htm", "<p>One</p>"),
+    );
+    let input = dir.join("book.mht");
+    std::fs::write(&input, archive).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "One");
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        said.contains("not read: page file:///C:/B/s2.htm, page"),
+        "{said}"
+    );
+    assert!(
+        said.contains("page file:///C:/B/s21.htm, and 2 more"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

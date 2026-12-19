@@ -24,29 +24,31 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
 - **A frameset** shows other pages and holds none of its own: the pages its
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
-  in turn as its own frames. Excel saves a workbook so, a sheet a frame. A
-  frame whose links open pages the archive holds in another frame is the
-  frameset's navigation, as Excel's sheet tabs and a site's menu are: the
-  pages it opens are read in its place (each sheet of the workbook), each as
-  the page of the frame its link targets, and its links are not. A page whose
-  links open no page the archive holds (a browser saves the pages shown, not
-  the others a menu names) is read as a page. A page so opened is read as a
-  page whatever it links to, never taken for navigation in turn: a news page
-  linking to a sub-menu keeps its text. The pages it opens that nothing else
-  does, in its own frame (a sheet's link to the next, a table of contents'
-  chapters) or in another (the sub-menu, and the articles that opens), are
-  read once the rest is, as pages too: a menu so read gives the text of its
-  links, and no page it opens is lost. A page a frameset sets in a frame is
-  not opened so: an article's link back to its section's menu leaves the
-  menu navigation. A frameset none of whose frames the archive holds is read
-  as the page it is.
+  in turn as its own frames. Excel saves a workbook so, a sheet a frame. One
+  none of whose frames the archive holds is read as the page it is.
+- **The pages its pages link to** (`<a>`, an image map's `<area>`), where the
+  archive holds them, are read too, each once, after all the frames show: a
+  table of contents' chapters, the page a sheet links to. A sheet's link to
+  another leaves the sheets in the tabs' order.
+- **Navigation**: a frame that shows no text outside its links, one of which
+  opens a page the archive holds in another frame (by its `target`, or the
+  page's `<base target>`), is the frameset's navigation, as Excel's sheet
+  tabs and a site's menu are. The pages it opens in other frames are read in
+  its place (each sheet of the workbook), and its links are not in the
+  output. A frame that shows text of its own (a menu with an address, an
+  essay with a note's link) is read as a page, as is any page that navigation
+  opens.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
-  widgets, and are left out, as they are from a saved `.html`. `fdoc` says so
-  on stderr (`not read: the pages in its frames`), and a library caller finds
-  it in `Reading::left_out`.
-- **Other HTML parts**, which no frame names, are not read and not said:
-  Word saves a document's page header and footer so (`header.htm`), drawn in
-  through the page's style sheet.
+  widgets, and are left out, as they are from a saved `.html`.
+- **What is not read is said**, on stderr and to a library caller in
+  `Reading::left_out`. Of a page: `not read: the pages in its frames`. Of a
+  frameset, each HTML part that nothing read shows or links to, by its
+  address (`not read: page file:///C:/Book1_files/sheet004.htm`): a
+  workbook's hidden sheet, a presentation's slides, which a script opens, an
+  `<iframe>`'s page. `fdoc` names the first 20 and counts the others.
+- **The other HTML parts of a page**, which no frame names, are not read and
+  not said: Word saves a document's page header and footer so (`header.htm`),
+  drawn in through the page's style sheet.
 - **The message's own header** (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as
