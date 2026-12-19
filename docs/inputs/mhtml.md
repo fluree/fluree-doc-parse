@@ -28,11 +28,13 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
   in turn as its own frames. Excel saves a workbook so, a sheet a frame. One
   none of whose frames the archive holds is read as the page it is. A frame
-  that shows no HTML (a text file, an image) is left out.
-- **The pages its pages link to** (`<a>`, an image map's `<area>`), where the
-  archive holds them, are read too, each once, after all the frames show: a
-  table of contents' chapters, the page a sheet links to. A sheet's link to
-  another leaves the sheets in the tabs' order.
+  that shows no HTML (a text file, an image) is not read, and is said.
+- **The pages a page read links to** (`<a>`, an image map's `<area>`), where
+  the archive holds them, are read too, each once, after the page, and after
+  all the frames a frameset shows: a table of contents' chapters, the page a
+  sheet links to. A browser saves no page for a link to it, so one that is
+  held was put there to be read. A sheet's link to another leaves the sheets
+  in the tabs' order.
 - **Navigation**: a frame that shows no text outside its links, one of which
   opens a page the archive holds in another frame (by its `target`, or the
   page's `<base target>`), is the frameset's navigation, as Excel's sheet
@@ -48,15 +50,18 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   or a page that gives none, is from the `Content-Base` or the
   `Content-Location` of the multipart or the file that holds it.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
-  widgets, and are left out, as they are from a saved `.html`.
+  widgets, and are left out, as they are from a saved `.html`, but for one
+  that a page read links to as well.
 - **What is not read is said**, on stderr and to a library caller in
   `Reading::left_out`. Of a page: `not read: the pages in its frames`. Of a
-  frameset, each HTML part that nothing read shows or links to, by its
-  address (`not read: page file:///C:/Book1_files/sheet004.htm`): a
-  workbook's hidden sheet, a presentation's slides, which a script opens, an
-  `<iframe>`'s page. `fdoc` names the first 20 and counts the others.
-- **The other HTML parts of a page**, which no frame names, are not read and
-  not said: Word saves a document's page header and footer so (`header.htm`),
+  frameset, and of a page that shows no text (one whose `<frameset>` is set
+  in its body, where a browser takes none), each HTML part that nothing read
+  shows or links to, by its address (`not read: page
+  file:///C:/Book1_files/sheet004.htm`): a workbook's hidden sheet, a
+  presentation's slides, which a script opens, an `<iframe>`'s page; and each
+  other part a frame shows. `fdoc` names the first 20 and counts the others.
+- **The other HTML parts of a page with text**, which no frame names and no
+  link opens, are not read and not said: Word saves a document's page header and footer so (`header.htm`),
   drawn in through the page's style sheet.
 - **The message's own header** (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
