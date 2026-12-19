@@ -469,7 +469,7 @@ fn read_one(engine: &dyn OcrEngine, path: &Path, out: &Path) -> Result<(String, 
     let image = fluree_doc_image::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     if image.more_pages {
         eprintln!(
-            "warning: {}: only the first page of a multi-page image is read",
+            "warning: {}: only the first page or frame of the image is read",
             path.display()
         );
     }

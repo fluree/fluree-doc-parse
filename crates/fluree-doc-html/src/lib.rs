@@ -44,7 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element, Link, Media, MediaSource};
+use fluree_doc_model::{charset, DocumentInfo, Element, Link, Media, MediaSource};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
@@ -601,8 +601,8 @@ fn number_from(before: usize, elements: &mut [Element]) {
     }
 }
 
-/// Decode an HTML or XML file's bytes. A byte-order mark decides; then an
-/// XML declaration readable as UTF-16 alone, which needs no mark to be told;
+/// Decode an HTML or XML file's bytes. A byte-order mark decides; then a
+/// first tag readable as UTF-16 alone, which needs no mark to be told;
 /// then UTF-8, when the bytes are valid UTF-8; then the charset the page
 /// declares, in its `<meta>` or else its XML declaration, as browsers read
 /// them; then Windows-1252, unless the page's text shows that it is in
@@ -628,7 +628,7 @@ fn number_from(before: usize, elements: &mut [Element]) {
 /// resolves to the `replacement` encoding (`iso-2022-kr`), which reads a page
 /// as one U+FFFD, declares nothing.
 pub fn decode(bytes: &[u8]) -> String {
-    decode_with(bytes, fluree_doc_model::charset::decode_undeclared)
+    decode_with(bytes, charset::decode_undeclared)
 }
 
 /// Decode an HTML file's bytes as [`decode`] does, with `fallback` in place
@@ -646,16 +646,8 @@ fn decode_with(bytes: &[u8], undeclared: impl FnOnce(&[u8]) -> String) -> String
     use encoding_rs::{
         Encoding, REPLACEMENT, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252, X_USER_DEFINED,
     };
-    let marked = Encoding::for_bom(bytes).or_else(|| {
-        let opens = |utf16: &[u8]| bytes.starts_with(utf16);
-        if opens(b"<\0?\0x\0m\0l\0") {
-            Some((UTF_16LE, 0))
-        } else if opens(b"\0<\0?\0x\0m\0l") {
-            Some((UTF_16BE, 0))
-        } else {
-            None
-        }
-    });
+    let marked =
+        Encoding::for_bom(bytes).or_else(|| charset::markup_utf16(bytes).map(|enc| (enc, 0)));
     if let Some((enc, bom)) = marked {
         return enc
             .decode_without_bom_handling(&bytes[bom..])
@@ -671,7 +663,7 @@ fn decode_with(bytes: &[u8], undeclared: impl FnOnce(&[u8]) -> String) -> String
     let declared = declared_charsets(bytes)
         .iter()
         .filter_map(|label| Encoding::for_label(label.as_bytes()))
-        .chain(xml_encoding(bytes))
+        .chain(charset::xml_encoding(bytes))
         // A page cannot declare itself UTF-16 from inside its own bytes, and
         // the `replacement` encoding reads it as one U+FFFD.
         .filter(|e| ![UTF_16LE, UTF_16BE, REPLACEMENT].contains(e))
@@ -909,30 +901,6 @@ fn attribute(rest: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
             (name, &past[..end], &past[end..])
         }
     })
-}
-
-/// The encoding a page's XML declaration names, where it opens with one.
-/// UTF-8, by whichever of its labels (`utf8` too), is none: the bytes were
-/// found not to be.
-fn xml_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
-    let head = &bytes[..bytes.len().min(256)];
-    let end = head.windows(2).position(|w| w == b"?>")?;
-    let declaration = head[..end].strip_prefix(b"<?xml")?;
-    let label = label_after(declaration, b"encoding")?;
-    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8)
-}
-
-/// The encoding's label after the first `key` in `head`, lowercased.
-fn label_after(head: &[u8], key: &[u8]) -> Option<String> {
-    let lower = head.to_ascii_lowercase();
-    let at = lower.windows(key.len()).position(|w| w == key)? + key.len();
-    let label: String = lower[at..]
-        .iter()
-        .skip_while(|b| matches!(b, b'=' | b'"' | b'\'' | b' '))
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
-        .map(|b| *b as char)
-        .collect();
-    (!label.is_empty()).then_some(label)
 }
 
 /// The Windows-1252 character a C1 control stands for. Text that holds one
@@ -5955,6 +5923,12 @@ mod tests {
         let both = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>\
             <meta charset=\"windows-1251\"><p>\xe9</p>";
         assert!(decode(both).ends_with("<p>\u{439}</p>"));
+        // A label read as a single U+FFFD names nothing to decode by.
+        for label in ["replacement", "ISO-2022-KR", "HZ-GB-2312"] {
+            let page = format!("<meta charset=\"{label}\"><p>");
+            let page = [page.as_bytes(), b"\xe9t\xe9</p>"].concat();
+            assert!(decode(&page).ends_with("<p>\u{e9}t\u{e9}</p>"), "{label}");
+        }
         // In UTF-16 the declaration can only be read as such, marked or not.
         let page = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><p>\u{e9}\u{6587}</p>";
         let units = || page.encode_utf16();

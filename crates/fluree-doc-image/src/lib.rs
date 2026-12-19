@@ -15,8 +15,9 @@
 //!
 //! Only the first page of a multi-page TIFF is read; [`Decoded::more_pages`]
 //! says whether there were more, and [`header`] how many. Of an animated
-//! GIF, the first frame is read: the others are moments of one picture, not
-//! pages, and are not counted.
+//! GIF, the first frame is read, and [`Decoded::more_pages`] says there were
+//! others; they are moments of one picture, not pages, so [`header`] counts
+//! one.
 //!
 //! Some TIFF codings are not read: CCITT Group 3 fax (Group 4 is), YCbCr and
 //! CIELab colour. Such a file is refused with the decoder's error. So is an
@@ -38,8 +39,8 @@ pub struct Decoded {
     pub pixels: Pixels,
     /// One bit per pixel as stored (a fax, a bitonal scan).
     pub bitonal: bool,
-    /// More than one page was stored (a multi-page TIFF): only the first is
-    /// decoded.
+    /// More than one page or frame was stored (a multi-page TIFF, an
+    /// animated GIF): only the first is decoded.
     pub more_pages: bool,
     /// The file ends before its image does (a JPEG cut short): the decoder
     /// filled in what was missing, so part of the page may be blank.
@@ -153,6 +154,39 @@ fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format
     Ok((decoder, format))
 }
 
+/// Whether `b` is a GIF holding a second image, its blocks walked by the lengths they
+/// state; `false` where the file ends before one.
+pub fn is_animated_gif(b: &[u8]) -> bool {
+    if !b.starts_with(b"GIF8") {
+        return false;
+    }
+    // A colour table's bytes, as the flags before it state them.
+    let table = |flags: u8| match flags & 0x80 {
+        0 => 0,
+        _ => 3 << ((flags & 7) + 1),
+    };
+    let walk = || {
+        let mut at = 13 + table(*b.get(10)?);
+        let mut images = 0;
+        loop {
+            match b.get(at)? {
+                0x21 => at += 2, // an extension: its label, then its data
+                0x2C if images == 1 => return Some(true),
+                0x2C => {
+                    images += 1;
+                    at += 11 + table(*b.get(at + 9)?);
+                }
+                _ => return Some(false),
+            }
+            while *b.get(at)? != 0 {
+                at += 1 + usize::from(b[at]);
+            }
+            at += 1;
+        }
+    };
+    walk().unwrap_or(false)
+}
+
 /// The bytes held at once to decode an image of `w` × `h` pixels in
 /// `format`, `output` of them the image decoded. A WebP's decoder works in
 /// a buffer of its own beside it, of four bytes a pixel at most: an opaque
@@ -246,7 +280,11 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
         other => (Layout::Rgba8, other.into_rgba8().into_raw()),
     };
     let pixels = Pixels::new(w, h, layout, data).ok_or("the image is empty")?;
-    let more_pages = format == Format::Tiff && tiff_pages(bytes) > 1;
+    let more_pages = match format {
+        Format::Tiff => tiff_pages(bytes) > 1,
+        Format::Gif => is_animated_gif(bytes),
+        _ => false,
+    };
     let truncated = format == Format::Jpeg && !jpeg_is_whole(bytes);
     Ok(Decoded {
         pixels,
@@ -2168,8 +2206,13 @@ mod tests {
         let bytes = gif((4, 3), &[((4, 3), 2), ((4, 3), 0)]);
         assert_eq!(header(&bytes).unwrap().pages, 1, "frames are not pages");
         let image = decode(&bytes).unwrap();
-        assert!(!image.more_pages);
+        assert!(image.more_pages);
         assert_eq!(image.pixels.to_rgb(), [255, 0, 0].repeat(12));
+        assert!(!decode(&gif((4, 3), &[((4, 3), 2)])).unwrap().more_pages);
+        // Cut anywhere, the walk ends within the file.
+        for n in 0..bytes.len() {
+            is_animated_gif(&bytes[..n]);
+        }
     }
 
     #[test]

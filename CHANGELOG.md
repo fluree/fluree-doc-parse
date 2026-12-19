@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- An XML file whose name says nothing of it (none, or an extension no reader
+  takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration or a
+  first element of XML's (closed at its end: told, in a file past 128 KiB,
+  by its first and last 64 KiB, which are all that is decoded,
+  `fluree_doc_text::is_xml_at_ends`, so that one with no declaration whose
+  prolog or first start tag runs past 64 KiB is not taken for XML), or one
+  typed `application/xml` under such a name, is read as text with its tags
+  (`fluree_doc_read::detect`), in the encoding its declaration names
+  (`fluree_doc_text::decode`, `fluree_doc_model::charset::xml_encoding`) and
+  in UTF-16 by its mark or its first tag; it went to the PDF reader, which
+  refused it as a corrupt PDF. One whose root is `html` is read as a web
+  page, as before. An `.xml` file, XML on standard input and a media asset
+  are records', read as before (`--reading-plan`, `fluree_doc_read::route`),
+  an `.xml` file and a media asset typed `application/xml` or `text/xml`
+  too: an XML media type names no reader
+  (`fluree_doc_read::Kind::by_media_type`), as `.xml` names none, and
+  `application/xhtml+xml` makes a web page of neither, nor of an Office
+  document saved as XML. An Office document saved as XML (Word 2003's, a
+  flat Office package, a flat OpenDocument file) is refused by name, as
+  Excel 2003's is, wherever it is named or given, `.xml`, standard input and
+  an XML or XHTML type among them, each by the instruction in its prolog
+  (not one a comment cites) or the name of its root in the namespace the
+  root declares, whatever its prefix (a `package` or a `document` of another
+  namespace is a record's or text), its start tag read to its end, within
+  64 KiB; a web page Word saved, whose head holds a `<w:WordDocument>` of
+  settings, is read as a page, as before, and neither a stylesheet that
+  writes WordML nor a page that names `progid="Excel.Sheet"` is refused.
+- An XML file read as text keeps its tags throughout
+  (`fluree_doc_text::is_markdown`). Two lines of path patterns
+  (`**/target/**`), taken for bold, or a link in a comment had it read as
+  Markdown, which dropped the tags of some of its blocks and ran their lines
+  together. A path's pattern or a power (`2**3**2`) is no longer taken for
+  bold in any text.
+- Text marked as UTF-8 and then marked as UTF-16 (`EF BB BF FF FE`), or
+  whose first tag past the UTF-8 mark is in UTF-16, is decoded in UTF-16
+  (`fluree_doc_text::decode`), as detection already read it. It was decoded
+  as UTF-8: the UTF-16 mark came out as two replacement characters and every
+  character past ASCII was lost. A second UTF-8 mark is still a character.
 - `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
   in rich text as, is read as a `.msg` is: its header where it has one, its
   body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
@@ -30,19 +68,18 @@
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
-  read; an animated WebP is refused. The configured model is sent a GIF or a
-  BMP as a PNG, of no more pixels than a page is rendered with
-  (`--max-render-pixels`): a larger one is reduced to fit them, as a page is
-  drawn at the scale that fits, and `--verbose` says so. What decoding,
-  reducing and making that PNG hold, up to 24 bytes a pixel, is charged to
-  the document's memory (`--max-memory`) while it is made, and the PNG's
-  size to the 512 MiB of images one document sends. A
-  GIF or BMP logo, listed `UnsupportedFormat` until now, is listed, and
-  counted on stderr, as a PNG one is. `fluree_doc_image::may_decode` tells
-  from its header whether an image may be decoded, `fitted_size` the size it
-  is reduced to for a number of pixels, and `reduced` reduces it (an area
-  average). `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a
-  BigTIFF.
+  read, with a warning on stderr; an animated WebP is refused. The configured
+  model is sent a GIF or a BMP as a PNG, of no more pixels than a page is
+  rendered with (`--max-render-pixels`): a larger one is reduced to fit them,
+  as a page is drawn at the scale that fits, and `--verbose` says so. What
+  decoding, reducing and making that PNG hold, up to 24 bytes a pixel, is
+  charged to the document's memory (`--max-memory`) while it is made, and the
+  PNG's size to the 512 MiB of images one document sends. A GIF or BMP logo,
+  listed `UnsupportedFormat` until now, is listed, and counted on stderr, as a
+  PNG one is. `fluree_doc_image::may_decode` tells from its header whether an
+  image may be decoded, `fitted_size` the size it is reduced to for a number
+  of pixels, and `reduced` reduces it (an area average).
+  `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a BigTIFF.
 - MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
   page.mht`): the page a browser, Word or Excel saved in one file, by the
   HTML reader, as its `.html` would be, and a frameset's frames in its
