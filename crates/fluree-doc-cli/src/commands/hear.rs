@@ -16,7 +16,7 @@ use crate::cli::{ConvertArgs, TranscribeEngine, TranscriptFrom};
 use crate::commands::common::{kind_of, TierConfig};
 use fluree_doc_read::Kind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How Whisper hears this run's recordings, as the command line, the
 /// environment and the config set it.
@@ -185,21 +185,24 @@ fn settings(
     })
 }
 
-/// The documents this run reads at once ([`read_at_once`]): asked when the
-/// engine is opened, once for the run.
-static WORKERS: AtomicUsize = AtomicUsize::new(1);
+/// Whether this run reads other files while it hears one ([`read_at_once`]):
+/// asked when the engine is opened, once for the run.
+static BESIDE: AtomicBool = AtomicBool::new(false);
 
-/// Says that `workers` read documents at once: Whisper leaves them cores.
-pub(crate) fn read_at_once(workers: usize) {
-    WORKERS.store(workers, Ordering::Relaxed);
+/// Says that `workers` read `files` at once: Whisper leaves cores to those
+/// that read anything but a recording. Those that hold one wait for their
+/// turn to be heard.
+pub(crate) fn read_at_once(workers: usize, files: &[PathBuf]) {
+    let others = |f: &PathBuf| kind_of(f) != Some(Kind::Media);
+    BESIDE.store(workers > 1 && files.iter().any(others), Ordering::Relaxed);
 }
 
 /// The threads Whisper hears with: those `asked` for, else `alone`, or two at
-/// most beside `workers`, whose work slows a third thread more than it helps
+/// most `beside` other work, which slows a third thread more than it helps
 /// (`docs/design/speech-engines.md`).
 #[cfg_attr(not(feature = "whisper"), allow(dead_code))]
-fn threads(asked: Option<usize>, alone: usize, workers: usize) -> usize {
-    asked.unwrap_or(match workers > 1 {
+fn threads(asked: Option<usize>, alone: usize, beside: bool) -> usize {
+    asked.unwrap_or(match beside {
         true => alone.min(2),
         false => alone,
     })
@@ -216,7 +219,10 @@ mod built {
 
     /// The engine of this run, opened on the first recording heard: a failure
     /// to open is every recording's error.
-    pub(super) fn engine(settings: &WhisperSettings) -> Result<&'static dyn SpeechEngine, String> {
+    pub(super) fn engine(
+        settings: &WhisperSettings,
+        verbose: bool,
+    ) -> Result<&'static dyn SpeechEngine, String> {
         static ENGINE: std::sync::OnceLock<Result<WhisperEngine, String>> =
             std::sync::OnceLock::new();
         let opened = ENGINE.get_or_init(|| {
@@ -225,11 +231,14 @@ mod built {
                 threads: super::threads(
                     settings.threads,
                     defaults.threads,
-                    super::WORKERS.load(super::Ordering::Relaxed),
+                    super::BESIDE.load(super::Ordering::Relaxed),
                 ),
                 vad: settings.vad.clone(),
                 beam_size: settings.beam_size.unwrap_or(defaults.beam_size),
             };
+            if verbose {
+                eprintln!("Whisper: {} thread(s)", options.threads);
+            }
             WhisperEngine::open(&settings.model, &options)
         });
         match opened {
@@ -257,7 +266,10 @@ mod built {
         Ok(())
     }
 
-    pub(super) fn engine(_settings: &WhisperSettings) -> Result<&'static dyn SpeechEngine, String> {
+    pub(super) fn engine(
+        _settings: &WhisperSettings,
+        _verbose: bool,
+    ) -> Result<&'static dyn SpeechEngine, String> {
         Err(NOT_BUILT.into())
     }
 
@@ -317,7 +329,7 @@ pub(crate) fn hear(
     verbose: bool,
     quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
-    let engine = built::engine(settings)?;
+    let engine = built::engine(settings, verbose)?;
     let options = fluree_doc_speech::Options::default()
         .with_language(settings.language.as_deref())
         .map_err(|e| e.to_string())?
@@ -353,8 +365,9 @@ pub(crate) fn language(
     data: &[u8],
     hearing: &fluree_doc_media::hear::Hearing<'_>,
     settings: &WhisperSettings,
+    verbose: bool,
 ) -> Result<Option<String>, String> {
-    fluree_doc_media::hear::language(data, hearing, built::engine(settings)?)
+    fluree_doc_media::hear::language(data, hearing, built::engine(settings, verbose)?)
         .map_err(|e| e.to_string())
 }
 
@@ -413,11 +426,11 @@ mod tests {
 
     #[test]
     fn whisper_leaves_cores_to_the_documents_read_beside_it() {
-        assert_eq!(threads(None, 4, 1), 4);
-        assert_eq!(threads(None, 4, 3), 2);
-        assert_eq!(threads(None, 1, 3), 1);
+        assert_eq!(threads(None, 4, false), 4);
+        assert_eq!(threads(None, 4, true), 2);
+        assert_eq!(threads(None, 1, true), 1);
         // What is asked for is what is used.
-        assert_eq!(threads(Some(8), 4, 3), 8);
+        assert_eq!(threads(Some(8), 4, true), 8);
     }
 
     #[test]

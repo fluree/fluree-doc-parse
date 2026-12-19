@@ -405,7 +405,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         eprintln!("note: {why}");
     }
     let jobs = jobs.min(files.len());
-    super::hear::read_at_once(jobs);
+    super::hear::read_at_once(jobs, &files);
     // `report.pdf` and `report.docx` share a stem, so naming outputs by stem
     // alone makes one silently overwrite the other. Disambiguate only where
     // a stem actually repeats, so the ordinary single-format batch keeps
@@ -1555,7 +1555,7 @@ fn spoken(
         }
         return None;
     }
-    let told = super::hear::language(data, hearing, &whisper);
+    let told = super::hear::language(data, hearing, &whisper, cfg.verbose);
     if !quiet {
         match &told {
             Ok(Some(l)) => eprintln!("note: {stem}: its speech is in {l}, as Whisper hears it"),

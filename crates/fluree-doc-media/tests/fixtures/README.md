@@ -25,6 +25,7 @@ ffmpeg $A -ac 1 -c:a libmp3lame -b:a 8k tone.mp3
 ffmpeg $A -ac 1 -c:a aac -b:a 8k tone.aac
 ffmpeg $A -ac 1 -c:a aac -b:a 8k tone.m4a
 ffmpeg -itsoffset 6 -i tone.m4a -c copy late.m4a   # an edit list that starts it 6 s in
+ffmpeg -copyts -itsoffset 7 -i tone.opus -c copy late.opus   # its first page timed 7 s in
 ffmpeg $A -ac 1 -c:a libvorbis -q:a 0 tone.ogg
 ffmpeg $A48 -ac 1 -c:a libopus -b:a 6k tone.opus
 ffmpeg $A -ac 1 -c:a libopus -b:a 6k tone.webm

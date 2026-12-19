@@ -239,7 +239,7 @@ pub struct Transcript {
     /// ([`Heard::non_speech`]).
     pub non_speech: usize,
     /// Segments whose words are not likely what was said: repeated over and
-    /// over, or more than can be said in their time ([`doubtful`]). Kept, for
+    /// over, or more than can be said in their time. Kept, for
     /// nothing tells them from a chant or from a time given wrong.
     pub doubtful: usize,
     /// The sound runs past [`Options::max_duration_ms`]: the rest is not

@@ -152,6 +152,55 @@ fn silence_is_heard_as_no_speech() {
     assert!(t.segments.is_empty(), "with the detector: {:?}", t.segments);
 }
 
+/// Run again on its own, the one test of its process: it counts its threads.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
+fn the_detector_takes_one_thread_whatever_is_asked_for() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ALONE: &str = "FDOC_TEST_ALONE";
+    if var("FDOC_WHISPER_VAD").is_none() {
+        return;
+    }
+    if var(ALONE).is_none() {
+        let name = "the_detector_takes_one_thread_whatever_is_asked_for";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        return;
+    }
+    let options = WhisperOptions {
+        threads: 8,
+        vad: var("FDOC_WHISPER_VAD"),
+        ..WhisperOptions::default()
+    };
+    let engine = WhisperEngine::open(&var("FDOC_WHISPER_MODEL").unwrap(), &options).unwrap();
+    let running = || std::fs::read_dir("/proc/self/task").unwrap().count();
+    // A hiss holds no speech: the detector alone hears it.
+    let hiss: Vec<f32> = (0..60 * SAMPLE_RATE as usize)
+        .map(|i| 0.01 * (((i * 7919) % 1000) as f32 / 500.0 - 1.0))
+        .collect();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let most = s.spawn(|| {
+            let mut most = 0;
+            while !done.load(Ordering::Relaxed) {
+                most = most.max(running());
+            }
+            most
+        });
+        let before = running();
+        let heard = engine.hear(&hiss, Some("en")).unwrap();
+        done.store(true, Ordering::Relaxed);
+        assert!(heard.segments.is_empty());
+        assert_eq!(most.join().unwrap(), before);
+    });
+}
+
 #[test]
 #[ignore = "needs a Whisper model: FDOC_WHISPER_MODEL"]
 fn speech_in_a_long_silence_is_heard_across_windows_at_its_time() {

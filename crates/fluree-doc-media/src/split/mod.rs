@@ -814,6 +814,9 @@ fn decoded_from_us(d: &demux::Demuxed, container: Container) -> u64 {
 /// [`decoded_from_us`] of `data`, read as `probe`, in milliseconds, where it
 /// is asked for its sound track `audio_track`.
 pub(crate) fn decoded_from_ms(data: &[u8], probe: &Probe, audio_track: Option<usize>) -> u64 {
+    if probe.container == Container::Ogg {
+        return ogg::opus_starts_ms(data).unwrap_or(0);
+    }
     let told = told_by(probe, audio_track).ok().flatten();
     demux::demux(data, probe.container, told)
         .map_or(0, |d| decoded_from_us(&d, probe.container) / 1000)

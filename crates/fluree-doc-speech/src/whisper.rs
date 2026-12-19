@@ -175,11 +175,16 @@ pub const MAX_BEAM_SIZE: usize = 8;
 /// more only wait for one another.
 pub const MAX_THREADS: usize = 64;
 
+/// The threads `asked` for, held to what hearing takes.
+fn held(asked: usize) -> usize {
+    asked.clamp(1, MAX_THREADS)
+}
+
 /// The threads hearing uses on a machine of `cores`, where none are asked
 /// for: whisper.cpp's spin while they wait for one another, so that as many
 /// as there are cores nearly stop where other work takes some. Half the
-/// cores, four at most: a fifth slower than eight on an idle machine of
-/// twelve, where eight take minutes on a busy one
+/// cores, four at most: a fifth to a third slower than eight on an idle
+/// machine of twelve, where eight take minutes on a busy one
 /// (`docs/design/speech-engines.md`).
 fn threads_of(cores: usize) -> usize {
     (cores / 2).clamp(1, 4)
@@ -366,7 +371,7 @@ impl WhisperEngine {
             vad,
             detector,
             beam_size: options.beam_size,
-            threads: options.threads.clamp(1, MAX_THREADS),
+            threads: held(options.threads),
             turn: Mutex::new(()),
         })
     }
@@ -391,6 +396,8 @@ impl WhisperEngine {
 /// Whether Whisper hears `language`, an ISO 639-1 code: asked with no model
 /// opened. One of its `.en` models hears English alone.
 pub fn knows(language: &str) -> Result<(), String> {
+    // whisper.cpp says so itself, else.
+    install_quiet_logging();
     match whisper_rs::get_lang_id(language) {
         Some(_) => Ok(()),
         None => Err(format!("{language:?} is not a language Whisper knows")),
@@ -529,7 +536,7 @@ impl SpeechEngine for WhisperEngine {
         }
     }
 
-    /// Whisper's own guess, where it gives it [`LANGUAGE_SURE`] or more. A
+    /// Whisper's own guess, where it gives it half or more. A
     /// `.en` model knows one language, and tells none; nor is any told without
     /// a detector, since Whisper is as sure of the language of music and of
     /// noise (base and small gave a chord `en` and `la`, and pink noise `nn`).
@@ -802,6 +809,7 @@ mod tests {
     fn hearing_leaves_cores_to_other_work() {
         let of = [1, 2, 4, 6, 8, 12, 96].map(threads_of);
         assert_eq!(of, [1, 1, 2, 3, 4, 4, 4]);
+        assert_eq!([0, 1, 64, 65, 9_999].map(held), [1, 1, 64, 64, 64]);
     }
 
     #[test]

@@ -1171,6 +1171,51 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(err.contains("the language it is in is not told"), "{err}");
 }
 
+/// One recording is heard at a time: others wait, and take no core from it.
+#[cfg(feature = "whisper")]
+#[test]
+fn whisper_leaves_cores_to_other_files_and_not_to_other_recordings() {
+    if !ffmpeg() {
+        return;
+    }
+    let d = workdir("threads", &[]);
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fluree-doc-media/tests/fixtures");
+    for name in ["a.mp3", "b.mp3", "c.mp3"] {
+        std::fs::copy(media.join("tone.mp3"), d.join(name)).unwrap();
+    }
+    std::fs::write(d.join("notes.md"), "Some notes.").unwrap();
+    // The threads it says it opens with: its model is not there to be.
+    let threads = |files: &[&str]| -> usize {
+        let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
+        let batch = ["-v", "-j", "3", "--out-dir", "out"];
+        let args = [&["convert"], files, &whisper, &batch].concat();
+        let out = fdoc(&d, &args);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = err.lines().find_map(|l| l.strip_prefix("Whisper: "));
+        let said = said.and_then(|l| l.split(' ').next()?.parse().ok());
+        said.unwrap_or_else(|| panic!("{err}"))
+    };
+    let alone = threads(&["a.mp3"]);
+    assert_eq!(threads(&["a.mp3", "b.mp3", "c.mp3"]), alone);
+    assert_eq!(threads(&["a.mp3", "b.mp3", "notes.md"]), alone.min(2));
+}
+
+#[cfg(feature = "whisper")]
+#[test]
+fn a_language_whisper_does_not_know_is_said_once() {
+    let d = workdir("unknown", &[]);
+    std::fs::write(d.join("a.mp3"), "").unwrap();
+    let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
+    let flags = ["convert", "a.mp3", "--whisper-language", "zz"];
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fluree-doc-media/tests/fixtures/tone.mp3");
+    std::fs::copy(file, d.join("a.mp3")).unwrap();
+    let out = fdoc(&d, &[&flags[..], &whisper].concat());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is not a language Whisper knows"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
 /// What a provider's service is asked, counted: every request goes through
 /// a proxy that takes none.
 #[cfg(feature = "whisper")]

@@ -264,7 +264,7 @@ pub fn hear(
         // some containers, and of others (MP3, WAV, AVI) says nothing.
         let stated = probe.duration_ms.unwrap_or(0);
         let ends = from.saturating_add(transcript.duration_ms);
-        let short = !transcript.past_limit && ends.saturating_add(SHORT_MS) < stated;
+        let short = ends.saturating_add(SHORT_MS) < stated;
         let cut_short = sound.failed
             || (errors > 0 && short)
             || crate::split::riff_cut(data)
@@ -647,19 +647,15 @@ mod tests {
         let Some(ffmpeg) = ffmpeg() else {
             return;
         };
-        // Six seconds of nothing stated before its sound, with no picture.
+        // Seconds of nothing stated before its sound, with no picture.
         let o = fluree_doc_speech::Options::default();
-        let r = hear(
-            &fixture("late.m4a"),
-            &by(&ffmpeg, None),
-            &o,
-            &Echo::default(),
-        )
-        .unwrap();
-        let span = r.elements[0].turn.as_ref().unwrap().span;
-        assert!((5_800..=6_100).contains(&span.start_ms), "{span:?}");
-        assert!((7_800..=8_200).contains(&span.end_ms), "{span:?}");
-        assert!(r.notes.warnings.is_empty(), "{:?}", r.notes.warnings);
+        for (name, at) in [("late.m4a", 5_872), ("late.opus", 7_000), ("tone.opus", 0)] {
+            let r = hear(&fixture(name), &by(&ffmpeg, None), &o, &Echo::default()).unwrap();
+            let span = r.elements[0].turn.as_ref().unwrap().span;
+            assert!(span.start_ms.abs_diff(at) <= 50, "{name}: {span:?}");
+            assert!(span.end_ms.abs_diff(at + 2_000) <= 200, "{name}: {span:?}");
+            assert!(r.notes.warnings.is_empty(), "{:?}", r.notes.warnings);
+        }
     }
 
     #[test]
