@@ -357,7 +357,9 @@ pixels [look like text](images.md); and it is within `escalation.max_crops`.
 One OCR finds no word in is not sent, whatever its pixels look like: of the 116
 frames kept of a 12-minute film, 11 are sent, and 25 were by the pixels alone
 ([what that leaves out](../design/ffmpeg.md#frames-with-no-text)). `-v` says
-why each other is not. Words given with `--ocr-words` are judged alike, and a
+why each other is not. One that is to be sent and that the model does not read
+(it cannot be had, or the frame is past `escalation.max_crops`) is in
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read). Words given with `--ocr-words` are judged alike, and a
 frame they hold no file for by its pixels. What it shows follows its figure,
 marked `doc:onScreen`, each text [once, for the time it is
 seen](#what-is-taken-for-text-shown). A frame's description is not asked for on

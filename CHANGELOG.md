@@ -31,7 +31,8 @@
   and places its transcript (`hear::place_heard`).
   `docs/design/speech-engines.md` measures seven models against the
   model's reading, in English, French, German and noise, and in a 2 GB,
-  one- or two-CPU limit like a function's.
+  one- or two-CPU limit like a function's. A batch sets aside the
+  memory Whisper may take before it counts documents, as for OCR.
 
 - A video is read entirely on the machine, with no model: beside the speech
   Whisper hears, or its subtitles, `--on-screen` (or `--split=frames`) has the
@@ -44,7 +45,7 @@
   (`fluree_doc_media::merge_screen_text`, `legible`). The frames
   `--split=frames` keeps for a model's reading are read by the same rules, and
   one OCR finds no word in is not sent to the model, whatever its pixels look
-  like.
+  like. One sent and not read is in `doc:unreadImages`.
 - A recording's flag that can do nothing says so: `--split` and
   `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
   `--describe-shots` with `--split=frames`. `--split=frames` asks for the
