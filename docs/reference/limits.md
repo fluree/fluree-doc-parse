@@ -608,7 +608,8 @@ decoded when it is read as a picture, one at a time, at most 64 MiB of them
 and within what one document may have read of its pictures, as a book's are;
 no other part is decoded. An image's source is made absolute from a directory
 of at most 1 KiB: from a longer one, only sources written whole or from the
-root (`/x.png`) are found. A page's frames and links have no such bound.
+root (`/x.png`) of a host no longer are found. A page's frames and the links
+between them are read from a longer one, each copy of it made counted.
 
 ## Files an e-mail carries
 
