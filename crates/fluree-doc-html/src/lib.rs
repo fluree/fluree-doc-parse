@@ -4307,18 +4307,25 @@ mod tests {
     #[test]
     fn the_addresses_a_page_names_are_spent_from_its_budget() {
         // Not text of the page's: an `<iframe>` is none, nor is its address.
-        let page = |n: usize| format!("<p>One</p>{}", "<iframe src=a></iframe>".repeat(n));
+        let page = |n: usize, address: &str| {
+            let frame = format!("<iframe src={address} name=f></iframe>");
+            format!("<p>One</p>{}", frame.repeat(n))
+        };
         let spent = |html: &str, read: &dyn Fn(&str, &mut Budget)| {
             let mut budget = Budget::default();
             read(html, &mut budget);
             budget.memory_spent()
         };
-        let more = |n: usize| {
-            let html = page(n);
+        let more = |n: usize, address: &str| {
+            let html = page(n, address);
             let as_page = spent(&html, &|s, b| drop(Page::parse(s, b).unwrap()));
             as_page - spent(&html, &|s, b| drop(parse_within(s, b).unwrap()))
         };
-        assert!(more(1_000) >= 1_000 * std::mem::size_of::<Named>() as u64);
+        let named = std::mem::size_of::<Named>() as u64;
+        assert!(more(1_000, "a") >= 1_000 * named);
+        // Its length too, each being a copy.
+        let long = "a".repeat(10_000);
+        assert!(more(100, &long) >= 100 * (named + 10_000));
     }
 
     // An XHTML page's document type may hold an internal subset, which an

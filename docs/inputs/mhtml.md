@@ -18,11 +18,12 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
 - **The page** is the part the body's `start` names (by its `Content-ID`,
   with its angle brackets or without) where that part is HTML, else the
   first HTML part no other part sets in a frame (one it shows itself aside,
-  which may frame the site again), also where it is set in a multipart of its own beside its text, as WizMime and Internet Explorer 8
-  may set it. A root whose type is not said (no `Content-Type`, or
-  `application/octet-stream`) is the page where it opens as one does (a
-  doctype, `<html>`). A page in XHTML (`application/xhtml+xml`) is read as XML
-  means it, as an [`.xhtml` page](office-and-web.md#html) is.
+  which may frame the site again), also where it is set in a multipart of its
+  own beside its text, as WizMime and Internet Explorer 8 may set it. A root
+  whose type is not said (no `Content-Type`, or `application/octet-stream`)
+  is the page where it opens as one does (a doctype, `<html>`). A page in
+  XHTML (`application/xhtml+xml`) is read as XML means it, as an
+  [`.xhtml` page](office-and-web.md#html) is.
 - **A frameset** shows other pages and holds none of its own: the pages its
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
@@ -61,8 +62,8 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   presentation's slides, which a script opens, an `<iframe>`'s page; and each
   other part a frame shows. `fdoc` names the first 20 and counts the others.
 - **The other HTML parts of a page with text**, which no frame names and no
-  link opens, are not read and not said: Word saves a document's page header and footer so (`header.htm`),
-  drawn in through the page's style sheet.
+  link opens, are not read and not said: Word saves a document's page header
+  and footer so (`header.htm`), drawn in through the page's style sheet.
 - **The message's own header** (who saved the page, when, from which
   address) is no text of the page, and is not in the output.
 - **Encoding**: a part is decoded by the charset its header declares, else as

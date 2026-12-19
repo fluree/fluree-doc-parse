@@ -363,9 +363,9 @@ fn show(
         };
         let place = Place::of(&page.part, read.base());
         let frames = index.pages(&place, read.frames(), i, budget)?;
+        // Each looked for once more, at what finding it was just spent at.
         for frame in read.frames() {
             if index.find(&place, &frame.address).is_none() {
-                place.spend(&frame.address, budget)?;
                 others.extend(images.index.find(&place, &frame.address));
             }
         }
@@ -564,7 +564,7 @@ impl<'a> Page<'a> {
         let head = fluree_doc_html::decode(&head).to_ascii_lowercase();
         let head = head.trim_start();
         let opens = ["<!doctype html", "<html", "<head", "<body"];
-        opens.iter().any(|tag| head.starts_with(tag)).then(|| Page {
+        (opens.iter().any(|tag| head.starts_with(tag))).then_some(Page {
             part,
             charset: None,
             xhtml: false,
@@ -628,9 +628,10 @@ impl<'a> Held<'a> {
     }
 
     /// Add what the parts of `body`, a multipart of this `kind` saved from
-    /// where `holder` says, hold, down through `depth` more multiparts. Where the page `start` names is among
-    /// the pages, or the first page of the multipart it names; nowhere where
-    /// it names a part that holds no page.
+    /// where `holder` says, hold, down through `depth` more multiparts. Where
+    /// the page `start` names is among the pages, or the first page of the
+    /// multipart it names, the first of two of that id; nowhere where it
+    /// names a part that holds no page.
     fn look_into(
         &mut self,
         kind: &Params,
@@ -663,12 +664,12 @@ impl<'a> Held<'a> {
             } else if depth > 0 {
                 let holder = within(&headers, &HOLDER, holder);
                 let inner = self.look_into(&kind, body, holder.as_ref(), start, depth - 1);
-                root = inner.or(root);
+                root = root.or(inner);
             }
             // The part named, where it is a page or holds one: a part that
             // is not names none, and the root is found as without `start`.
             if named && self.pages.len() > before {
-                root = Some(before);
+                root.get_or_insert(before);
             }
         }
         root
@@ -1068,7 +1069,7 @@ impl<'p> Index<'p> {
             for (l, &i) in &self.located {
                 let address = normalized(l);
                 if let Some(at) = l.find('#') {
-                    first([&address, l[at..].as_bytes()].concat(), i);
+                    first([&address, &l.as_bytes()[at..]].concat(), i);
                 }
                 first(address, i);
             }
@@ -1106,9 +1107,9 @@ impl<'p> Index<'p> {
     }
 }
 
-/// The address `src` names from the directory or the page `base`: as it is where it
-/// is absolute, else from `base`'s directory (`./` and `../` taken), less
-/// any fragment.
+/// The address `src` names from the directory or the page `base`: as it is
+/// where it is absolute, else from `base`'s directory (`./` and `../` taken),
+/// less any fragment.
 fn resolve(base: Option<&str>, src: &str) -> String {
     let src = src.trim();
     let src = src.split('#').next().unwrap_or(src);
@@ -1399,6 +1400,12 @@ mod tests {
             ("home", "<p>Home text</p>"),
         ]);
         assert_eq!(texts(&read), ["Menu", "A B", "Home text"]);
+        // Nor is one that opens itself alone in another frame navigation.
+        let read = site(&[
+            ("menu", "<a href=menu target=main>Enlarge</a>"),
+            ("home", "<p>Home text</p>"),
+        ]);
+        assert_eq!(texts(&read), ["Enlarge", "Home text"]);
     }
 
     #[test]
@@ -1744,6 +1751,18 @@ mod tests {
         );
         assert_eq!(texts(&read), ["News", "More", "The rest"]);
         assert!(read.left_out.is_empty());
+        // A frameset it links to is read as its frames, and what else the
+        // archive holds is still a page's, not a frameset's.
+        let read = site_of(
+            "<p>News</p><a href=site>Site</a>",
+            &[
+                ("site", "<frameset><frame src=home></frameset>"),
+                ("home", "<p>Home text</p>"),
+                ("header.htm", "<p>Page header</p>"),
+            ],
+        );
+        assert_eq!(texts(&read), ["News", "Site", "Home text"]);
+        assert!(read.left_out.is_empty());
     }
 
     #[test]
@@ -2071,6 +2090,33 @@ mod tests {
     }
 
     #[test]
+    fn the_page_start_names_is_the_root_though_another_frames_it() {
+        let at = "Content-Location: https://example.com/";
+        let news = page(
+            &format!("{at}news"),
+            "<h1>News</h1><iframe src=ad></iframe>",
+        );
+        let named = |text: &str, path: &str| {
+            let head = format!("{at}{path}\r\nContent-ID: <root>");
+            page(&head, &format!("<p>{text}</p>"))
+        };
+        let read = |parts: &[(String, String)]| {
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            let read = opened_from(archive(BLINK, "; start=root", &parts)).unwrap();
+            texts(&read).join("/")
+        };
+        assert_eq!(read(&[news.clone(), named("Ad", "ad")]), "Ad");
+        // Of two of one id, the first, as of two of one address; and the
+        // first that holds a page.
+        let two = [news, named("Ad", "ad"), named("Other", "other")];
+        assert_eq!(read(&two), "Ad");
+        let picture = image(&format!("{at}x.png\r\nContent-ID: <root>"));
+        assert_eq!(read(&[&[picture], &two[1..]].concat()), "Ad");
+        let within = |p: &(String, String)| nested(&[(&p.0, &p.1)]);
+        assert_eq!(read(&[within(&two[1]), within(&two[2])]), "Ad");
+    }
+
+    #[test]
     fn a_frame_is_found_where_its_page_says() {
         let base = Some("https://example.com/news/today?x=1");
         for (src, to) in [
@@ -2218,6 +2264,24 @@ mod tests {
             let read = parse_within(&bytes, &mut budget()).unwrap();
             assert_eq!(texts(&read), ["Home text"], "{n}");
         }
+        // So with framesets, one in the other; `start` names the first, so
+        // that none is parsed before its turn.
+        let page_of =
+            |at: &str, html: &str| page(&format!("Content-Location: http://x/{at}"), html);
+        for n in [1, 40] {
+            let noframes = format!("<noframes>{}</noframes>", "<p>No frames</p>".repeat(400));
+            let mut parts: Vec<_> = (0..n)
+                .map(|i| {
+                    let frames = format!("<frameset><frame src=f{}>{noframes}</frameset>", i + 1);
+                    page_of(&format!("f{i}\r\nContent-ID: <f{i}>"), &frames)
+                })
+                .collect();
+            parts.push(page_of(&format!("f{n}"), "<p>Home text</p>"));
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            let bytes = archive(BLINK, "; start=f0", &parts);
+            let read = parse_within(&bytes, &mut budget()).unwrap();
+            assert_eq!(texts(&read), ["Home text"], "{n}");
+        }
     }
 
     #[test]
@@ -2352,6 +2416,8 @@ mod tests {
             let text = page(at, html);
             let text = (text.0.replace("text/html", "text/plain"), text.1);
             assert_eq!(read("", &[text, ad.clone()]), "An advertisement");
+            let parts = [image.clone(), root.clone(), ad.clone()];
+            assert_eq!(read("", &parts), "An advertisement");
             let css = (root.0, "p { color: red }".to_string());
             assert_eq!(read("", &[css, ad.clone()]), "An advertisement");
         }
