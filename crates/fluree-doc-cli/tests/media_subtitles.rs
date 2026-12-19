@@ -511,6 +511,50 @@ fn a_picture_cut_short_ends_where_its_file_does_and_damage_before_it_is_said() {
     assert_eq!(err.matches("warning").count(), 2, "{err}");
 }
 
+/// An ffmpeg that gives the first `frames` pictures of 320 × 180 asked of it,
+/// then does `then`: `exit 1`, `sleep 60`. Asked for anything else, it is
+/// the one installed.
+#[cfg(unix)]
+fn failing_ffmpeg(dir: &Path, frames: usize, then: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(format!("ffmpeg-{}", then.replace(' ', "-")));
+    let bytes = frames * ("P6\n320 180\n255\n".len() + 320 * 180 * 3);
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n*scene_score*) ffmpeg \"$@\" | {{ head -c {bytes}; cat >/dev/null; }}; {then};;\n\
+         *) exec ffmpeg \"$@\";;\nesac\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Of a file cut short too, whose end is said and is no reason for it.
+#[cfg(unix)]
+#[test]
+fn an_ffmpeg_that_fails_or_hangs_partway_is_said_of_a_file_cut_short_too() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("ffmpeg-partway", &[]);
+    let whole = downloadable(&dir);
+    std::fs::write(dir.join("cut.mp4"), &whole[..whole.len() * 7 / 10]).unwrap();
+    std::fs::write(dir.join("cut.srt"), SEG_SRT).unwrap();
+    std::fs::create_dir_all(dir.join("words")).unwrap();
+    let home = dir.join("home/config.toml");
+    std::fs::write(home, "[media]\nffmpeg_timeout_seconds = 3\n").unwrap();
+    let args = ["convert", "cut.mp4", "--ocr-words", "words", "--on-screen"];
+    for (then, why) in [
+        ("exit 1", "ffmpeg failed"),
+        ("sleep 60", "stopped after 3 s"),
+    ] {
+        let ffmpeg = failing_ffmpeg(&dir, 4, then);
+        let (_, err) = ok(&run(&dir, &args, ffmpeg.to_str()));
+        assert!(err.contains("cut short: it states"), "{err}");
+        assert!(err.contains("no frame is kept past 0:0"), "{err}");
+        assert!(err.contains(why), "{err}");
+    }
+}
+
 /// What keeps the picture from being read is said once, with why.
 #[test]
 fn a_picture_not_decoded_is_said_once() {

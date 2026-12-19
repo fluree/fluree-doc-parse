@@ -181,6 +181,10 @@ pub struct FrameReport {
     pub error: Option<String>,
     /// It ended before the video did: the frames kept are the ones before.
     pub cut_short: bool,
+    /// It did before the last pictures there are, so that what ended it is
+    /// not where its file ends, and pictures there are were not looked at.
+    /// As [`FrameReport::cut_short`] where its pictures are not listed.
+    pub cut_inside: bool,
     /// Where the video stopped being looked at, past
     /// [`FrameOptions::max_frames`], or the memory its frames may take, in
     /// milliseconds.
@@ -300,6 +304,8 @@ fn select_within(
         decode_errors,
         errors_inside,
         cut_short: run.error.is_some(),
+        cut_inside: run.error.is_some()
+            && inside_ms.is_none_or(|t| out.last().is_none_or(|f| f.time_ms < t)),
         error: run.error.map(|e| e.to_string()).or(unwritten).or(last),
         stopped_at_ms: stopped_ms,
     };

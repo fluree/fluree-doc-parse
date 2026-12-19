@@ -2158,7 +2158,8 @@ fn split_notes(stem: &str, s: &fluree_doc_media::Split, speech: bool, cut_short:
 }
 
 /// What decoding a video's frames met, on stderr; of a file `cut_short`,
-/// said already, not what ffmpeg meets at its end, but the damage before it.
+/// said already, not what ffmpeg meets at its end, but what went wrong
+/// before it: damage, or ffmpeg failing or stopped.
 pub(super) fn frame_notes(stem: &str, s: &fluree_doc_media::Split, cut_short: bool) {
     let r = &s.frame_report;
     if cut_short && r.errors_inside > 0 {
@@ -2167,14 +2168,14 @@ pub(super) fn frame_notes(stem: &str, s: &fluree_doc_media::Split, cut_short: bo
             r.errors_inside
         );
     }
-    if !s.frames.is_empty() && !cut_short {
+    if !s.frames.is_empty() {
         let why = r.error.as_deref().unwrap_or("");
-        if r.cut_short {
+        if r.cut_short && (r.cut_inside || !cut_short) {
             eprintln!(
                 "warning: {stem}: no frame is kept past {}: {why}",
                 media_clock(s.frames.last().map_or(0, |f| f.time_ms))
             );
-        } else if r.decode_errors > 0 {
+        } else if r.decode_errors > 0 && !cut_short {
             eprintln!(
                 "warning: {stem}: its pictures are damaged: {} error(s) decoding them, the last: \
                  {why}",
