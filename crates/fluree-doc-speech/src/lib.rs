@@ -47,6 +47,9 @@ pub const DEFAULT_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// segment it can keep.
 pub const MIN_WINDOW_MS: u64 = 60 * 1000;
 
+/// The most [`Options::window_ms`]: an hour, 230 MB of samples.
+pub const MAX_WINDOW_MS: u64 = 60 * 60 * 1000;
+
 /// The default of [`Options::max_duration_ms`]: four hours.
 ///
 /// What bounds the time a transcription takes, which grows with the sound
@@ -106,6 +109,13 @@ pub trait SpeechEngine: Send + Sync {
     /// code, `en`) or, `None`, the language the engine detects. Times are
     /// from the first sample.
     fn hear(&self, samples: &[f32], language: Option<&str>) -> Result<Heard, String>;
+
+    /// Whether the engine hears `language`, or why not: asked before a
+    /// recording is decoded. Any, by default.
+    fn knows(&self, language: &str) -> Result<(), String> {
+        let _ = language;
+        Ok(())
+    }
 
     /// Where `samples` hold speech, `[start, end)` each, in order. By
     /// default each tenth of a second that is not silence, which music and
@@ -168,11 +178,10 @@ pub struct Options {
     /// hear the rest in it.
     pub language: Option<String>,
     /// The most sound given to the engine at once ([`DEFAULT_WINDOW_MS`],
-    /// at least [`MIN_WINDOW_MS`]).
+    /// held to [`MIN_WINDOW_MS`] and [`MAX_WINDOW_MS`]).
     pub window_ms: u64,
-    /// The longest recording heard ([`DEFAULT_MAX_DURATION_MS`]): past it,
-    /// [`SpeechError::TooLong`], said as soon as the sound decoded passes
-    /// it, before the engine hears the window that does.
+    /// The most sound heard ([`DEFAULT_MAX_DURATION_MS`]): one that runs
+    /// past it is heard to there ([`Transcript::past_limit`]).
     pub max_duration_ms: u64,
 }
 
@@ -206,10 +215,6 @@ impl Options {
             ..self
         }
     }
-
-    pub fn with_window_ms(self, window_ms: u64) -> Self {
-        Options { window_ms, ..self }
-    }
 }
 
 /// What a recording's speech came to, on one timeline.
@@ -233,6 +238,13 @@ pub struct Transcript {
     /// that is not words, and those the engine set aside
     /// ([`Heard::non_speech`]).
     pub non_speech: usize,
+    /// Segments whose words are not likely what was said: repeated over and
+    /// over, or more than can be said in their time ([`doubtful`]). Kept, for
+    /// nothing tells them from a chant or from a time given wrong.
+    pub doubtful: usize,
+    /// The sound runs past [`Options::max_duration_ms`]: the rest is not
+    /// heard.
+    pub past_limit: bool,
 }
 
 /// Why a recording was not transcribed.
@@ -242,8 +254,6 @@ pub enum SpeechError {
     Decode(String),
     /// It holds no sound to hear.
     NoSound,
-    /// Its sound runs past [`Options::max_duration_ms`].
-    TooLong { heard_ms: u64, limit_ms: u64 },
     /// The language asked for is no language code.
     Language(String),
     /// The engine failed.
@@ -255,13 +265,6 @@ impl fmt::Display for SpeechError {
         match self {
             SpeechError::Decode(why) => f.write_str(why),
             SpeechError::NoSound => f.write_str("it holds no sound track to hear"),
-            SpeechError::TooLong { heard_ms, limit_ms } => write!(
-                f,
-                "its sound runs past {} ({} decoded), the longest a local transcription hears; \
-                 raise the limit, or cut the recording",
-                clock(*limit_ms),
-                clock(*heard_ms)
-            ),
             SpeechError::Language(l) => write!(
                 f,
                 "{l:?} is no language code: give an ISO 639-1 code such as `en` or `fr`, or `auto`"
@@ -298,7 +301,10 @@ pub fn transcribe(
     engine: &dyn SpeechEngine,
     options: &Options,
 ) -> Result<Transcript, SpeechError> {
-    let window = (options.window_ms.max(MIN_WINDOW_MS) * PER_MS) as usize;
+    if let Some(l) = &options.language {
+        engine.knows(l).map_err(SpeechError::Engine)?;
+    }
+    let window = (options.window_ms.clamp(MIN_WINDOW_MS, MAX_WINDOW_MS) * PER_MS) as usize;
     let limit = options.max_duration_ms.saturating_mul(PER_MS);
     let mut language = options.language.clone();
     let mut buf: Vec<f32> = Vec::with_capacity(window);
@@ -314,6 +320,8 @@ pub fn transcribe(
         samples_heard: 0,
         windows: 0,
         non_speech: 0,
+        doubtful: 0,
+        past_limit: false,
     };
     loop {
         while !ended && buf.len() < window {
@@ -321,12 +329,10 @@ pub fn transcribe(
             let n = source.read(&mut buf, want)?;
             decoded += n as u64;
             ended = n == 0;
-        }
-        if decoded > limit {
-            return Err(SpeechError::TooLong {
-                heard_ms: decoded / PER_MS,
-                limit_ms: options.max_duration_ms,
-            });
+            if decoded > limit {
+                buf.truncate(buf.len() - (decoded - limit) as usize);
+                (decoded, ended, out.past_limit) = (limit, true, true);
+            }
         }
         if buf.is_empty() {
             break;
@@ -393,7 +399,68 @@ pub fn transcribe(
     }
     out.language = language;
     out.duration_ms = decoded / PER_MS;
+    out.doubtful = doubtful(&out.segments);
     Ok(out)
+}
+
+/// The letters a second past which nobody speaks: the fastest speech is
+/// under thirty.
+const MOST_A_SECOND: usize = 45;
+
+/// The letters a doubtful segment has at least: of fewer, neither what is
+/// repeated nor how fast it goes says anything.
+const DOUBTFUL_LETTERS: usize = 30;
+
+/// How many times running words are said for them to be a loop.
+const LOOP: usize = 4;
+
+/// How many of `segments` hold words not likely said: what Whisper writes
+/// when it goes wrong over music, noise or a long silence. One that says the
+/// same over and over, or the same again as [`LOOP`] of those beside it; or
+/// one that says more than [`MOST_A_SECOND`] letters a second.
+fn doubtful(segments: &[Segment]) -> usize {
+    let letters: Vec<Vec<char>> = (segments.iter())
+        .map(|s| {
+            let letters = s.text.chars().filter(|c| c.is_alphanumeric());
+            letters.flat_map(char::to_lowercase).collect()
+        })
+        .collect();
+    let mut count = 0;
+    let mut i = 0;
+    while i < segments.len() {
+        let said = &letters[i];
+        let same = letters[i..].iter().take_while(|l| *l == said).count();
+        if same >= LOOP && said.len() * same >= DOUBTFUL_LETTERS {
+            count += same;
+        } else {
+            let of = |s: &&Segment| {
+                let ms = (s.end_ms - s.start_ms).max(1) as usize;
+                let fast = said.len() * 1000 > MOST_A_SECOND * ms;
+                said.len() >= DOUBTFUL_LETTERS && (fast || loops(said))
+            };
+            count += segments[i..i + same].iter().filter(of).count();
+        }
+        i += same;
+    }
+    count
+}
+
+/// Whether [`DOUBTFUL_LETTERS`] or more of `said`, running, are the same few
+/// said [`LOOP`] times or more.
+fn loops(said: &[char]) -> bool {
+    // A segment is a sentence or two: what is past a few thousand is the
+    // same again.
+    let said = &said[..said.len().min(4_000)];
+    (1..=said.len() / LOOP).any(|few| {
+        let mut again = 0;
+        (few..said.len()).any(|i| {
+            again = match said[i] == said[i - few] {
+                true => again + 1,
+                false => 0,
+            };
+            again + few >= DOUBTFUL_LETTERS.max(LOOP * few)
+        })
+    })
 }
 
 /// The loudest a sample of sound with nothing in it reaches: -60 dBFS.
@@ -540,6 +607,14 @@ mod tests {
         vec![0.0; (ms * PER_MS) as usize]
     }
 
+    /// Heard a minute at a time.
+    fn minutes() -> Options {
+        Options {
+            window_ms: MIN_WINDOW_MS,
+            ..Options::default()
+        }
+    }
+
     #[test]
     fn a_short_recording_is_heard_in_one_window() {
         let pcm = silence(5_000);
@@ -568,7 +643,7 @@ mod tests {
             ],
             vec![(0, 15_000, "three"), (15_000, 60_000, "four")],
         ]);
-        let o = Options::default().with_window_ms(60_000);
+        let o = minutes();
         let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
         let got: Vec<(u64, u64, &str)> = t
             .segments
@@ -600,7 +675,7 @@ mod tests {
         let pcm = silence(150_000);
         let music = || vec![(0, 60_000, "[Music]")];
         let engine = Scripted::new(vec![music(), vec![(0, 59_000, "Bonjour.")], vec![]]);
-        let o = Options::default().with_window_ms(60_000);
+        let o = minutes();
         let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
         let given = engine.given.lock().unwrap().clone();
         let asked: Vec<_> = given.iter().map(|(_, l)| l.as_deref()).collect();
@@ -617,7 +692,7 @@ mod tests {
         // window starts at the end of this one, so the walk always moves on.
         let pcm = silence(150_000);
         let engine = Scripted::new(vec![vec![(10_000, 60_000, "a long one")], vec![], vec![]]);
-        let o = Options::default().with_window_ms(60_000);
+        let o = minutes();
         let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
         assert_eq!(t.windows, 3);
         assert_eq!(t.segments.len(), 1);
@@ -649,25 +724,105 @@ mod tests {
     }
 
     #[test]
-    fn sound_past_the_limit_is_refused_before_the_engine_hears_it() {
+    fn sound_past_the_limit_is_heard_to_it() {
         let pcm = silence(130_000);
+        let said = || vec![(0, 59_000, "To the end.")];
+        let engine = Scripted::new(vec![said(), said(), said()]);
+        let o = minutes().with_max_duration_ms(100_000);
+        let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
+        assert!(t.past_limit);
+        assert_eq!((t.duration_ms, t.windows), (100_000, 2));
+        // What the engine was given of the second ends at the limit.
+        let given = engine.given.lock().unwrap().clone();
+        assert_eq!(given[1].0 as u64, 40_000 * PER_MS);
+        assert_eq!(t.segments[1].end_ms, 100_000);
+        // Of sound that ends at it, nothing is left out.
+        let o = o.with_max_duration_ms(130_000);
+        let t = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap();
+        assert!(!t.past_limit);
+    }
+
+    #[test]
+    fn a_window_past_any_memory_is_held_to_an_hour() {
+        let o = Options {
+            window_ms: u64::MAX,
+            ..Options::default()
+        };
         let engine = Scripted::new(vec![]);
-        let o = Options::default()
-            .with_window_ms(60_000)
-            .with_max_duration_ms(100_000);
-        let e = transcribe(&mut Samples::new(&pcm), &engine, &o).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                SpeechError::TooLong {
-                    limit_ms: 100_000,
-                    ..
-                }
-            ),
-            "{e}"
+        let t = transcribe(&mut Samples::new(&silence(2_000)), &engine, &o).unwrap();
+        assert_eq!((t.duration_ms, t.windows), (2_000, 1));
+    }
+
+    #[test]
+    fn a_language_the_engine_does_not_hear_is_refused_before_anything_is_decoded() {
+        struct French;
+        impl SpeechEngine for French {
+            fn name(&self) -> &str {
+                "french"
+            }
+            fn hear(&self, _: &[f32], _: Option<&str>) -> Result<Heard, String> {
+                unreachable!("nothing is heard")
+            }
+            fn knows(&self, language: &str) -> Result<(), String> {
+                Err(format!("not {language}"))
+            }
+        }
+        struct Never;
+        impl PcmSource for Never {
+            fn read(&mut self, _: &mut Vec<f32>, _: usize) -> Result<usize, SpeechError> {
+                unreachable!("nothing is decoded")
+            }
+        }
+        let o = Options::default().with_language(Some("xx")).unwrap();
+        let e = transcribe(&mut Never, &French, &o).unwrap_err();
+        assert_eq!(e, SpeechError::Engine("not xx".into()));
+    }
+
+    #[test]
+    fn words_said_over_and_over_or_too_fast_are_doubtful_and_kept() {
+        let doubt = |said: &[(u64, &str)]| {
+            let mut at = 0;
+            let segments: Vec<Segment> = (said.iter())
+                .map(|&(ms, text)| {
+                    at += ms;
+                    Segment {
+                        start_ms: at - ms,
+                        end_ms: at,
+                        text: text.into(),
+                    }
+                })
+                .collect();
+            doubtful(&segments)
+        };
+        let looped = "and the harbour and the harbour and the harbour and the harbour";
+        assert_eq!(
+            doubt(&[(9_000, looped), (4_000, "The ship leaves at noon.")]),
+            1
         );
-        // The first window, within it, was heard; not the one past it.
-        assert_eq!(engine.given.lock().unwrap().len(), 1);
+        let within = format!("We saw the port {looped} again");
+        assert_eq!(doubt(&[(9_000, &within)]), 1);
+        assert_eq!(doubt(&[(20_000, &"谢谢观看".repeat(8))]), 1);
+        // The same segment again and again.
+        assert_eq!(doubt(&[(2_000, "Thank you."); 6]), 6);
+        assert_eq!(doubt(&[(2_000, "Thank you."); 2]), 0);
+        // A minute's words in a second.
+        let long = "The harbour opens at nine in the morning, and the last ship leaves at noon.";
+        assert_eq!(doubt(&[(1_000, long)]), 1);
+        assert_eq!(doubt(&[(0, long)]), 1);
+        assert_eq!(doubt(&[(3_000, long)]), 0);
+        // What people do say.
+        for said in [
+            "No, no, no, no, no!",
+            "Very, very, very good, and very, very late.",
+            "Row, row, row your boat, gently down the stream, merrily, merrily, merrily.",
+            "One of these days, one of these days, I will go.",
+        ] {
+            assert_eq!(doubt(&[(5_000, said)]), 0, "{said}");
+        }
+        let pcm = silence(9_000);
+        let engine = Scripted::new(vec![vec![(0, 9_000, looped)]]);
+        let t = transcribe(&mut Samples::new(&pcm), &engine, &Options::default()).unwrap();
+        assert_eq!((t.doubtful, t.segments.len()), (1, 1));
     }
 
     #[test]

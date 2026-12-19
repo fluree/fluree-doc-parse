@@ -430,12 +430,8 @@ fn cut(
     let told = told_by(&probe, options.audio_track);
     let demuxed = (!alone)
         .then(|| demux::demux(data, probe.container, told.as_ref().ok().copied().flatten()));
-    // What ffmpeg gives is timed from the first thing the recording holds,
-    // which its container may time later than 0.
-    let start_us = match (&demuxed, probe.container) {
-        // Timed from it already.
-        (_, Container::MpegTs | Container::MpegPs) => 0,
-        (Some(Ok(d)), _) => d.start_us(),
+    let start_us = match &demuxed {
+        Some(Ok(d)) => decoded_from_us(d, probe.container),
         _ => 0,
     };
     let sound = if alone && probe.has_video() {
@@ -804,11 +800,38 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
     (stated >= held.saturating_add(1000)).then_some(held)
 }
 
-/// Whether the AVI file `data` ends before it states: its index is not read,
-/// its first list's size tells.
-fn riff_cut(data: &[u8]) -> bool {
-    let riff = data.get(4..8).and_then(|b| b.try_into().ok());
-    riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len())
+/// When what ffmpeg gives of the recording `d` starts, in microseconds: it
+/// times it from the first thing the recording holds, which its container may
+/// time later than 0.
+fn decoded_from_us(d: &demux::Demuxed, container: Container) -> u64 {
+    match container {
+        // Timed from it already.
+        Container::MpegTs | Container::MpegPs => 0,
+        _ => d.start_us(),
+    }
+}
+
+/// [`decoded_from_us`] of `data`, read as `probe`, in milliseconds, where it
+/// is asked for its sound track `audio_track`.
+pub(crate) fn decoded_from_ms(data: &[u8], probe: &Probe, audio_track: Option<usize>) -> u64 {
+    let told = told_by(probe, audio_track).ok().flatten();
+    demux::demux(data, probe.container, told)
+        .map_or(0, |d| decoded_from_us(&d, probe.container) / 1000)
+}
+
+/// Whether `data` is a RIFF file (WAV, AVI) that states it is longer than it
+/// is. A writer that never came back to state its size leaves it at nought or
+/// near its maximum, which says nothing.
+pub(crate) fn riff_cut(data: &[u8]) -> bool {
+    const UNFINISHED: u64 = 0x7FFF_0000;
+    /// Writers are off by a header or a pad byte.
+    const SLACK: u64 = 4096;
+    let Some((b"RIFF", rest)) = data.split_first_chunk::<4>() else {
+        return false;
+    };
+    let size = rest.first_chunk().map_or(0, |s| u32::from_le_bytes(*s));
+    let size = u64::from(size);
+    size < UNFINISHED && size > data.len() as u64 + SLACK
 }
 
 /// To where the pictures of `video` are there, in milliseconds, where its

@@ -161,7 +161,10 @@ fn speech_in_a_long_silence_is_heard_across_windows_at_its_time() {
     let mut long = vec![0.0f32; 70 * SAMPLE_RATE as usize];
     long.extend_from_slice(&pcm);
     long.resize(120 * SAMPLE_RATE as usize, 0.0);
-    let o = Options::default().with_window_ms(60_000);
+    let o = Options {
+        window_ms: 60_000,
+        ..Options::default()
+    };
     for vad in [false, true] {
         let t = transcribe(&mut Samples::new(&long), engine(vad), &o).unwrap();
         let w = words(&t);

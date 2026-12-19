@@ -136,8 +136,14 @@ pub fn most_memory(model: &Path, samples: usize) -> u64 {
 
 /// [`most_memory`] of the model file `name`, of `bytes`.
 fn memory_of(name: &str, bytes: u64, samples: usize) -> u64 {
-    // The samples, and the spectrogram: 80 bands, 100 frames a second.
-    let window = samples as u64 * 4 + samples as u64 / 160 * 80 * 4;
+    // The samples, and the spectrogram: 100 frames a second, of 80 bands,
+    // or 128 with the third large model and one not known.
+    let known = ["tiny", "base", "small", "medium"];
+    let bands = match known.iter().any(|m| name.starts_with(&format!("ggml-{m}"))) {
+        true => 80,
+        false => 128,
+    };
+    let window = samples as u64 * 4 + samples as u64 / 160 * bands * 4;
     bytes
         .saturating_add(state_memory(name))
         .saturating_add(window)
@@ -165,11 +171,25 @@ pub const DEFAULT_BEAM_SIZE: usize = 5;
 /// for more, it hears nothing and fails.
 pub const MAX_BEAM_SIZE: usize = 8;
 
+/// The most threads hearing uses, whatever it is asked for: past the cores,
+/// more only wait for one another.
+pub const MAX_THREADS: usize = 64;
+
+/// The threads hearing uses on a machine of `cores`, where none are asked
+/// for: whisper.cpp's spin while they wait for one another, so that as many
+/// as there are cores nearly stop where other work takes some. Half the
+/// cores, four at most: a fifth slower than eight on an idle machine of
+/// twelve, where eight take minutes on a busy one
+/// (`docs/design/speech-engines.md`).
+fn threads_of(cores: usize) -> usize {
+    (cores / 2).clamp(1, 4)
+}
+
 impl Default for WhisperOptions {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         WhisperOptions {
-            threads: cores.min(8),
+            threads: threads_of(cores),
             vad: None,
             beam_size: DEFAULT_BEAM_SIZE,
         }
@@ -200,9 +220,25 @@ impl Checked {
     }
 }
 
+/// What a file is to be, and how it is had.
+struct Asset {
+    name: &'static str,
+    fetched_by: &'static str,
+}
+
+const MODEL: Asset = Asset {
+    name: "model this build loads",
+    fetched_by: "DIR --models NAME (tiny, base, small, medium, large-v3-turbo)",
+};
+
+const DETECTOR: Asset = Asset {
+    name: "voice activity detector this build loads",
+    fetched_by: "DIR --vad",
+};
+
 /// Open `path` and check it hashes to one of `pins`, whose name it then
 /// goes by whatever it is called on disk.
-fn check(path: &Path, pins: &[(&'static str, &str)]) -> Result<Checked, String> {
+fn check(path: &Path, pins: &[(&'static str, &str)], what: Asset) -> Result<Checked, String> {
     let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let bytes = file
@@ -227,9 +263,10 @@ fn check(path: &Path, pins: &[(&'static str, &str)]) -> Result<Checked, String> 
         .map(|(n, _)| *n)
         .ok_or_else(|| {
             format!(
-                "{} is not a model this build loads (sha256 {got}): fetch one with \
-                 tools/whisper-assets/fetch.py (tiny, base, small, medium, large-v3-turbo)",
-                path.display()
+                "{} is not a {} (sha256 {got}): fetch one with tools/whisper-assets/fetch.py {}",
+                path.display(),
+                what.name,
+                what.fetched_by
             )
         })?;
     Ok(Checked {
@@ -293,12 +330,9 @@ impl WhisperEngine {
             .copied()
             .filter(|(n, _)| VAD_MODELS.contains(n))
             .collect();
-        let checked = check(model, &models)?;
+        let checked = check(model, &models, MODEL)?;
         let vad = match &options.vad {
-            Some(p) => Some(
-                check(p, &detectors)
-                    .map_err(|e| e.replace("is not a model", "is not a voice activity detector"))?,
-            ),
+            Some(p) => Some(check(p, &detectors, DETECTOR)?),
             None => None,
         };
         install_quiet_logging();
@@ -315,7 +349,9 @@ impl WhisperEngine {
         let detector = match &vad {
             Some(v) => {
                 let mut p = WhisperVadContextParams::new();
-                p.set_n_threads(options.threads.clamp(1, 4) as i32);
+                // It hears a thirtieth of a second at a time: threads wait for
+                // one another more than they work (`docs/design/speech-engines.md`).
+                p.set_n_threads(1);
                 p.set_use_gpu(false);
                 let ctx = WhisperVadContext::new(&v.load_path().display().to_string(), p).map_err(
                     |e| format!("{}: whisper.cpp could not load it: {e}", v.path.display()),
@@ -330,7 +366,7 @@ impl WhisperEngine {
             vad,
             detector,
             beam_size: options.beam_size,
-            threads: options.threads.max(1),
+            threads: options.threads.clamp(1, MAX_THREADS),
             turn: Mutex::new(()),
         })
     }
@@ -347,8 +383,17 @@ impl WhisperEngine {
 
     /// Whether the model hears other languages than English: the `.en`
     /// models do not.
-    pub fn multilingual(&self) -> bool {
+    fn multilingual(&self) -> bool {
         self.ctx.is_multilingual()
+    }
+}
+
+/// Whether Whisper hears `language`, an ISO 639-1 code: asked with no model
+/// opened. One of its `.en` models hears English alone.
+pub fn knows(language: &str) -> Result<(), String> {
+    match whisper_rs::get_lang_id(language) {
+        Some(_) => Ok(()),
+        None => Err(format!("{language:?} is not a language Whisper knows")),
     }
 }
 
@@ -367,17 +412,22 @@ impl SpeechEngine for WhisperEngine {
         Some(self.model.name)
     }
 
+    fn knows(&self, language: &str) -> Result<(), String> {
+        knows(language)?;
+        if language != "en" && !self.multilingual() {
+            return Err(format!(
+                "{} hears English only, not {language:?}: use a model without `.en`",
+                self.model.name
+            ));
+        }
+        Ok(())
+    }
+
     fn hear(&self, samples: &[f32], language: Option<&str>) -> Result<Heard, String> {
+        if let Some(l) = language {
+            self.knows(l)?;
+        }
         let lang = match language {
-            Some(l) if whisper_rs::get_lang_id(l).is_none() => {
-                return Err(format!("{l:?} is not a language Whisper knows"))
-            }
-            Some(l) if l != "en" && !self.multilingual() => {
-                return Err(format!(
-                    "{} hears English only, not {l:?}: use a model without `.en`",
-                    self.model.name
-                ))
-            }
             Some(l) => l,
             None if self.multilingual() => "auto",
             None => "en",
@@ -665,6 +715,10 @@ mod tests {
             state_memory("ggml-tiny.bin")
         );
         assert_eq!(state_memory("ggml-large-v3.bin"), 880 << 20);
+        // The large models hear in 128 bands, an hour of which is 184 MB.
+        let hour = |name| memory_of(name, 0, 3_600 * 16_000) - state_memory(name);
+        assert_eq!(hour("ggml-medium.bin"), 345_600_000);
+        assert_eq!(hour("ggml-large-v3-turbo.bin"), 414_720_000);
     }
 
     #[test]
@@ -702,7 +756,58 @@ mod tests {
             e.contains("is not a model this build loads") && e.contains("fetch.py"),
             "{e}"
         );
+        // A detector is had otherwise than a model.
+        let e = check(&path, &[], DETECTOR).unwrap_err();
+        assert!(e.contains("not a voice activity detector"), "{e}");
+        assert!(e.contains("--vad") && !e.contains("tiny"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_cannot_be_fetched_is_said_in_a_line() {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/whisper-assets/fetch.py"
+        );
+        let dir = std::env::temp_dir().join(format!("fdoc-fetch-{}", std::process::id()));
+        let fetch = |models: &str| {
+            std::process::Command::new("python3")
+                .args(["-I", script])
+                .arg(dir.join("out"))
+                .args(["--models", models, "--cache"])
+                .arg(dir.join("cache"))
+                // No one listens there.
+                .env("https_proxy", "http://127.0.0.1:9")
+                .output()
+        };
+        let Ok(none) = fetch(" , ") else { return };
+        let said = String::from_utf8_lossy(&none.stderr);
+        assert!(
+            !none.status.success() && said.contains("names no model"),
+            "{said}"
+        );
+        let out = fetch("tiny").unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("not downloaded"),
+            "{said}"
+        );
+        assert!(!said.contains("Traceback"), "{said}");
+        let left = std::fs::read_dir(dir.join("cache")).map_or(0, |d| d.count());
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hearing_leaves_cores_to_other_work() {
+        let of = [1, 2, 4, 6, 8, 12, 96].map(threads_of);
+        assert_eq!(of, [1, 1, 2, 3, 4, 4, 4]);
+    }
+
+    #[test]
+    fn whisper_s_languages_are_known_with_no_model() {
+        assert!(knows("fr").is_ok() && knows("en").is_ok());
+        assert!(knows("zz").unwrap_err().contains("zz"));
     }
 
     #[test]
@@ -715,7 +820,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         let pins: &[(&'static str, &str)] = &[("ggml-x.bin", &real)];
-        let c = check(&path, pins).unwrap();
+        let c = check(&path, pins, MODEL).unwrap();
         assert_eq!(c.name, "ggml-x.bin");
         assert!(c.path.is_absolute());
         // A pin listed as a detector is not taken for a model.
@@ -768,7 +873,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         let pins: &[(&'static str, &str)] = &[("m.bin", &real)];
-        let c = check(&path, pins).unwrap();
+        let c = check(&path, pins, MODEL).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"another").unwrap();
         assert_eq!(std::fs::read(c.load_path()).unwrap(), b"checked");

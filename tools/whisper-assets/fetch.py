@@ -20,6 +20,7 @@ reads nothing from the network. Standard library only: Python 3.9+.
 """
 import argparse
 import hashlib
+import http.client
 import os
 import shutil
 import sys
@@ -94,8 +95,14 @@ def fetch(cache, url, name, size, want):
     if not (os.path.exists(path) and sha256_of(path) == want):
         tmp = path + ".part"
         print(f"downloading {name} ({size / 1e6:.0f} MB)", file=sys.stderr)
-        with urllib.request.urlopen(url, timeout=600) as r, open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        try:
+            with urllib.request.urlopen(url, timeout=600) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+        except (OSError, http.client.HTTPException) as e:
+            # No address, refused, cut off, or no such file: said in a line.
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            sys.exit(f"{name}: not downloaded from {url}: {e}")
         got = sha256_of(tmp)
         if os.path.getsize(tmp) != size or got != want:
             os.remove(tmp)
@@ -113,7 +120,10 @@ def main():
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/fdoc-whisper-assets"))
     a = ap.parse_args()
     wanted = []
-    for m in filter(None, (s.strip() for s in a.models.split(","))):
+    names = [s.strip() for s in a.models.split(",") if s.strip()]
+    if not names:
+        sys.exit("--models names no model: " + ", ".join(n[len("ggml-"):-len(".bin")] for n in MODELS))
+    for m in names:
         name = f"ggml-{m}.bin"
         if name not in MODELS:
             sys.exit(f"{m}: not a pinned model ({', '.join(n[5:-4] for n in MODELS)})")

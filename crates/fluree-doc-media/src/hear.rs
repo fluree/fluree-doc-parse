@@ -45,6 +45,13 @@ pub const CUT_SHORT: &str = "CutShort";
 /// whose sound ends before its picture.
 pub const SOUND_SHORTER: &str = "SoundShorterThanStated";
 
+/// Segments that say the same over and over, or more than can be said in
+/// their time, which the engine may have made up: kept, and to be checked
+/// ([`Transcript::doubtful`]).
+pub const DOUBTFUL_SPEECH: &str = "DoubtfulSpeech";
+/// The sound runs past the longest heard: the rest is not.
+pub const PAST_LIMIT: &str = "SoundPastLimit";
+
 /// The media type recorded for what a local engine is given: the sound
 /// decoded, 16 kHz mono 32-bit float.
 pub const PCM_MIME: &str = "audio/pcm;rate=16000;channels=1;format=f32";
@@ -187,6 +194,8 @@ pub fn place_heard(
     };
     warn(CUT_SHORT, usize::from(decoding.cut_short));
     warn(NON_SPEECH, transcript.non_speech);
+    warn(DOUBTFUL_SPEECH, transcript.doubtful);
+    warn(PAST_LIMIT, usize::from(transcript.past_limit));
     warn(SOUND_SHORTER, usize::from(decoding.shorter));
     warn(PICTURE_NOT_READ, usize::from(probe.has_video()));
     warn(
@@ -241,16 +250,24 @@ pub fn hear(
     // A little past the limit, so that sound that runs past it is seen to.
     let max_ms = options.max_duration_ms.saturating_add(1_000);
     let (transcript, decoding) = decode(data, &probe, hearing, max_ms, |sound, ffmpeg| {
-        let transcript = fluree_doc_speech::transcribe(sound, engine, options)?;
+        let mut transcript = fluree_doc_speech::transcribe(sound, engine, options)?;
+        let from = crate::split::decoded_from_ms(data, &probe, hearing.audio_track);
+        for s in &mut transcript.segments {
+            (s.start_ms, s.end_ms) = (
+                s.start_ms.saturating_add(from),
+                s.end_ms.saturating_add(from),
+            );
+        }
         let (errors, _) = sound.pcm.errors();
         // ffmpeg reads a file cut short to where it ends and does not fail:
         // what it gave then ends well before what is stated. It says so of
         // some containers, and of others (MP3, WAV, AVI) says nothing.
         let stated = probe.duration_ms.unwrap_or(0);
-        let short = transcript.duration_ms.saturating_add(SHORT_MS) < stated;
+        let ends = from.saturating_add(transcript.duration_ms);
+        let short = !transcript.past_limit && ends.saturating_add(SHORT_MS) < stated;
         let cut_short = sound.failed
             || (errors > 0 && short)
-            || riff_cut_short(data)
+            || crate::split::riff_cut(data)
             || crate::held_ms(data, &probe).is_some();
         let decoding = Decoding {
             decoder: Some(ffmpeg.label()),
@@ -273,21 +290,6 @@ pub fn hear(
 /// before it is taken as cut short: a track may end a little before the
 /// others.
 const SHORT_MS: u64 = 2_000;
-
-/// Whether `data` is a RIFF file (WAV, AVI) that states it is longer than it
-/// is, whose probe times what it holds. A writer that never came back to state
-/// its size leaves it at nought or near its maximum, which says nothing.
-fn riff_cut_short(data: &[u8]) -> bool {
-    const UNFINISHED: u64 = 0x7FFF_0000;
-    /// Writers are off by a header or a pad byte.
-    const SLACK: u64 = 4096;
-    let Some((b"RIFF", rest)) = data.split_first_chunk::<4>() else {
-        return false;
-    };
-    let size = rest.first_chunk().map_or(0, |s| u32::from_le_bytes(*s));
-    let size = u64::from(size);
-    size < UNFINISHED && size > data.len() as u64 + SLACK
-}
 
 /// The language spoken in the recording `data`, told by `engine` from its
 /// first thirty seconds of speech ([`fluree_doc_speech::detect_language`]),
@@ -339,6 +341,8 @@ mod tests {
             samples_heard: 320_000,
             windows: 1,
             non_speech: 2,
+            doubtful: 0,
+            past_limit: false,
         }
     }
 
@@ -399,7 +403,11 @@ mod tests {
 
     #[test]
     fn a_video_s_picture_not_read_and_what_was_dropped_are_noted() {
-        let t = transcript(&[(0, 1_000, "Hi.")]);
+        let t = Transcript {
+            doubtful: 4,
+            past_limit: true,
+            ..transcript(&[(0, 1_000, "Hi.")])
+        };
         let d = Decoding {
             decoder: Some("ffmpeg 8.0.1".into()),
             errors: 3,
@@ -417,9 +425,11 @@ mod tests {
             kinds,
             [
                 (CUT_SHORT, 1),
+                (DOUBTFUL_SPEECH, 4),
                 (NON_SPEECH, 2),
                 (PICTURE_NOT_READ, 1),
                 (SOUND_DAMAGED, 3),
+                (PAST_LIMIT, 1),
                 (SOUND_SHORTER, 1)
             ]
         );
@@ -630,6 +640,26 @@ mod tests {
                 assert_eq!(l.is_some(), tone, "{name} {nth}");
             }
         }
+    }
+
+    #[test]
+    fn sound_alone_that_starts_late_is_timed_as_its_file_says() {
+        let Some(ffmpeg) = ffmpeg() else {
+            return;
+        };
+        // Six seconds of nothing stated before its sound, with no picture.
+        let o = fluree_doc_speech::Options::default();
+        let r = hear(
+            &fixture("late.m4a"),
+            &by(&ffmpeg, None),
+            &o,
+            &Echo::default(),
+        )
+        .unwrap();
+        let span = r.elements[0].turn.as_ref().unwrap().span;
+        assert!((5_800..=6_100).contains(&span.start_ms), "{span:?}");
+        assert!((7_800..=8_200).contains(&span.end_ms), "{span:?}");
+        assert!(r.notes.warnings.is_empty(), "{:?}", r.notes.warnings);
     }
 
     #[test]
