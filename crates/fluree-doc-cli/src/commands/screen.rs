@@ -191,7 +191,8 @@ pub(super) fn read(
     Ok(heard(elements, notes, said.as_ref(), src, args, quiet))
 }
 
-fn not_read() -> ParseWarning {
+/// The note that the text a video's picture shows is not read.
+pub(super) fn not_read() -> ParseWarning {
     ParseWarning {
         page: 0,
         kind: PICTURE_NOT_READ.into(),

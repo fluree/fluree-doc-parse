@@ -2006,14 +2006,11 @@ fn convert_split(
                         src.stem
                     );
                 }
-                return Ok(heard(
-                    Vec::new(),
-                    Default::default(),
-                    subtitles,
-                    src,
-                    args,
-                    quiet,
-                ));
+                let notes = fluree_doc_model::Notes {
+                    warnings: vec![super::screen::not_read()],
+                    ..Default::default()
+                };
+                return Ok(heard(Vec::new(), notes, subtitles, src, args, quiet));
             }
             Err(e) => return Err(e.to_string()),
         };
@@ -2113,6 +2110,10 @@ fn convert_parts(
         .map_err(|e| format!("no part of the recording was read: {e}"))?;
     let mut elements = reading.elements;
     let mut notes = reading.notes;
+    // Frames were looked for, and none is there to read.
+    if split.frames_left_out.is_some() {
+        notes.warnings.push(super::screen::not_read());
+    }
     if !split.frames.is_empty() {
         let mut budget = fluree_doc_model::budget::Budget::default();
         let cfg = &TierConfig {
@@ -2134,6 +2135,11 @@ fn convert_parts(
         fluree_doc_image::place_after_figures(&mut elements, media.read);
         fluree_doc_media::time_frame_readings(&mut elements);
         elements = fluree_doc_media::merge_screen_text(elements, &split.frames, true);
+        // Each was read by nothing: one that shows no text was looked at.
+        let unread = media.unread.iter().filter(|u| u.reason != "NotTexty");
+        if unread.count() == split.frames.len() {
+            notes.warnings.push(super::screen::not_read());
+        }
         notes.unread_images = media.unread;
         notes.ocr = media.ocr;
     }

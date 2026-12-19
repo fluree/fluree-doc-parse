@@ -579,6 +579,34 @@ fn a_picture_not_decoded_is_said_once() {
     assert!(!err.contains("not asked for"), "{err}");
 }
 
+/// Where a model would have read it too, as where nothing is configured.
+#[test]
+fn a_picture_a_model_would_read_and_nothing_decodes_is_noted_not_read() {
+    let answer = r#"{"turns": [{"start": "0:00.1", "end": "0:00.9", "text": "Good morning."}]}"#;
+    let dir = workdir(
+        "not-decoded-model",
+        &[("bars", answer), ("bars_media_1", answer)],
+    );
+    let one = dir.join("answers/bars_media_1.json");
+    std::fs::rename(dir.join("answers/bars_media_1_media.json"), one).unwrap();
+    std::fs::copy(fixture("bars.mp4"), dir.join("bars.mp4")).unwrap();
+    let args = ["convert", "bars.mp4", "--split=frames", "-f", "doco"];
+    let args = [&args[..], &["--tier-results", "answers"]].concat();
+    // The speech from the model, then from subtitles.
+    for speech in ["Good morning.", "First line."] {
+        let (doco, err) = ok(&fdoc_without_ffmpeg(&dir, &args));
+        assert!(doco.contains(speech), "{err}");
+        assert_eq!(doco.matches("PictureNotRead").count(), 1, "{doco}");
+        // Decoded, and none of its frames read.
+        if ffmpeg() {
+            let (doco, err) = ok(&fdoc(&dir, &args));
+            assert!(doco.contains("frame-1.jpg"), "{err}");
+            assert_eq!(doco.matches("PictureNotRead").count(), 1, "{doco}");
+        }
+        std::fs::write(dir.join("bars.srt"), SEG_SRT).unwrap();
+    }
+}
+
 #[test]
 fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
     let dir = workdir("flags", &[]);
