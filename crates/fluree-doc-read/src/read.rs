@@ -42,9 +42,9 @@ pub struct Reading {
     pub notes: Notes,
     /// What the file holds and its reader leaves out, named (a Word
     /// 97-2003 document's headers and footers or text boxes, where their
-    /// list of stories does not read; a web archive's frames), rather than
-    /// lost without a word.
-    pub left_out: Vec<&'static str>,
+    /// list of stories does not read; the pages of a web archive none it
+    /// shows opens, each by its address), rather than lost without a word.
+    pub left_out: Vec<String>,
 }
 
 /// What came of the images a document places in its flow.
@@ -325,7 +325,7 @@ pub fn read_with(
             Reading {
                 elements: read.elements,
                 notes: declared(read.info),
-                left_out: read.left_out,
+                left_out: read.left_out.into_iter().map(String::from).collect(),
             }
         }
         // An Excel 97-2003 workbook, laid out as an XLSX one is.
@@ -516,7 +516,7 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
             info: book.info,
             ..Default::default()
         },
-        left_out: book.left_out,
+        left_out: book.left_out.into_iter().map(String::from).collect(),
     })
 }
 
