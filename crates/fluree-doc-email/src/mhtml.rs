@@ -50,6 +50,7 @@ use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{DocumentInfo, Element, Media, MediaSource};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A web archive, read.
 #[derive(Debug)]
@@ -169,7 +170,8 @@ pub fn is_mhtml(bytes: &[u8]) -> bool {
         return false;
     };
     let sent = headers.get("from").is_some_and(|f| f.contains('@'));
-    signed(&headers) || (!sent && page.part.location.is_some() && !held.attached)
+    let located = page.part.location.is_some() || page.part.within.is_some();
+    signed(&headers) || (!sent && located && !held.attached)
 }
 
 /// Whether what saves pages wrote these header fields: a browser's `From:
@@ -192,8 +194,12 @@ pub fn parse(bytes: &[u8]) -> Result<Archive<'_>, MhtmlError> {
 /// [`parse`], spending from `budget`, the archive's.
 pub fn parse_within<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Archive<'a>, MhtmlError> {
     let (headers, body) = opened(past_lead(bytes));
-    let held = Held::of(&headers, body);
+    let mut held = Held::of(&headers, body);
     budget.spend_blocks(held.parts.len().saturating_mul(HELD_BYTES))?;
+    let pages = held.pages.iter_mut().map(|p| &mut p.part);
+    for part in pages.chain(&mut held.parts) {
+        part.place(budget)?;
+    }
     let pages = held.pages;
     let mut parsed: Vec<Option<fluree_doc_html::Page>> = pages.iter().map(|_| None).collect();
     // Where `start` names no page, the first that no other frames: a saver
@@ -430,25 +436,47 @@ struct Part<'a> {
     encoding: Option<String>,
     /// Where it says it was saved from.
     location: Option<String>,
-    /// The same, without what a fold put in it ([`Headers::joined_location`]).
-    joined: Option<String>,
+    /// What else that may mean: the same without what a fold put in it
+    /// ([`Headers::joined_location`]), and, where it is relative, from
+    /// [`Self::within`].
+    also: Vec<String>,
+    /// Where what holds it says they were saved from ([`within`]).
+    within: Option<Arc<str>>,
     /// Its `Content-ID`, by which a `cid:` address names it.
     id: Option<String>,
 }
 
 impl<'a> Part<'a> {
-    fn of(headers: &Headers, body: &'a [u8]) -> Self {
+    fn of(headers: &Headers, body: &'a [u8], holder: Option<&Arc<str>>) -> Self {
+        let location = headers.get("content-location").map(address);
+        let joined = headers.joined_location().map(address);
         Part {
             body,
             encoding: headers.get("content-transfer-encoding").map(str::to_string),
-            location: headers
-                .get("content-location")
-                .map(|l| l.trim().to_string()),
-            joined: (headers.joined_location())
-                .filter(|&l| headers.get("content-location") != Some(l))
-                .map(str::to_string),
+            also: (joined.into_iter())
+                .filter(|l| Some(l) != location.as_ref())
+                .collect(),
+            location,
+            within: within(headers, &["content-base"], holder),
             id: headers.get("content-id").map(|i| content_id(i).to_string()),
         }
+    }
+
+    /// Add what its relative address means from [`Self::within`], the copy
+    /// spent from `budget`: the parts of one archive may share a long one.
+    fn place(&mut self, budget: &mut Budget) -> Result<(), TooLarge> {
+        let Some(within) = self.within.as_deref() else {
+            return Ok(());
+        };
+        let relative = |l: &&String| !l.is_empty() && !absolute(l);
+        let written = self.location.iter().chain(&self.also).filter(relative);
+        let mut placed = Vec::new();
+        for l in written {
+            budget.spend_blocks(within.len())?;
+            placed.push(resolve(directory(within).as_deref(), &slashes(l)));
+        }
+        self.also.extend(placed);
+        Ok(())
     }
 
     /// What a page left out is said to be.
@@ -465,6 +493,28 @@ impl<'a> Part<'a> {
     }
 }
 
+/// The address the parts under `headers` are in, the first of these `fields`
+/// that gives one, else `outer`, that of what holds them (RFC 2557, 5). One
+/// that states no scheme says nowhere, nor one longer than any saver
+/// writes: each part copies it.
+fn within(headers: &Headers, fields: &[&str], outer: Option<&Arc<str>>) -> Option<Arc<str>> {
+    let given = fields.iter().filter_map(|f| headers.get(f)).map(address);
+    let own = given.filter(|a| absolute(a) && a.len() <= MAX_DIRECTORY_BYTES);
+    let own = own.map(Arc::from).next();
+    own.or_else(|| outer.cloned())
+}
+
+/// An address as a header field gives it: between quotes or angle brackets,
+/// or in encoded words (RFC 2047), as some savers write one.
+fn address(field: &str) -> String {
+    let field = field.trim();
+    let bare = [('"', '"'), ('<', '>')]
+        .iter()
+        .find_map(|&(open, close)| field.strip_prefix(open)?.strip_suffix(close));
+    let bare = bare.unwrap_or(field).trim();
+    mime::decode_words(bare).trim().to_string()
+}
+
 /// An HTML part.
 struct Page<'a> {
     part: Part<'a>,
@@ -474,12 +524,12 @@ struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
-    /// The part under `headers`, where it is HTML.
-    fn of(headers: &Headers, body: &'a [u8]) -> Option<Self> {
+    /// The part under `headers`, where it is HTML, in what `holder` says.
+    fn of(headers: &Headers, body: &'a [u8], holder: Option<&Arc<str>>) -> Option<Self> {
         let kind = Params::parse(headers.get("content-type")?);
         let xhtml = kind.value == "application/xhtml+xml";
         (xhtml || kind.value == "text/html").then(|| Page {
-            part: Part::of(headers, body),
+            part: Part::of(headers, body, holder),
             charset: kind.get("charset").map(str::to_string),
             xhtml,
         })
@@ -488,12 +538,12 @@ impl<'a> Page<'a> {
     /// The part under `headers`, the root, where what it is, is not said (no
     /// `Content-Type`, or `application/octet-stream`) and it opens as a web
     /// page does.
-    fn untyped(headers: &Headers, body: &'a [u8]) -> Option<Self> {
+    fn untyped(headers: &Headers, body: &'a [u8], holder: Option<&Arc<str>>) -> Option<Self> {
         let kind = Params::parse(headers.get("content-type").unwrap_or_default());
         if !matches!(kind.value.as_str(), "" | "application/octet-stream") {
             return None;
         }
-        let part = Part::of(headers, body);
+        let part = Part::of(headers, body, holder);
         let head = mime::transfer_decode_head(body, part.encoding.as_deref(), 1 << 10);
         let head = fluree_doc_html::decode(&head).to_ascii_lowercase();
         let head = head.trim_start();
@@ -548,11 +598,12 @@ impl<'a> Held<'a> {
         let mut held = Held::default();
         let kind = Params::parse(headers.get("content-type").unwrap_or_default());
         if kind.value != "multipart/related" {
-            held.pages.extend(Page::of(headers, body));
+            held.pages.extend(Page::of(headers, body, None));
             return held;
         }
         let start = kind.get("start").map(content_id);
-        let root = held.look_into(&kind, body, start, MAX_NESTED);
+        let holder = within(headers, &HOLDER, None);
+        let root = held.look_into(&kind, body, holder.as_ref(), start, MAX_NESTED);
         if let Some(root) = root.filter(|&r| r < held.pages.len()) {
             held.pages[..=root].rotate_right(1);
             held.named_root = true;
@@ -560,14 +611,15 @@ impl<'a> Held<'a> {
         held
     }
 
-    /// Add what the parts of `body`, a multipart of this `kind`, hold, down
-    /// through `depth` more multiparts. Where the page `start` names is among
+    /// Add what the parts of `body`, a multipart of this `kind` saved from
+    /// where `holder` says, hold, down through `depth` more multiparts. Where the page `start` names is among
     /// the pages, or the first page of the multipart it names; nowhere where
     /// it names a part that holds no page.
     fn look_into(
         &mut self,
         kind: &Params,
         body: &'a [u8],
+        holder: Option<&Arc<str>>,
         start: Option<&str>,
         depth: usize,
     ) -> Option<usize> {
@@ -583,17 +635,19 @@ impl<'a> Held<'a> {
             if !kind.value.starts_with("multipart/") {
                 // The root is the part `start` names, else the first.
                 let first = self.pages.is_empty() && self.parts.is_empty();
-                let mut page = Page::of(&headers, body);
+                let mut page = Page::of(&headers, body, holder);
                 if page.is_none() && (named || first) {
-                    page = Page::untyped(&headers, body);
+                    page = Page::untyped(&headers, body, holder);
                 }
                 self.pages.extend(page);
-                let part = Part::of(&headers, body);
+                let part = Part::of(&headers, body, holder);
                 if part.location.is_some() || part.id.is_some() {
                     self.parts.push(part);
                 }
             } else if depth > 0 {
-                root = self.look_into(&kind, body, start, depth - 1).or(root);
+                let holder = within(&headers, &HOLDER, holder);
+                let inner = self.look_into(&kind, body, holder.as_ref(), start, depth - 1);
+                root = inner.or(root);
             }
             // The part named, where it is a page or holds one: a part that
             // is not names none, and the root is found as without `start`.
@@ -604,6 +658,10 @@ impl<'a> Held<'a> {
         root
     }
 }
+
+/// The fields of a multipart's header that say where its parts were saved
+/// from.
+const HOLDER: [&str; 2] = ["content-base", "content-location"];
 
 /// A `Content-ID` as `start` names it, with its angle brackets or without
 /// (`<root>`, `root`).
@@ -648,8 +706,8 @@ fn root_of(
 /// Where a page's relative addresses are taken from.
 struct Place {
     /// The directory its `<base>` gives, else that of where it says it was
-    /// saved from, through its last `/`; then the same from its address
-    /// without what a fold put in it.
+    /// saved from, through its last `/`; then the same from what else that
+    /// may mean.
     dirs: Vec<String>,
     /// Whether a relative address may also name a part that writes its own
     /// so: not where a `<base>` leads elsewhere than the page's own
@@ -670,8 +728,10 @@ impl Place {
             as_written: true,
             longest: usize::MAX,
         };
-        let joined = page.joined.as_deref();
-        for location in std::iter::once(page.location.as_deref()).chain(joined.map(Some)) {
+        // One that does not say where it is, is where what holds it was.
+        let location = page.location.as_deref().or(page.within.as_deref());
+        let also = page.also.iter().map(|l| Some(l.as_str()));
+        for location in std::iter::once(location).chain(also) {
             let (dir, as_written) = Self::at(location, base);
             place.dirs.extend(dir);
             place.as_written &= as_written;
@@ -734,7 +794,8 @@ impl Place {
     }
 }
 
-/// The longest directory the relative source of an image is taken from:
+/// The longest directory the relative source of an image is taken from, and
+/// the longest address its parts share that they are placed by:
 /// longer than any saver writes.
 const MAX_DIRECTORY_BYTES: usize = 1 << 10;
 
@@ -895,9 +956,9 @@ impl<'p> Index<'p> {
             normalized: Default::default(),
             identified: Default::default(),
         };
-        let mut joined = Vec::new();
+        let mut also = Vec::new();
         for (i, p) in parts.into_iter().enumerate() {
-            joined.extend(p.joined.as_deref().map(|l| (l, i)));
+            also.extend(p.also.iter().map(|l| (l.as_str(), i)));
             if let Some(l) = p.location.as_deref() {
                 index.located.entry(l).or_insert(i);
             }
@@ -907,7 +968,7 @@ impl<'p> Index<'p> {
             }
         }
         // After every address as it is written.
-        for (l, i) in joined {
+        for (l, i) in also {
             index.located.entry(l).or_insert(i);
         }
         index
@@ -2563,6 +2624,109 @@ mod tests {
             at.map_or("none".to_string(), |i| i.to_string())
         };
         [read(&first), read(&last), drawn.iter().map(place).collect()]
+    }
+
+    #[test]
+    fn an_address_is_read_however_its_field_writes_it() {
+        let at = "https://e.com/b.htm";
+        for part in [
+            "\"https://e.com/caf\u{e9}.htm\"",
+            "<https://e.com/caf\u{e9}.htm>",
+            "=?utf-8?Q?https://e.com/caf=C3=A9.htm?=",
+            "=?utf-8?Q?https://e.com/?=\r\n =?utf-8?B?Y2Fmw6kuaHRt?=",
+        ] {
+            let root =
+                format!("<meta charset=utf-8><frameset><frame src='caf\u{e9}.htm'></frameset>");
+            let read = opened_from(archive_of(&[
+                page(&format!("Content-Location: {at}"), &root),
+                page(&format!("Content-Location: {part}"), "<p>Framed</p>"),
+            ]));
+            assert_eq!(texts(&read.unwrap()), ["Framed"], "{part}");
+        }
+        // The page's own too.
+        let read = framed_and_drawn(
+            "\"https://e.com/a/b.htm\"",
+            "",
+            &["1.htm"],
+            &["https://e.com/a/1.htm"],
+        );
+        assert_eq!(read, [["0"]; 3]);
+    }
+
+    #[test]
+    fn what_states_no_address_is_where_what_holds_it_is() {
+        let sheet = |l: &str| page(&format!("Content-Location: {l}"), "<p>Sheet</p>");
+        let frames = |src: &str| format!("<frameset><frame src='{src}'></frameset>");
+        let nowhere = |src: &str| page("X-None: 1", &frames(src));
+        let read = |outer: &str, parts: &[(String, String)]| {
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            let bytes = archive(outer, "", &parts);
+            assert!(is_mhtml(&bytes), "{outer}");
+            let read = opened_from(bytes).unwrap();
+            texts(&read).join("/")
+        };
+        let absolute = "https://e.com/a/s.htm";
+        for outer in [
+            "Content-Location: https://e.com/a/b.htm\r\n",
+            "Content-Base: https://e.com/a/\r\n",
+            "Content-Base: \"https://e.com/a/\"\r\nContent-Location: https://no.com/\r\n",
+        ] {
+            // The page, its frame, and both.
+            assert_eq!(read(outer, &[nowhere("s.htm"), sheet(absolute)]), "Sheet");
+            assert_eq!(read(outer, &[nowhere(absolute), sheet("s.htm")]), "Sheet");
+            let root = page("Content-Location: b.htm", &frames("../a/s.htm"));
+            assert_eq!(read(outer, &[root, sheet("s.htm")]), "Sheet");
+            // What states its own is there.
+            let root = page("Content-Location: https://e.com/c/b.htm", &frames("s.htm"));
+            let parts = [root, sheet(absolute), sheet("https://e.com/c/s.htm")];
+            assert_eq!(read(outer, &parts), "Sheet");
+        }
+        // On the page itself, and on the multipart a part is in.
+        let root = page("Content-Base: https://e.com/a/", &frames("s.htm"));
+        assert_eq!(read(BLINK, &[root.clone(), sheet(absolute)]), "Sheet");
+        let (header, body) = nested(&[("Content-Type: text/html", &frames("s.htm"))]);
+        for field in [
+            "Content-Location: https://e.com/a/b.htm",
+            "Content-Base: https://e.com/a/",
+        ] {
+            let inner = (format!("{header}\r\n{field}"), body.clone());
+            assert_eq!(read(BLINK, &[inner, sheet(absolute)]), "Sheet", "{field}");
+        }
+        // Its pictures too, and one that is no address is none.
+        let drawing = page("X-None: 1", "<p>One</p><img src='s/1.png'>");
+        let bytes = |outer: &str| {
+            let parts = [
+                drawing.clone(),
+                image("Content-Location: https://e.com/a/s/1.png"),
+            ];
+            let parts: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (&**h, &**b)).collect();
+            let read = opened_from(archive(outer, "", &parts)).unwrap();
+            read.media[0].source.clone()
+        };
+        let found = held("https://e.com/a/s/1.png");
+        assert_eq!(bytes("Content-Location: https://e.com/a/\r\n"), found);
+        assert_eq!(bytes("Content-Location: a/\r\n"), outside("s/1.png"));
+    }
+
+    #[test]
+    fn the_copies_of_the_address_its_parts_share_are_counted() {
+        let read = |len: usize, n: usize, memory: u64| {
+            let outer = format!(
+                "{BLINK}Content-Location: https://e.com/{}/\r\n",
+                "d".repeat(len)
+            );
+            let mut parts = vec![("Content-Type: text/html", "<p>One</p>")];
+            parts.extend(vec![("Content-Location: x.png", ""); n]);
+            let bytes = archive(&outer, "", &parts);
+            let read = parse_within(&bytes, &mut Budget::new(memory, 1 << 28));
+            read.is_ok()
+        };
+        // 2,000 parts: their place in the lookups, then a copy each.
+        assert!(read(10, 2_000, 2 << 20));
+        assert!(!read(1_000, 2_000, 2 << 20));
+        assert!(read(1_000, 2_000, 4 << 20));
+        // One longer than any saver writes is copied by none.
+        assert!(read(1 << 20, 2_000, 2 << 20));
     }
 
     #[test]
