@@ -21,7 +21,7 @@ use crate::split::{frame_figure, Frame, FrameOptions, Kept};
 use crate::subtitles::with_turns;
 use fluree_doc_model::{Element, TimeSpan};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// The least confidence of a word (or a line) taken in a video's frame: 0.9.
@@ -718,16 +718,52 @@ impl Times<'_> {
 fn showings(read: Vec<(usize, Vec<Element>)>, frames: &[Frame], work: &mut Work) -> Vec<Showing> {
     let times = Times(frames);
     let shown = misread(follow(read, &times, work), &times, work);
-    let mut shown = pieces(whole(shown, &times, work), &times, work);
+    let shown = pieces(whole(shown, &times, work), &times, work);
+    let mut runs = running(&shown, &times).into_iter();
     // Read once, where a frame beside it would have shown it too.
-    shown.retain(|s| {
+    let kept = shown.into_iter().filter(|s| {
+        let runs = runs.next() == Some(true);
         let (key, k) = (s.key(), s.from);
         s.from != s.to
             || key.letters() >= ALONE_LETTERS
-            || key.value()
+            || key.value() && !runs
             || !(times.near(k, k + 1) || k.checked_sub(1).is_some_and(|j| times.near(j, k)))
     });
-    marks(shown, frames.len(), work)
+    marks(kept.collect(), frames.len(), work)
+}
+
+/// Which of `shown` are a value that runs, a clock, a timecode or a counter:
+/// another frame near its first shows another value written the same, but for
+/// its figures.
+fn running(shown: &[Showing], times: &Times) -> Vec<bool> {
+    let written = |s: &Showing| -> Option<String> {
+        let mut out = String::new();
+        for c in said(&s.best().element)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+        {
+            match c.is_numeric() {
+                true if out.ends_with('0') => {}
+                true => out.push('0'),
+                false => out.push(c),
+            }
+        }
+        s.key().value().then_some(out)
+    };
+    let written: Vec<Option<String>> = shown.iter().map(written).collect();
+    let mut at: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for (s, w) in shown.iter().zip(&written) {
+        if let Some(w) = w {
+            at.entry(w).or_default().extend(&s.frames);
+        }
+    }
+    let runs = |(s, w): (&Showing, &Option<String>)| {
+        let (k, read) = (s.from, w.as_deref().and_then(|w| at.get(w)));
+        let near = |f: Option<&usize>| f.is_some_and(|&f| times.near(f, k));
+        s.from == s.to
+            && read.is_some_and(|r| near(r.range(..k).next_back()) || near(r.range(k + 1..).next()))
+    };
+    shown.iter().zip(&written).map(runs).collect()
 }
 
 /// `shown` in the order they appeared.
@@ -770,13 +806,15 @@ fn follow(read: Vec<(usize, Vec<Element>)>, times: &Times, work: &mut Work) -> V
 
 /// `shown`, in order, less what was read once in the place of a text that
 /// the frames before and after show: `Jahn Smith` between two `John Smith`,
-/// or `15 %` where `1.5 %` is read again.
+/// or `15 %` where `1.5 %` is read again. In a script whose characters are
+/// words, so too what is read once right after a text that stays, with one
+/// character otherwise: its last frame, misread.
 fn misread(shown: Vec<Showing>, times: &Times, work: &mut Work) -> Vec<Showing> {
     let mut out: Vec<Showing> = Vec::with_capacity(shown.len());
     // Those a later one may be inside of.
     let mut around: Vec<usize> = Vec::new();
     for s in shown {
-        around.retain(|&i: &usize| out[i].to > s.from);
+        around.retain(|&i: &usize| times.joined(out[i].to, s.from));
         let inside = !times.stays(&s.frames)
             && around.iter().any(|&i| {
                 let o = &out[i];
@@ -786,7 +824,20 @@ fn misread(shown: Vec<Showing>, times: &Times, work: &mut Work) -> Vec<Showing> 
                     && !o.beside(&s)
                     && (a.chars == b.chars || s.frames.len() == 1 && misreads(b, a, work))
             });
-        if !inside {
+        let last = |o: &Showing| {
+            let (a, b) = (o.key(), s.key());
+            o.to < s.from
+                && s.frames.len() == 1
+                && times.stays(&o.frames)
+                && b.chars.iter().any(|c| unspaced(*c))
+                && a.chars.len() == b.chars.len()
+                && a.chars.iter().zip(&b.chars).filter(|(x, y)| x != y).count() == 1
+        };
+        let after = (around.iter().copied())
+            .find(|&i| last(&out[i]) && misreads(s.key(), out[i].key(), work));
+        if let Some(i) = after.filter(|_| !inside) {
+            out[i].cover(s.from, s.to, s.place);
+        } else if !inside {
             around.push(out.len());
             out.push(s);
         }
@@ -1062,7 +1113,7 @@ fn stills(frames: &[Frame]) -> Vec<bool> {
 /// A text runs from the first frame that shows it to the last: a later frame
 /// shows it gone, so it is not said to last until then. One the last frame
 /// shows runs to that frame's end. `figures`: the frames' own figures are
-/// kept, at the changes of picture ([`stills`]), each before the texts that
+/// kept, at the changes of picture, each before the texts that
 /// appear in it; else only what they show is, as a model's reading of a
 /// video has it.
 pub fn merge_screen_text(elements: Vec<Element>, frames: &[Frame], figures: bool) -> Vec<Element> {
@@ -1691,11 +1742,64 @@ mod tests {
         for value in ["19:45", "€1,250,000", "5 %", "$500", "1.5"] {
             assert_eq!(texts(&[&[], &[value], &[]]), [one(value, 1000, 1000)]);
         }
+        // Nor is one that another frame shows too, or beside another.
+        let got = texts(&[&[], &["$500", "$650"], &[]]);
+        assert_eq!(got, [one("$500", 1000, 1000), one("$650", 1000, 1000)]);
         // Of two readings seen as often, the longer.
         let got = texts(&[&["Unted States"], &["United States"], &[]]);
         assert_eq!(got, [one("United States", 0, 1000)]);
         // Its neighbours too far to have shown it, it is kept.
         assert_eq!(texts_every(10_000, shown).len(), 3);
+    }
+
+    #[test]
+    fn a_value_that_runs_is_no_text_and_one_that_stops_is() {
+        let shown = |read: &[String]| {
+            let read: Vec<[&str; 1]> = read.iter().map(|t| [&t[..]]).collect();
+            let read: Vec<&[&str]> = read.iter().map(|t| &t[..]).collect();
+            texts(&read)
+        };
+        let timer: Vec<String> = (0..60).map(|s| format!("00:{s:02}")).collect();
+        assert_eq!(shown(&timer), []);
+        // Its figures one more: 9:59, then 10:00.
+        let clock: Vec<String> = (570..630)
+            .map(|s| format!("{}:{:02}", s / 60, s % 60))
+            .collect();
+        assert_eq!(shown(&clock), []);
+        let gains = ["9:59", "10:00", ""].map(String::from);
+        assert_eq!(shown(&gains), []);
+        let stamp: Vec<String> = (0..60)
+            .map(|s| format!("2026-12-19 09:17:{s:02}"))
+            .collect();
+        assert_eq!(shown(&stamp), []);
+        let price: Vec<String> = (0..20).map(|i| format!("$1{i:02}.50")).collect();
+        assert_eq!(shown(&price), []);
+        // Where it stops, it is read: in two frames running.
+        let mut stops = timer.clone();
+        stops.extend(["00:59".into(), "00:59".into(), String::new()]);
+        assert_eq!(shown(&stops), [one("00:59", 59_000, 61_000)]);
+        // Another kind of value beside it is its own.
+        let mut read = timer;
+        read[30] = "$500".into();
+        assert_eq!(shown(&read), [one("$500", 30_000, 30_000)]);
+    }
+
+    #[test]
+    fn the_last_frame_of_a_chinese_caption_misread_is_the_caption() {
+        let (text, slip) = ("今天北京天气非常好", "今天南京天气非常好");
+        assert_eq!(
+            texts(&[&[text], &[text], &[slip], &[]]),
+            [one(text, 0, 2000)]
+        );
+        // Read in two, it is another caption.
+        assert_eq!(
+            texts(&[&[text], &[text], &[slip], &[slip], &[]]),
+            [one(text, 0, 1000), one(slip, 2000, 3000)]
+        );
+        // After a single frame, nothing tells which is right.
+        assert_eq!(texts(&[&[text], &[slip], &[]]).len(), 2);
+        let (first, second) = ("第1章 はじめに", "第2章 はじめに");
+        assert_eq!(texts(&[&[first], &[first], &[second], &[]]).len(), 2);
     }
 
     #[test]
