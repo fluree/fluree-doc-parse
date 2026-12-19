@@ -564,13 +564,20 @@ fn a_picture_not_decoded_is_said_once() {
         "doco",
     ];
     let words = ["--ocr-words", words.to_str().unwrap()];
-    let (doco, err) = ok(&fdoc_without_ffmpeg(&dir, &[&args[..], &words].concat()));
-    assert!(
-        doco.contains("First line.") && doco.contains("PictureNotRead"),
-        "{doco}"
-    );
-    assert_eq!(err.matches("not read").count(), 1, "{err}");
-    assert!(!err.contains("not asked for"), "{err}");
+    let said_once = |args: &[&str]| {
+        let (doco, err) = ok(&fdoc_without_ffmpeg(&dir, &[args, &words].concat()));
+        assert!(
+            doco.contains("First line.") && doco.contains("PictureNotRead"),
+            "{doco}"
+        );
+        assert_eq!(err.matches("not read").count(), 1, "{err}");
+        assert!(!err.contains("not asked for"), "{err}");
+    };
+    said_once(&args);
+    // With a sound track, which is not asked for: no reason for anything.
+    std::fs::copy(fixture("bars.mp4"), dir.join("bars.mp4")).unwrap();
+    std::fs::write(dir.join("bars.srt"), SEG_SRT).unwrap();
+    said_once(&["convert", "bars.mp4", "--on-screen", "-f", "doco"]);
 }
 
 /// Where a model would have read it too, as where nothing is configured.
