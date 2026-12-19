@@ -595,7 +595,12 @@ pub fn message(props: &impl Properties, depth: usize, budget: &mut Budget) -> Ms
         (Some(p), _) => Body::Plain(p),
         (None, Some(h)) => Body::Html(h),
         (None, None) => match props.binary(RTF_COMPRESSED).map(|b| rtf::inflate(&b)) {
-            Some(Some(r)) => Body::Rtf(r),
+            // Outlook ends what it compresses with a NUL, or with several:
+            // no text, and a paragraph where one is taken for it.
+            Some(Some(mut r)) => {
+                r.truncate(r.iter().rposition(|&b| b != 0).map_or(0, |at| at + 1));
+                Body::Rtf(r)
+            }
             Some(None) => {
                 left_out.push("the body (its compressed RTF does not read)".into());
                 Body::None

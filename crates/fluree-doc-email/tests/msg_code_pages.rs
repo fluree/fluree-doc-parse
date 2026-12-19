@@ -51,6 +51,14 @@ fn eight_bit_text_kept_in_its_languages_page_is_read_in_it() {
 }
 
 #[test]
+fn the_nul_that_ends_a_body_in_rich_text_is_no_paragraph() {
+    // Its body is rich text alone, an empty paragraph and a NUL.
+    let email = read("msgreader-js-contactAnsi.msg");
+    let kinds: Vec<&str> = email.elements.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds.len(), 1, "{kinds:?}");
+}
+
+#[test]
 fn eight_bit_text_a_page_of_one_byte_reads_whole_stays_in_it() {
     // Declared Windows-1251 under German. The subject's `F6 E4 FC` are
     // German's `öäü` in Windows-1252, but Windows-1251 reads every byte, so
