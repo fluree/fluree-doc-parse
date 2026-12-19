@@ -22,21 +22,25 @@ use fluree_doc_model::budget::Budget;
 ///
 /// An HTML alternative too large to read within it is not preferred: the
 /// plain text is read in its place, rather than the message refused for a
-/// body it need not read.
+/// body it need not read. What its elements spent is given back once they
+/// are let go ([`Budget::released`]), whichever is preferred: the body is
+/// read after, and spends what it holds.
 pub fn unrendered(plain: &str, html: &str, budget: &mut Budget) -> bool {
     let marks = marks(plain);
     if marks.is_empty() {
         return false;
     }
-    let Ok(shown) = fluree_doc_html::parse_within(html, budget) else {
-        return false;
-    };
-    let shown = shown
-        .into_iter()
-        .map(|e| e.text)
-        .collect::<Vec<_>>()
-        .join("\n");
-    marks.iter().any(|m| !shown.contains(m.as_str()))
+    budget.released(|budget| {
+        let Ok(shown) = fluree_doc_html::parse_within(html, budget) else {
+            return false;
+        };
+        let shown = shown
+            .into_iter()
+            .map(|e| e.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        marks.iter().any(|m| !shown.contains(m.as_str()))
+    })
 }
 
 /// Character references, tags and style rules in a text, each with its
@@ -194,6 +198,13 @@ mod tests {
             html
         ));
         assert!(!unrendered("Invoice Date 03/14/2026", html));
+    }
+
+    #[test]
+    fn what_the_html_read_to_choose_spent_is_given_back() {
+        let mut budget = Budget::default();
+        assert!(super::unrendered("a &amp; b", "<p>a b</p>", &mut budget));
+        assert_eq!(budget.memory_spent(), 0);
     }
 
     #[test]
