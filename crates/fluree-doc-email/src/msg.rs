@@ -1763,6 +1763,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_strings_that_tell_the_page_are_read_once_whosever_they_are() {
+        let name = |text: &str| encoding_rs::GBK.encode(text).0.into_owned();
+        let bytes = holding(&[
+            ("/__properties_version1.0", pages(65001, Some(0x0804))),
+            ("/__substg1.0_0037001E", name("通知")),
+            (
+                "/__recip_version1.0_#00000000/__substg1.0_3001001E",
+                name("王伟"),
+            ),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                name("合同.txt"),
+            ),
+        ]);
+        let file = RefCell::new(File {
+            cf: CompoundFile::open(Cursor::new(&bytes[..])).unwrap(),
+            read: Meter::new(u64::MAX, "bytes"),
+            over: None,
+            damaged: false,
+        });
+        let message = Store::message(&file, String::new(), 32, Of::File);
+        // Past this, what is read from the file is read again.
+        file.borrow_mut().over = Meter::new(0, "bytes").spend(1).err();
+        assert_eq!(message.string(SUBJECT).as_deref(), Some("通知"));
+        let to: Vec<_> = message
+            .recipients()
+            .map(|r| r.string(DISPLAY_NAME))
+            .collect();
+        assert_eq!(to, [Some("王伟".to_string())]);
+        let files: Vec<_> = message.attachments().map(|a| a.string(0x3707)).collect();
+        assert_eq!(files, [Some("合同.txt".to_string())]);
+    }
+
+    #[test]
     fn a_string_its_unicode_stream_holds_takes_no_part_in_finding_the_page() {
         // An 8-bit copy beside it, in Chinese's page, is not what the
         // message reads: the name stays in the page declared.
