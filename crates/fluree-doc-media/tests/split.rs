@@ -118,6 +118,22 @@ fn an_aiff_is_sent_rewrapped_as_wav() {
 }
 
 #[test]
+fn an_aiff_whose_one_sample_is_past_a_megabyte_is_read() {
+    // 65,535 channels of 32 bytes each: two sample frames stated, none there.
+    let comm: &[u8] = &[
+        0xff, 0xff, 0, 0, 0, 2, 1, 0, 0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0,
+    ];
+    let sound = [0; 30];
+    let mut aiff = b"FORM\0\0\0\x48AIFFCOMM\0\0\0\x12".to_vec();
+    aiff.extend(comm);
+    aiff.extend(b"SSND\0\0\0\x1e");
+    aiff.extend(sound);
+    // Read as it can be, and no panic.
+    let _ = split(&aiff, &SplitOptions::default());
+    let _ = sendable(&aiff);
+}
+
+#[test]
 fn a_codec_no_provider_takes_is_not_separated_and_the_reading_says_why() {
     let e = split(&fixture("ac3.mkv"), &SplitOptions::default()).unwrap_err();
     let MediaError::NotSendable { why, .. } = e else {
