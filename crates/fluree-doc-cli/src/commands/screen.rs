@@ -56,12 +56,39 @@ pub(super) fn legible_words(mut reading: WordReading) -> WordReading {
 
 /// The place of `words` in lines, as an engine that reads word by word lists
 /// them: a word goes on the line of the one before it where it stands beside
-/// it, a space away. One that reads whole lines gives each a line of its own.
+/// it, a space away, on its right or, in Arabic or Hebrew, on its left; or
+/// above or below it, of text set sideways. One that reads whole lines gives
+/// each a line of its own.
 fn lines(words: &[OcrWord]) -> Vec<std::ops::Range<usize>> {
-    let beside = |a: &OcrWord, b: &OcrWord| {
-        let ([_, a0, a1, a2], [b0, b1, _, b2]) = (a.bbox, b.bbox);
-        let height = (a2 - a0).min(b2 - b1);
-        a2.min(b2) - a0.max(b1) > height / 2.0 && (0.0..height).contains(&(b0 - a1))
+    // The line's own direction first, then across it.
+    let next = |a: [f64; 4], b: [f64; 4]| {
+        let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (a, b);
+        let height = (a3 - a1).min(b3 - b1);
+        // Boxes drawn wide touch or overlap a little.
+        let gap = (b0 - a2).max(a0 - b2);
+        a3.min(b3) - a1.max(b1) > height / 2.0 && gap > -height / 2.0 && gap < 1.5 * height
+    };
+    let turned = |[x0, y0, x1, y1]: [f64; 4]| [y0, x0, y1, x1];
+    // Set sideways where the engine says so; else told by a box taller than
+    // any word's, the one beside it being no wider than a letter or two.
+    let sideways = |a: &OcrWord, b: &OcrWord| {
+        let across = |w: &OcrWord| {
+            w.angle
+                .is_some_and(|d| (d.rem_euclid(180.0) - 90.0).abs() < 45.0)
+        };
+        let tall = |w: &OcrWord, times: f64| {
+            let [x0, y0, x1, y1] = w.bbox;
+            w.angle.is_none() && y1 - y0 > times * (x1 - x0)
+        };
+        let several = |w: &OcrWord| w.text.chars().count() > 1;
+        across(a) && across(b)
+            || tall(a, 0.8)
+                && tall(b, 0.8)
+                && (tall(a, 1.5) && several(a) || tall(b, 1.5) && several(b))
+    };
+    let beside = |a: &OcrWord, b: &OcrWord| match sideways(a, b) {
+        true => next(turned(a.bbox), turned(b.bbox)),
+        false => next(a.bbox, b.bbox),
     };
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     for i in 0..words.len() {
@@ -344,6 +371,51 @@ mod tests {
         // A word read unsurely is dropped from its line.
         let unsure = [&line[..4], &[at("hovse", 124, 40, 0.5)]].concat();
         assert_eq!(read(&unsure), ["He", "is", "at", "my"]);
+    }
+
+    #[test]
+    fn a_line_is_one_whatever_its_direction_and_its_boxes_margins() {
+        let kept = |words: &[(&str, [u32; 4])], angle: Option<f64>| -> Vec<String> {
+            let words: Vec<_> = (words.iter())
+                .map(
+                    |(t, b)| serde_json::json!({"text": t, "box": b, "conf": 0.97, "angle": angle}),
+                )
+                .collect();
+            let json = serde_json::json!({"width": 640, "height": 360, "words": words});
+            let read = WordReading::from_json(&json.to_string()).unwrap();
+            let kept = legible_words(read).words;
+            kept.into_iter().map(|w| w.text).collect()
+        };
+        // Right to left, listed as it is read.
+        let hebrew = [
+            ("זה", [200, 40, 220, 56]),
+            ("לא", [174, 40, 194, 56]),
+            ("כל", [148, 40, 168, 56]),
+        ];
+        assert_eq!(kept(&hebrew, None).len(), 3);
+        // Boxes a pixel over each other, and a space wider than the line is high.
+        let touching = [
+            ("He", [20, 40, 41, 56]),
+            ("is", [40, 40, 60, 56]),
+            ("in", [59, 40, 80, 56]),
+        ];
+        assert_eq!(kept(&touching, None).len(), 3);
+        let wide = [("He", [20, 40, 40, 56]), ("is", [58, 40, 78, 56])];
+        assert_eq!(kept(&wide, None).len(), 2);
+        // Set sideways, read upward, as told and as its boxes show.
+        let up = [
+            ("Go", [20, 200, 36, 220]),
+            ("up", [20, 176, 36, 196]),
+            ("now", [20, 142, 36, 172]),
+        ];
+        assert_eq!(kept(&up[..2], Some(90.0)).len(), 2);
+        assert_eq!(kept(&up, None).len(), 3);
+        // Two short words one above the other are two lines.
+        let above = [("xj", [20, 40, 40, 56]), ("vv", [20, 60, 40, 76])];
+        assert!(kept(&above, None).is_empty());
+        // Nor is one box read twice a line.
+        let twice = [("xj", [20, 40, 40, 56]), ("vv", [20, 40, 40, 56])];
+        assert!(kept(&twice, None).is_empty());
     }
 
     #[test]
