@@ -130,6 +130,25 @@ impl From<TooLarge> for MhtmlError {
 /// pages. Savers nest one.
 const MAX_NESTED: usize = 8;
 
+/// The fields that say a message was sent, received, or written to be: what
+/// saves a page writes none of them.
+const MAILED: [&str; 13] = [
+    "to",
+    "cc",
+    "bcc",
+    "newsgroups",
+    "sender",
+    "reply-to",
+    "in-reply-to",
+    "message-id",
+    "received",
+    "return-path",
+    "delivered-to",
+    "resent-to",
+    // A draft, as a mail program saves one to be opened and sent.
+    "x-unsent",
+];
+
 /// Whether `bytes` are a web archive rather than a message: both open with
 /// the same header fields, and a message with an HTML body and its images is
 /// a `multipart/related` too. An archive was sent to no one. Then either what
@@ -141,18 +160,7 @@ pub fn is_mhtml(bytes: &[u8]) -> bool {
         return false;
     }
     let (headers, body) = opened(bytes);
-    let mailed = [
-        "to",
-        "cc",
-        "bcc",
-        "received",
-        "return-path",
-        "message-id",
-        "in-reply-to",
-    ]
-    .iter()
-    .any(|n| headers.get(n).is_some());
-    if mailed {
+    if MAILED.iter().any(|n| headers.get(n).is_some()) {
         return false;
     }
     let held = Held::of(&headers, body);
@@ -1963,6 +1971,34 @@ mod tests {
         let draft = archive("Subject: Hi\r\n", "", &[body, IMAGE]);
         assert!(!is_mhtml(&draft));
         assert_eq!(Format::sniff(&draft), Some(Format::Eml));
+    }
+
+    #[test]
+    fn any_one_field_of_the_mail_s_tells_a_message_from_an_archive() {
+        // All else says an archive: its sender no address, its page located,
+        // no file attached.
+        let with =
+            |field: &str| archive(&format!("From: Kai\r\n{field}Subject: Hi\r\n"), "", &[PAGE]);
+        assert!(is_mhtml(&with("")));
+        for field in [
+            "To: ",
+            "Cc: lena@example.com",
+            "Bcc: lena@example.com",
+            "Newsgroups: example.test",
+            "Sender: kai@example.com",
+            "Reply-To: kai@example.com",
+            "In-Reply-To: <1@example.com>",
+            "Message-ID: <2@example.com>",
+            "Received: from a by b",
+            "Return-Path: <kai@example.com>",
+            "Delivered-To: lena@example.com",
+            "Resent-To: lena@example.com",
+            "X-Unsent: 1",
+        ] {
+            let message = with(&format!("{field}\r\n"));
+            assert!(!is_mhtml(&message), "{field}");
+            assert_eq!(Format::sniff(&message), Some(Format::Eml), "{field}");
+        }
     }
 
     #[test]

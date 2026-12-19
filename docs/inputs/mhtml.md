@@ -120,8 +120,10 @@ after it numbered one further.
 
 An archive opens as a [message](email.md#detection) does, and an HTML message
 with its images is a `multipart/related` too. An archive is told, whatever
-its name, by having been sent to no one (no recipient and no mail route), and
-then by one of two things:
+its name, by holding none of the fields a message has and no archive does (a
+recipient, a `Sender`, a `Reply-To`, a `Message-ID`, a route such as
+`Received`, a newsgroup, or the `X-Unsent` of a draft), and then by one of two
+things:
 
 - What saved it signs it: `From: <Saved by Blink>`, `From: "Saved by Windows
   Internet Explorer 8"`, WizMime's name, or a `Snapshot-Content-Location`.
