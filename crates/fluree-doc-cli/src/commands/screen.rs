@@ -14,7 +14,7 @@ use fluree_doc_media::hear::PICTURE_NOT_READ;
 use fluree_doc_media::{
     legible, merge_screen_text, time_frame_readings, FrameOptions, Split, MIN_CONFIDENCE,
 };
-use fluree_doc_model::{budget, Element, Notes, OcrReading, ParseWarning};
+use fluree_doc_model::{budget, Element, Notes, OcrReading, ParseWarning, UnreadImage};
 use fluree_doc_read::ImagesRead;
 use fluree_doc_vision::{OcrEngine, OcrWord, Pixels, WordReading};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,8 +29,14 @@ pub(super) const NO_READER: &str =
 const BATCH: usize = 32;
 
 /// Whether this run reads pictures with OCR.
-pub(super) fn readable(cfg: &TierConfig) -> bool {
+fn with_ocr(cfg: &TierConfig) -> bool {
     cfg.ocr.is_some() || cfg.ocr_words.is_some()
+}
+
+/// Whether this run has the text of a video's frames: read with OCR, or given
+/// frame by frame with the frames asked for (`--split=frames --tier-results`).
+pub(super) fn readable(cfg: &TierConfig, args: &ConvertArgs) -> bool {
+    with_ocr(cfg) || args.split == Some(SplitHow::Frames) && cfg.tier_results.is_some()
 }
 
 /// `reading`, of a video's frame, with the words that are text shown
@@ -69,26 +75,28 @@ fn lines(words: &[OcrWord]) -> Vec<std::ops::Range<usize>> {
         a3.min(b3) - a1.max(b1) > height / 2.0 && gap > -height / 2.0 && gap < 1.5 * height
     };
     let turned = |[x0, y0, x1, y1]: [f64; 4]| [y0, x0, y1, x1];
-    // Set sideways where the engine says so; else told by a box taller than
-    // any word's, the one beside it being no wider than a letter or two.
-    let sideways = |a: &OcrWord, b: &OcrWord| {
-        let across = |w: &OcrWord| {
-            w.angle
-                .is_some_and(|d| (d.rem_euclid(180.0) - 90.0).abs() < 45.0)
-        };
+    // Set sideways, as the engine says.
+    let across = |w: &OcrWord| {
+        w.angle
+            .is_some_and(|d| (d.rem_euclid(180.0) - 90.0).abs() < 45.0)
+    };
+    // Or as it looks, where the engine says nothing: a box taller than any
+    // word's, the one beside it being no wider than a letter or two.
+    let upright = |a: &OcrWord, b: &OcrWord| {
         let tall = |w: &OcrWord, times: f64| {
             let [x0, y0, x1, y1] = w.bbox;
             w.angle.is_none() && y1 - y0 > times * (x1 - x0)
         };
         let several = |w: &OcrWord| w.text.chars().count() > 1;
-        across(a) && across(b)
-            || tall(a, 0.8)
-                && tall(b, 0.8)
-                && (tall(a, 1.5) && several(a) || tall(b, 1.5) && several(b))
+        tall(a, 0.8) && tall(b, 0.8) && (tall(a, 1.5) && several(a) || tall(b, 1.5) && several(b))
     };
-    let beside = |a: &OcrWord, b: &OcrWord| match sideways(a, b) {
-        true => next(turned(a.bbox), turned(b.bbox)),
-        false => next(a.bbox, b.bbox),
+    // `it is` is taller than wide too: side by side is tried first.
+    let beside = |a: &OcrWord, b: &OcrWord| {
+        let down = || next(turned(a.bbox), turned(b.bbox));
+        match across(a) && across(b) {
+            true => down(),
+            false => next(a.bbox, b.bbox) || upright(a, b) && down(),
+        }
     };
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     for i in 0..words.len() {
@@ -150,7 +158,7 @@ pub(super) fn read(
     quiet: bool,
 ) -> Result<Rendered, String> {
     let stem = src.stem;
-    let frames = match readable(cfg) {
+    let frames = match with_ocr(cfg) {
         true => FrameOptions::for_text(r.probe.duration_ms),
         false => FrameOptions::default(),
     };
@@ -190,7 +198,8 @@ pub(super) fn read(
     let shown = split.place(&[], &[], None).map_err(|e| e.to_string())?;
     let (mut elements, mut notes) = (shown.elements, shown.notes);
     let figures = args.split == Some(SplitHow::Frames);
-    let unread = read_frames(stem, &split, &mut elements, &mut notes, cfg, figures);
+    let Unread { unread, unsure } =
+        read_frames(stem, &split, &mut elements, &mut notes, cfg, figures);
     if !quiet {
         if unread < split.frames.len() {
             eprintln!(
@@ -201,14 +210,17 @@ pub(super) fn read(
         }
         super::convert::frame_notes(stem, &split, r.cut_short);
         if unread > 0 {
-            let hint = match readable(cfg) {
+            let hint = match readable(cfg, args) {
                 true => String::new(),
                 false => format!(": {NO_READER}"),
             };
             eprintln!("note: {stem}: {unread} frame(s) were not read{hint}");
         }
+        if unsure > 0 {
+            eprintln!("note: {stem}: {unsure} frame(s) hold text read too unsurely to keep");
+        }
     }
-    if unread < split.frames.len() {
+    if unread + unsure < split.frames.len() {
         if let Some(said) = &mut said {
             said.notes.warnings.retain(|w| w.kind != PICTURE_NOT_READ);
         }
@@ -227,9 +239,16 @@ pub(super) fn not_read() -> ParseWarning {
     }
 }
 
+/// How many frames nothing read, and how many OCR saw text in and read too
+/// unsurely to keep any.
+struct Unread {
+    unread: usize,
+    unsure: usize,
+}
+
 /// The frames of `split`, whose figures `elements` are, read by OCR, as many
 /// at once as the engine reads, and what they show placed in `elements`;
-/// with the frames' figures where asked. How many frames were not read.
+/// with the frames' figures where asked.
 fn read_frames(
     stem: &str,
     split: &Split,
@@ -237,7 +256,7 @@ fn read_frames(
     notes: &mut Notes,
     cfg: &TierConfig,
     figures: bool,
-) -> usize {
+) -> Unread {
     let cfg = TierConfig {
         frames: true,
         escalate: false,
@@ -284,14 +303,20 @@ fn read_frames(
     notes.ocr.extend(one_reading(&all.ocr));
     // A frame whose reading is noise was read, and holds no text.
     all.unread.retain(|u| u.reason != "NotTexty");
-    let unread = all.unread.len();
+    let seen: std::collections::HashSet<&str> = (all.ocr.iter())
+        .filter(|r| r.set_aside.is_none())
+        .filter_map(|r| r.image.as_deref())
+        .collect();
+    let of = |u: &&UnreadImage| seen.contains(u.image.as_str());
+    let unsure = all.unread.iter().filter(of).count();
+    let unread = all.unread.len() - unsure;
     let kept: std::collections::HashSet<&str> = elements
         .iter()
         .filter_map(|e| e.figure.as_deref())
         .collect();
     all.unread.retain(|u| kept.contains(u.figure.as_str()));
     notes.unread_images = all.unread;
-    unread
+    Unread { unread, unsure }
 }
 
 /// The readings of a video's frames as one, under the name `frames`: there
@@ -410,6 +435,12 @@ mod tests {
         ];
         assert_eq!(kept(&up[..2], Some(90.0)).len(), 2);
         assert_eq!(kept(&up, None).len(), 3);
+        // Narrow letters side by side are not.
+        let narrow = [("it", [20, 40, 29, 56]), ("is", [34, 40, 44, 56])];
+        assert_eq!(kept(&narrow, None).len(), 2);
+        // Nor are two columns a line, three heights apart.
+        let columns = [("xj", [20, 40, 40, 56]), ("vv", [88, 40, 108, 56])];
+        assert!(kept(&columns, None).is_empty());
         // Two short words one above the other are two lines.
         let above = [("xj", [20, 40, 40, 56]), ("vv", [20, 60, 40, 76])];
         assert!(kept(&above, None).is_empty());

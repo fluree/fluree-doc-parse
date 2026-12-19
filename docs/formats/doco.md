@@ -395,7 +395,9 @@ one of eight:
 | `NotTexty` | nothing else read it, and the configured model is not sent it, as the pixel probe does not take it for text (a photograph, a chart, a logo); or OCR read it, and what it read was noise, as a photograph or a gradient read for text gives: the rule a [`NotTexty` region](#regions-nothing-read)'s reading is held to, and the reading is listed with `setAside: "noise"` ([OCR readings](#ocr-readings)) | no |
 | `Failed` | its reading failed, or was set aside because its words could not be placed on it (told before the reading is judged noise), the part it names is not there or cannot be read, its part is empty or ends before its format can be told, or its header does not parse, so the configured model is not sent it; stderr says why | yes |
 
-An image read that held no text was read, and is not listed. The pixel
+An image read that held no text was read, and is not listed. A [video's
+frame](../inputs/audio-video.md#frames) whose text OCR sees and reads too
+unsurely to keep is listed, `NotRead`, where no model reads it. The pixel
 probe gates the model's call alone, which is billed and sends the image
 off the machine: an OCR engine (mode `ocr`) reads a placed picture whatever
 the probe makes of it, and a reading supplied for it (`--ocr-words`,

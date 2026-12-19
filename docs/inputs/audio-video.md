@@ -359,7 +359,8 @@ frames kept of a 12-minute film, 11 are sent, and 25 were by the pixels alone
 ([what that leaves out](../design/ffmpeg.md#frames-with-no-text)). `-v` says
 why each other is not. One that is to be sent and that the model does not read
 (it cannot be had, or the frame is past `escalation.max_crops`) is in
-[`doc:unreadImages`](../formats/doco.md#images-nothing-read). Words given with `--ocr-words` are judged alike, and a
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read), and so is one
+whose text OCR sees and reads too unsurely where no model is asked. Words given with `--ocr-words` are judged alike, and a
 frame they hold no file for by its pixels. What it shows follows its figure,
 marked `doc:onScreen`, each text [once, for the time it is
 seen](#what-is-taken-for-text-shown). A frame's description is not asked for on
@@ -729,13 +730,23 @@ films](../design/ffmpeg.md#reading-the-text-of-frames):
   four seconds of it, is dropped;
 - the same text in one frame after another is **one element**, a character in
   five misread at most, in the words read most often; up to four seconds
-  without it do not end it. A text whose number (`Step 1`, `Step 2`; `1.5%`,
-  `15%`; `-5`, `5`), letter (`Option A`, `Option B`) or short word (`John`,
-  `Joan`) is another is another text, and so is one shown beside it: a title
-  that holds the channel's name is not its logo. One that replaces another
-  with **a word more, or a letter changed in a long word**, is taken for the
-  same, filled in or misread: of `Allowed` then `Not allowed`, or `Martina
-  Keller` then `Martino Keller`, one is kept, for the time of both;
+  without it do not end it. A text whose number (`Step 1`, `Step 2`), letter
+  (`Option A`, `Option B`) or short word (`John`, `Joan`) is another is another
+  text, and so is one shown beside it: a title that holds the channel's name is
+  not its logo;
+- a **number** is another where its figures are, or where the same figures are
+  clearly another value: a decimal point or comma in one where they touch in
+  the other (`1.5%`, `15%`; `12.50`, `1,250`), or a minus where the other has no
+  dash (`Change -5%`, `Change 5%`). An engine writes the marks of one number
+  otherwise from a frame to the next, so nothing else tells two apart: `12,50`
+  and `12.50`, `1.250` and `1250`, `10:30` and `1030`, `1 5` and `15`, `.5` and
+  `5`, `-$5` and `$5`, `-5 apples` (a bullet's dash, perhaps) and `5 apples` are
+  each one text. A value seen in single frames among the other's, never in two
+  running, is the other misread;
+- a text that replaces another with **a word more, or a letter changed in a
+  long word**, is taken for the same, filled in or misread: of `Allowed` then
+  `Not allowed`, or `Martina Keller` then `Martino Keller`, one is kept, for the
+  time of both;
 - a text that **fills in**, a slide line by line or a title fading in, is one
   element, its fullest reading, from its first words on;
 - a text that **moves**, rolling credits or a ticker, is an element again each
@@ -767,7 +778,7 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 | | `--split=frames` | OCR, or the model for [a frame OCR sees text in and cannot read](#frames) | `--describe-shots`: a note, no shot is described |
 | Whisper | none | not read | a note that `--on-screen` reads it, and `PictureNotRead` |
 | | `--on-screen` | OCR | without OCR or ffmpeg: an error, before anything is heard |
-| | `--split=frames` | OCR, the frames as figures | without OCR: the figures alone, and a note; with `--on-screen` too, an error |
+| | `--split=frames` | OCR, or the frames' readings in `--tier-results`; the frames as figures | with neither: the figures alone, and a note; with `--on-screen` too, an error |
 | | `--describe-shots` | as without | a note: no shot is described |
 | subtitles | none | not read | `-v` says so |
 | | `--on-screen`, a model | the model | with `--describe-shots`, its shots |

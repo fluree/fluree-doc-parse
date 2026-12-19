@@ -45,7 +45,9 @@
   (`fluree_doc_media::merge_screen_text`, `legible`). The frames
   `--split=frames` keeps for a model's reading are read by the same rules, and
   one OCR finds no word in is not sent to the model, whatever its pixels look
-  like. One sent and not read is in `doc:unreadImages`.
+  like. One whose text is seen and read by nobody is in `doc:unreadImages`. A
+  number whose marks alone are read otherwise (`12,50`, `12.50`) is one text;
+  `1.5` and `15`, or `by -5%` and `by 5%`, are two.
 - A recording's flag that can do nothing says so: `--split` and
   `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
   `--describe-shots` with `--split=frames`. `--split=frames` asks for the

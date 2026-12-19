@@ -641,6 +641,46 @@ fn a_picture_a_model_would_read_and_nothing_decodes_is_noted_not_read() {
     }
 }
 
+/// Beside subtitles, with no model to send it to.
+#[test]
+fn a_frame_whose_text_is_seen_and_not_read_is_listed() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("unsure-frames", &[]);
+    let video = slides(&dir);
+    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    let words = dir.join("words");
+    // The first two, whose figure is kept of one; and one with no word.
+    let frame = |n: usize, words: &str| {
+        let read = format!(r#"{{"width": 320, "height": 180, "words": [{words}]}}"#);
+        std::fs::write(dir.join(format!("words/slides_m{n}.json")), read).unwrap();
+    };
+    let unsure = r#"{"text": "Quarterly", "box": [20, 20, 200, 40], "conf": 0.5}"#;
+    (1..3).for_each(|n| frame(n, unsure));
+    frame(3, "");
+    let args = ["--ocr-words", words.to_str().unwrap(), "-f", "doco"];
+    let read = || {
+        ok(&convert(
+            &dir,
+            &video,
+            &[&args[..], &["--split=frames"]].concat(),
+        ))
+    };
+    let (doco, err) = read();
+    assert!(doco.contains("doc:unreadImages"), "{doco}");
+    assert_eq!(doco.matches("\"reason\": \"NotRead\"").count(), 1, "{doco}");
+    assert!(
+        err.contains("2 frame(s) hold text read too unsurely"),
+        "{err}"
+    );
+    assert!(!err.contains("were not read"), "{err}");
+    assert!(!doco.contains("PictureNotRead"), "{doco}");
+    // Of none is anything read.
+    (1..60).for_each(|n| frame(n, unsure));
+    assert!(read().0.contains("PictureNotRead"));
+}
+
 #[test]
 fn a_flag_that_asks_for_what_this_machine_cannot_read_says_so() {
     let dir = workdir("flags", &[]);
@@ -698,6 +738,20 @@ fn where_whisper_hears_the_picture_is_read_only_where_asked_for() {
     let (doco, _) = ok(&convert(&dir, &video, &with(&["--split=frames"])));
     assert_eq!(timed(&doco), (timed(&doco).0, 6), "{doco}");
     assert_eq!(timed(&doco).0.len(), SLIDES.len() + 1, "{doco}");
+    // Its frames' text given by a model already, in place of OCR.
+    let block = r#"[{"parsing_res_list": [{"block_label": "text", "block_content": "Quarterly results"}]}]"#;
+    std::fs::write(dir.join("answers/slides_m1.json"), block).unwrap();
+    let given = ["--on-screen", "--tier-results", "answers", "-f", "doco"];
+    let given = [&whisper[..], &given].concat();
+    let (doco, _) = ok(&convert(
+        &dir,
+        &video,
+        &[&given[..], &["--split=frames"]].concat(),
+    ));
+    assert!(doco.contains("Quarterly results"), "{doco}");
+    // They are by frame, which is not asked for here.
+    let err = failed(&convert(&dir, &video, &given));
+    assert!(err.contains("--on-screen: the text a video shows"), "{err}");
     // Not asked for, there is only the sound it does not have, though OCR is
     // set up.
     let err = failed(&convert(&dir, &video, &with(&[])));

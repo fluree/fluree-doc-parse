@@ -1324,7 +1324,7 @@ fn convert_media(
     }
     if here {
         // What is asked for and cannot be read is said before it is heard.
-        let readable = super::screen::readable(cfg);
+        let readable = super::screen::readable(cfg, args);
         if probe.has_video() && args.on_screen && !readable {
             return Err(format!("--on-screen: {}", super::screen::NO_READER));
         }
@@ -3610,8 +3610,11 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         if model && blank && cfg.verbose {
             eprintln!("model: {name}: not sent (OCR finds no text in it)");
         }
+        // A frame's text, seen and not kept, is read by a model or by nobody:
+        // it is listed where none does.
+        let unsure = cfg.frames && !ocr_read_text && !blank;
         let mut p = Placed {
-            read,
+            read: read.filter(|_| !unsure),
             failure,
             ocr_read,
             scores,
@@ -3646,11 +3649,6 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 }
                 p.failure.get_or_insert((why, e));
             } else {
-                // A frame's text, seen and not kept, is read by the model or
-                // by nobody: it is listed where the model does not.
-                if cfg.frames {
-                    p.read = None;
-                }
                 if max > 0 && self.asked >= max {
                     self.over_budget += 1;
                     return Ok(p);
@@ -6618,9 +6616,11 @@ mod tests {
                 index: 0,
             })
             .collect();
+        let (escalate, given) = (std::cell::Cell::new(true), std::cell::Cell::new(false));
         let unread = |conf: Option<f64>, frames: bool| -> Vec<String> {
             let mut cfg = TierConfig {
-                escalate: true,
+                escalate: escalate.get(),
+                tier_results: given.get().then(|| PathBuf::from("no-such-answers")),
                 frames,
                 ocr: Some(common::OcrHandle(std::sync::Arc::new(One(conf)))),
                 ..Default::default()
@@ -6636,6 +6636,15 @@ mod tests {
         // Read surely, or with nothing there to read: not listed.
         assert!(unread(Some(0.97), true).is_empty());
         assert!(unread(None, true).is_empty());
+        // With no model to ask, or its answers given and none for these.
+        escalate.set(false);
+        assert_eq!(unread(Some(0.5), true), ["NotRead"; 3]);
+        assert!(unread(Some(0.97), true).is_empty());
+        assert!(unread(None, true).is_empty());
+        given.set(true);
+        assert_eq!(unread(Some(0.5), true), ["NotRead"; 3]);
+        // A document's picture read for nothing it holds was read.
+        assert!(unread(Some(0.97), false).is_empty());
     }
 
     #[test]
