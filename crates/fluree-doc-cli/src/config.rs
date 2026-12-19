@@ -40,7 +40,67 @@ pub struct Config {
     #[serde(default)]
     pub ocr: Ocr,
     #[serde(default)]
+    pub media: Media,
+    #[serde(default)]
     pub limits: Limits,
+}
+
+/// Which ffmpeg decodes a recording, and what one run of it may take. It is
+/// a program the user installs, never shipped; what needs none is in
+/// `docs/inputs/audio-video.md`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Media {
+    /// The ffmpeg to run, an absolute path. Unset, the first on `PATH`.
+    /// [`FFMPEG_ENV`] overrides it.
+    pub ffmpeg: Option<PathBuf>,
+    /// The longest it is waited for in one run, in seconds (default 3600).
+    /// Time spent on what it gave (a transcription) does not count.
+    pub ffmpeg_timeout_seconds: Option<u64>,
+    /// The most memory one run of it holds, in MiB (default 2048).
+    pub ffmpeg_max_memory: Option<u64>,
+}
+
+/// Names the ffmpeg to run, over `media.ffmpeg`.
+pub const FFMPEG_ENV: &str = "FDOC_FFMPEG";
+
+impl Media {
+    /// The ffmpeg in effect, found and its version checked.
+    pub fn ffmpeg(&self) -> Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error> {
+        self.ffmpeg_with(std::env::var_os(FFMPEG_ENV).map(PathBuf::from))
+    }
+
+    /// [`Media::ffmpeg`], `env` what [`FFMPEG_ENV`] holds.
+    fn ffmpeg_with(
+        &self,
+        env: Option<PathBuf>,
+    ) -> Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error> {
+        // Set but empty is unset, as a shell's `VAR=` often means.
+        let env = env.filter(|p| !p.as_os_str().is_empty());
+        if let (None, Some(p)) = (&env, &self.ffmpeg) {
+            // Relative, it would be whatever lies there in the directory a
+            // run happens to start in: a program, run.
+            if !p.is_absolute() {
+                return Err(fluree_doc_ffmpeg::Error::NotFound(format!(
+                    "media.ffmpeg is not an absolute path: {}",
+                    p.display()
+                )));
+            }
+        }
+        let given = env.or_else(|| self.ffmpeg.clone());
+        fluree_doc_ffmpeg::Ffmpeg::find(given.as_deref(), self.limits())
+    }
+
+    /// What one run may take: zero, as no value, is the default.
+    fn limits(&self) -> fluree_doc_ffmpeg::Limits {
+        let mut l = fluree_doc_ffmpeg::Limits::default();
+        if let Some(s) = self.ffmpeg_timeout_seconds.filter(|s| *s > 0) {
+            l.wait = std::time::Duration::from_secs(s);
+        }
+        if let Some(m) = self.ffmpeg_max_memory.filter(|m| *m > 0) {
+            l.memory = m.saturating_mul(1 << 20);
+        }
+        l
+    }
 }
 
 /// What one document may take, where the built-in defaults do not suit
@@ -703,6 +763,15 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # this for you. With neither key set, GEMINI_API_KEY is read.
 # api_key_file = "/path/to/gemini-api-key"
 
+[media]
+# The ffmpeg that decodes a recording: a video's frames (--split=frames) and
+# a sound no model takes as it is (AC-3, WMA...). It is a program you
+# install, not part of this one; unset, the first on PATH. An absolute path;
+# FDOC_FFMPEG overrides it. `fdoc config show` says which is found.
+# ffmpeg = "/usr/bin/ffmpeg"
+# ffmpeg_timeout_seconds = 3600   # the longest one run is waited for
+# ffmpeg_max_memory = 2048        # MiB
+
 [limits]
 # What one document may take; past it the document is refused, or a paged
 # one read to its last page within the limit. The --max-* flags and the
@@ -904,6 +973,34 @@ mod tests {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         assert!(!c.reader_is_configured());
         assert_eq!(c.limits, Limits::default());
+    }
+
+    #[test]
+    fn the_ffmpeg_run_is_the_variable_s_over_the_config_s() {
+        let c: Config = toml::from_str(
+            "[media]\nffmpeg = \"/from/config\"\nffmpeg_timeout_seconds = 9\nffmpeg_max_memory = 100\n",
+        )
+        .unwrap();
+        let l = c.media.limits();
+        assert_eq!((l.wait.as_secs(), l.memory), (9, 100 << 20));
+        let said = |env: Option<&str>| {
+            c.media
+                .ffmpeg_with(env.map(PathBuf::from))
+                .unwrap_err()
+                .to_string()
+        };
+        let config = if cfg!(windows) {
+            // Not absolute there: refused as such.
+            "not an absolute path"
+        } else {
+            "no file at /from/config"
+        };
+        assert!(said(None).contains(config), "{}", said(None));
+        assert!(said(Some("")).contains(config));
+        assert!(said(Some("/from/env")).contains("no file at /from/env"));
+        let relative: Config = toml::from_str("[media]\nffmpeg = \"bin/ffmpeg\"\n").unwrap();
+        let e = relative.media.ffmpeg_with(None).unwrap_err().to_string();
+        assert!(e.contains("not an absolute path: bin/ffmpeg"), "{e}");
     }
 
     #[test]

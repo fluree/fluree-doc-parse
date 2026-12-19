@@ -16,6 +16,7 @@ readings](../integration/escalation-tiers.md).
 | `FDOC_OCR_WORDS` | `--ocr-words` | OCR word readings, read as glyphs before analysis; asks for `ocr` |
 | `FDOC_OCR` | `--ocr` | the built-in OCR engine to read pixels with (`oar-ocr`); asks for `ocr` |
 | `FDOC_OCR_MODELS` | `--models` | the OCR assets directory |
+| `FDOC_FFMPEG` | `media.ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), by its absolute path, over the config's and the one on `PATH` |
 | `FDOC_HOME` | — | where the per-user [config](../cli/config.md) lives, overriding the platform default |
 | `GEMINI_API_KEY` | `escalation.gemini.api_key_file` | a Gemini API key, read only when the config names no credential file of its own (a service account's key or a key file), which always wins — see [Setting up the Gemini API](../cli/config.md#setting-up-the-gemini-api) |
 

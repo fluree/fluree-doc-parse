@@ -71,7 +71,7 @@ impl Format {
     }
 
     /// The `provenance` and `evidence` every element from this format carries.
-    fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::WebVtt => "vtt",
             Self::Srt => "srt",
@@ -115,6 +115,12 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Element>, TranscriptError> {
 
 /// Parse WebVTT text.
 pub fn parse_vtt(text: &str) -> Result<Vec<Element>, TranscriptError> {
+    let (notes, cues) = vtt_cues(text)?;
+    Ok(assemble(notes, cues, Format::WebVtt))
+}
+
+/// WebVTT text's notes before its first cue, and its cues.
+fn vtt_cues(text: &str) -> Result<(Vec<String>, Vec<Cue>), TranscriptError> {
     let text = normalise(text);
     if !is_vtt(&text) {
         return Err(TranscriptError::NoHeader);
@@ -147,11 +153,16 @@ pub fn parse_vtt(text: &str) -> Result<Vec<Element>, TranscriptError> {
         }
         read_block(block, &mut cues);
     }
-    Ok(assemble(notes, cues, Format::WebVtt))
+    Ok((notes, cues))
 }
 
 /// Parse SubRip text.
 pub fn parse_srt(text: &str) -> Result<Vec<Element>, TranscriptError> {
+    Ok(assemble(Vec::new(), srt_cues(text)?, Format::Srt))
+}
+
+/// SubRip text's cues: [`TranscriptError::NoCues`] where there is none.
+fn srt_cues(text: &str) -> Result<Vec<Cue>, TranscriptError> {
     let text = normalise(text);
     let mut cues: Vec<Cue> = Vec::new();
     for block in blocks(&text) {
@@ -160,7 +171,33 @@ pub fn parse_srt(text: &str) -> Result<Vec<Element>, TranscriptError> {
     if cues.is_empty() {
         return Err(TranscriptError::NoCues);
     }
-    Ok(assemble(Vec::new(), cues, Format::Srt))
+    Ok(cues)
+}
+
+/// A WebVTT or SubRip file's cues as captions, in the file's order, each
+/// with its text as the file has it, markup and all: what a caller reads
+/// as a recording's subtitles and groups as a container's text track is
+/// grouped ([`caption_turns_within`]), so that a subtitle file and a track
+/// holding the same cues give the same turns. The file's own reading
+/// ([`parse`]) differs in two ways: a dash opening a line marks another
+/// voice here, and the notes before the first cue, which describe a
+/// meeting's transcript, are not read, as a track has none.
+pub fn captions(bytes: &[u8]) -> Result<(Format, Vec<Caption>), TranscriptError> {
+    let text = decode(bytes);
+    let (format, cues) = if is_vtt(&text) {
+        (Format::WebVtt, vtt_cues(&text)?.1)
+    } else {
+        (Format::Srt, srt_cues(&text)?)
+    };
+    let captions = cues
+        .into_iter()
+        .map(|c| Caption {
+            start_ms: c.start,
+            end_ms: c.end,
+            text: c.payload,
+        })
+        .collect();
+    Ok((format, captions))
 }
 
 /// A cue as the file states it: its timing and its payload, markup and all.
@@ -2058,6 +2095,23 @@ mod tests {
         // cues keep their text: what a dash means there is the file's.
         let out = parse_srt("1\n00:00:01,000 --> 00:00:02,000\n- Yes.\n").unwrap();
         assert_eq!(out[0].text, "- Yes.");
+    }
+
+    #[test]
+    fn a_subtitle_file_s_cues_are_captions_grouped_as_a_track_s() {
+        let srt = b"1\r\n00:00:00,200 --> 00:00:01,000\r\nGood morning.\r\n\r\n\
+2\r\n00:00:01,100 --> 00:00:01,900\r\n- Morning.\r\n- Ready?\r\n";
+        let (format, caps) = captions(srt).unwrap();
+        assert_eq!(format, Format::Srt);
+        assert_eq!(caps[1], cap(1_100, 1_900, "- Morning.\n- Ready?"));
+        let texts: Vec<String> = caption_turns(&caps).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(texts, ["Good morning.", "Morning.", "Ready?"]);
+        // WebVTT: its voices kept, its notes before the cues not read.
+        let vtt = b"WEBVTT\n\nNOTE Weekly sync\n\n00:00:01.000 --> 00:00:02.000\n<v Ada>Hi.\n";
+        let (format, caps) = captions(vtt).unwrap();
+        assert_eq!((format, caps.len()), (Format::WebVtt, 1));
+        assert_eq!(caption_turns(&caps)[0].1, "Ada: Hi.");
+        assert!(matches!(captions(b"no cues"), Err(TranscriptError::NoCues)));
     }
 
     #[test]
