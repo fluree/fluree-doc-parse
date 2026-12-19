@@ -10,8 +10,9 @@
 //!
 //! * **The page** is the part the body's `start` names, where that part is
 //!   HTML or holds a page, else the first HTML part no other sets in a
-//!   frame. Some savers set it in a multipart of its own, beside its text
-//!   (`multipart/alternative`), and it is looked for there too.
+//!   frame (but for one it shows itself). Some savers set it in a multipart
+//!   of its own, beside its text (`multipart/alternative`), and it is looked
+//!   for there too.
 //! * **A frameset** (Excel saves a workbook so, a sheet a frame) is read as
 //!   the pages its frames show, in the order it sets them. A frame that
 //!   shows links alone, to pages the archive holds in another frame (Excel's
@@ -689,9 +690,10 @@ fn content_id(id: &str) -> &str {
 }
 
 /// The first of `pages` that no other sets in a frame (`<frame src>`,
-/// `<iframe src>`), the first where each is set in one. A page that writes
-/// no frame is decoded for that alone; one that does is parsed, and kept in
-/// `parsed` for [`show`].
+/// `<iframe src>`), but for a page it shows itself, in one frame or through
+/// several: a page that frames its site again does not hide the site. A page
+/// that writes no frame is decoded for that alone; one that does is parsed,
+/// and kept in `parsed` for [`show`].
 fn root_of(
     pages: &[Page],
     parsed: &mut [Option<fluree_doc_html::Page>],
@@ -701,7 +703,7 @@ fn root_of(
         return Ok(0);
     }
     let index = Index::of(pages.iter().map(|p| &p.part));
-    let mut framed = vec![false; pages.len()];
+    let mut shows: Vec<Vec<usize>> = vec![Vec::new(); pages.len()];
     for (i, page) in pages.iter().enumerate() {
         let html = page.html();
         let word = b"frame";
@@ -710,10 +712,25 @@ fn root_of(
         }
         let read = page.parse(&html, budget)?;
         let place = Place::of(&page.part, read.base());
-        for (at, _) in index.pages(&place, read.frames(), i, budget)? {
-            framed[at] = true;
-        }
+        let frames = index.pages(&place, read.frames(), i, budget)?;
+        shows[i].extend(frames.into_iter().map(|(at, _)| at));
         parsed[i] = Some(read);
+    }
+    // Each page is gone through once, from the first that none before it
+    // leads to; one of those that a later one leads to is in its frames.
+    let mut met = vec![false; pages.len()];
+    let mut framed = vec![false; pages.len()];
+    for i in 0..pages.len() {
+        let mut next = match met[i] {
+            true => continue,
+            false => vec![i],
+        };
+        while let Some(at) = next.pop() {
+            framed[at] = at != i;
+            if !std::mem::replace(&mut met[at], true) {
+                next.append(&mut shows[at]);
+            }
+        }
     }
     Ok(framed.iter().position(|framed| !framed).unwrap_or(0))
 }
@@ -1795,6 +1812,27 @@ mod tests {
         let read = parse(&bytes).unwrap();
         assert_eq!(texts(&read), ["A"]);
         assert!(read.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_page_that_frames_its_site_again_is_not_the_root() {
+        // The frameset's own page sets the frameset in a frame, itself or
+        // through another, and a page nothing frames comes after.
+        let frameset = "<frameset><frame src=home></frameset>";
+        let z = ("z", "<p>Z</p>");
+        let again = "<p>Home text</p><iframe src='/'></iframe>";
+        let read = site_of(frameset, &[("home", again), z]);
+        assert_eq!(texts(&read), ["Home text"]);
+        assert_eq!(read.left_out, ["page http://x/z"]);
+        let through = "<p>Home text</p><iframe src=ring></iframe>";
+        let ring = ("ring", "<p>Ring</p><iframe src='/'></iframe>");
+        let read = site_of(frameset, &[("home", through), ring, z]);
+        assert_eq!(texts(&read), ["Home text"]);
+        assert_eq!(read.left_out, ["page http://x/ring", "page http://x/z"]);
+        // One that a page it does not show frames is not the root.
+        let outer = ("outer", "<p>Outer</p><iframe src='/'></iframe>");
+        let read = site_of(frameset, &[("home", "<p>Home text</p>"), outer]);
+        assert_eq!(texts(&read), ["Outer"]);
     }
 
     #[test]

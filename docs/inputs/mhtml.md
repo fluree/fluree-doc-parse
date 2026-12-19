@@ -17,8 +17,8 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
 
 - **The page** is the part the body's `start` names (by its `Content-ID`,
   with its angle brackets or without) where that part is HTML, else the
-  first HTML part no other part sets in a frame, also where it is set in a
-  multipart of its own beside its text, as WizMime and Internet Explorer 8
+  first HTML part no other part sets in a frame (one it shows itself aside,
+  which may frame the site again), also where it is set in a multipart of its own beside its text, as WizMime and Internet Explorer 8
   may set it. A root whose type is not said (no `Content-Type`, or
   `application/octet-stream`) is the page where it opens as one does (a
   doctype, `<html>`). A page in XHTML (`application/xhtml+xml`) is read as XML
