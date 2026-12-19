@@ -77,15 +77,22 @@ after it numbered one further.
 
 - **A source names a part of the archive**, as a frame's does:
   - by its `Content-Location`: the source made absolute from the page's
-    `<base href>` (itself taken from where the page was saved, if relative),
-    else from the page's own `Content-Location`, else as it is written, for
-    an archive whose parts have relative addresses. The query counts, a
+    first `<base href>` (itself taken from where the page was saved, if
+    relative) where it has one, and from that alone, as a browser does; else
+    from the page's own `Content-Location`, else as it is written, for an
+    archive whose parts have relative addresses. The query counts, a
     fragment does not;
   - by `cid:` and its `Content-ID`, as it is written or with its `%XX`
     decoded.
 
-  Of two parts that say the same, the first is meant. An address is compared
-  as it is written, a relative one once its `.` and `..` are resolved.
+  Of two parts that say the same, the first is meant. A part whose address is
+  written as the page's is comes first; else the first whose address means
+  the same: a character written `%XX` or as itself (but for those that
+  separate an address's parts, `%2F`), the scheme, the host and a Windows
+  drive in either case, `.` and `..`, and a Windows path as Word and Internet
+  Explorer write it (`file://C:\Docs\x.png` for `file:///C:/Docs/x.png`).
+  The case of a path counts. An address folded over two lines of its header
+  is read without the fold.
 - **Nothing outside the archive is read.** A source that names no part of it
   (a URL it does not hold, `file:`, a file beside the archive) is a figure
   whose image is not in the file (`Missing`), never fetched or opened.

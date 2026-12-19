@@ -305,12 +305,12 @@ struct Read {
 fn read_page(src: &str, images: Images, budget: &mut Budget) -> Result<Read, TooLarge> {
     let mut page = shared(budget, |b| {
         let dom = build(src, b)?;
-        let head = page_part(&dom, "head");
         Ok(Read {
             frameset: page_part(&dom, "frameset").is_some(),
-            base: (head.iter().flat_map(children_of))
-                .filter(|h| tag_of(h).as_deref() == Some("base"))
-                .find_map(|h| attr_of(&h, "href")),
+            base: match images {
+                Images::Sourced => base_of(&dom),
+                Images::None | Images::Cid => None,
+            },
             elements: read_dom(&dom, b, images)?.0,
         })
     })?;
@@ -318,6 +318,23 @@ fn read_page(src: &str, images: Images, budget: &mut Budget) -> Result<Read, Too
         number(&mut page.elements);
     }
     Ok(page)
+}
+
+/// What the first `<base href>` of the page gives, wherever it is set, as a
+/// browser takes it: one past the head is in the body.
+fn base_of(dom: &RcDom) -> Option<String> {
+    let mut next = vec![dom.document.clone()];
+    while let Some(h) = next.pop() {
+        if let NodeData::Element { name, .. } = &h.data {
+            if &*name.local == "base" {
+                if let Some(href) = attr_of(&h, "href") {
+                    return Some(href);
+                }
+            }
+        }
+        next.extend(h.children.borrow().iter().rev().cloned());
+    }
+    None
 }
 
 /// What [`parse_with_images_within`] writes before the source of an image
@@ -457,7 +474,7 @@ impl Page {
         self.frameset
     }
 
-    /// The address its head's `<base href>` gives, as written: what its own
+    /// The address its first `<base href>` gives, as written: what its own
     /// relative addresses are from, rather than where it was read.
     pub fn base(&self) -> Option<&str> {
         self.base.as_deref()
@@ -4124,6 +4141,23 @@ mod tests {
 
     // An XHTML page's document type may hold an internal subset, which an
     // HTML parser would end at its first `>`, and read the rest as text.
+    #[test]
+    fn a_page_s_base_is_its_first_wherever_it_is_set() {
+        for (html, base) in [
+            ("<base href=/a/><base href=/b/>", Some("/a/")),
+            ("<base target=_top><base href=/b/>", Some("/b/")),
+            (
+                "<p>One</p><div><base href=/a/></div><base href=/b/>",
+                Some("/a/"),
+            ),
+            ("<!--<base href=/a/>--><p>One</p>", None),
+            ("<template><base href=/a/></template><p>One</p>", None),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.base(), base, "{html}");
+        }
+    }
+
     #[test]
     fn a_document_type_s_internal_subset_is_no_text_of_the_page() {
         let body = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>T</title></head>\

@@ -29,8 +29,8 @@
 //!   (`figure-0-<n>`, past any id a page names itself), and listed as
 //!   [`Media`] by the part it is, for a caller to read
 //!   ([`Archive::media_bytes`]) as a book's pictures are. Its source names
-//!   a part as a frame's does: by `Content-Location`, from where the page
-//!   says it is (its `<base>`, else its own `Content-Location`), or by
+//!   a part as a frame's does: by `Content-Location`, from the page's
+//!   `<base>` where it has one, else from its own `Content-Location`, or by
 //!   `cid:` and `Content-ID`. One naming no part of the archive is a figure
 //!   whose image is not in the file, and nothing outside it is fetched or
 //!   opened. One whose source holds its bytes (`data:`), or the page hides,
@@ -50,6 +50,7 @@ use crate::eml;
 use crate::mime::{self, Headers, Params};
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{DocumentInfo, Element, Media, MediaSource};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// A web archive, read.
@@ -420,7 +421,7 @@ fn show(
                 .iter()
                 .filter_map(|a| index.find(&place, a[0].as_deref()?)),
         );
-        images.append(elements, parsed, &place, budget)?;
+        images.append(elements, parsed, &place.for_images(), budget)?;
     }
     Ok(framed.into_iter().any(|i| !seen[i]))
 }
@@ -594,14 +595,17 @@ fn content_id(id: &str) -> &str {
 }
 
 /// Which of `pages` another of them sets in a frame (`<frame src>`,
-/// `<iframe src>`), from where each says it was saved: each page decoded
-/// once, one at a time, and each frame looked up once.
+/// `<iframe src>`): each page decoded once, one at a time, and each frame
+/// looked up once.
 fn framed(pages: &[Page]) -> Vec<bool> {
     let index = Index::of(pages.iter().map(|p| &p.part));
     let mut framed = vec![false; pages.len()];
     for (j, page) in pages.iter().enumerate() {
-        let place = Place::of(page.part.location.as_deref(), None);
-        for a in tags(&page.html(), &["frame", "iframe"], &["src"]) {
+        let html = page.html();
+        let base = tags(&html, &["base"], &["href"]);
+        let base = base.iter().find_map(|a| a[0].as_deref());
+        let place = Place::of(page.part.location.as_deref(), base);
+        for a in tags(&html, &["frame", "iframe"], &["src"]) {
             let at = a[0].as_deref().and_then(|src| index.find(&place, src));
             if let Some(i) = at.filter(|&i| i != j) {
                 framed[i] = true;
@@ -611,44 +615,207 @@ fn framed(pages: &[Page]) -> Vec<bool> {
     framed
 }
 
-/// The directories a page's relative addresses are taken from, in turn:
-/// its `<base>`'s, then that of where it says it was saved from.
+/// Where a page's relative addresses are taken from.
 struct Place {
-    base: Option<String>,
-    location: Option<String>,
+    /// The directory its `<base>` gives, else that of where it says it was
+    /// saved from, through its last `/`.
+    dir: Option<String>,
+    /// Whether a relative address may also name a part that writes its own
+    /// so: not where a `<base>` says where it leads.
+    as_written: bool,
+    /// The longest [`Self::dir`] that a path relative to it is taken from.
+    longest: usize,
 }
 
 impl Place {
-    /// Of the page saved from `location` whose `<base>` gives `base`.
+    /// Of the page saved from `location` whose `<base>` gives `base`, which
+    /// alone counts where it gives an address, as in a browser.
     fn of(location: Option<&str>, base: Option<&str>) -> Self {
-        let location = location.and_then(directory);
-        let base = base.and_then(|b| directory(&resolve(location.as_deref(), b)));
-        Place { base, location }
+        let located = Place {
+            dir: location.and_then(directory),
+            as_written: true,
+            longest: usize::MAX,
+        };
+        // A browser takes no base that holds its own data or a script.
+        let opaque = |b: &&str| ["data:", "javascript:"].iter().any(|s| has_scheme(b, s));
+        let Some(base) = base.map(str::trim).filter(|b| !opaque(b)) else {
+            return located;
+        };
+        let base = resolve(located.dir.as_deref(), &slashes(base));
+        match directory(&base) {
+            Some(dir) => Place {
+                dir: Some(dir),
+                as_written: false,
+                ..located
+            },
+            // One that names no directory leaves the page's, none; from one
+            // of no path (`cid:`), a relative address leads nowhere.
+            None if absolute(&base) => Place {
+                dir: None,
+                as_written: false,
+                ..located
+            },
+            None => located,
+        }
+    }
+
+    /// For the images of a page: from a directory longer than
+    /// [`MAX_DIRECTORY_BYTES`], one its source names by a path relative to
+    /// it is none of the archive's. Each such source makes a copy of it, and
+    /// a page may write them by the hundred thousand; its frames are pages,
+    /// of which none is to be lost.
+    fn for_images(self) -> Self {
+        Place {
+            longest: MAX_DIRECTORY_BYTES,
+            ..self
+        }
+    }
+
+    /// The directory `src`, relative, is taken from.
+    fn dir_of(&self, src: &str) -> Option<&str> {
+        let rooted = src.starts_with(['/', '\\']);
+        let dir = self.dir.as_deref();
+        dir.filter(|dir| rooted || dir.len() <= self.longest)
     }
 }
 
-/// The longest directory a relative address is taken from. Each address a
-/// page writes makes a copy of it, so a longer one, which no saver writes,
-/// would cost a page of short addresses its length times over.
+/// The longest directory the relative source of an image is taken from:
+/// longer than any saver writes.
 const MAX_DIRECTORY_BYTES: usize = 1 << 10;
 
 /// The directory of `url`, through its last `/`; a host alone is one.
-/// `None` where it has none, or one past [`MAX_DIRECTORY_BYTES`].
 fn directory(url: &str) -> Option<String> {
-    let url = url.split(['#', '?']).next().unwrap_or(url);
+    let url = slashes(url.split(['#', '?']).next().unwrap_or(url));
     let path = url.find("://").map_or(0, |s| s + 3);
-    let dir = match url[path..].rfind('/') {
-        Some(at) => url[..=path + at].to_string(),
-        None if path > 0 => format!("{url}/"),
-        None => return None,
+    match url[path..].rfind('/') {
+        Some(at) => Some(url[..=path + at].to_string()),
+        None if path > 0 => Some(format!("{url}/")),
+        None => None,
+    }
+}
+
+/// Whether `url` is of `scheme`, its `:` included.
+fn has_scheme(url: &str, scheme: &str) -> bool {
+    (url.get(..scheme.len())).is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// Whether `url` states its scheme.
+fn absolute(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
+}
+
+/// `url` with the `\` of its path a `/`, as browsers read it, and the path of
+/// a Windows file after `file:///`: Word and Internet Explorer also write
+/// `file://C:\Docs\page.htm`. As it is where it is neither.
+fn slashes(url: &str) -> Cow<'_, str> {
+    let (path, query) = url.split_at(url.find('?').unwrap_or(url.len()));
+    let file = has_scheme(path, "file:").then(|| path[5..].trim_start_matches(['/', '\\']));
+    let drive = file.filter(|p| {
+        let b = p.as_bytes();
+        b.len() > 1 && b[0].is_ascii_alphabetic() && (b[1] == b':' || b[1] == b'|')
+    });
+    match drive {
+        Some(p) if !path.starts_with("file:///") || path.len() != p.len() + 8 => {
+            Cow::Owned(format!("file:///{}{query}", p.replace('\\', "/")))
+        }
+        _ if path.contains('\\') => Cow::Owned(path.replace('\\', "/") + query),
+        _ => Cow::Borrowed(url),
+    }
+}
+
+/// `address` as every way of writing it writes it: its fragment dropped, the
+/// scheme, the host and a Windows drive in one case, `\` a `/`, `.` and `..`
+/// taken, and each character `%XX` writes as itself, but for those that mean
+/// something else so (`%2F`). The case of its path is kept.
+fn normalized(address: &str) -> Vec<u8> {
+    let address = address.split('#').next().unwrap_or(address);
+    let address = slashes(address);
+    let (path, query) = address.split_at(address.find('?').unwrap_or(address.len()));
+    // Its scheme and host, then its path.
+    let (origin, path) = match path.find("://") {
+        Some(s) if absolute(path) => {
+            let host = s + 3;
+            path.split_at(path[host..].find('/').map_or(path.len(), |e| host + e))
+        }
+        _ => ("", path),
     };
-    (dir.len() <= MAX_DIRECTORY_BYTES).then_some(dir)
+    let mut out = origin.to_ascii_lowercase().into_bytes();
+    let rooted = !origin.is_empty() || path.starts_with('/');
+    let mut segments: Vec<&str> = Vec::new();
+    let mut listed = path.strip_prefix('/').unwrap_or(path).split('/').peekable();
+    while let Some(segment) = listed.next() {
+        // One at the end leaves a directory.
+        let last = listed.peek().is_none();
+        match segment {
+            "." => {}
+            ".." if segments.last().is_some_and(|&s| s != "..") => {
+                segments.pop();
+            }
+            // Above the root is the root; above no known directory is not.
+            ".." if rooted => {}
+            _ => {
+                segments.push(segment);
+                continue;
+            }
+        }
+        if last && !segments.is_empty() {
+            segments.push("");
+        }
+    }
+    if rooted {
+        out.push(b'/');
+    }
+    for (i, segment) in segments.iter().enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        match segment.as_bytes() {
+            // A drive's letter.
+            [d, b':' | b'|'] if i == 0 && origin.eq_ignore_ascii_case("file://") => {
+                out.extend([d.to_ascii_uppercase(), b':']);
+            }
+            s => unescape(s, &mut out),
+        }
+    }
+    unescape(query.as_bytes(), &mut out);
+    out
+}
+
+/// Write `from` to `out`, each `%XX` as the byte it stands for, but for one
+/// that written as itself would separate the parts of an address.
+fn unescape(from: &[u8], out: &mut Vec<u8>) {
+    let hex = |at: usize| (*from.get(at)? as char).to_digit(16).map(|d| d as u8);
+    let mut i = 0;
+    while i < from.len() {
+        match (from[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                let byte = h << 4 | l;
+                if b"/\\?#%&=+;".contains(&byte) {
+                    out.extend(from[i..i + 3].to_ascii_uppercase());
+                } else {
+                    out.push(byte);
+                }
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
 }
 
 /// The parts of an archive by what names them: where each says it was
 /// saved from, and its `Content-ID`. The first of two that say the same.
 struct Index<'p> {
     located: HashMap<&'p str, usize>,
+    /// By [`normalized`] address, made once one is not found as written.
+    normalized: std::cell::OnceCell<HashMap<Vec<u8>, usize>>,
     identified: HashMap<&'p str, usize>,
 }
 
@@ -656,6 +823,7 @@ impl<'p> Index<'p> {
     fn of<'a: 'p>(parts: impl IntoIterator<Item = &'p Part<'a>>) -> Self {
         let mut index = Index {
             located: Default::default(),
+            normalized: Default::default(),
             identified: Default::default(),
         };
         for (i, p) in parts.into_iter().enumerate() {
@@ -671,27 +839,45 @@ impl<'p> Index<'p> {
     }
 
     /// The part `src` names from a page at `place`: by its address
-    /// ([`resolve`]), from the page's `<base>` else from where the page was
-    /// saved, else as the part itself writes a relative one; or, as `cid:`,
-    /// by its `Content-ID`.
+    /// ([`resolve`]), less its fragment, else as it is written; or, as
+    /// `cid:`, by its `Content-ID`. One whose address is written so comes
+    /// before one whose address means the same ([`normalized`]).
     fn find(&self, place: &Place, src: &str) -> Option<usize> {
         let src = src.trim();
-        if src.split('#').next().is_none_or(str::is_empty) {
+        let whole = src.split('#').next().filter(|s| !s.is_empty())?;
+        if absolute(whole) {
+            return self
+                .at(whole)
+                .or_else(|| self.at(src))
+                .or_else(|| self.near(whole));
+        }
+        let from_dir = place.dir_of(whole).and_then(|dir| {
+            self.at(&resolve(Some(dir), whole))
+                .or_else(|| self.near(&resolve(Some(dir), &slashes(whole))))
+        });
+        let as_written = || (self.at(whole).or_else(|| self.at(src))).or_else(|| self.near(whole));
+        from_dir.or_else(|| place.as_written.then(as_written)?)
+    }
+
+    /// The first part whose address means what this one does.
+    fn near(&self, address: &str) -> Option<usize> {
+        if has_scheme(address, "cid:") {
             return None;
         }
-        [place.base.as_deref(), place.location.as_deref()]
-            .into_iter()
-            .flatten()
-            .find_map(|dir| self.at(&resolve(Some(dir), src)))
-            .or_else(|| self.at(src))
+        let index = self.normalized.get_or_init(|| {
+            let mut index = HashMap::new();
+            for (l, &i) in &self.located {
+                let first = index.entry(normalized(l)).or_insert(i);
+                *first = i.min(*first);
+            }
+            index
+        });
+        index.get(&normalized(address)).copied()
     }
 
     /// The part of this whole address.
     fn at(&self, address: &str) -> Option<usize> {
-        let cid = address
-            .get(..4)
-            .filter(|scheme| scheme.eq_ignore_ascii_case("cid:"))
-            .map(|_| content_id(&address[4..]));
+        let cid = has_scheme(address, "cid:").then(|| content_id(&address[4..]));
         cid.and_then(|id| {
             (self.identified.get(id)).or_else(|| {
                 // A URL writes the characters it cannot hold as `%XX`
@@ -775,22 +961,15 @@ fn attribute(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
     None
 }
 
-/// The address `src` names from a page saved from `base`: as it is where it
+/// The address `src` names from the directory or the page `base`: as it is where it
 /// is absolute, else from `base`'s directory (`./` and `../` taken), less
 /// any fragment.
 fn resolve(base: Option<&str>, src: &str) -> String {
     let src = src.trim();
     let src = src.split('#').next().unwrap_or(src);
-    let absolute = src.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    });
-    let Some(base) = base.filter(|_| !absolute) else {
+    let Some(base) = base.filter(|_| !absolute(src)) else {
         return src.to_string();
     };
-    let base = base.split(['#', '?']).next().unwrap_or(base);
     // `//host/a` takes the base's scheme, `/a` its scheme and host.
     if src.starts_with("//") {
         let scheme = base.split_once(':').map_or("", |(s, _)| s);
@@ -1649,8 +1828,7 @@ mod tests {
                 held("https://example.com/x.png"),
             ),
             (at, "", "x.png", outside("x.png")),
-            // From its `<base>`, absolute or relative itself; else, where
-            // the archive holds nothing there, from where it was saved.
+            // From its `<base>`, absolute or relative itself.
             (
                 at,
                 "<base href='https://example.com/'>",
@@ -1669,10 +1847,32 @@ mod tests {
                 "x.png",
                 held("https://example.com/x.png"),
             ),
+            // A page its `<base>` says elsewhere names nothing beside itself.
             (
                 at,
                 "<base href='https://cdn.example/'>",
                 "../x.png",
+                outside("../x.png"),
+            ),
+            (
+                "https://example.com/a",
+                "<base href='https://cdn.example/b/'>",
+                "x.png",
+                outside("x.png"),
+            ),
+            (at, "<base href='cid:'>", "../x.png", outside("../x.png")),
+            // One that names no address is none.
+            (
+                at,
+                "<base target=_top><base href='data:,x'>",
+                "../x.png",
+                held("https://example.com/x.png"),
+            ),
+            // The first counts, in the body as in the head.
+            (
+                at,
+                "</head><body><p></p><base href='https://example.com/'><base href='/n/'>",
+                "x.png",
                 held("https://example.com/x.png"),
             ),
             // Not one in a comment, as Internet Explorer leaves.
@@ -1824,6 +2024,200 @@ mod tests {
     }
 
     #[test]
+    fn an_address_is_found_however_it_is_written() {
+        let at = "https://example.com/news/today";
+        let file = "file:///C:/Docs/p.htm";
+        for (page_at, src, part) in [
+            // Percent-encoded on either side.
+            (at, "/a b.png", "https://example.com/a%20b.png"),
+            (at, "/a%20b.png", "https://example.com/a b.png"),
+            (at, "/caf\u{e9}.png", "https://example.com/caf%C3%A9.png"),
+            (at, "/caf%c3%a9.png", "https://example.com/caf%C3%A9.png"),
+            (at, "/i?a=%7E1", "https://example.com/i?a=~1"),
+            // The case of a scheme, a host and a drive.
+            (at, "HTTPS://Example.com/x.png", "https://example.com/x.png"),
+            (at, "/x.png", "https://EXAMPLE.com/x.png"),
+            (file, "file:///c:/Docs/x.png", "file:///C:/Docs/x.png"),
+            (at, "https://example.com?x", "https://example.com/?x"),
+            // Steps, where a directory is known and where none is.
+            ("", "./files/x.png", "files/x.png"),
+            ("index.htm", "./files/x.png", "files/x.png"),
+            ("index.htm", "files/x.png", "./files/x.png"),
+            ("index.htm", "files/../x.png", "x.png"),
+            ("index.htm", "../x.png", "../x.png"),
+            (
+                at,
+                "https://example.com/a/../x.png",
+                "https://example.com/x.png",
+            ),
+            // A Windows path, as Word and Internet Explorer write it.
+            (
+                r"file://C:\Docs\p.htm",
+                "p_files/x.png",
+                r"file://C:\Docs\p_files\x.png",
+            ),
+            (
+                r"file://C:\Docs\p.htm",
+                "p_files/x.png",
+                "file:///C:/Docs/p_files/x.png",
+            ),
+            (file, r"p_files\x.png", "file:///C:/Docs/p_files/x.png"),
+            (file, r"..\x.png", "file:///C:/x.png"),
+            (file, r"file://C:\Docs\x.png", "file:///C:/Docs/x.png"),
+            // Folded over two lines of its header.
+            (
+                at,
+                "/aaaa/bbbb.png",
+                "https://example.com/aaaa/\r\n bbbb.png",
+            ),
+            // A fragment on either side, whatever the page says of itself.
+            (at, "/s.svg#icon", "https://example.com/s.svg#icon"),
+            (at, "/s.svg#icon", "https://example.com/s.svg"),
+            (at, "files/y.png#top", "files/y.png"),
+            ("", "files/y.png#top", "files/y.png"),
+            (
+                "",
+                "https://example.com/x.png#top",
+                "https://example.com/x.png",
+            ),
+            ("", "y.png#top", "y.png#top"),
+        ] {
+            let mut head = "Content-Type: text/html; charset=utf-8".to_string();
+            if !page_at.is_empty() {
+                head += &format!("\r\nContent-Location: {page_at}");
+            }
+            // As an image, and as a frame.
+            let html = format!("<p>One</p><img src='{src}'>");
+            let bytes = archive_of(&[
+                (head.clone(), html),
+                image(&format!("Content-Location: {part}")),
+            ]);
+            let read = parse(&bytes).unwrap();
+            let source = &read.media[0].source;
+            assert_eq!(
+                source.part(),
+                Some(part.replace("\r\n ", "").as_str()),
+                "{page_at} {src}"
+            );
+            let frames = format!("<frameset><frame src='{src}'></frameset>");
+            let bytes = archive_of(&[
+                (head, frames),
+                page(&format!("Content-Location: {part}"), "<p>Framed</p>"),
+            ]);
+            assert_eq!(
+                texts(&parse(&bytes).unwrap()),
+                ["Framed"],
+                "{page_at} {src}"
+            );
+        }
+        // What means another thing written otherwise, and a path's case.
+        for (src, part) in [
+            ("/a%2Fb.png", "https://example.com/a/b.png"),
+            ("/a%3Fb", "https://example.com/a?b"),
+            ("/X.png", "https://example.com/x.png"),
+            ("/ab.png", "https://example.com/a%20b.png"),
+        ] {
+            let bytes = archive_of(&[
+                page(
+                    &format!("Content-Location: {at}"),
+                    &format!("<img src='{src}'>"),
+                ),
+                image(&format!("Content-Location: {part}")),
+            ]);
+            assert_eq!(parse(&bytes).unwrap().media[0].source, outside(src));
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_base_names_nothing_but_from_it() {
+        let parts = |html: &str| {
+            let bytes = archive_of(&[
+                page("Content-Location: https://example.com/a/", html),
+                image("Content-Location: x.png"),
+                page("Content-Location: s.htm", "<p>Two</p>"),
+            ]);
+            let read = parse(&bytes).unwrap();
+            let sources: Vec<MediaSource> = read.media.iter().map(|m| m.source.clone()).collect();
+            (sources, read.left_out.len())
+        };
+        let html = "<p>One</p><img src=x.png><iframe src=s.htm></iframe>";
+        assert_eq!(parts(html), (vec![held("x.png")], 1));
+        let based = format!("<base href=/b/>{html}");
+        assert_eq!(parts(&based), (vec![outside("x.png")], 0));
+    }
+
+    #[test]
+    fn an_address_written_so_comes_before_one_that_means_the_same() {
+        let parts = [
+            "https://example.com/a%20b.png",
+            "https://example.com/a b.png",
+            "https://EXAMPLE.com/a b.png",
+        ];
+        let mut all = vec![page(
+            "Content-Location: https://example.com/",
+            "<img src='a b.png'><img src='a%20b.png'><img src='https://Example.com/a b.png'>",
+        )];
+        all.extend(parts.map(|p| image(&format!("Content-Location: {p}"))));
+        let bytes = archive_of(&all);
+        for _ in 0..8 {
+            let read = parse(&bytes).unwrap();
+            let names: Vec<&str> = read.media.iter().map(|m| m.source.name()).collect();
+            // The last is written as none: the first of them in the archive.
+            assert_eq!(names, [parts[1], parts[0], parts[0]]);
+        }
+    }
+
+    #[test]
+    fn a_frame_is_never_lost_to_its_address() {
+        let sheets = |dir: &str, head: &str, frames: [&str; 2], root_last: bool| {
+            let root = page(
+                &format!("Content-Location: {dir}b.htm"),
+                &format!(
+                    "<html><head>{head}</head><frameset><frame src='{}'><frame src='{}'>\
+                     </frameset></html>",
+                    frames[0], frames[1]
+                ),
+            );
+            let mut parts = vec![
+                page(&format!("Content-Location: {dir}files/1.htm"), "<p>One</p>"),
+                page(&format!("Content-Location: {dir}files/2.htm"), "<p>Two</p>"),
+            ];
+            parts.insert(if root_last { 2 } else { 0 }, root);
+            let bytes = archive_of(&parts);
+            texts(&parse(&bytes).unwrap()).join(" ")
+        };
+        let base = "<!--<base href='/no/'>--><base href='files/'>";
+        let long = format!("https://example.com/{}", "d/".repeat(2_000));
+        for dir in ["file:///C:/B/", "", &long] {
+            for root_last in [false, true] {
+                let near = ["files/1.htm#a", "./files/2.htm"];
+                assert_eq!(sheets(dir, "", near, root_last), "One Two", "{dir}");
+                let based = ["1.htm", "2.htm#b"];
+                assert_eq!(sheets(dir, base, based, root_last), "One Two", "{dir}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_is_found_from_the_root_of_a_long_directory_alone() {
+        let dir = format!("https://example.com/{}", "d/".repeat(600));
+        let bytes = archive_of(&[
+            page(
+                &format!("Content-Location: {dir}p"),
+                "<img src=/x.png><img src=x.png>",
+            ),
+            image("Content-Location: https://example.com/x.png"),
+            image(&format!("Content-Location: {dir}x.png")),
+        ]);
+        let read = parse(&bytes).unwrap();
+        let sources: Vec<&MediaSource> = read.media.iter().map(|m| &m.source).collect();
+        assert_eq!(
+            sources,
+            [&held("https://example.com/x.png"), &outside("x.png")]
+        );
+    }
+
+    #[test]
     fn two_parts_of_one_address_are_told_apart_by_their_ids() {
         // The first has the address, so the second is drawn by its id
         // alone, and is not taken for it.
@@ -1919,6 +2313,17 @@ mod tests {
             "images of a part the archive does not hold",
             2_000,
             |n| archive_of(&[page(at, &"<img src=gone.png>".repeat(n))]),
+            run,
+        );
+        assert_linear(
+            "images whose parts are written another way",
+            2_000,
+            |n| {
+                let html: String = (0..n).map(|i| format!("<img src=%61{i}.png>")).collect();
+                let mut parts = vec![page(at, &html)];
+                parts.extend((0..n).map(|i| image(&format!("{at}a{i}.png"))));
+                archive_of(&parts)
+            },
             run,
         );
         assert_linear(
