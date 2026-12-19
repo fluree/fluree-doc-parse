@@ -19,13 +19,16 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   with its angle brackets or without) where that part is HTML, else the
   first HTML part no other part sets in a frame, also where it is set in a
   multipart of its own beside its text, as WizMime and Internet Explorer 8
-  may set it. A page in XHTML (`application/xhtml+xml`) is read as XML
+  may set it. A root whose type is not said (no `Content-Type`, or
+  `application/octet-stream`) is the page where it opens as one does (a
+  doctype, `<html>`). A page in XHTML (`application/xhtml+xml`) is read as XML
   means it, as an [`.xhtml` page](office-and-web.md#html) is.
 - **A frameset** shows other pages and holds none of its own: the pages its
   frames show are read in its place, in the order it sets them (by
   `Content-Location`, or `cid:` and `Content-ID`), a frame that is a frameset
   in turn as its own frames. Excel saves a workbook so, a sheet a frame. One
-  none of whose frames the archive holds is read as the page it is.
+  none of whose frames the archive holds is read as the page it is. A frame
+  that shows no HTML (a text file, an image) is left out.
 - **The pages its pages link to** (`<a>`, an image map's `<area>`), where the
   archive holds them, are read too, each once, after all the frames show: a
   table of contents' chapters, the page a sheet links to. A sheet's link to
@@ -38,6 +41,12 @@ where a saved `.html` leaves them beside it, are read too. Provenance is
   output. A frame that shows text of its own (a menu with an address, an
   essay with a note's link) is read as a page, as is any page that navigation
   opens.
+- **Addresses**: a frame's, a link's or an image's source names a part by the
+  address its `Content-Location` gives, whichever of the ways to write one
+  address each uses (`%20` or a space, a host's case, `./`, a Windows path,
+  quotes or angle brackets around it, an encoded word). One that is relative,
+  or a page that gives none, is from the `Content-Base` or the
+  `Content-Location` of the multipart or the file that holds it.
 - **Frames set in a page** (`<iframe>`) are for the most part advertising and
   widgets, and are left out, as they are from a saved `.html`.
 - **What is not read is said**, on stderr and to a library caller in
@@ -128,10 +137,19 @@ things:
 - What saved it signs it: `From: <Saved by Blink>`, `From: "Saved by Windows
   Internet Explorer 8"`, WizMime's name, or a `Snapshot-Content-Location`.
 - No one sent it (its sender, if it has one, is no address), its page says
-  where it was saved from (`Content-Location`), and no file is attached to it,
+  where it was saved from (`Content-Location`, its own or of what holds it),
+  and no file is attached to it,
   as one is to a message's draft.
 
-A message saved as `.mht` is read as the message it is.
+A message saved as `.mht` is read as the message it is. So is an archive
+written with a message's fields or shape: a wiki's "Export to Word", which
+gives it a `Message-ID`, or one whose body is a `multipart/mixed` or a
+`multipart/alternative`. Its text is read either way, with a message's header
+before it. A plain HTML page or delimited text named `.mht` is read as the
+page or the table it is.
+
+A byte-order mark or blank lines before the first field are passed over. An
+archive whose lines end in a carriage return alone is not read.
 
 An archive with no HTML part is refused (`not a web archive: no HTML part`).
 One whose page holds no text, as one cut short of its page's body does,

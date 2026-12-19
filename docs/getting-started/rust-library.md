@@ -453,8 +453,9 @@ build them.
   `fluree_doc_odf::parse_package_within` (`Odf`),
   `fluree_doc_epub::parse_package_within`,
   `fluree_doc_html::parse_with_images_within` (`IMAGE_SOURCE`, resolved by
-  `fluree_doc_html::Pictures`), `fluree_doc_email::mhtml::Archive` (`media`,
-  `media_bytes`, `media_head`),
+  `fluree_doc_html::Pictures`), `fluree_doc_html::Page` and `Named`,
+  `fluree_doc_email::mhtml::Archive` (`media`, `media_bytes`, `media_head`,
+  `left_out`),
   `fluree_doc_xps::place_figures`, `fluree_doc_ooxml::href_part`,
   `PartNames::href` and `PartNames::find`, and `read_media`,
   `read_media_head` and `Package` re-exported by the PPTX, OpenDocument
