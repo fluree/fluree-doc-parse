@@ -60,9 +60,11 @@
   past any id a page names itself; its image is listed as media and read as a
   DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a model), the text
   read after the figure, or listed in `doc:unreadImages`. Its source names a
-  part of the archive by `Content-Location` (from the page's `<base>`, else
-  from where the page was saved) or by `cid:`, and a frame's source and a
-  link to another page are found so too. A source naming no part is a figure
+  part of the archive by `Content-Location` (from the page's `<base>` where
+  it has one, else from where the page was saved) or by `cid:`, and a frame's
+  source and a link to another page are found so too, whichever of the ways
+  to write one address each uses (`%20` or a space, a host's case, `./`, a
+  Windows path). A source naming no part is a figure
   whose image is not in the file, never fetched or opened. The part is read
   once however many times it is drawn, its format told from its bytes.
   `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
