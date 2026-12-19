@@ -9,7 +9,10 @@
 
 use crate::cli::{ConvertArgs, SplitHow};
 use crate::commands::common::TierConfig;
-use crate::commands::convert::{heard, read_media, split_options, Recording, Rendered, Source};
+use crate::commands::convert::{
+    heard, read_frames as read_pictures, split_options, Images, Recording, Rendered, Source,
+};
+use crate::commands::read_by::ReadBy;
 use fluree_doc_media::hear::PICTURE_NOT_READ;
 use fluree_doc_media::{
     legible, merge_screen_text, time_frame_readings, FrameOptions, Split, MIN_CONFIDENCE,
@@ -22,8 +25,8 @@ use std::sync::Mutex;
 
 /// What reads the text a video shows, where nothing in the run does.
 pub(super) const NO_READER: &str =
-    "the text a video shows is read by OCR (--mode ocr, its assets named by --models DIR, \
-     FDOC_OCR_MODELS or ocr.models in the config) or by a model";
+    "the text a video shows is read on this machine by OCR: --mode ocr, its assets named by \
+     --models DIR, FDOC_OCR_MODELS or ocr.models in the config";
 
 /// Frames one worker reads before it takes more.
 const BATCH: usize = 32;
@@ -154,6 +157,7 @@ pub(super) fn read(
     src: &Source,
     cfg: &TierConfig,
     args: &ConvertArgs,
+    by: &ReadBy<'_>,
     said: Option<&fluree_doc_media::Reading>,
     quiet: bool,
 ) -> Result<Rendered, String> {
@@ -198,8 +202,9 @@ pub(super) fn read(
     let shown = split.place(&[], &[], None).map_err(|e| e.to_string())?;
     let (mut elements, mut notes) = (shown.elements, shown.notes);
     let figures = args.split == Some(SplitHow::Frames);
+    let images = Images::of_frames(stem, cfg, by);
     let Unread { unread, unsure } =
-        read_frames(stem, &split, &mut elements, &mut notes, cfg, figures);
+        read_frames(&split, &mut elements, &mut notes, &images, figures);
     if !quiet {
         if unread < split.frames.len() {
             eprintln!(
@@ -250,42 +255,26 @@ struct Unread {
 /// at once as the engine reads, and what they show placed in `elements`;
 /// with the frames' figures where asked.
 fn read_frames(
-    stem: &str,
     split: &Split,
     elements: &mut Vec<Element>,
     notes: &mut Notes,
-    cfg: &TierConfig,
+    images: &Images<'_>,
     figures: bool,
 ) -> Unread {
-    let cfg = TierConfig {
-        frames: true,
-        escalate: false,
-        ..cfg.clone()
-    };
     let media = split.media();
     let batches: Vec<_> = media.chunks(BATCH).enumerate().collect();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let workers = match cfg.ocr {
-        Some(_) => cores.min(4).min(batches.len()).max(1),
-        None => 1,
+    let workers = match images.engine() {
+        true => cores.min(4).min(batches.len()).max(1),
+        false => 1,
     };
     // What one document may take, shared between them.
     let memory = budget::limits().memory / workers as u64;
     let done: Mutex<Vec<(usize, ImagesRead)>> = Mutex::default();
     super::ocr::in_workers(workers, &batches, |(n, batch)| {
         let read = budget::within(memory, || {
-            read_media(
-                stem,
-                batch.to_vec(),
-                &|part| {
-                    split
-                        .frame_bytes(part)
-                        .ok_or_else(|| format!("{part}: no such frame"))
-                },
-                &mut budget::Budget::default(),
-                &cfg,
-                true,
-            )
+            let mut budget = budget::Budget::default();
+            read_pictures(images, split, batch.to_vec(), &mut budget)
         });
         done.lock().expect("no reader panicked").push((*n, read));
     });

@@ -16,6 +16,7 @@ use crate::cli::{ConvertArgs, TranscribeEngine, TranscriptFrom};
 use crate::commands::common::{kind_of, TierConfig};
 use fluree_doc_read::Kind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How Whisper hears this run's recordings, as the command line, the
 /// environment and the config set it.
@@ -103,21 +104,6 @@ pub(crate) fn teller(cfg: &TierConfig, args: &ConvertArgs) -> Option<WhisperSett
     settings(cfg, args, model, var).ok()
 }
 
-/// The most memory Whisper may take as `settings` say, its engine shared by
-/// every recording of the run and hearing one at a time
-/// (`fluree_doc_speech::whisper::most_memory`).
-#[cfg(feature = "whisper")]
-fn most_memory(settings: &WhisperSettings) -> u64 {
-    use fluree_doc_speech::{whisper, DEFAULT_WINDOW_MS, SAMPLE_RATE};
-    let samples = DEFAULT_WINDOW_MS / 1000 * u64::from(SAMPLE_RATE);
-    whisper::most_memory(&settings.model, samples as usize)
-}
-
-#[cfg(not(feature = "whisper"))]
-fn most_memory(_settings: &WhisperSettings) -> u64 {
-    0
-}
-
 /// What a batch over `files` sets aside for Whisper: what it may take where
 /// it hears this run's recordings, or may tell their language ([`teller`]), and
 /// there is one, or an e-mail whose attached files, not looked into, are
@@ -136,7 +122,7 @@ pub(crate) fn set_aside(cfg: &TierConfig, args: &ConvertArgs, files: &[PathBuf])
         _ => false,
     };
     match files.iter().any(opens) {
-        true => most_memory(&w),
+        true => built::most_memory(&w),
         false => 0,
     }
 }
@@ -173,8 +159,11 @@ fn settings(
     fluree_doc_speech::Options::default()
         .with_language(language.as_deref())
         .map_err(|e| e.to_string())?;
-    if w.threads == Some(0) {
-        return Err("whisper.threads: 0 threads hear nothing".into());
+    if let Some(l) = language.as_deref().filter(|l| !matches!(*l, "" | "auto")) {
+        built::knows(l)?;
+    }
+    if matches!(w.threads, Some(0) | Some(65..)) {
+        return Err("whisper.threads: from 1 to 64".into());
     }
     // whisper.cpp fails with more (`fluree_doc_speech::whisper::MAX_BEAM_SIZE`).
     if matches!(w.beam_size, Some(0) | Some(9..)) {
@@ -196,26 +185,85 @@ fn settings(
     })
 }
 
-/// The engine of this run, opened on the first recording heard: a failure
-/// to open is every recording's error.
+/// The documents this run reads at once ([`read_at_once`]): asked when the
+/// engine is opened, once for the run.
+static WORKERS: AtomicUsize = AtomicUsize::new(1);
+
+/// Says that `workers` read documents at once: Whisper leaves them cores.
+pub(crate) fn read_at_once(workers: usize) {
+    WORKERS.store(workers, Ordering::Relaxed);
+}
+
+/// The threads Whisper hears with: those `asked` for, else `alone`, or two at
+/// most beside `workers`, whose work slows a third thread more than it helps
+/// (`docs/design/speech-engines.md`).
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+fn threads(asked: Option<usize>, alone: usize, workers: usize) -> usize {
+    asked.unwrap_or(match workers > 1 {
+        true => alone.min(2),
+        false => alone,
+    })
+}
+
+/// What this build has of Whisper.
 #[cfg(feature = "whisper")]
-fn engine(
-    settings: &WhisperSettings,
-) -> Result<&'static fluree_doc_speech::whisper::WhisperEngine, String> {
-    use fluree_doc_speech::whisper::{WhisperEngine, WhisperOptions};
-    static ENGINE: std::sync::OnceLock<Result<WhisperEngine, String>> = std::sync::OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
+mod built {
+    use super::WhisperSettings;
+    use fluree_doc_speech::whisper::{self, WhisperEngine, WhisperOptions};
+    use fluree_doc_speech::{SpeechEngine, DEFAULT_WINDOW_MS, SAMPLE_RATE};
+
+    pub(super) use fluree_doc_speech::whisper::knows;
+
+    /// The engine of this run, opened on the first recording heard: a failure
+    /// to open is every recording's error.
+    pub(super) fn engine(settings: &WhisperSettings) -> Result<&'static dyn SpeechEngine, String> {
+        static ENGINE: std::sync::OnceLock<Result<WhisperEngine, String>> =
+            std::sync::OnceLock::new();
+        let opened = ENGINE.get_or_init(|| {
             let defaults = WhisperOptions::default();
             let options = WhisperOptions {
-                threads: settings.threads.unwrap_or(defaults.threads),
+                threads: super::threads(
+                    settings.threads,
+                    defaults.threads,
+                    super::WORKERS.load(super::Ordering::Relaxed),
+                ),
                 vad: settings.vad.clone(),
                 beam_size: settings.beam_size.unwrap_or(defaults.beam_size),
             };
             WhisperEngine::open(&settings.model, &options)
-        })
-        .as_ref()
-        .map_err(|e| format!("Whisper: {e}"))
+        });
+        match opened {
+            Ok(engine) => Ok(engine),
+            Err(e) => Err(format!("Whisper: {e}")),
+        }
+    }
+
+    /// The most memory Whisper may take as `settings` say, its engine shared
+    /// by every recording of the run and hearing one at a time
+    /// (`fluree_doc_speech::whisper::most_memory`).
+    pub(super) fn most_memory(settings: &WhisperSettings) -> u64 {
+        let samples = DEFAULT_WINDOW_MS / 1000 * u64::from(SAMPLE_RATE);
+        whisper::most_memory(&settings.model, samples as usize)
+    }
+}
+
+/// Nothing of it: [`chosen`] says so before any of this is asked.
+#[cfg(not(feature = "whisper"))]
+mod built {
+    use super::{WhisperSettings, NOT_BUILT};
+    use fluree_doc_speech::SpeechEngine;
+
+    pub(super) fn knows(_language: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub(super) fn engine(_settings: &WhisperSettings) -> Result<&'static dyn SpeechEngine, String> {
+        Err(NOT_BUILT.into())
+    }
+
+    pub(super) fn most_memory(_settings: &WhisperSettings) -> u64 {
+        0
+    }
 }
 
 /// What a kind of note on a local hearing means, `count` times; `None` of
@@ -224,6 +272,11 @@ fn warning(kind: &str, count: usize) -> Option<String> {
     use fluree_doc_media::hear as h;
     let what = match kind {
         h::NON_SPEECH => format!("{count} stretches heard as no speech, dropped"),
+        h::DOUBTFUL_SPEECH => format!(
+            "{count} stretches repeat themselves or go faster than speech does: Whisper may have \
+             made their words up, which are kept; listen to them"
+        ),
+        h::PAST_LIMIT => "its sound runs past whisper.max_minutes: heard to there".to_string(),
         h::SOUND_DAMAGED => format!("{count} errors decoding its sound, read past"),
         h::CUT_SHORT => "the file ends before its sound does: heard to there".to_string(),
         h::SOUND_SHORTER => "its sound ends before the duration it states: the file may be cut \
@@ -242,7 +295,6 @@ pub(super) fn said(kind: &str) -> bool {
 /// The notes of a hearing to say, of a file that ends early once only: not
 /// its end where it is said already (`cut_short`), nor, of one that ends
 /// early, the damage ffmpeg finds there.
-#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
 fn to_say(warnings: &[fluree_doc_model::ParseWarning], cut_short: bool) -> Vec<String> {
     use fluree_doc_media::hear as h;
     let ends = |k: &str| k == h::CUT_SHORT || k == h::SOUND_SHORTER;
@@ -256,7 +308,6 @@ fn to_say(warnings: &[fluree_doc_model::ParseWarning], cut_short: bool) -> Vec<S
 /// Hear the recording `data` named `stem` with Whisper, as `settings`
 /// say; what it noted said on stderr unless `quiet`. `cut_short`: that its file
 /// ends early is said already.
-#[cfg(feature = "whisper")]
 pub(crate) fn hear(
     data: &[u8],
     stem: &str,
@@ -266,8 +317,7 @@ pub(crate) fn hear(
     verbose: bool,
     quiet: bool,
 ) -> Result<fluree_doc_media::Reading, String> {
-    use fluree_doc_speech::SpeechEngine;
-    let engine = engine(settings)?;
+    let engine = built::engine(settings)?;
     let options = fluree_doc_speech::Options::default()
         .with_language(settings.language.as_deref())
         .map_err(|e| e.to_string())?
@@ -297,37 +347,15 @@ pub(crate) fn hear(
     Ok(reading)
 }
 
-#[cfg(not(feature = "whisper"))]
-pub(crate) fn hear(
-    _data: &[u8],
-    _stem: &str,
-    _hearing: &fluree_doc_media::hear::Hearing<'_>,
-    _settings: &WhisperSettings,
-    _cut_short: bool,
-    _verbose: bool,
-    _quiet: bool,
-) -> Result<fluree_doc_media::Reading, String> {
-    Err(NOT_BUILT.into())
-}
-
 /// The language Whisper tells the speech of `data` to be in, from its first
 /// thirty seconds (`fluree_doc_media::hear::language`).
-#[cfg(feature = "whisper")]
 pub(crate) fn language(
     data: &[u8],
     hearing: &fluree_doc_media::hear::Hearing<'_>,
     settings: &WhisperSettings,
 ) -> Result<Option<String>, String> {
-    fluree_doc_media::hear::language(data, hearing, engine(settings)?).map_err(|e| e.to_string())
-}
-
-#[cfg(not(feature = "whisper"))]
-pub(crate) fn language(
-    _data: &[u8],
-    _hearing: &fluree_doc_media::hear::Hearing<'_>,
-    _settings: &WhisperSettings,
-) -> Result<Option<String>, String> {
-    Err(NOT_BUILT.into())
+    fluree_doc_media::hear::language(data, hearing, built::engine(settings)?)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -381,6 +409,15 @@ mod tests {
 
     fn none(_: &str) -> Option<String> {
         None
+    }
+
+    #[test]
+    fn whisper_leaves_cores_to_the_documents_read_beside_it() {
+        assert_eq!(threads(None, 4, 1), 4);
+        assert_eq!(threads(None, 4, 3), 2);
+        assert_eq!(threads(None, 1, 3), 1);
+        // What is asked for is what is used.
+        assert_eq!(threads(Some(8), 4, 3), 8);
     }
 
     #[test]
@@ -463,6 +500,16 @@ mod tests {
         let c = cfg("[whisper]\nmodel = \"/m/a.bin\"\n");
         let e = chosen_with(&c, &args(&["--whisper-language", "French"]), none).unwrap_err();
         assert!(e.contains("ISO 639-1"), "{e}");
+        // A code of the right form that Whisper does not know.
+        let e = chosen_with(&c, &args(&["--whisper-language", "zz"]), none).unwrap_err();
+        assert!(e.contains("not a language Whisper knows"), "{e}");
+        let threads = |n: usize| {
+            let toml = format!("[whisper]\nmodel = \"/m/a.bin\"\nthreads = {n}\n");
+            chosen_with(&cfg(&toml), &args(&[]), none)
+        };
+        let most = fluree_doc_speech::whisper::MAX_THREADS;
+        assert!(threads(1).is_ok() && threads(most).is_ok());
+        assert!(threads(0).is_err() && threads(most + 1).is_err());
         let c = cfg("[whisper]\nmodel = \"/m/a.bin\"\nmax_minutes = 0\n");
         assert!(chosen_with(&c, &args(&[]), none)
             .unwrap_err()

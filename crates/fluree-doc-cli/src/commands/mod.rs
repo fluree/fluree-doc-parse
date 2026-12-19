@@ -7,6 +7,7 @@ pub mod dev;
 pub mod forms;
 pub(crate) mod hear;
 pub mod ocr;
+pub(crate) mod read_by;
 pub mod render;
 pub(crate) mod screen;
 pub mod triage;

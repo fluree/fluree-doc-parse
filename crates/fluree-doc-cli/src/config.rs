@@ -64,9 +64,10 @@ pub struct Whisper {
     pub vad: Option<PathBuf>,
     /// The language spoken, an ISO 639-1 code, or `auto` (the default).
     pub language: Option<String>,
-    /// Threads whisper.cpp hears with (default the cores, at most 8).
+    /// Threads whisper.cpp hears with, 1 to 64 (default half the cores, at
+    /// most 4).
     pub threads: Option<usize>,
-    /// Beams searched for the words, 1 (greedy) to 16 (default 5).
+    /// Beams searched for the words, 1 (greedy) to 8 (default 5).
     pub beam_size: Option<usize>,
     /// The longest recording heard, in minutes (default 240).
     pub max_minutes: Option<u64>,

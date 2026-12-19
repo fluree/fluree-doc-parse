@@ -52,6 +52,22 @@ fn fdoc_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
+    run_with(
+        dir,
+        args,
+        &ffmpeg
+            .map(|f| ("FDOC_FFMPEG", Some(f)))
+            .into_iter()
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// [`fdoc`] with `env` set, or unset.
+fn run_with(dir: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+    command(dir, args, env).output().expect("run fdoc")
+}
+
+fn command(dir: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fdoc"));
     cmd.current_dir(dir)
         .args(args)
@@ -71,10 +87,13 @@ fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
     ] {
         cmd.env_remove(var);
     }
-    if let Some(ffmpeg) = ffmpeg {
-        cmd.env("FDOC_FFMPEG", ffmpeg);
+    for (var, value) in env {
+        match value {
+            Some(value) => cmd.env(var, value),
+            None => cmd.env_remove(var),
+        };
     }
-    cmd.output().expect("run fdoc")
+    cmd
 }
 
 fn ok(out: &Output) -> (String, String) {
@@ -972,11 +991,12 @@ fn undeclared_speech_takes_the_default_subtitles_and_says_so() {
 }
 
 /// A recording past the size from which it is read where it lies, not held:
-/// a WAV whose silence is a hole in the file.
+/// a WAV of a gigabyte whose silence is a hole in the file, read with a
+/// quarter of that to hold things in (Linux's limit leaves a mapping out).
 #[test]
 fn a_large_recording_is_read_where_it_lies() {
     let d = workdir("large", &[]);
-    let data: u32 = 80 << 20;
+    let data: u32 = 1 << 30;
     let mut head = Vec::new();
     head.extend(b"RIFF");
     head.extend((36 + data).to_le_bytes());
@@ -997,7 +1017,19 @@ fn a_large_recording_is_read_where_it_lies() {
         "1\n00:00:01,000 --> 00:13:00,000\nOne long sentence.\n",
     )
     .unwrap();
-    let (out, _) = ok(&convert(&d, &wav, &["-f", "md"]));
+    let args = ["convert", wav.to_str().unwrap(), "-f", "md"];
+    let (out, _) = ok(&match cfg!(target_os = "linux") {
+        true => Command::new("sh")
+            .args(["-c", "ulimit -d 262144; exec \"$0\" \"$@\""])
+            .arg(env!("CARGO_BIN_EXE_fdoc"))
+            .args(args)
+            .current_dir(&d)
+            .env("FDOC_HOME", d.join("home"))
+            .env("RAYON_NUM_THREADS", "2")
+            .output()
+            .expect("run fdoc"),
+        false => fdoc(&d, &args),
+    });
     assert!(out.contains("One long sentence."), "{out}");
 }
 
@@ -1137,4 +1169,165 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     ));
     assert!(out.contains("Le port ouvre"), "{out}");
     assert!(err.contains("the language it is in is not told"), "{err}");
+}
+
+/// What a provider's service is asked, counted: every request goes through
+/// a proxy that takes none.
+#[cfg(feature = "whisper")]
+struct Asked {
+    port: u16,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "whisper")]
+impl Asked {
+    /// Counting from now, the provider configured in `dir`.
+    fn of(dir: &Path) -> Asked {
+        let key = dir.join("key.txt");
+        std::fs::write(&key, "no-key").unwrap();
+        let config = format!(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\napi_key_file = {key:?}\n"
+        );
+        std::fs::write(dir.join("home/config.toml"), config).unwrap();
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let calls = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+        let counted = std::sync::Arc::clone(&calls);
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for asked in proxy.incoming() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = asked.map(|mut a| a.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n"));
+            }
+        });
+        Asked { port, calls }
+    }
+
+    /// The environment that has each request made here.
+    fn env(proxy: &str) -> Vec<(&str, Option<&str>)> {
+        let proxies = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+        let mut env: Vec<_> = proxies.iter().map(|v| (*v, Some(proxy))).collect();
+        env.extend([("NO_PROXY", None), ("no_proxy", None)]);
+        env
+    }
+
+    fn proxy(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs `fdoc` with `args`.
+    fn run(&self, dir: &Path, args: &[&str]) -> Output {
+        run_with(dir, args, &Asked::env(&self.proxy()))
+    }
+
+    /// Whether `fdoc` with `args` makes a request: stopped at the first, which
+    /// it would make again and again.
+    fn is_asked_by(&self, dir: &Path, args: &[&str]) -> bool {
+        let before = self.calls();
+        let mut run = command(dir, args, &Asked::env(&self.proxy()))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("run fdoc");
+        while self.calls() == before {
+            if run.try_wait().unwrap().is_some() {
+                return self.calls() > before;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = run.kill();
+        let _ = run.wait();
+        true
+    }
+}
+
+/// A provider is configured and would be sent a frame OCR reads unsurely, or
+/// the recording: where Whisper hears it, no request is made, whatever else
+/// is asked for, of a file as of one an e-mail carries.
+#[cfg(feature = "whisper")]
+#[test]
+fn what_whisper_hears_is_sent_to_no_model_whatever_the_flags() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = workdir("private", &[]);
+    // Its frames large enough to be sent a model, and drawn as lines of words
+    // are: declined, else ("Small", "NotTexty").
+    let lines = "color=white:s=640x360:r=5:d=12,format=gray,geq=\
+                 lum='if(lt(mod(Y,24),12)*lt(mod(X,9),3)*gt(mod(X,70),12),0,255)'";
+    let video = dir.join("slides.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .args([lines, "-c:v", "mpeg4", "-q:v", "2"])
+        .arg(&video)
+        .status();
+    assert!(made.unwrap().success());
+    std::fs::create_dir_all(dir.join("words")).unwrap();
+    let unsure = r#"{"width": 640, "height": 360, "words":
+        [{"text": "Quarterly", "box": [20, 20, 400, 80], "conf": 0.5}]}"#;
+    for n in 1..60 {
+        std::fs::write(dir.join(format!("words/slides_m{n}.json")), unsure).unwrap();
+    }
+    let mail = eml_with("slides.mp4", &std::fs::read(&video).unwrap());
+    std::fs::write(dir.join("mail.eml"), mail).unwrap();
+    let asked = Asked::of(&dir);
+    let words = ["--ocr-words", "words", "-f", "text"];
+    let of = |what: &[&str]| [&["convert"], what, &words[..]].concat().join("\n");
+    let asks = |what: &[&str]| {
+        let args = of(what);
+        asked.is_asked_by(&dir, &args.split('\n').collect::<Vec<_>>())
+    };
+    let mail = |saved| ["mail.eml", "--attachments", saved, "--parse-attachments"];
+    // Asked of the model, it is sent: the frames among the rest, where the
+    // speech is its subtitles'.
+    assert!(asks(&["slides.mp4", "--transcribe", "model"]));
+    assert!(asks(&mail("saved")));
+    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    assert!(asks(&["slides.mp4", "--split=frames", "--mode", "vlm"]));
+    let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
+    let before = asked.calls();
+    for flags in [
+        &[][..],
+        &["--on-screen"],
+        &["--on-screen", "--describe-shots"],
+        &["--on-screen", "--split=frames"],
+        &["--on-screen", "--split=segments"],
+        &["--split=frames"],
+        &["--split=frames", "--describe-shots"],
+        &["--split", "--max-part-seconds", "9"],
+        &["--no-split", "--describe-shots"],
+        &["--transcript", "model", "--split=frames"],
+        &["--transcript", "subtitles", "--on-screen"],
+    ] {
+        let modes = [
+            ("a", &[][..]),
+            ("b", &["--mode", "ocr"]),
+            ("c", &["--mode", "vlm"]),
+            ("d", &["--escalate"]),
+        ];
+        std::thread::scope(|s| {
+            for (saved, mode) in modes {
+                // Its speech its subtitles', then Whisper's, though it has none.
+                for input in [&["slides.mp4"][..], &mail(saved)] {
+                    let args = of(&[input, &whisper, flags, mode].concat());
+                    let (asked, dir) = (&asked, &dir);
+                    s.spawn(move || {
+                        let out = asked.run(dir, &args.split('\n').collect::<Vec<_>>());
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        assert_eq!(asked.calls(), before, "{args}: {err}");
+                        assert!(!err.contains("unexpected argument"), "{args}: {err}");
+                    });
+                }
+            }
+        });
+    }
+    // Nor of one whose subtitles are its speech and no picture is asked for.
+    for what in [&[][..], &["--on-screen", "--no-escalate"]] {
+        let what = [&["slides.mp4"][..], what].concat();
+        assert!(!asks(&what), "{what:?}");
+    }
 }
