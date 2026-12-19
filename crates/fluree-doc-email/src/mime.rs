@@ -7,20 +7,30 @@ use std::collections::HashMap;
 /// A message's or a part's header fields, in order, values unfolded but
 /// otherwise as written.
 #[derive(Debug, Default)]
-pub struct Headers(Vec<(String, String)>);
+pub struct Headers {
+    fields: Vec<(String, String)>,
+    /// The first `Content-Location` with none of the whitespace its folds
+    /// put in it, where it is folded.
+    joined_location: Option<String>,
+}
 
 impl Headers {
     pub fn parse(text: &str) -> Headers {
         let mut out: Vec<(String, String)> = Vec::new();
+        let mut joined_location: Option<String> = None;
+        // Whether the field above is the first `Content-Location`.
+        let mut in_location = false;
         for line in text.lines() {
             // A line that starts with whitespace continues the field above:
             // unfolding removes the line break and keeps the whitespace.
             if line.starts_with([' ', '\t']) {
-                if let Some((name, value)) = out.last_mut() {
-                    // An address holds no space: what a fold adds to one is
-                    // none of it (RFC 2557, 4.4.1).
-                    let address = name.eq_ignore_ascii_case("content-location");
-                    value.push_str(if address { line.trim_start() } else { line });
+                if let Some((_, value)) = out.last_mut() {
+                    if in_location {
+                        let joined = joined_location.get_or_insert_with(|| value.clone());
+                        joined.truncate(joined.trim_end().len());
+                        joined.push_str(line.trim_start());
+                    }
+                    value.push_str(line);
                 }
                 continue;
             }
@@ -33,21 +43,33 @@ impl Headers {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 continue;
             }
+            let location = |name: &str| name.eq_ignore_ascii_case("content-location");
+            in_location = location(name) && !out.iter().any(|(n, _)| location(n));
             out.push((name.to_string(), value.to_string()));
         }
-        Headers(out)
+        Headers {
+            fields: out,
+            joined_location,
+        }
+    }
+
+    /// The `Content-Location` read as if its folds had put whitespace in an
+    /// address that holds none (RFC 2557, 4.4.1), where it is folded: one
+    /// folded at a space of its own is what [`Self::get`] gives.
+    pub fn joined_location(&self) -> Option<&str> {
+        self.joined_location.as_deref().map(str::trim)
     }
 
     /// The first field of this name, trimmed. Names are case-insensitive.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0
+        self.fields
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.trim())
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.fields.len()
     }
 }
 

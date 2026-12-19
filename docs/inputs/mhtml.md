@@ -80,8 +80,10 @@ after it numbered one further.
     first `<base href>` (itself taken from where the page was saved, if
     relative) where it has one, and from that alone, as a browser does; else
     from the page's own `Content-Location`, else as it is written, for an
-    archive whose parts have relative addresses. The query counts, a
-    fragment does not;
+    archive whose parts have relative addresses: these are looked up past a
+    `<base>` too, where it leads to the page's own directory, or where the
+    page does not say where that is. The query counts, and a fragment only
+    between parts that differ by theirs;
   - by `cid:` and its `Content-ID`, as it is written or with its `%XX`
     decoded.
 
@@ -92,7 +94,7 @@ after it numbered one further.
   drive in either case, `.` and `..`, and a Windows path as Word and Internet
   Explorer write it (`file://C:\Docs\x.png` for `file:///C:/Docs/x.png`).
   The case of a path counts. An address folded over two lines of its header
-  is read without the fold.
+  is read with the space of the fold, else without it.
 - **Nothing outside the archive is read.** A source that names no part of it
   (a URL it does not hold, `file:`, a file beside the archive) is a figure
   whose image is not in the file (`Missing`), never fetched or opened.
