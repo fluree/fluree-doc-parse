@@ -2996,6 +2996,33 @@ mod tests {
     }
 
     #[test]
+    fn locations_by_the_thousand_in_one_header_take_time_by_their_number() {
+        assert_linear(
+            "fields, then locations",
+            10_000,
+            |n| {
+                format!(
+                    "{}{}",
+                    "a: b\r\n".repeat(n),
+                    "Content-Location: x\r\n".repeat(n)
+                )
+            },
+            |text| drop(Headers::parse(text)),
+        );
+        // The first is the one that counts, folded or not.
+        let of = |text: &str| {
+            let headers = Headers::parse(text);
+            let joined = headers.joined_location().map(str::to_string);
+            (headers.get("content-location").map(str::to_string), joined)
+        };
+        let some = |s: &str| Some(s.to_string());
+        let folded = "Content-Location: b/ \r\n  c\r\n";
+        assert_eq!(of(folded), (some("b/   c"), some("b/c")));
+        let after = format!("Content-Location: a\r\n{folded}");
+        assert_eq!(of(&after), (some("a"), None));
+    }
+
+    #[test]
     fn parts_and_parameters_by_the_thousand_take_time_by_their_number() {
         let frame = ("Content-Type: text/html", "");
         assert_linear(
