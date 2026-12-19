@@ -94,7 +94,11 @@ pub fn legible(words: &[(&str, Option<f64>)]) -> Vec<bool> {
 struct Key {
     chars: Vec<char>,
     words: Vec<Vec<char>>,
+    /// Its numbers ([`numbers`]), a letter read for a figure among them.
     numbers: Vec<String>,
+    /// The same, of its figures alone: what tells two texts of the same
+    /// [`Key::chars`] apart, `1.5%` and `15%`, `-5` and `5`.
+    values: Vec<String>,
 }
 
 /// `c` as a figure: a digit of any script, a Chinese numeral (`第一章` is
@@ -110,6 +114,56 @@ fn figure(c: char) -> Option<char> {
     }
 }
 
+/// The numbers of `text`, whose figures `of` gives: each with the marks
+/// between its figures (`12.50`, `1,250`, `12:30`, and `5, 2020` as
+/// `5,2020`: an engine drops a space there as often as not), the point it
+/// begins with, and its minus.
+fn numbers(text: &[char], of: impl Fn(usize) -> Option<char>) -> Vec<String> {
+    let inner = |c: char| matches!(c, '.' | ',' | ':' | '/' | '\'' | '’' | '٫' | '٬');
+    let minus = |c: char| matches!(c, '-' | '\u{2212}' | '–');
+    let money = |c: char| matches!(c, '$' | '€' | '£' | '¥');
+    let opens = |i: usize| i == 0 || text[i - 1].is_whitespace() || text[i - 1] == '(';
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        if of(i).is_none() {
+            i += 1;
+            continue;
+        }
+        let mut number = String::new();
+        // What it begins with: a minus, a currency's sign, a point.
+        let mut at = i;
+        let point = at > 0 && matches!(text[at - 1], '.' | ',' | '٫');
+        let before = at - usize::from(point);
+        let signed = before - usize::from(before > 0 && money(text[before - 1]));
+        if signed > 0 && minus(text[signed - 1]) && opens(signed - 1) {
+            number.push('-');
+        }
+        if point && (opens(before) || number == "-") {
+            number.push(text[at - 1]);
+        }
+        loop {
+            while let Some(c) = (at < text.len()).then(|| of(at)).flatten() {
+                number.push(c);
+                at += 1;
+            }
+            let Some(&mark) = text.get(at).filter(|c| inner(**c)) else {
+                break;
+            };
+            let spaced = matches!(mark, ',' | ':') && text.get(at + 1) == Some(&' ');
+            let next = at + 1 + usize::from(spaced);
+            if next >= text.len() || of(next).is_none() {
+                break;
+            }
+            number.push(mark);
+            at = next;
+        }
+        out.push(number);
+        i = at;
+    }
+    out
+}
+
 impl Key {
     fn of(text: &str) -> Key {
         let lower = text.to_lowercase();
@@ -118,21 +172,33 @@ impl Key {
             .filter(|w| !w.is_empty())
             .map(|w| w.chars().collect())
             .collect();
-        // `I998` and `2O00` are 1998 and 2000 misread.
-        let counts = |c: &char| c.is_numeric() || figure(*c).is_some_and(|f| f == *c);
-        let numbers = (words.iter())
-            .filter(|w| w.iter().any(counts))
-            .flat_map(|w| {
-                let figures: String = w.iter().map(|&c| figure(c).unwrap_or(' ')).collect();
-                let numbers: Vec<_> = figures.split_whitespace().map(String::from).collect();
-                numbers
-            })
-            .collect();
+        let text: Vec<char> = lower.chars().collect();
+        let counts = |c: char| c.is_numeric() || figure(c).is_some_and(|f| f == c);
+        // `I998` and `2O00` are 1998 and 2000 misread: a letter is a figure
+        // in a word that holds one.
+        let mut figures = vec![None; text.len()];
+        let mut i = 0;
+        while i < text.len() {
+            let word = text[i..].iter().take_while(|c| c.is_alphanumeric()).count();
+            if text[i..i + word].iter().any(|&c| counts(c)) {
+                (i..i + word).for_each(|j| figures[j] = figure(text[j]));
+            }
+            i += word.max(1);
+        }
+        let values = |i: usize| figure(text[i]).filter(|_| counts(text[i]));
+        let (numbers, values) = (numbers(&text, |i| figures[i]), numbers(&text, values));
         Key {
             chars: words.concat(),
             words,
             numbers,
+            values,
         }
+    }
+
+    /// Whether the two say the same, whatever their spaces, their case and
+    /// the marks between their words; not whatever those in their numbers.
+    fn same(&self, other: &Key) -> bool {
+        self.chars == other.chars && self.values == other.values
     }
 
     fn size(&self) -> usize {
@@ -164,11 +230,16 @@ const COMPARED: u64 = 64;
 
 /// Whether one of `a` and `b` is the other, or a piece of it, as an engine
 /// may read it: a character in five changed at most, its numbers the same
-/// (`Step 1` is not `Step 2`). A text of under five letters is to be a word
-/// of the other, as it is.
+/// (`Step 1` is not `Step 2`, nor `1.5 %` `15 %`). A text of under five
+/// letters is to be a word of the other, as it is.
+///
+/// What is told by a word more or a letter in a long word is so one text:
+/// `Allowed` then `Not allowed`, `Martina Keller` then `Martino Keller`.
+/// Nothing here tells them from a title that fills in and from a letter
+/// misread, which are far more often what a video shows.
 fn alike(a: &Key, b: &Key, work: &mut Work) -> bool {
     if a.chars == b.chars {
-        return true;
+        return a.values == b.values;
     }
     let (short, long) = if a.chars.len() <= b.chars.len() {
         (a, b)
@@ -243,7 +314,7 @@ enum Stands {
 
 /// How `a` stands to `b`, where they are [`alike`].
 fn stands(a: &Key, b: &Key, work: &mut Work) -> Option<Stands> {
-    if a.chars == b.chars {
+    if a.same(b) {
         return Some(Stands::In);
     }
     if !alike(a, b, work) || !work.take(2 * a.chars.len() * b.chars.len()) {
@@ -329,7 +400,7 @@ impl Showing {
     }
 
     fn add(&mut self, v: Variant) {
-        let same = |w: &Variant| w.key.chars == v.key.chars;
+        let same = |w: &Variant| w.key.same(&v.key);
         match self.variants.iter().position(same) {
             Some(i) => {
                 let w = &mut self.variants[i];
@@ -398,7 +469,7 @@ fn showings(read: Vec<(usize, Vec<Element>)>, frames: &[Frame], work: &mut Work)
         let mut others = Vec::new();
         for (place, element) in elements.into_iter().enumerate() {
             let key = Key::of(&said(&element));
-            match open.iter().position(|s| s.best().key.chars == key.chars) {
+            match open.iter().position(|s| s.best().key.same(&key)) {
                 _ if key.chars.is_empty() => {}
                 Some(at) => open[at].see(key, element, k),
                 None => others.push((place, key, element)),
@@ -475,10 +546,10 @@ fn misread(shown: Vec<Showing>, work: &mut Work) -> Vec<Showing> {
 fn marks(shown: Vec<Showing>, frames: usize, work: &mut Work) -> Vec<Showing> {
     // The texts told apart, each with its showings.
     let mut texts: Vec<Vec<usize>> = Vec::new();
-    let mut by_chars: HashMap<&[char], usize> = HashMap::new();
+    let mut by_key: HashMap<(&[char], &[String]), usize> = HashMap::new();
     for (i, s) in shown.iter().enumerate() {
         let key = &s.best().key;
-        let mut at = by_chars.get(key.chars.as_slice()).copied();
+        let mut at = by_key.get(&(&key.chars[..], &key.values[..])).copied();
         for (t, first) in texts.iter().enumerate() {
             if at.is_some() || work.0 == 0 {
                 break;
@@ -489,7 +560,7 @@ fn marks(shown: Vec<Showing>, frames: usize, work: &mut Work) -> Vec<Showing> {
         match at {
             Some(t) => texts[t].push(i),
             None => {
-                by_chars.insert(&key.chars, texts.len());
+                by_key.insert((&key.chars, &key.values), texts.len());
                 texts.push(vec![i]);
             }
         }
@@ -757,6 +828,63 @@ mod tests {
         // Nor is a short word one that holds its letters.
         let got = texts(&[&["USA"], &["USA"], &["Usage"], &["Usage"]]);
         assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn a_number_s_point_comma_and_minus_tell_it_from_another() {
+        for (a, b) in [
+            ("Growth 1.5%", "Growth 15%"),
+            ("-5%", "5%"),
+            ("Change \u{2212}5%", "Change 5%"),
+            ("-$5 million", "$5 million"),
+            (".5 mg", "5 mg"),
+            ("Total 12.50", "Total 1,250"),
+            ("1.5 25", "15.2 5"),
+            ("Scores 1 250", "Scores 12 50"),
+            ("Net loss -5% this year", "Net loss 5% this yaar"),
+        ] {
+            let got = texts(&[&[a], &[a], &[a], &[b], &[b], &[b], &[]]);
+            assert_eq!(got, [one(a, 0, 2000), one(b, 3000, 5000)], "{a} {b}");
+            // Nor is one a misreading of the other, nor one logo with it.
+            let got = texts(&[&[a], &[b], &[a]]);
+            let kept = Key::of(b).letters() >= ALONE_LETTERS;
+            assert_eq!(got.len(), 1 + usize::from(kept), "{got:?}");
+            let mut shown: Vec<&[&str]> = vec![&[]; 30];
+            for (i, t) in [(0, &a), (10, &b), (20, &a)] {
+                shown[i..i + 4].fill(std::slice::from_ref(t));
+            }
+            assert_eq!(texts(&shown).len(), 3, "{a} {b}");
+        }
+        // Read with a space more or less, or a full stop, it is the same.
+        for (a, b) in [
+            ("May 5, 2020", "May 5,2020"),
+            ("iPhone 15", "iPhone15"),
+            ("Hotel 10", "Hotel10"),
+            ("Founded in 1998.", "Founded in 1998"),
+            ("2019 - 2020", "2019-2020"),
+            ("Page 12 \u{2013} Costs", "Page 12\u{2013}Costs"),
+        ] {
+            let got = texts(&[&[a], &[a], &[b], &[a], &[b], &[]]);
+            assert_eq!(got.len(), 1, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_more_or_a_letter_in_a_long_word_is_the_same_text() {
+        // Documented: told from no title that fills in, nor a misreading.
+        let got = texts(&[
+            &["Allowed"],
+            &["Allowed"],
+            &["Not allowed"],
+            &["Not allowed"],
+        ]);
+        assert_eq!(got, [one("Not allowed", 0, 4000)]);
+        let got = texts(&[
+            &["Martina Keller"],
+            &["Martina Keller"],
+            &["Martino Keller"],
+        ]);
+        assert_eq!(got, [one("Martina Keller", 0, 3000)]);
     }
 
     #[test]
