@@ -23,7 +23,7 @@ pub fn run(cli: Cli) -> i32 {
     let limits = match limits(&cli.limits) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
@@ -38,13 +38,13 @@ fn limits(flags: &crate::cli::LimitArgs) -> Result<fluree_doc_model::budget::Lim
     let config = match crate::config::load() {
         Ok(l) => {
             for w in l.config.limits.warnings() {
-                eprintln!("warning: {}: {w}", l.path.display());
+                say!("warning: {}: {w}", l.path.display());
             }
             l.config.limits
         }
         Err(e) => {
-            eprintln!("warning: {e}");
-            eprintln!("         its [limits] are not applied");
+            say!("warning: {e}");
+            say!("         its [limits] are not applied");
             crate::config::Limits::default()
         }
     };

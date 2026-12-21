@@ -637,24 +637,22 @@ impl TierConfig {
         self.escalate = r.call_model;
         if !quiet {
             for note in &r.notes {
-                eprintln!("{note}");
+                say!("{note}");
             }
             // The layout detector's path is gone, and its variables with it:
             // said once, so a pipeline that still sets them learns they do
             // nothing.
             for var in ["FDOC_TITLE_BOXES", "FDOC_INSERT_TABLES"] {
                 if set(var) {
-                    eprintln!(
-                        "note: {var} is no longer read: the layout detector's path was removed"
-                    );
+                    say!("note: {var} is no longer read: the layout detector's path was removed");
                 }
             }
             if r.mode == Mode::Vlm && self.tier_results.is_some() && inputs.provider {
-                eprintln!("note: --tier-results supplies the readings; not calling the model");
+                say!("note: --tier-results supplies the readings; not calling the model");
             }
         }
         if verbose {
-            eprintln!("mode: {} (from {})", r.mode, r.source);
+            say!("mode: {} (from {})", r.mode, r.source);
         }
         Ok(r)
     }
@@ -741,7 +739,7 @@ pub(crate) fn ocr_readings(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                     continue;
                 }
@@ -750,7 +748,7 @@ pub(crate) fn ocr_readings(
                 Ok(r) => out.push((p.index, crop, r)),
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                 }
             }
@@ -772,7 +770,7 @@ pub(crate) fn ocr_readings(
 /// noise at all.
 pub(crate) fn warn_scores_out_of_range(name: &str, n: usize, words: usize, quiet: bool) {
     if n > 0 && !quiet {
-        eprintln!(
+        say!(
             "warning: --ocr-words: {name}: {n} of {words} word score(s) outside 0-1, so no confidence is reported for it, nor, for a region or a picture, is it judged noise by its confidence (`conf` is 0-1)"
         );
     }

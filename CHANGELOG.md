@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- What `fdoc` writes to a terminal about a file is printed escaped: a
+  control character (C0, DEL, C1) or an invisible format character that
+  reorders or hides text (the bidi embeddings, overrides and isolates, the
+  zero-width space, joiners and direction marks, U+061C, U+2028, U+2029,
+  U+FEFF) in a name a file holds reads `\u{1b}`, `\n`, `\0`, `\u{202e}`,
+  as Rust writes it, and every other character as it is (accents, any
+  script, quotes, a backslash in a Windows path). This covers every line on
+  stderr (warnings, notes, errors, `--verbose` timings, the readers' own
+  messages it quotes) and the reports of `triage`, `config`, `render` and
+  `dev` on stdout: an EPUB or OpenDocument image path is percent-decoded, so
+  `%1b` in one put an ESC on the terminal. The document `convert` writes is
+  not changed. A config file whose TOML does not read is said on one line,
+  `path: line L, column C: why`, where the parser's own message of several
+  lines quoting the line at fault was printed.
+
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a

@@ -109,7 +109,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let pages = match args.pages.as_deref().map(parse_pages) {
         Some(Ok(set)) => Some(set),
         Some(Err(e)) => {
-            eprintln!("error: --pages: {e}");
+            say!("error: --pages: {e}");
             return 2;
         }
         None => None,
@@ -135,7 +135,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let mode = match cfg.resolve_mode(&flags, verbose, quiet) {
         Ok(r) => r.mode,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
@@ -152,12 +152,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         } else {
             "--models"
         };
-        eprintln!("note: {flag} given, FDOC_OCR_WORDS ignored");
+        say!("note: {flag} given, FDOC_OCR_WORDS ignored");
     }
     // A word directory that is not there is a mistake in the command, not
     // a batch with nothing read yet.
     if let Some(dir) = cfg.ocr_words.as_deref().filter(|d| !d.is_dir()) {
-        eprintln!("error: --ocr-words: {} is not a directory", dir.display());
+        say!("error: --ocr-words: {} is not a directory", dir.display());
         return 2;
     }
     // Words already read win over reading them again with an engine the
@@ -172,18 +172,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         ) {
             Ok(engine) => cfg.ocr = engine.map(common::OcrHandle),
             Err(e) => {
-                eprintln!("error: --ocr: {e}");
+                say!("error: --ocr: {e}");
                 return 2;
             }
         }
     }
     if args.models.is_some() && cfg.ocr.is_none() && !quiet {
         if cfg.ocr_words.is_some() {
-            eprintln!(
+            say!(
                 "warning: --models names the OCR engine's assets, but words read from files (--ocr-words or FDOC_OCR_WORDS) supply the text: no engine runs"
             );
         } else {
-            eprintln!(
+            say!(
                 "warning: --models names the OCR engine's assets, but the mode is {mode}: give --mode ocr to read with them"
             );
         }
@@ -192,7 +192,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let plan = match args.reading_plan.as_deref().map(reading_plan) {
         Some(Ok(plan)) => Some(plan),
         Some(Err(e)) => {
-            eprintln!("error: --reading-plan: {e}");
+            say!("error: --reading-plan: {e}");
             return 2;
         }
         None => None,
@@ -229,7 +229,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     if stdin_input {
         let mut data = Vec::new();
         if let Err(e) = std::io::stdin().lock().read_to_end(&mut data) {
-            eprintln!("error: reading stdin: {e}");
+            say!("error: reading stdin: {e}");
             return 1;
         }
         let src = Source::stdin(&data, args);
@@ -251,7 +251,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         return match converted {
             Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
-                eprintln!("error: stdin: {e}");
+                say!("error: stdin: {e}");
                 1
             }
         };
@@ -264,7 +264,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         for f in &files {
             let stem = common::stem_of(f);
             if let Some(other) = seen.insert(stem, f) {
-                eprintln!(
+                say!(
                     "warning: {} and {} share the name {stem}: readings looked up by it may be the other's",
                     other.display(),
                     f.display()
@@ -291,30 +291,30 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     };
     if files.is_empty() {
         if records_unplanned > 0 {
-            eprintln!(
+            say!(
                 "error: no input to convert: XML and JSON files are read with --reading-plan, \
                  which says which of their fields are text"
             );
         } else {
-            eprintln!("error: no input to convert");
+            say!("error: no input to convert");
         }
         return 2;
     }
     if records_unplanned > 0 && !quiet {
-        eprintln!(
+        say!(
             "note: {records_unplanned} XML or JSON file(s) not converted: they are read with \
              --reading-plan, which says which of their fields are text"
         );
     }
     if files.len() > 1 && args.out_dir.is_none() {
-        eprintln!("error: multiple inputs require --out-dir");
+        say!("error: multiple inputs require --out-dir");
         return 2;
     }
     // Given to several inputs, a flag naming one document would name them
     // all alike: one set of node IRIs, so their graphs merge in a store,
     // and one tag, so a retraction removes them together.
     if let (true, Some(flag)) = (files.len() > 1, single_input_flag(args)) {
-        eprintln!(
+        say!(
             "error: {flag} names one input, and there are {}",
             files.len()
         );
@@ -337,12 +337,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             )
         });
         if verbose {
-            eprintln!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
+            say!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
         }
         return match r {
             Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
-                eprintln!("error: {}: {e}", f.display());
+                say!("error: {}: {e}", f.display());
                 1
             }
         };
@@ -351,7 +351,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // Batch: one output file per input, worker threads over a shared cursor.
     let out_dir = args.out_dir.as_deref().unwrap();
     if let Err(e) = std::fs::create_dir_all(out_dir) {
-        eprintln!("error: cannot create {}: {e}", out_dir.display());
+        say!("error: cannot create {}: {e}", out_dir.display());
         return 1;
     }
     let cores = std::thread::available_parallelism()
@@ -373,7 +373,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let (jobs, lowered) = batch_jobs(args.jobs, cores, free, least, ocr);
     // Lowered to no fewer than the files there are, it changes nothing.
     if let Some(why) = lowered.filter(|_| !quiet && jobs < files.len()) {
-        eprintln!("note: {why}");
+        say!("note: {why}");
     }
     let jobs = jobs.min(files.len());
     // `report.pdf` and `report.docx` share a stem, so naming outputs by stem
@@ -413,7 +413,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                         Ok(out) => {
                             let dst = &out_dir.join(format!("{}.{}", slots[i], ext(args.format)));
                             if let Err(e) = out.write_file(dst) {
-                                eprintln!("error: writing {}: {e}", dst.display());
+                                say!("error: writing {}: {e}", dst.display());
                                 failures.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
@@ -421,15 +421,11 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                                 shorts.fetch_add(1, Ordering::Relaxed);
                             }
                             if verbose {
-                                eprintln!(
-                                    "{}: {:.1}ms",
-                                    f.display(),
-                                    t0.elapsed().as_secs_f64() * 1e3
-                                );
+                                say!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
                             }
                         }
                         Err(e) => {
-                            eprintln!("error: {}: {e}", f.display());
+                            say!("error: {}: {e}", f.display());
                             failures.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -445,7 +441,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         } else {
             String::new()
         };
-        eprintln!(
+        say!(
             "converted {}/{} files{of_them} -> {}",
             files.len() - failed,
             files.len(),
@@ -973,7 +969,7 @@ fn read_source(
             Some(fluree_doc_record::Sniffed::Record(_))
         )
     {
-        eprintln!("note: stdin: read as a web page; --reading-plan not applied");
+        say!("note: stdin: read as a web page; --reading-plan not applied");
     }
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
@@ -994,7 +990,7 @@ fn read_source(
     // (headers and footers, or text boxes, whose list of stories does not
     // read) is said, rather than lost without a word.
     if !read.left_out.is_empty() && !quiet {
-        eprintln!(
+        say!(
             "warning: {}: not read: {}",
             src.stem,
             read.left_out.join(", ")
@@ -1004,7 +1000,7 @@ fn read_source(
     // that output is otherwise indistinguishable from a file that was not
     // read.
     if kind == Kind::Transcript && read.elements.is_empty() && !quiet {
-        eprintln!(
+        say!(
             "note: {}: the transcript holds no cues, so the output is empty",
             src.stem
         );
@@ -1159,19 +1155,19 @@ fn convert_record(
     drop(record);
     if !quiet {
         for w in &converted.warnings {
-            eprintln!("note: {stem}: {w}");
+            say!("note: {stem}: {w}");
         }
         if converted.elements.is_empty() && planned_asset {
             // One plan reads every input of a run: a record's finds
             // nothing in an asset, which its default plan reads.
-            eprintln!(
+            say!(
                 "note: {stem}: the reading plan finds no text in this record; \
                  it is the run's --reading-plan, applied to this media asset too: \
                  convert the asset in a run of its own, with no plan for its \
                  default reading or with one of its own"
             );
         } else if converted.elements.is_empty() {
-            eprintln!("note: {stem}: the reading plan finds no text in this record");
+            say!("note: {stem}: the reading plan finds no text in this record");
         }
     }
     let notes = fluree_doc_model::Notes {
@@ -1268,7 +1264,7 @@ fn convert_email(
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     if !email.left_out.is_empty() && !quiet {
         let left_out = common::listed(&common::counted(&email.left_out), ", ");
-        eprintln!("warning: {stem}: not read: {left_out}");
+        say!("warning: {stem}: not read: {left_out}");
     }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of
@@ -1349,7 +1345,7 @@ fn save_attachments(
                     .map_err(|e| format!("writing {}: {e}", path.display()))?;
             }
             if !quiet {
-                eprintln!(
+                say!(
                     "note: {stem}: {count} {what}{} saved to {}",
                     plural(count),
                     dir.display()
@@ -1384,7 +1380,7 @@ fn save_attachments(
                 "; pass --attachments DIR to save them"
             };
             if left > 0 {
-                eprintln!(
+                say!(
                     "note: {stem}: {left} {what}{} not converted ({}){images}{hint}",
                     plural(left),
                     common::listed(&names, ", ")
@@ -1479,7 +1475,7 @@ fn convert_attachments(
         } else {
             format!("; not converted: {}", common::listed(&left, "; "))
         };
-        eprintln!(
+        say!(
             "note: {}: {converted} of {} attached file(s) converted to {}{tail}",
             src.stem,
             children.len(),
@@ -1677,7 +1673,7 @@ fn convert_image(
     let header = fluree_doc_image::header(&data).ok();
     let pages = header.map_or(1, |h| h.pages);
     if pages > 1 && !quiet {
-        eprintln!("warning: {stem}: only the first of its {pages} pages is read");
+        say!("warning: {stem}: only the first of its {pages} pages is read");
     }
     // A model may read what OCR leaves unread, as on a scanned PDF page.
     let model_after = cfg.escalate && cfg.tier_results.is_none();
@@ -1694,13 +1690,13 @@ fn convert_image(
             }
             Ok(read) => {
                 if !quiet {
-                    eprintln!("note: {stem}: OCR read nothing; the configured model reads it");
+                    say!("note: {stem}: OCR read nothing; the configured model reads it");
                 }
                 ocr_read = Some(read);
             }
             Err(e) if model_after => {
                 if !quiet {
-                    eprintln!("warning: {stem}: {e}; the configured model reads it");
+                    say!("warning: {stem}: {e}; the configured model reads it");
                 }
             }
             Err(e) => return Err(e),
@@ -1733,7 +1729,7 @@ fn convert_image(
         Err(e) => match ocr_read {
             Some(read) if read.readings > 0 => {
                 if !quiet {
-                    eprintln!("warning: {stem}: the configured model could not read it: {e}");
+                    say!("warning: {stem}: the configured model could not read it: {e}");
                 }
                 return Ok(render_image_ocr(read, src, args, quiet));
             }
@@ -1779,10 +1775,10 @@ fn convert_image(
     // Warned about as a PDF's page nothing read is, with what could read it.
     if !quiet {
         if let Some(note) = notes.summary() {
-            eprintln!("warning: {stem}: {note}");
+            say!("warning: {stem}: {note}");
         }
         if elements.is_empty() {
-            eprintln!(
+            say!(
                 "note: {stem}: {}",
                 if cfg.tier_results.is_some() {
                     "--tier-results holds no reading of it (`<stem>_p0_full.json`)"
@@ -1968,7 +1964,7 @@ fn read_media_with(
             // relationship it does not define) has nothing to read.
             Unread::NotInPackage => {
                 if !quiet {
-                    eprintln!("warning: {stem}_{tag}: {}", picture.source);
+                    say!("warning: {stem}_{tag}: {}", picture.source);
                 }
                 Placed::new(tag, Some(("Missing", String::new())))
             }
@@ -1980,7 +1976,7 @@ fn read_media_with(
             // past the cap).
             Unread::Failed(e) => {
                 if !quiet {
-                    eprintln!("warning: {stem}_{tag}: {e}");
+                    say!("warning: {stem}_{tag}: {e}");
                 }
                 Placed::new(tag, Some(("Failed", e)))
             }
@@ -2032,11 +2028,11 @@ fn read_media_with(
             over_bytes,
             cfg.config.escalation.max_crops,
         ) {
-            eprintln!("{note}");
+            say!("{note}");
         }
         if past > 0 {
             let a = fluree_doc_model::Allowance::DOCUMENT;
-            eprintln!(
+            say!(
                 "note: {stem}: {past} image(s) past what one document may have read \
                  ({} images, {} GiB of their parts, {} million pixels)",
                 a.pictures,
@@ -2045,7 +2041,7 @@ fn read_media_with(
             );
         }
         if past_memory > 0 {
-            eprintln!(
+            say!(
                 "note: {stem}: {past_memory} image(s) past the memory one document may take, \
                  not read (raise it with --max-memory)"
             );
@@ -2078,7 +2074,7 @@ fn read_media_with(
         } else {
             ""
         };
-        eprintln!(
+        say!(
             "note: {stem}: {} of {} image(s) in the document were not read{hint}",
             unread.len() - quiet_unread,
             total - quiet_unread,
@@ -2147,7 +2143,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         // anything was there to read it.
         let failed = |e: String, quiet: bool| {
             if !quiet {
-                eprintln!("warning: {name}: {e}");
+                say!("warning: {name}: {e}");
             }
             Placed::new(tag.clone(), Some(("Failed", e)))
         };
@@ -2266,7 +2262,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     ..
                 })) => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: past the memory limit, not read: {e}");
+                        say!("ocr: {name}: past the memory limit, not read: {e}");
                     }
                     failure = Some((
                         fluree_doc_model::past_limit_reason(e.limit()),
@@ -2278,7 +2274,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 // read, and a model may still be sent it.
                 Some(Ok(image)) if image.noise => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: the reading is noise, set aside");
+                        say!("ocr: {name}: the reading is noise, set aside");
                     }
                     failure = Some(("NotTexty", String::new()));
                     // Listed all the same, as one set aside, with the words
@@ -2298,19 +2294,17 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     refused: Some(why), ..
                 })) => {
                     if !quiet {
-                        eprintln!("warning: {name}: {why}");
+                        say!("warning: {name}: {why}");
                     }
                     failure = Some(("Failed", why.to_string()));
                 }
                 // Read, whatever it held: a photo with no text was read too.
                 Some(Ok(image)) => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: {} element(s)", image.elements.len());
+                        say!("ocr: {name}: {} element(s)", image.elements.len());
                     }
                     if image.more_pages && !quiet {
-                        eprintln!(
-                            "warning: {name}: only the first page of a multi-page image is read"
-                        );
+                        say!("warning: {name}: only the first page of a multi-page image is read");
                     }
                     // A picture has no page of the document's: it goes by
                     // its name, as its words do.
@@ -2325,7 +2319,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 // about, as a PDF page that failed is.
                 Some(Err(e)) => {
                     if !quiet {
-                        eprintln!("warning: {name}: {e}");
+                        say!("warning: {name}: {e}");
                     }
                     failure = Some(("Failed", e));
                 }
@@ -2367,10 +2361,10 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     } else {
                         "; --mode ocr reads it"
                     };
-                    eprintln!("model: {name}: not sent ({why}){hint}");
+                    say!("model: {name}: not sent ({why}){hint}");
                 }
                 if why == "Failed" && p.failure.is_none() && !quiet {
-                    eprintln!("warning: {name}: {e}");
+                    say!("warning: {name}: {e}");
                 }
                 p.failure.get_or_insert((why, e));
             } else if max == 0 || self.asked < max {
@@ -2535,7 +2529,7 @@ impl Placed {
             .collect();
         if splice_image_reading(&mut els, stem, &self.tag, readings, &lines) {
             if verbose {
-                eprintln!("model: {stem}_{}: read", self.tag);
+                say!("model: {stem}_{}: read", self.tag);
             }
             self.read = Some(els);
             self.failure = None;
@@ -2605,7 +2599,7 @@ fn read_by_model(
     );
     // A reader that cannot be opened is said once, for the document.
     if let (Err(e), false) = (&got, quiet) {
-        eprintln!("warning: {stem}: the configured model: {e}");
+        say!("warning: {stem}: the configured model: {e}");
     }
     settle(
         stem,
@@ -2636,7 +2630,7 @@ fn settle<'p>(
             Ok(read) => match read.failures.iter().find(|(crop, _)| *crop == p.tag) {
                 Some((_, e)) => {
                     if !quiet {
-                        eprintln!("warning: {stem}_{}: the configured model: {e}", p.tag);
+                        say!("warning: {stem}_{}: the configured model: {e}", p.tag);
                     }
                     p.not_read_by_model(e.clone());
                 }
@@ -2672,7 +2666,7 @@ fn warn_listed_scores(
 fn render_image_ocr(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> Rendered {
     warn_listed_scores(read.scores, &read.notes.ocr, quiet);
     if let (Some(note), false) = (read.notes.summary(), quiet) {
-        eprintln!("warning: {}: {note}", src.stem);
+        say!("warning: {}: {note}", src.stem);
     }
     past_limits(src.stem, &read.notes, args.format, quiet);
     render(read.elements, src, args, read.sizes, &read.notes)
@@ -2711,7 +2705,7 @@ fn ocr_image(
         Some(engine) => {
             let image = fluree_doc_image::decode(data)?;
             if image.truncated && !quiet {
-                eprintln!(
+                say!(
                     "warning: {stem}: the file ends before its image does; part of it may be blank"
                 );
             }
@@ -2750,7 +2744,7 @@ fn ocr_image(
                 (name, vec![taken])
             } else {
                 if !readings.is_empty() && !quiet {
-                    eprintln!(
+                    say!(
                         "warning: --ocr-words: {stem}: no reading is sized as the image ({} × {}): none read",
                         h.width, h.height
                     );
@@ -2758,7 +2752,7 @@ fn ocr_image(
                 (String::new(), Vec::new())
             };
             if pages > 1 && !quiet {
-                eprintln!(
+                say!(
                     "warning: --ocr-words: {stem}: both {stem}_p0_full.json and {stem}.json; read the one sized as the image"
                 );
             }
@@ -2869,7 +2863,7 @@ fn past_limits(stem: &str, notes: &fluree_doc_model::Notes, format: Format, quie
             fluree_doc_model::PAST_WORK_LIMIT => "--max-work",
             _ => "--max-pages",
         };
-        eprintln!(
+        say!(
             "note: {stem}: read to page {} (raise it with {flag})",
             first.index
         );
@@ -2909,7 +2903,7 @@ fn image_words(
         Ok(r) => Some((0, fluree_doc_pdf::ocr::Crop::Page, r)),
         Err(e) => {
             if !quiet {
-                eprintln!("warning: --ocr-words: {}: {e}", path.display());
+                say!("warning: --ocr-words: {}: {e}", path.display());
             }
             None
         }
@@ -3137,7 +3131,7 @@ pub(crate) fn ocr_cap_note(stem: &str, max: usize, capped: usize) -> String {
 fn report_left(stem: &str, flag: &str, left: &[(String, &'static str)], verbose: bool) {
     if verbose {
         for (crop, why) in left {
-            eprintln!("ocr: {stem}_{crop}: left to the model: {why} ({flag})");
+            say!("ocr: {stem}_{crop}: left to the model: {why} ({flag})");
         }
     }
 }
@@ -3146,7 +3140,7 @@ fn report_left(stem: &str, flag: &str, left: &[(String, &'static str)], verbose:
 fn report_set_aside(stem: &str, flag: &str, aside: &[String], verbose: bool) {
     if verbose {
         for crop in aside {
-            eprintln!("ocr: {stem}_{crop}: set aside: the engine is unsure of it ({flag})");
+            say!("ocr: {stem}_{crop}: set aside: the engine is unsure of it ({flag})");
         }
     }
 }
@@ -3161,8 +3155,8 @@ fn report_ocr(
     for r in injected {
         let name = format!("{stem}_p{}_{}", r.page, r.crop.tag());
         match r.refused {
-            Some(why) if !quiet => eprintln!("warning: {flag}: {name}: {why}"),
-            None if verbose => eprintln!(
+            Some(why) if !quiet => say!("warning: {flag}: {name}: {why}"),
+            None if verbose => say!(
                 "ocr: {name}: {} words taken, {} dropped, skew {:.1}°{}",
                 r.taken,
                 r.dropped,
@@ -3318,17 +3312,17 @@ fn convert_pdf(
             modelled,
         );
         if pass.crowded > 0 && !quiet {
-            eprintln!("{}", ocr_crowded_note(stem, small, pass.crowded));
+            say!("{}", ocr_crowded_note(stem, small, pass.crowded));
         }
         report_left(stem, "--ocr", &pass.left, cfg.verbose);
         report_set_aside(stem, "--ocr", &pass.set_aside, cfg.verbose);
         for (crop, e) in &pass.failed {
             if !quiet {
-                eprintln!("warning: --ocr: {stem}_{crop}: {e}");
+                say!("warning: --ocr: {stem}_{crop}: {e}");
             }
         }
         if pass.capped > 0 && !quiet {
-            eprintln!("{}", ocr_cap_note(stem, max, pass.capped));
+            say!("{}", ocr_cap_note(stem, max, pass.capped));
         }
         report_ocr(stem, "--ocr", &pass.injected, cfg.verbose, quiet);
         (pass.injected, Vec::new())
@@ -3422,12 +3416,12 @@ fn convert_pdf(
     if !quiet {
         for s in &skipped {
             if s.reason == "PastAnnotations" {
-                eprintln!(
+                say!(
                     "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them, if any, was not taken out"
                 );
                 continue;
             }
-            eprintln!(
+            say!(
                 "warning: {stem}: embedded file {} not taken out ({})",
                 s.name.as_deref().unwrap_or("(unnamed)"),
                 s.reason
@@ -3487,7 +3481,7 @@ fn convert_pdf(
             // the output cannot say it lacks, as a document read short is.
             Err(e) => {
                 mark_short();
-                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e));
+                say!("warning: {stem}: notes left out: {}", common::refused(&e));
             }
         }
     }
@@ -3550,12 +3544,12 @@ fn convert_pdf(
         ..Default::default()
     };
     if let (Some(note), false) = (notes.summary(), quiet) {
-        eprintln!("warning: {stem}: {note}");
+        say!("warning: {stem}: {note}");
     }
     past_limits(stem, &notes, args.format, quiet);
     if !quiet {
         for line in parse_warning_lines(&notes.warnings) {
-            eprintln!("warning: {stem}: {line}");
+            say!("warning: {stem}: {line}");
         }
     }
     let asked_pages = doc.pages.iter().filter(|p| asked(p.index)).count();
@@ -3564,7 +3558,7 @@ fn convert_pdf(
             return Err(why);
         }
         if !quiet {
-            eprintln!("warning: {stem}: {why}");
+            say!("warning: {stem}: {why}");
         }
     }
     // The regions were said on stderr. A region may hold content or may
@@ -3614,13 +3608,13 @@ fn xps_pages_to_send(
                 }
                 None => {
                     if !quiet {
-                        eprintln!("warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image");
+                        say!("warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image");
                     }
                 }
             },
             Err(e) => {
                 if !quiet {
-                    eprintln!("warning: {stem}_p{page}_full: {e}");
+                    say!("warning: {stem}_p{page}_full: {e}");
                 }
             }
         }
@@ -3700,14 +3694,14 @@ fn convert_xps(
                 }
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr: {name}: {e}");
+                        say!("warning: --ocr: {name}: {e}");
                     }
                 }
             }
         });
         for e in failed {
             if !quiet {
-                eprintln!("warning: --ocr: {stem}: {e}");
+                say!("warning: --ocr: {stem}: {e}");
             }
         }
         let injected = fluree_doc_pdf::ocr::inject(&mut doc, &readings);
@@ -3739,7 +3733,7 @@ fn convert_xps(
                     }
                     Err(e) => {
                         if !quiet {
-                            eprintln!("warning: --ocr-words: {stem}_p{page}_{}: {e}", crop.tag());
+                            say!("warning: --ocr-words: {stem}_p{page}_{}: {e}", crop.tag());
                         }
                         (page, crop, reading)
                     }
@@ -3798,7 +3792,7 @@ fn convert_xps(
         to_model = counted;
         if !quiet {
             for note in not_sent_notes(stem, over_budget, over_bytes, max) {
-                eprintln!("{note}");
+                say!("{note}");
             }
         }
         if !sent.is_empty() {
@@ -3815,7 +3809,7 @@ fn convert_xps(
                 Ok(read) => {
                     for (crop, e) in &read.failures {
                         if !quiet {
-                            eprintln!("warning: {stem}_{crop}: the configured model: {e}");
+                            say!("warning: {stem}_{crop}: the configured model: {e}");
                         }
                     }
                     fluree_doc_pdf::arbiter::splice_with_page(
@@ -3828,7 +3822,7 @@ fn convert_xps(
                 }
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: {stem}: the configured model: {e}");
+                        say!("warning: {stem}: the configured model: {e}");
                     }
                 }
             }
@@ -3930,12 +3924,12 @@ fn convert_xps(
     };
     notes.ocr.extend(pictures.ocr);
     if let (Some(note), false) = (notes.summary(), quiet) {
-        eprintln!("warning: {stem}: {note}");
+        say!("warning: {stem}: {note}");
     }
     past_limits(stem, &notes, args.format, quiet);
     if !quiet {
         for line in parse_warning_lines(&notes.warnings) {
-            eprintln!("warning: {stem}: {line}");
+            say!("warning: {stem}: {line}");
         }
     }
     let asked_pages = doc.pages.iter().filter(|p| asked(p.index)).count();
@@ -3944,7 +3938,7 @@ fn convert_xps(
             return Err(why);
         }
         if !quiet {
-            eprintln!("warning: {stem}: {why}");
+            say!("warning: {stem}: {why}");
         }
     }
     // The regions were said on stderr. A region may hold content or may
@@ -4143,7 +4137,7 @@ fn write_out(out: &Rendered, dst: Option<&Path>) -> i32 {
     match written {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: writing {to}: {e}");
+            say!("error: writing {to}: {e}");
             1
         }
     }

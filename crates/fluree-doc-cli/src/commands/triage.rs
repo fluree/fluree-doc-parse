@@ -74,11 +74,11 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
     };
     let mode = match tiers.resolve_mode(&flags, false, false) {
         Ok(r) => {
-            eprintln!("mode: {} (from {})", r.mode, r.source);
+            say!("mode: {} (from {})", r.mode, r.source);
             r.mode
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
@@ -86,7 +86,7 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
     // price, and a count would read as a bill the run never pays.
     let counts_crops = mode == crate::mode::Mode::Vlm;
     if !counts_crops {
-        eprintln!("note: mode {mode} sends nothing to a model, so no crops are counted (--mode vlm counts them)");
+        say!("note: mode {mode} sends nothing to a model, so no crops are counted (--mode vlm counts them)");
     }
     let mut whole_for_columns = 0usize;
     for f in &files {
@@ -96,7 +96,7 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
             Err(e) => {
                 // `triage` prices a deployment, so a file it could not read
                 // must not look like a file that needs no escalation.
-                eprintln!("error: {}: {e}", f.display());
+                say!("error: {}: {e}", f.display());
                 failed += 1;
                 continue;
             }
@@ -192,43 +192,61 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
         }
         let name = f.file_stem().and_then(|x| x.to_str()).unwrap_or("?");
         if !suspects.is_empty() {
-            println!("{name}\tTABLE\t{}", suspects.join("; "));
+            crate::term::show_row(&[&name, &"TABLE", &suspects.join("; ")]);
         }
         if !doubt.is_empty() {
             heading_doubt += 1;
             for d in &doubt {
-                println!(
-                    "{name}\tHEADING\tp{} {} of {} elements are titles ({:.0}% in doubt), {} corroborated, {} template",
-                    d.page + 1,
-                    d.titles,
-                    d.elements,
-                    d.density * 100.0,
-                    d.corroborated,
-                    d.template
-                );
+                crate::term::show_row(&[
+                    &name,
+                    &"HEADING",
+                    &format_args!(
+                        "p{} {} of {} elements are titles ({:.0}% in doubt), {} corroborated, {} template",
+                        d.page + 1,
+                        d.titles,
+                        d.elements,
+                        d.density * 100.0,
+                        d.corroborated,
+                        d.template
+                    ),
+                ]);
             }
         }
         for d in &figure_doubt {
-            println!(
-                "{name}\tFIGURE\tp{} {:.0}% of the page's text sits inside its drawings ({} chars)",
-                d.page + 1,
-                d.share * 100.0,
-                d.chars
-            );
+            crate::term::show_row(&[
+                &name,
+                &"FIGURE",
+                &format_args!(
+                    "p{} {:.0}% of the page's text sits inside its drawings ({} chars)",
+                    d.page + 1,
+                    d.share * 100.0,
+                    d.chars
+                ),
+            ]);
         }
         let column_doubt = !column_doubts.is_empty();
         for (page, c) in &column_doubts {
-            println!(
-                "{name}\tCOLUMN\tp{} {} column(s) found, {} gutter(s) visible only in a band covering {:.0}% of rows",
-                page + 1, c.found, c.missed, c.band * 100.0
-            );
+            crate::term::show_row(&[
+                &name,
+                &"COLUMN",
+                &format_args!(
+                    "p{} {} column(s) found, {} gutter(s) visible only in a band covering {:.0}% of rows",
+                    page + 1, c.found, c.missed, c.band * 100.0
+                ),
+            ]);
         }
         // What the model would be handed at most, before anything is sent:
         // the number a consumer's cap is measured against. Counted before
         // OCR reads, which settles some of them without the model, so the
         // run sends this many or fewer.
         if crops > 0 {
-            println!("{name}\tCROPS\t{crops} crop(s) at most would be read by the model (counted before OCR reads)");
+            crate::term::show_row(&[
+                &name,
+                &"CROPS",
+                &format_args!(
+                    "{crops} crop(s) at most would be read by the model (counted before OCR reads)"
+                ),
+            ]);
         }
         // The report is only useful if it says what to do about it. These
         // pages are the ones that read across their panels, and they do not
@@ -236,7 +254,8 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
         // already counts them.
         if column_doubt && files.len() == 1 {
             if let Some(advice) = crate::escalate::jobs::column_advice(&tiers) {
-                println!("\n{advice}");
+                show!();
+                show!("{advice}");
             }
         }
         if routed.is_empty() {
@@ -245,34 +264,60 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
             if std::env::var_os("FDOC_ROUTE_VERBOSE").is_some() || files.len() == 1 {
                 for p in &doc.pages {
                     let (_, s) = fluree_doc_pdf::route::decide(p);
-                    println!(
-                        "{name}\tdeterministic\t{:.1}ms\tp{} glyphs={} unicode={:.2} img={:.2} n_img={} boxes={:?} page={}x{}",
-                        ms, p.index + 1, s.glyphs, s.unicode_rate, s.image_coverage, p.images.len(),
-                        p.images.iter().take(3).map(|b| (b.bbox.x0 as i64, b.bbox.y0 as i64, b.bbox.x1 as i64, b.bbox.y1 as i64, b.texty)).collect::<Vec<_>>(),
-                        p.width as i64, p.height as i64
-                    );
+                    crate::term::show_row(&[
+                        &name,
+                        &"deterministic",
+                        &format_args!("{ms:.1}ms"),
+                        &format_args!(
+                            "p{} glyphs={} unicode={:.2} img={:.2} n_img={} boxes={:?} page={}x{}",
+                            p.index + 1,
+                            s.glyphs,
+                            s.unicode_rate,
+                            s.image_coverage,
+                            p.images.len(),
+                            p.images
+                                .iter()
+                                .take(3)
+                                .map(|b| (
+                                    b.bbox.x0 as i64,
+                                    b.bbox.y0 as i64,
+                                    b.bbox.x1 as i64,
+                                    b.bbox.y1 as i64,
+                                    b.texty
+                                ))
+                                .collect::<Vec<_>>(),
+                            p.width as i64,
+                            p.height as i64
+                        ),
+                    ]);
                 }
             } else {
-                println!("{name}\tdeterministic\t{:.1}ms", ms);
+                crate::term::show_row(&[&name, &"deterministic", &format_args!("{ms:.1}ms")]);
             }
         } else {
-            println!("{name}\tROUTE\t{:.1}ms\t{}", ms, routed.join("; "));
+            crate::term::show_row(&[
+                &name,
+                &"ROUTE",
+                &format_args!("{ms:.1}ms"),
+                &routed.join("; "),
+            ]);
         }
     }
     if files.len() > 1 {
-        println!(
+        show!(
             "{} tables, {} with disagreeing structure ({:.1}%) — model-tier candidates",
             tables_total,
             tables_suspect,
             tables_suspect as f64 * 100.0 / tables_total.max(1) as f64
         );
-        println!(
+        show!(
             "{heading_doubt} of {} documents have a doubtful heading hierarchy ({:.1}%)",
             files.len(),
             heading_doubt as f64 * 100.0 / files.len().max(1) as f64
         );
-        println!(
-            "\n{} files, {} pages, {} routed ({:.1}%), deterministic parse {:.1}ms total",
+        show!();
+        show!(
+            "{} files, {} pages, {} routed ({:.1}%), deterministic parse {:.1}ms total",
             files.len(),
             pages_total,
             pages_routed,
@@ -281,10 +326,10 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
         );
     }
     if let Some(note) = crate::escalate::jobs::column_note(&tiers, whole_for_columns) {
-        eprintln!("{note}");
+        say!("{note}");
     }
     if failed > 0 {
-        eprintln!("{failed} file(s) could not be read");
+        say!("{failed} file(s) could not be read");
         return 1;
     }
     0

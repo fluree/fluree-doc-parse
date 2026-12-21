@@ -4,6 +4,10 @@
 //! mounted as a subcommand of a larger Fluree CLI: embed [`cli::Commands`]
 //! (or the whole [`cli::Cli`]) and dispatch through [`commands::run`].
 
+// First, so its `say!` and `show!` are in scope in every module after it.
+#[macro_use]
+mod term;
+
 pub mod cli;
 pub mod commands;
 pub mod config;
