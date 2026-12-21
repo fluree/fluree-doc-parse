@@ -42,13 +42,35 @@ line quotes what a file names (its own name, a part's, an image's source,
 a sheet's or an attachment's name, a reader's error), and a file can put a
 control character in any of them, which a terminal would act on. So each
 control character (C0, DEL, C1) and each invisible format character that
-reorders or hides text (U+061C, U+200B–U+200F, U+2028, U+2029,
-U+202A–U+202E, U+2066–U+2069, U+FEFF) is printed escaped as Rust writes it:
-`\u{1b}`, `\n`, `\t`, `\0`, `\u{202e}`. Every other character is printed
-as it is, so `C:\Docs\Été 年度.pdf` reads as it is named, and a backslash
-is not doubled. The reports `triage`, `config`, `render` and `dev` write to
-stdout are escaped alike, `triage`'s each column apart, the tabs between
-them kept. The converted document is never escaped this way.
+reorders or hides text (U+061C, U+180E, U+200B–U+200F, U+2028–U+202E,
+U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, U+E0000–U+E007F) is
+printed escaped as Rust writes it: `\u{1b}`, `\n`, `\t`, `\0`,
+`\u{202e}`. Every other character is printed as it is, so
+`C:\Docs\Été 年度.pdf` reads as it is named, and a backslash is not
+doubled.
+
+What is escaped:
+
+- every line on stderr: the commands' warnings, notes and errors, the
+  readers' messages they quote, the `--verbose` timings, a panic's message,
+  and clap's errors about the command line (which quote the arguments, and
+  `fdoc convert *` puts every file name there), these without colour;
+- the reports `triage`, `config`, `render` and `dev` write to stdout:
+  `triage` escapes each column apart and keeps the tabs between them, `dev
+  conform --json` escapes inside its JSON with JSON's own `\uXXXX`.
+
+What is not:
+
+- the converted document (`convert`'s output, `-o -` included) and the
+  fields `forms` writes as JSON: they are written as they are, where they
+  are sent;
+- the trace lines the PDF reader prints when a developer sets one of its
+  `FDOC_*_DEBUG` variables.
+
+The escaping is for reading, not reversible: a name that holds the six
+characters `\u{1b}` prints as one that holds an ESC. A script that reads
+`triage`'s first column back to a file escapes the file names the same way
+and looks the column up (`eval/llm-tier/regions.py` does).
 
 ## Stability
 
