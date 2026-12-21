@@ -21,7 +21,10 @@
   `FDOC_*_DEBUG` trace lines, a developer's switch. The escaping is for
   reading, not reversible: a name holding the characters `\u{1b}` prints as
   one holding an ESC. clap's errors are written without colour. A directory
-  that cannot be read is an error, where it was a panic. A config file whose
+  that cannot be read is an error, where it was a panic, and the `dev`
+  commands that read a path (`probe`, `gaps`, `leading`, `timings`,
+  `render-pages`, `render-routed`, `weights`, `glyphs`) exit 1 where it
+  cannot be read. A config file whose
   TOML does not read is said on one line, `path: line L, column C: why`,
   where the parser's message of several lines quoted the line at fault;
   `fdoc config set` refusing a value says why, by the key, without a

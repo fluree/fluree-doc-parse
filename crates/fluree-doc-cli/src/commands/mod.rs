@@ -71,10 +71,7 @@ fn dispatch(cli: Cli) -> i32 {
         Commands::Dev {
             command: DevCommands::Conform { inputs, json },
         } => dev::conform(&inputs, json),
-        Commands::Dev { command } => {
-            run_dev(command);
-            0
-        }
+        Commands::Dev { command } => run_dev(command),
         // Hidden single-file compatibility forms of `convert`.
         Commands::Md { pdf } => convert::run(&compat(pdf, Format::Md), false, true),
         Commands::Json { pdf } => convert::run(&compat(pdf, Format::Json), false, true),
@@ -117,25 +114,69 @@ pub(crate) fn compat(pdf: std::path::PathBuf, format: Format) -> ConvertArgs {
     }
 }
 
-fn run_dev(cmd: DevCommands) {
+/// A `dev` command, and the exit code it ends with: 1 where an input could
+/// not be read, for the commands that read a path given or a directory.
+fn run_dev(cmd: DevCommands) -> i32 {
     match cmd {
         DevCommands::Probe { dir } => dev::probe(&dir),
-        DevCommands::Find { pdf, text } => dev::find(&pdf, &text),
-        DevCommands::Lines { pdf, page } => dev::lines(&pdf, page),
+        DevCommands::Find { pdf, text } => {
+            dev::find(&pdf, &text);
+            0
+        }
+        DevCommands::Lines { pdf, page } => {
+            dev::lines(&pdf, page);
+            0
+        }
         DevCommands::Gaps { path } => dev::gaps(&path),
-        DevCommands::Pair { pdf, text } => dev::pair(&pdf, &text),
-        DevCommands::Furniture { pdf } => dev::furn(&pdf),
+        DevCommands::Pair { pdf, text } => {
+            dev::pair(&pdf, &text);
+            0
+        }
+        DevCommands::Furniture { pdf } => {
+            dev::furn(&pdf);
+            0
+        }
         DevCommands::Leading { path } => dev::leading(&path),
-        DevCommands::Blocks { pdf, page } => dev::blocks(&pdf, page),
-        DevCommands::Outline { pdf } => dev::outline_cmd(&pdf),
-        DevCommands::Links { pdf } => dev::links(&pdf),
-        DevCommands::Headings { pdf } => dev::headings(&pdf),
-        DevCommands::Rules { pdf, page } => dev::rules(&pdf, page),
-        DevCommands::Tables { pdf, page } => dev::tables(&pdf, page),
-        DevCommands::Figures { pdf, page } => dev::figures(&pdf, page),
-        DevCommands::Fidelity { pdf } => dev::fidelity(&pdf),
-        DevCommands::Columns { pdf, page } => dev::columns(&pdf, page),
-        DevCommands::Aligned { pdf } => dev::aligned_diag(&pdf),
+        DevCommands::Blocks { pdf, page } => {
+            dev::blocks(&pdf, page);
+            0
+        }
+        DevCommands::Outline { pdf } => {
+            dev::outline_cmd(&pdf);
+            0
+        }
+        DevCommands::Links { pdf } => {
+            dev::links(&pdf);
+            0
+        }
+        DevCommands::Headings { pdf } => {
+            dev::headings(&pdf);
+            0
+        }
+        DevCommands::Rules { pdf, page } => {
+            dev::rules(&pdf, page);
+            0
+        }
+        DevCommands::Tables { pdf, page } => {
+            dev::tables(&pdf, page);
+            0
+        }
+        DevCommands::Figures { pdf, page } => {
+            dev::figures(&pdf, page);
+            0
+        }
+        DevCommands::Fidelity { pdf } => {
+            dev::fidelity(&pdf);
+            0
+        }
+        DevCommands::Columns { pdf, page } => {
+            dev::columns(&pdf, page);
+            0
+        }
+        DevCommands::Aligned { pdf } => {
+            dev::aligned_diag(&pdf);
+            0
+        }
         DevCommands::Weights { pdf } => dev::weights(&pdf),
         DevCommands::Glyphs { pdf, page, y0, y1 } => dev::glyphs(&pdf, page, y0, y1),
         DevCommands::RenderPages { path, out } => dev::render_pages(&path, &out),
@@ -152,6 +193,9 @@ fn run_dev(cmd: DevCommands) {
             manifest,
             corpus,
             out,
-        } => dev::render_crops(&manifest, &corpus, &out),
+        } => {
+            dev::render_crops(&manifest, &corpus, &out);
+            0
+        }
     }
 }

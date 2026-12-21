@@ -21,11 +21,17 @@ pub mod mode;
 /// them. A program that mounts the commands calls [`commands::run`] and
 /// keeps its own panic hook.
 pub fn fdoc_main() -> i32 {
+    fdoc_main_from(std::env::args_os())
+}
+
+/// [`fdoc_main`] on the command line `args` (the program's name first).
+pub fn fdoc_main_from(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     use clap::Parser;
     term::install_panic_hook();
-    match cli::Cli::try_parse() {
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    match cli::Cli::try_parse_from(&args) {
         Ok(cli) => commands::run(cli),
-        Err(e) => term::clap_error(&e),
+        Err(e) => term::clap_error(&e, args),
     }
 }
 

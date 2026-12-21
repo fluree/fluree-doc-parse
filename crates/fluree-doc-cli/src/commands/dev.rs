@@ -13,12 +13,12 @@ use fluree_doc_pdf::{
 };
 use std::path::{Path, PathBuf};
 
-pub(crate) fn probe(dir: &Path) {
+pub(crate) fn probe(dir: &Path) -> i32 {
     let files = match sources_in(dir) {
         Ok(files) => files,
         Err(e) => {
             say!("error: {e}");
-            return;
+            return 1;
         }
     };
     let (mut pages, mut glyphs, mut uni, mut boxed) = (0usize, 0usize, 0usize, 0usize);
@@ -88,6 +88,7 @@ pub(crate) fn probe(dir: &Path) {
     if !panics.is_empty() || lig_norm > 0 {
         std::process::exit(1);
     }
+    0
 }
 
 fn is_lig(c: &char) -> bool {
@@ -170,9 +171,9 @@ pub(crate) fn lines(pdf: &Path, page: Option<usize>) {
 /// Histogram of horizontal gaps between consecutive glyphs sharing a baseline,
 /// normalized by font size. Used to set the word-space and block-split
 /// thresholds from data rather than by eye (defects L1/L2 in eval/TEST_PLAN.md).
-pub(crate) fn gaps(target: &Path) {
+pub(crate) fn gaps(target: &Path) -> i32 {
     let Some(files) = files_of(target) else {
-        return;
+        return 1;
     };
     // Buckets of 0.05 font-size units, up to 5.0.
     let mut hist = vec![0usize; 100];
@@ -283,6 +284,7 @@ pub(crate) fn gaps(target: &Path) {
         over,
         100.0 * over as f64 / total as f64
     );
+    0
 }
 
 /// Print the measured gap around a specific character pair, to diagnose a
@@ -409,9 +411,9 @@ pub(crate) fn furn(pdf: &Path) {
 
 /// Histogram of vertical gaps between consecutive lines, normalized by font
 /// size. Used to separate intra-paragraph leading from paragraph breaks.
-pub(crate) fn leading(target: &Path) {
+pub(crate) fn leading(target: &Path) -> i32 {
     let Some(files) = files_of(target) else {
-        return;
+        return 1;
     };
     let mut hist = vec![0usize; 120];
     let mut over = 0usize;
@@ -478,6 +480,7 @@ pub(crate) fn leading(target: &Path) {
         over,
         100.0 * over as f64 / total as f64
     );
+    0
 }
 
 /// Dump the link annotations and the text each one covers.
@@ -1034,8 +1037,14 @@ pub(crate) fn columns(pdf: &Path, page: Option<usize>) {
 /// descriptor omits `/FontWeight` and whose PostScript name uses a house
 /// convention (URW writes the bold face as `-Medi`) reads as regular, and every
 /// weight-based signal silently goes dark. This shows what the extractor saw.
-pub(crate) fn weights(path: &Path) {
-    let doc = extract_file(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+pub(crate) fn weights(path: &Path) -> i32 {
+    let doc = match extract_file(path) {
+        Ok(doc) => doc,
+        Err(e) => {
+            say!("error: cannot read {}: {e}", path.display());
+            return 1;
+        }
+    };
     let mut hist: std::collections::BTreeMap<(i32, Option<u32>), usize> = Default::default();
     for page in &doc.pages {
         for g in &page.glyphs {
@@ -1054,6 +1063,7 @@ pub(crate) fn weights(path: &Path) {
             w.map_or("None".to_string(), |x| x.to_string())
         );
     }
+    0
 }
 
 /// Raw glyphs in draw order, optionally restricted to a y-band.
@@ -1061,11 +1071,17 @@ pub(crate) fn weights(path: &Path) {
 /// The layout passes all consume sorted views; when a line comes out scrambled
 /// the question is always what the extractor actually saw, in the order the
 /// page drew it. `lines` cannot answer that — it has already sorted.
-pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>) {
-    let doc = extract_file(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>) -> i32 {
+    let doc = match extract_file(path) {
+        Ok(doc) => doc,
+        Err(e) => {
+            say!("error: cannot read {}: {e}", path.display());
+            return 1;
+        }
+    };
     let Some(p) = doc.pages.get(page) else {
         say!("no page {page}");
-        return;
+        return 1;
     };
     for g in &p.glyphs {
         let y = g.origin.1;
@@ -1092,6 +1108,7 @@ pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>)
             g.text
         );
     }
+    0
 }
 
 /// The manifest record of the region crop `tag` on page `page`, cut to `b`:
@@ -1125,12 +1142,12 @@ pub(crate) fn render_routed(
     ocr_regions: bool,
     stored_resolution: bool,
     mode: Option<crate::mode::Mode>,
-) {
+) -> i32 {
     use std::io::Write;
 
     std::fs::create_dir_all(outdir).expect("create outdir");
     let Some(files) = files_of(path) else {
-        return;
+        return 1;
     };
     let mut manifest =
         std::fs::File::create(outdir.join("manifest.jsonl")).expect("create manifest");
@@ -1473,6 +1490,7 @@ pub(crate) fn render_routed(
     if let Some(note) = crate::escalate::jobs::column_note(&tiers, n_columns) {
         say!("{note}");
     }
+    0
 }
 
 /// What `dev render-routed` says on stderr when it wrote `n` table crops
@@ -1941,13 +1959,13 @@ pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
 
 /// Render every page of every document at the VLM scale: page images for a
 /// reader that runs outside `fdoc`.
-pub(crate) fn render_pages(path: &Path, outdir: &Path) {
+pub(crate) fn render_pages(path: &Path, outdir: &Path) -> i32 {
     use hayro::vello_cpu::color::{AlphaColor, Srgb};
     use hayro::{render, RenderCache, RenderSettings};
 
     std::fs::create_dir_all(outdir).expect("create outdir");
     let Some(files) = files_of(path) else {
-        return;
+        return 1;
     };
     let mut n = 0usize;
     for f in &files {
@@ -1990,6 +2008,7 @@ pub(crate) fn render_pages(path: &Path, outdir: &Path) {
         }
     }
     show!("{n} pages -> {}", outdir.display());
+    0
 }
 
 /// Per-stage wall clock over a file or corpus, measured in one process.
@@ -2001,15 +2020,15 @@ pub(crate) fn render_pages(path: &Path, outdir: &Path) {
 /// This runs everything in one process, warms up, and reports the median of
 /// several passes, so a stage's share is readable and a change to one stage
 /// is visible.
-pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
+pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) -> i32 {
     use std::time::{Duration, Instant};
 
     let Some(files) = files_of(path) else {
-        return;
+        return 1;
     };
     if files.is_empty() {
         show!("no PDFs under {}", path.display());
-        return;
+        return 0;
     }
 
     // One pass: extraction timed around the call, stages from the analysis.
@@ -2086,6 +2105,7 @@ pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
         ms(total),
         ms(total / docs)
     );
+    0
 }
 
 #[cfg(test)]

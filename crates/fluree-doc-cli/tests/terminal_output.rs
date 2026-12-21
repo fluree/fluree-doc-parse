@@ -178,6 +178,73 @@ fn a_directory_that_cannot_be_read_is_an_error_escaped() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A `dev` command handed a file that is not there, or a directory that
+/// cannot be read, says so escaped and exits 1 (it panicked, or said it and
+/// exited 0).
+#[test]
+fn a_dev_command_on_what_cannot_be_read_says_it_escaped_and_fails() {
+    let dir = scratch("dev");
+    let missing = dir.join("\u{1b}[31m\u{202e}bad.pdf");
+    for command in [
+        &["dev", "weights"][..],
+        &["dev", "glyphs"],
+        &["dev", "gaps"],
+        &["dev", "timings"],
+    ] {
+        let mut args: Vec<&std::ffi::OsStr> = command.iter().map(|a| a.as_ref()).collect();
+        args.push(missing.as_os_str());
+        let out = fdoc(&dir, &args);
+        let err = assert_escaped(&out.stderr);
+        assert!(!err.contains("panicked"), "{command:?}: {err}");
+        if command[1] == "weights" || command[1] == "glyphs" {
+            assert_eq!(out.status.code(), Some(1), "{command:?}: {out:?}");
+            assert!(
+                err.contains(r"error: cannot read ")
+                    && err.contains(r"\u{1b}[31m\u{202e}bad.pdf: "),
+                "{command:?}: {err}"
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shut = dir.join("d\u{1b}[31mX");
+        std::fs::create_dir_all(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&shut).is_err() {
+            let out_dir = dir.join("out");
+            for args in [
+                vec!["dev".as_ref(), "probe".as_ref(), shut.as_os_str()],
+                vec!["dev".as_ref(), "gaps".as_ref(), shut.as_os_str()],
+                vec!["dev".as_ref(), "leading".as_ref(), shut.as_os_str()],
+                vec!["dev".as_ref(), "timings".as_ref(), shut.as_os_str()],
+                vec![
+                    "dev".as_ref(),
+                    "render-pages".as_ref(),
+                    shut.as_os_str(),
+                    out_dir.as_os_str(),
+                ],
+                vec![
+                    "dev".as_ref(),
+                    "render-routed".as_ref(),
+                    shut.as_os_str(),
+                    out_dir.as_os_str(),
+                ],
+            ] {
+                let out = fdoc(&dir, &args);
+                assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+                let err = assert_escaped(&out.stderr);
+                assert!(
+                    err.contains(r"error: cannot read ") && err.contains(r"d\u{1b}[31mX: "),
+                    "{args:?}: {err}"
+                );
+            }
+        }
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// clap's error quotes the argument it did not expect, and a shell glob
 /// (`fdoc convert *`) puts any file's name there: written escaped, and
 /// without clap's own colours, so nothing on the line is a sequence.
