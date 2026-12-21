@@ -23,10 +23,14 @@
 //! other than a terminal would get them garbled. Escaping is the sink's
 //! business, and this is the sink.
 //!
-//! `print!`, `println!`, `eprint!`, `eprintln!` and `std::io::stderr` are
-//! for this module alone; a test fails on any other use in the crate's
-//! sources. The document a command converts is written to stdout through
-//! `std::io::stdout()`, as it is: escaping it would change what it says.
+//! The `fdoc` binary also writes clap's errors ([`clap_error`]) and every
+//! panic's message ([`install_panic_hook`]) through here.
+//!
+//! `print!`, `println!`, `eprint!`, `eprintln!`, `dbg!` and the names
+//! `stdout` and `stderr` are for this module alone; a test fails on any
+//! other use in the crate's sources, but for the sinks that write a
+//! command's document, as it is (escaping it would change what it says):
+//! `convert`'s output to stdout, `forms`' JSON, the shell completions.
 
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
@@ -34,20 +38,28 @@ use std::io::Write as _;
 /// Whether `c` is written escaped: a control character (C0, DEL, C1), or
 /// one of the invisible format characters that reorder or hide text: the
 /// bidi embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069),
-/// the Arabic letter mark (U+061C), the zero-width space, joiners and
-/// direction marks (U+200B–U+200F), the line and paragraph separators
-/// (U+2028, U+2029) and the byte order mark (U+FEFF).
+/// the Arabic letter mark (U+061C), the Mongolian vowel separator
+/// (U+180E), the zero-width space, joiners and direction marks
+/// (U+200B–U+200F), the line and paragraph separators (U+2028, U+2029),
+/// the word joiner and invisible operators (U+2060–U+2064), the deprecated
+/// shaping and digit controls (U+206A–U+206F), the byte order mark
+/// (U+FEFF), the interlinear annotation marks (U+FFF9–U+FFFB) and the tags
+/// (U+E0000–U+E007F).
 pub(crate) fn is_escaped(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{061C}'
+                | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'
                 | '\u{2029}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
                 | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -102,15 +114,19 @@ fn row(fields: &[&dyn fmt::Display]) -> String {
 }
 
 /// Write `text` to stderr (`stdout` false) or stdout in one write, so that
-/// the lines of parallel jobs do not interleave. Fails as `eprintln!` and
-/// `println!` do: a line fdoc cannot write is not silently dropped.
-fn emit(text: &str, stdout: bool) {
-    let written = if stdout {
+/// the lines of parallel jobs do not interleave.
+fn write(text: &str, stdout: bool) -> std::io::Result<()> {
+    if stdout {
         std::io::stdout().lock().write_all(text.as_bytes())
     } else {
         std::io::stderr().lock().write_all(text.as_bytes())
-    };
-    if let Err(e) = written {
+    }
+}
+
+/// [`write`], failing as `eprintln!` and `println!` do: a line fdoc cannot
+/// write is not silently dropped.
+fn emit(text: &str, stdout: bool) {
+    if let Err(e) = write(text, stdout) {
         let to = if stdout { "stdout" } else { "stderr" };
         panic!("failed printing to {to}: {e}");
     }
@@ -135,14 +151,17 @@ pub(crate) fn show_row(fields: &[&dyn fmt::Display]) {
 /// `value` as one line of JSON, each character [`is_escaped`] names
 /// written as a JSON `\uXXXX` escape, so that the line is as valid JSON
 /// as it is safe on a terminal. `serde_json` escapes the C0 controls
-/// itself, but neither DEL, the C1 controls nor the bidi characters; each
-/// can only be inside a string, where `\uXXXX` means it. All of them are
-/// in the Basic Multilingual Plane: one escape each.
+/// itself, but neither DEL, the C1 controls nor the format characters;
+/// each can only be inside a string, where `\uXXXX` means it. A tag
+/// (U+E0000–U+E007F) is past the Basic Multilingual Plane, and JSON
+/// writes it as its UTF-16 surrogate pair, two escapes.
 fn json_line(value: &serde_json::Value) -> String {
     let mut out = String::new();
     for c in value.to_string().chars() {
         if is_escaped(c) {
-            write!(out, "\\u{:04x}", c as u32).expect("writing to a String");
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(out, "\\u{unit:04x}").expect("writing to a String");
+            }
         } else {
             out.push(c);
         }
@@ -155,6 +174,102 @@ fn json_line(value: &serde_json::Value) -> String {
 /// still JSON ([`json_line`]).
 pub(crate) fn show_json(value: &serde_json::Value) {
     emit(&json_line(value), true);
+}
+
+/// What clap would print for `e`, written as fdoc writes its own lines.
+/// Help and the version go to stdout as clap writes them: they quote
+/// nothing the user typed. An error quotes the arguments, and a file name
+/// a shell glob expanded into them (`fdoc convert *`) is any characters:
+/// it is written one line at a time through [`say`], without clap's
+/// colours. Returns the exit code clap would.
+pub(crate) fn clap_error(e: &clap::Error) -> i32 {
+    match clap_lines(e, std::env::args_os()) {
+        Some(text) => emit(&text, false),
+        None => {
+            let _ = e.print();
+        }
+    }
+    e.exit_code()
+}
+
+/// The lines [`clap_error`] writes to stderr for `e`, the error parsing
+/// `args` gave, escaped each; `None` for what clap writes to stdout (help,
+/// the version).
+///
+/// Not `e.render().to_string()`: it takes every escape sequence out, the
+/// file name's along with clap's colours, and leaves the rest of what the
+/// name holds (a bidi override, a NUL) raw. The arguments are parsed again
+/// without styles, so the text holds nothing but what clap says and what
+/// was typed, and that is escaped.
+fn clap_lines(
+    e: &clap::Error,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<String> {
+    use clap::CommandFactory as _;
+    if !e.use_stderr() {
+        return None;
+    }
+    let plain = crate::cli::Cli::command()
+        .styles(clap::builder::styling::Styles::plain())
+        .try_get_matches_from(args)
+        .err()
+        .filter(|plain| plain.kind() == e.kind());
+    let text = match plain {
+        Some(plain) => plain.render().ansi().to_string(),
+        None => e.render().to_string(),
+    };
+    Some(text.lines().map(|l| line(format_args!("{l}"))).collect())
+}
+
+/// What the panic hook writes: the default hook's first lines, the
+/// message escaped. A panic's message can quote what a file holds (a
+/// reader's assertion, a path), and a panic a reader catches
+/// (`catch_unwind`) has been said by the hook before it is caught.
+fn panic_head(
+    thread: Option<&str>,
+    at: Option<&std::panic::Location<'_>>,
+    payload: &(dyn std::any::Any + Send),
+) -> String {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("Box<dyn Any>");
+    let thread = thread.unwrap_or("<unnamed>");
+    let mut out = match at {
+        Some(at) => line(format_args!("thread '{thread}' panicked at {at}:")),
+        None => line(format_args!("thread '{thread}' panicked:")),
+    };
+    out.push_str(&line(format_args!("{message}")));
+    out
+}
+
+/// Make every panic's message written as [`say`] writes, with a backtrace
+/// where `RUST_BACKTRACE` asks for one, as the default hook does. For the
+/// `fdoc` binary: a process has one hook, and a program that mounts these
+/// commands keeps its own.
+pub(crate) fn install_panic_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    std::panic::set_hook(Box::new(|info| {
+        let mut out = panic_head(
+            std::thread::current().name(),
+            info.location(),
+            info.payload(),
+        );
+        let trace = std::backtrace::Backtrace::capture();
+        if trace.status() == std::backtrace::BacktraceStatus::Captured {
+            for l in trace.to_string().lines() {
+                out.push_str(&line(format_args!("{l}")));
+            }
+        } else if !NOTED.swap(true, Ordering::Relaxed) {
+            out.push_str(&line(format_args!(
+                "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+            )));
+        }
+        // A hook that panicked would abort: a write that fails is dropped.
+        let _ = write(&out, false);
+    }));
 }
 
 /// `eprintln!`, with the line escaped ([`is_escaped`]).
@@ -253,8 +368,10 @@ mod tests {
 
     #[test]
     fn every_invisible_format_character_named_is_escaped() {
-        for c in "\u{7f}\u{85}\u{9b}\u{61c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{2028}\u{2029}\
-                  \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\
+        for c in "\u{7f}\u{85}\u{9b}\u{61c}\u{180e}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
+                  \u{2028}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2061}\u{2062}\
+                  \u{2063}\u{2064}\u{2066}\u{2067}\u{2068}\u{2069}\u{206a}\u{206b}\u{206c}\u{206d}\
+                  \u{206e}\u{206f}\u{feff}\u{fff9}\u{fffa}\u{fffb}\u{e0000}\u{e0001}\u{e0041}\u{e007f}\
                   \r\t"
             .chars()
         {
@@ -264,31 +381,243 @@ mod tests {
         // A character next to them is not: the soft hyphen and a combining
         // accent are shown by a terminal, not acted on.
         assert_eq!(escape("\u{ad}\u{301}"), "\u{ad}\u{301}");
+        // Nor are their neighbours: U+2065 is unassigned, U+FFFC the object
+        // replacement character a terminal shows, U+E0080 past the tags.
+        assert_eq!(
+            escape("\u{2065}\u{fffc}\u{e0080}\u{e0100}"),
+            "\u{2065}\u{fffc}\u{e0080}\u{e0100}"
+        );
+        assert_eq!(escape("\u{e0001}x"), r"\u{e0001}x");
     }
 
     #[test]
     fn a_json_line_is_escaped_and_still_reads_as_the_same_json() {
-        let value = serde_json::json!({ "file": HOSTILE, "plain": PLAIN, "del": "\u{7f}\u{9b}" });
+        let value = serde_json::json!({
+            "file": HOSTILE,
+            "plain": PLAIN,
+            "del": "\u{7f}\u{9b}",
+            "tags": "\u{e0001}\u{e0065}\u{e006e}\u{e007f} flag",
+            "invisible": "\u{2061}\u{180e}\u{fffb}",
+        });
         let out = json_line(&value);
         assert_clean(&out);
         assert_eq!(out.matches('\n').count(), 1);
         let back: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(back, value);
         assert!(out.contains(r"\u202e") && out.contains(r"\u007f"), "{out}");
+        // A tag as JSON writes it, a surrogate pair, not `\ue0001`.
+        assert!(out.contains(r"\udb40\udc01\udb40\udc65"), "{out}");
+        assert!(!out.contains(r"\ue00"), "{out}");
         for name in PLAIN {
             assert!(out.contains(&serde_json::to_string(name).unwrap()), "{out}");
         }
     }
 
-    /// `print!`, `println!`, `eprint!`, `eprintln!` and `std::io::stderr`
-    /// outside this module would print a file's names unescaped: any use of
-    /// them in the crate's sources fails here.
+    #[test]
+    fn a_panic_is_said_as_the_default_hook_says_it_its_message_escaped() {
+        let at = std::panic::Location::caller();
+        let message: Box<dyn std::any::Any + Send> =
+            Box::new(format!("cannot read d{HOSTILE}: Permission denied"));
+        let out = panic_head(Some("main"), Some(at), message.as_ref());
+        assert_eq!(
+            out,
+            format!(
+                "thread 'main' panicked at {at}:\ncannot read d{HOSTILE_SHOWN}: Permission denied\n"
+            )
+        );
+        let fixed: Box<dyn std::any::Any + Send> = Box::new("plain");
+        assert_eq!(
+            panic_head(None, None, fixed.as_ref()),
+            "thread '<unnamed>' panicked:\nplain\n"
+        );
+    }
+
+    #[test]
+    fn a_clap_error_quoting_an_argument_is_written_escaped_without_colour() {
+        use clap::Parser as _;
+        let arg = "--\u{1b}[31mRED\u{1b}]0;pwned\u{7}.txt";
+        let args = ["fdoc", "convert", arg, "\u{202e}x\0"];
+        let e = crate::cli::Cli::try_parse_from(args).unwrap_err();
+        let out = clap_lines(&e, args.map(Into::into)).expect("an error goes to stderr");
+        assert_clean(&out.replace('\n', ""));
+        assert!(
+            out.contains(r"'--\u{1b}[31mRED\u{1b}]0;pwned\u{7}.txt'"),
+            "{out}"
+        );
+        assert!(out.starts_with("error: unexpected argument"), "{out}");
+        // Help is clap's to write, to stdout.
+        let help = crate::cli::Cli::try_parse_from(["fdoc", "--help"]).unwrap_err();
+        assert!(clap_lines(&help, ["fdoc", "--help"].map(Into::into)).is_none());
+    }
+
+    /// `text` with its comments, string literals and character literals
+    /// blanked (their newlines kept, so lines keep their numbers): what is
+    /// left is code. Lifetimes (`'a`) are code.
+    fn code_of(text: &str) -> String {
+        let c: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let blank = |out: &mut String, s: &[char]| {
+            out.extend(s.iter().map(|&ch| if ch == '\n' { '\n' } else { ' ' }));
+        };
+        let mut i = 0;
+        while i < c.len() {
+            let rest = &c[i..];
+            let ident_before = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_');
+            let end = if rest.starts_with(&['/', '/']) {
+                // A line comment, doc comments too.
+                i + rest.iter().position(|&ch| ch == '\n').unwrap_or(rest.len())
+            } else if rest.starts_with(&['/', '*']) {
+                let (mut depth, mut j) = (0usize, i);
+                while j < c.len() {
+                    if c[j..].starts_with(&['/', '*']) {
+                        depth += 1;
+                        j += 2;
+                    } else if c[j..].starts_with(&['*', '/']) {
+                        depth -= 1;
+                        j += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        j += 1;
+                    }
+                }
+                j
+            } else if !ident_before
+                && (rest.starts_with(&['r', '"'])
+                    || rest.starts_with(&['r', '#'])
+                    || rest.starts_with(&['b', 'r', '"'])
+                    || rest.starts_with(&['b', 'r', '#']))
+                && rest
+                    .iter()
+                    .skip_while(|&&ch| ch == 'b' || ch == 'r')
+                    .find(|&&ch| ch != '#')
+                    == Some(&'"')
+            {
+                let open = rest.iter().position(|&ch| ch == '"').unwrap();
+                let hashes = rest[..open].iter().filter(|&&ch| ch == '#').count();
+                let mut close = vec!['"'];
+                close.extend(std::iter::repeat_n('#', hashes));
+                let mut j = i + open + 1;
+                while j < c.len() && !c[j..].starts_with(&close) {
+                    j += 1;
+                }
+                (j + close.len()).min(c.len())
+            } else if rest[0] == '"' {
+                let mut j = i + 1;
+                while j < c.len() && c[j] != '"' {
+                    j += if c[j] == '\\' { 2 } else { 1 };
+                }
+                (j + 1).min(c.len())
+            } else if rest[0] == '\'' && rest.get(1) == Some(&'\\') {
+                // `'\n'`, `'\''`, `'\u{1b}'`.
+                let mut j = i + 3;
+                while j < c.len() && c[j] != '\'' {
+                    j += 1;
+                }
+                (j + 1).min(c.len())
+            } else if rest[0] == '\'' && rest.get(2) == Some(&'\'') {
+                i + 3
+            } else {
+                out.push(rest[0]);
+                i += 1;
+                continue;
+            };
+            blank(&mut out, &c[i..end]);
+            i = end;
+        }
+        out
+    }
+
+    /// The sinks that write a command's document to stdout, as it is: the
+    /// number of times each file names `stdout`.
+    const DOCUMENT_SINKS: &[(&str, usize)] = &[
+        // `Rendered::write_to` for `-o -`, and `write_out` without `-o`.
+        ("commands/convert.rs", 2),
+        // The AcroForm fields, as JSON.
+        ("commands/forms.rs", 1),
+        // The shell completion script.
+        ("commands/completions.rs", 1),
+    ];
+
+    /// Where `code` (as [`code_of`] leaves it) prints past this module: each
+    /// line naming `print!`, `println!`, `eprint!`, `eprintln!` or `dbg!`
+    /// with any brackets, or `stderr`, or `stdout` past the `sinks` it may
+    /// (not as a field or a method: `output.stdout`).
+    /// A name is a whole identifier, so `std::io::stderr`, a `use` of it
+    /// and `let err = std::io::stderr;` are all seen.
+    fn bypasses(code: &str, mut sinks: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (n, l) in code.lines().enumerate() {
+            let chars: Vec<char> = l.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+                if !ident(chars[i]) || (i > 0 && ident(chars[i - 1])) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < chars.len() && ident(chars[i]) {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                let bang = chars[i..].iter().find(|ch| !ch.is_whitespace()) == Some(&'!');
+                // `output.stdout`, `command.stdout(..)`: a field or a
+                // method of something else, not the process's stream.
+                let member =
+                    chars[..start].iter().rev().find(|ch| !ch.is_whitespace()) == Some(&'.');
+                let bad = match word.as_str() {
+                    "print" | "println" | "eprint" | "eprintln" | "dbg" => bang,
+                    "stderr" | "Stderr" => !member,
+                    "stdout" | "Stdout" if !member => {
+                        let over = sinks == 0;
+                        sinks = sinks.saturating_sub(1);
+                        over
+                    }
+                    _ => false,
+                };
+                if bad && found.last() != Some(&(n + 1)) {
+                    found.push(n + 1);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_scan_sees_code_and_not_text() {
+        let code = code_of(
+            "let a = \"// eprintln!(x)\"; eprintln!{\"{a}\"};\n\
+             /* println!(\"y\") /* nested */ stdout() */ let b = '\"';\n\
+             let err = std::io::stderr; // print!(\"z\")\n\
+             let s = r#\"dbg!(\"q\")\"#; fn f<'a>(x: &'a str) {}\n\
+             std :: io :: stdout().lock(); print ! (\"w\");\n",
+        );
+        assert_eq!(bypasses(&code, 0), [1, 3, 5]);
+        assert_eq!(bypasses(&code, 1), [1, 3, 5]);
+        assert!(!code.contains("dbg") && code.contains("fn f<'a>(x: &'a str)"));
+        assert_eq!(
+            bypasses(
+                "say!(\"{x}\"); show_row(&[]); my_stdout_count = o.stdout.len();",
+                0
+            ),
+            [] as [usize; 0]
+        );
+    }
+
+    /// A line printed past this module would print a file's names
+    /// unescaped: any such line in the crate's sources fails here
+    /// ([`bypasses`]). What the scan cannot see: a handle on stdout one of
+    /// the document sinks passes on and something else writes a message
+    /// to, a terminal reached another way (`/dev/tty`, a raw file
+    /// descriptor), a macro defined outside the crate that prints, and what
+    /// the crate's dependencies print themselves.
     #[test]
     fn nothing_prints_to_a_terminal_but_this_module() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![src.clone()];
         let mut found = Vec::new();
-        let raw = ["print!(", "println!(", "eprint!(", "eprintln!(", "stderr()"];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -296,32 +625,28 @@ mod tests {
                     stack.push(path);
                     continue;
                 }
-                if path.extension().is_none_or(|x| x != "rs") || path.ends_with("src/term.rs") {
+                let rel = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.extension().is_none_or(|x| x != "rs") || rel == "term.rs" {
                     continue;
                 }
+                let sinks = DOCUMENT_SINKS
+                    .iter()
+                    .find(|(file, _)| *file == rel)
+                    .map_or(0, |(_, n)| *n);
                 let text = std::fs::read_to_string(&path).unwrap();
-                for (n, l) in text.lines().enumerate() {
-                    let code = l.split("//").next().unwrap_or_default();
-                    // `print!(` is in `eprint!(`: a match counts only
-                    // where no letter or underscore of a longer name
-                    // comes before it.
-                    let raw_use = raw.iter().any(|m| {
-                        code.match_indices(m).any(|(i, _)| {
-                            !code[..i]
-                                .chars()
-                                .next_back()
-                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                        })
-                    });
-                    if raw_use {
-                        found.push(format!("{}:{}: {}", path.display(), n + 1, l.trim()));
-                    }
+                for n in bypasses(&code_of(&text), sinks) {
+                    let l = text.lines().nth(n - 1).unwrap_or_default();
+                    found.push(format!("src/{rel}:{n}: {}", l.trim()));
                 }
             }
         }
         assert!(
             found.is_empty(),
-            "write through term::say!/show!/show_row instead:\n{}",
+            "write through term::say!/show!/show_row/show_json instead:\n{}",
             found.join("\n")
         );
     }

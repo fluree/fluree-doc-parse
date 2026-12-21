@@ -504,10 +504,10 @@ pub fn set(path: &Path, key: &str, value: Value) -> Result<(), String> {
     // A value the config would not load with is refused, the file left as
     // it was: written, it would stop every run that reads the config.
     let text = doc.to_string();
-    toml::from_str::<Config>(&text).map_err(|e| {
-        let why = toml_error(path.display(), &text, e.message(), e.span());
-        format!("{key} not set: {why}")
-    })?;
+    // Why alone: a line and column would be in the text as edited, which
+    // is not the file, and the key is what the user gave.
+    toml::from_str::<Config>(&text)
+        .map_err(|e| format!("{key} not set: {}", e.message().trim_end()))?;
     write(path, &text)
 }
 
@@ -695,6 +695,24 @@ mod tests {
         assert!(!c.escalation.on_column_doubt);
         let c: Config = toml::from_str("[escalation]\non_column_doubt = true\n").unwrap();
         assert!(c.escalation.on_column_doubt);
+    }
+
+    #[test]
+    fn a_value_the_config_would_not_read_with_is_refused_by_its_key() {
+        let tmp = std::env::temp_dir().join(format!("fdoc-cfg-refused-{}", std::process::id()));
+        let path = tmp.join(CONFIG_FILE);
+        let _ = fs::remove_dir_all(&tmp);
+        let e = set(
+            &path,
+            "escalation.on_column_doubt",
+            Value::Str("yes".into()),
+        )
+        .unwrap_err();
+        // No line or column: they would be in the text as edited, not the file.
+        assert!(e.starts_with("escalation.on_column_doubt not set: "), "{e}");
+        assert!(!e.contains("line ") && !e.contains('\n'), "{e}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

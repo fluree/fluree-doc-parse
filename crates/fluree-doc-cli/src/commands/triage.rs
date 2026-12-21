@@ -47,7 +47,14 @@ pub fn run(path: &Path, mode: Option<crate::mode::Mode>) -> i32 {
         // Directory expansion now yields every readable format, and a deck
         // or a memo is not a triage failure — it simply has no pages to
         // route.
-        sources_in(path)
+        let found = match sources_in(path) {
+            Ok(found) => found,
+            Err(e) => {
+                say!("error: {e}");
+                return 1;
+            }
+        };
+        found
             .into_iter()
             .filter(|p| {
                 p.extension()

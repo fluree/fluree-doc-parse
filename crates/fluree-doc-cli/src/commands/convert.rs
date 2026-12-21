@@ -211,12 +211,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         let mut v = Vec::new();
         for input in &args.inputs {
             if input.is_dir() {
-                let mut found = common::sources_in(input);
-                found.extend(
-                    common::records_in(input, plan.is_some())
-                        .into_iter()
-                        .filter(not_the_plan),
-                );
+                let listed = common::sources_in(input).and_then(|mut found| {
+                    let records = common::records_in(input, plan.is_some())?;
+                    found.extend(records.into_iter().filter(not_the_plan));
+                    Ok(found)
+                });
+                let mut found = match listed {
+                    Ok(found) => found,
+                    Err(e) => {
+                        say!("error: {e}");
+                        return 1;
+                    }
+                };
                 found.sort();
                 v.extend(found);
             } else {
@@ -282,10 +288,13 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             .iter()
             .filter(|input| input.is_dir())
             .map(|dir| {
-                common::records_in(dir, true)
-                    .iter()
-                    .filter(|p| fluree_doc_read::Hint::named(p).names_a_record())
-                    .count()
+                // Read once already, above, where an error stopped the run.
+                common::records_in(dir, true).map_or(0, |found| {
+                    found
+                        .iter()
+                        .filter(|p| fluree_doc_read::Hint::named(p).names_a_record())
+                        .count()
+                })
             })
             .sum(),
     };

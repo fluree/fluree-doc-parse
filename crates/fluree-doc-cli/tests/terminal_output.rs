@@ -35,7 +35,18 @@ fn fdoc(dir: &Path, args: &[&std::ffi::OsStr]) -> Output {
 /// reach it from a file.
 fn acted_on(c: char) -> bool {
     c.is_control() && c != '\n'
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{61C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
 }
 
 fn assert_escaped(stream: &[u8]) -> String {
@@ -43,6 +54,13 @@ fn assert_escaped(stream: &[u8]) -> String {
     let text = String::from_utf8(stream.to_vec()).unwrap();
     assert!(!text.chars().any(acted_on), "{text:?}");
     text
+}
+
+/// [`assert_escaped`] for rows whose columns tabs separate.
+fn assert_escaped_rows(stream: &[u8]) -> String {
+    let cells: Vec<u8> = stream.iter().copied().filter(|&b| b != b'\t').collect();
+    assert_escaped(&cells);
+    String::from_utf8(stream.to_vec()).unwrap()
 }
 
 /// The fuzz seed's EPUB, its first chapter given one more image, at `src`.
@@ -100,6 +118,109 @@ fn an_epub_image_path_is_warned_about_escaped() {
             "{err}"
         );
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An image the book names outside it (a climbing path, a URL) is not read
+/// and is said as the file names it: not percent-decoded, but the page's
+/// own characters, a bidi override and a C1 control among them.
+#[test]
+fn an_image_outside_the_book_is_warned_about_escaped() {
+    let dir = scratch("epub-outside");
+    let input = dir.join("book.epub");
+    let book = epub_with_image("../../../\u{202e}gnp.exe\u{85}x.png");
+    std::fs::write(&input, book).unwrap();
+    let out = fdoc(&dir, &["convert".as_ref(), input.as_os_str()]);
+    assert!(out.status.success(), "{out:?}");
+    let err = assert_escaped(&out.stderr);
+    assert!(
+        err.lines().any(|l| l.starts_with("warning: book_")
+            && l.ends_with(r": ../../../\u{202e}gnp.exe\u{85}x.png (outside the file)")),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A directory that cannot be read is an error that names it, escaped,
+/// where it was a panic the default hook printed raw.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_read_is_an_error_escaped() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("unreadable");
+    let shut = dir.join("d\u{1b}[31mX\u{202e}");
+    std::fs::create_dir_all(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway: nothing to test there.
+    if std::fs::read_dir(&shut).is_err() {
+        let out_dir = dir.join("out");
+        for args in [
+            vec![
+                "convert".as_ref(),
+                shut.as_os_str(),
+                "--out-dir".as_ref(),
+                out_dir.as_os_str(),
+            ],
+            vec!["triage".as_ref(), shut.as_os_str()],
+        ] {
+            let out = fdoc(&dir, &args);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let err = assert_escaped(&out.stderr);
+            assert!(!err.contains("panicked"), "{err}");
+            assert!(
+                err.lines().any(|l| l.starts_with("error: cannot read ")
+                    && l.contains(r"d\u{1b}[31mX\u{202e}: ")),
+                "{err}"
+            );
+        }
+    }
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// clap's error quotes the argument it did not expect, and a shell glob
+/// (`fdoc convert *`) puts any file's name there: written escaped, and
+/// without clap's own colours, so nothing on the line is a sequence.
+#[test]
+fn an_argument_clap_does_not_expect_is_quoted_escaped() {
+    let dir = scratch("clap");
+    let arg = "--\u{1b}[31mRED\u{1b}]0;pwned\u{7}\u{202e}.txt";
+    let out = fdoc(&dir, &["convert".as_ref(), arg.as_ref()]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = assert_escaped(&out.stderr);
+    assert!(
+        err.starts_with(
+            r"error: unexpected argument '--\u{1b}[31mRED\u{1b}]0;pwned\u{7}\u{202e}.txt' found"
+        ),
+        "{err}"
+    );
+    // On a terminal clap would colour, and pass the name's sequences on:
+    // run under a pseudo-terminal where `script` is there to make one.
+    let script = Command::new("script")
+        .args([
+            "-qec",
+            r#"exec "$FDOC_BIN" convert "$FDOC_ARG""#,
+            "/dev/null",
+        ])
+        .env("FDOC_BIN", env!("CARGO_BIN_EXE_fdoc"))
+        .env("FDOC_ARG", arg)
+        .env("FDOC_HOME", dir.join("home"))
+        .env_remove("NO_COLOR")
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .output();
+    if let Some(out) = script.ok().filter(|o| !o.stdout.is_empty()) {
+        // The terminal's own line ends are CR LF.
+        let seen: Vec<u8> = out.stdout.into_iter().filter(|&b| b != b'\r').collect();
+        let text = assert_escaped(&seen);
+        assert!(
+            text.contains(r"'--\u{1b}[31mRED\u{1b}]0;pwned\u{7}\u{202e}.txt'"),
+            "{text}"
+        );
+    }
+    // Help is clap's, coloured or not, and quotes nothing typed.
+    let out = fdoc(&dir, &["--help".as_ref()]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("convert"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -175,6 +296,85 @@ fn a_triage_row_names_its_file_escaped() {
             .any(|l| l.starts_with("C:\\Docs\\Été 年度\tdeterministic\t")),
         "{rows:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A bar chart with its labels set small around the bars, under three
+/// lines of prose: a page whose text is mostly inside its drawing, so that
+/// `triage` reports a `FIGURE` (and a `COLUMN`) row.
+fn chart() -> Vec<u8> {
+    let mut content = String::new();
+    for (i, l) in [
+        "The regional results for the year are shown in the chart below.",
+        "Each bar gives the orders booked in one region, in thousands.",
+        "Growth was strongest in the north and the west this year.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        content += &format!("BT /F1 11 Tf 72 {} Td ({l}) Tj ET\n", 720 - i * 16);
+    }
+    let bars = ["North", "South", "East", "West", "Centre", "Coast"];
+    for (i, (name, v)) in bars.iter().zip([120, 80, 150, 60, 100, 130]).enumerate() {
+        let x = 100 + i * 50;
+        content += &format!("0.3 0.4 0.8 rg {x} 300 30 {v} re f\n");
+        content += &format!("BT /F1 7 Tf {x} {} Td ({v} units) Tj ET\n", 304 + v);
+        content += &format!("BT /F1 7 Tf {x} 290 Td ({name}) Tj ET\n");
+        content += &format!("BT /F1 7 Tf {x} 281 Td (FY{}) Tj ET\n", 2020 + i);
+    }
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    common::pdf(&[(612.0, 792.0)], &content, font, &[])
+}
+
+/// Each kind of row `triage` writes names its file in its first column,
+/// escaped: tables, headings and columns in doubt, a figure holding the
+/// text, the crops the model would read, a page routed.
+#[test]
+fn every_kind_of_triage_row_names_its_file_escaped() {
+    let dir = scratch("triage-kinds");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = "\u{1b}[2J\u{202e}x\ty";
+    let shown = r"\u{1b}[2J\u{202e}x\ty";
+    let inputs: [(&str, Vec<u8>, &[&str]); 4] = [
+        (
+            "table",
+            std::fs::read(root.join("eval/tables/fixtures/probe-bands.pdf")).unwrap(),
+            &["TABLE", "CROPS"],
+        ),
+        (
+            "heading",
+            std::fs::read(root.join("eval/tables/fixtures/w1-d015.pdf")).unwrap(),
+            &["HEADING"],
+        ),
+        (
+            "scan",
+            std::fs::read(root.join("eval/tough/fixtures/ocr-tight-words-table.pdf")).unwrap(),
+            &["ROUTE", "CROPS"],
+        ),
+        ("chart", chart(), &["FIGURE", "COLUMN"]),
+    ];
+    for (what, pdf, kinds) in inputs {
+        let input = dir.join(format!("{name}{what}.pdf"));
+        std::fs::write(&input, pdf).unwrap();
+        let out = fdoc(
+            &dir,
+            &[
+                "triage".as_ref(),
+                input.as_os_str(),
+                "--mode".as_ref(),
+                "vlm".as_ref(),
+            ],
+        );
+        assert!(out.status.success(), "{out:?}");
+        let rows = assert_escaped_rows(&out.stdout);
+        for kind in kinds {
+            assert!(
+                rows.lines()
+                    .any(|l| l.starts_with(&format!("{shown}{what}\t{kind}\t"))),
+                "{what}: no {kind} row in {rows}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

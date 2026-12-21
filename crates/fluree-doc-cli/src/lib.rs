@@ -14,6 +14,21 @@ pub mod config;
 pub(crate) mod escalate;
 pub mod mode;
 
+/// The `fdoc` binary: parse the command line, run the command, and return
+/// the exit code. Every panic's message and clap's errors are written
+/// escaped, as the commands' own lines are: an error quotes the arguments,
+/// and a shell glob (`fdoc convert *`) puts file names nobody typed in
+/// them. A program that mounts the commands calls [`commands::run`] and
+/// keeps its own panic hook.
+pub fn fdoc_main() -> i32 {
+    use clap::Parser;
+    term::install_panic_hook();
+    match cli::Cli::try_parse() {
+        Ok(cli) => commands::run(cli),
+        Err(e) => term::clap_error(&e),
+    }
+}
+
 /// The reader `convert` sends a file named `name` holding `data` to, as
 /// `fluree_doc_read::detect` names it, and then where a file of that kind
 /// goes (`"Record"`, `"XmlDocument(Xhtml)"`, or `"Kind"` for the reader of

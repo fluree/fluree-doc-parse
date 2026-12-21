@@ -1,7 +1,7 @@
 //! `fdoc render` — pages as PNG, in the space the output's coordinates use.
 
-use crate::commands::common::sources_in;
-use std::path::{Path, PathBuf};
+use crate::commands::common::files_of;
+use std::path::Path;
 
 pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -> i32 {
     if !(scale.is_finite() && scale > 0.0) {
@@ -20,10 +20,8 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
         say!("error: {}: {e}", outdir.display());
         return 1;
     }
-    let files: Vec<PathBuf> = if path.is_dir() {
-        sources_in(path)
-    } else {
-        vec![path.to_path_buf()]
+    let Some(files) = files_of(path) else {
+        return 1;
     };
     let (mut written, mut failed) = (0usize, 0usize);
     for f in &files {
