@@ -1,0 +1,6 @@
+# Dependency resolution keeps to versions whose own `rust-version` this
+# workspace's MSRV meets (see `rust-version` in Cargo.toml), so a `cargo
+# update` run on the pinned, newer toolchain does not pick a release the
+# `msrv` CI job would then refuse.
+[resolver]
+incompatible-rust-versions = "fallback"

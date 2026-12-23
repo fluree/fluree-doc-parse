@@ -7,14 +7,20 @@
 
 #![allow(clippy::too_many_lines)]
 
-use crate::commands::common::{opts_for, sources_in, VLM_RENDER_SCALE};
+use crate::commands::common::{files_of, opts_for, sources_in, VLM_RENDER_SCALE};
 use fluree_doc_pdf::{
     block, dedup, extract_file, furniture, heading, line, outline, overlay, rule, PageText,
 };
 use std::path::{Path, PathBuf};
 
-pub(crate) fn probe(dir: &Path) {
-    let files = sources_in(dir);
+pub(crate) fn probe(dir: &Path) -> i32 {
+    let files = match sources_in(dir) {
+        Ok(files) => files,
+        Err(e) => {
+            say!("error: {e}");
+            return 1;
+        }
+    };
     let (mut pages, mut glyphs, mut uni, mut boxed) = (0usize, 0usize, 0usize, 0usize);
     let (mut deduped, mut lig_raw, mut lig_norm) = (0usize, 0usize, 0usize);
     let (mut errors, mut panics) = (Vec::new(), Vec::new());
@@ -43,45 +49,46 @@ pub(crate) fn probe(dir: &Path) {
     }
     let secs = t0.elapsed().as_secs_f64();
 
-    println!(
+    show!(
         "=== fdoc probe: {} PDFs in {} ===",
         files.len(),
         dir.display()
     );
-    println!(
+    show!(
         "T0.1 parsed ok        : {}/{}",
         files.len() - errors.len() - panics.len(),
         files.len()
     );
-    println!("T0.2 PANICS           : {}", panics.len());
-    println!(
+    show!("T0.2 PANICS           : {}", panics.len());
+    show!(
         "T0.5 throughput       : {:.1} pages/s ({:.2} ms/page)",
         pages as f64 / secs,
         1000.0 * secs / pages.max(1) as f64
     );
-    println!();
-    println!("     pages / glyphs   : {pages} / {glyphs}");
-    println!(
+    show!();
+    show!("     pages / glyphs   : {pages} / {glyphs}");
+    show!(
         "T1.1 unicode rate     : {:.3}%",
         100.0 * uni as f64 / glyphs.max(1) as f64
     );
-    println!(
+    show!(
         "     glyphs with bbox : {:.3}%  (remainder is whitespace: no outline)",
         100.0 * boxed as f64 / glyphs.max(1) as f64
     );
-    println!("T1.4 ligatures raw    : {lig_raw}");
-    println!("T1.4 ligatures read   : {lig_norm}   <- must be 0");
-    println!("T1.5 faux-bold removed: {deduped}");
+    show!("T1.4 ligatures raw    : {lig_raw}");
+    show!("T1.4 ligatures read   : {lig_norm}   <- must be 0");
+    show!("T1.5 faux-bold removed: {deduped}");
     for e in &errors {
-        println!("  ERROR {e}");
+        show!("  ERROR {e}");
     }
     for p in &panics {
-        println!("  PANIC {p}");
+        show!("  PANIC {p}");
     }
 
     if !panics.is_empty() || lig_norm > 0 {
         std::process::exit(1);
     }
+    0
 }
 
 fn is_lig(c: &char) -> bool {
@@ -115,7 +122,7 @@ pub(crate) fn find(pdf: &Path, needle: &str) {
                 .iter()
                 .map(|r| serde_json::json!({"x": r.x0, "y": r.y0, "w": r.width(), "h": r.height()}))
                 .collect();
-            println!(
+            show!(
                 "page {:<3} norm_off {:<6} {}",
                 p.index,
                 i,
@@ -123,7 +130,7 @@ pub(crate) fn find(pdf: &Path, needle: &str) {
             );
         }
     }
-    println!("{total} match(es) for {needle:?}");
+    show!("{total} match(es) for {needle:?}");
 }
 
 /// Dump assembled lines — the first layout pass.
@@ -147,7 +154,7 @@ pub(crate) fn lines(pdf: &Path, page: Option<usize>) {
                 } else {
                     format!(" [{}deg]", l.rotation_bucket)
                 };
-                println!(
+                show!(
                     "  y={:7.1} x={:7.1} sz={:5.1}{}  {}",
                     l.bbox.y0,
                     l.bbox.x0,
@@ -158,17 +165,15 @@ pub(crate) fn lines(pdf: &Path, page: Option<usize>) {
             }
         }
     }
-    println!("{n_lines} lines ({n_rot} rotated)");
+    show!("{n_lines} lines ({n_rot} rotated)");
 }
 
 /// Histogram of horizontal gaps between consecutive glyphs sharing a baseline,
 /// normalized by font size. Used to set the word-space and block-split
 /// thresholds from data rather than by eye (defects L1/L2 in eval/TEST_PLAN.md).
-pub(crate) fn gaps(target: &Path) {
-    let files: Vec<PathBuf> = if target.is_dir() {
-        sources_in(target)
-    } else {
-        vec![target.to_path_buf()]
+pub(crate) fn gaps(target: &Path) -> i32 {
+    let Some(files) = files_of(target) else {
+        return 1;
     };
     // Buckets of 0.05 font-size units, up to 5.0.
     let mut hist = vec![0usize; 100];
@@ -246,12 +251,13 @@ pub(crate) fn gaps(target: &Path) {
     }
 
     let total: usize = hist.iter().sum::<usize>() + over;
-    println!(
+    show!(
         "gap distribution over {} file(s), {} adjacent-glyph pairs",
         files.len(),
         total
     );
-    println!("(gap measured edge-to-edge, normalized by font size)\n");
+    show!("(gap measured edge-to-edge, normalized by font size)");
+    show!();
     let max = *hist.iter().max().unwrap_or(&1);
     let mut cum = 0usize;
     for (i, &n) in hist.iter().enumerate() {
@@ -262,7 +268,7 @@ pub(crate) fn gaps(target: &Path) {
         let lo = i as f64 * 0.05;
         let bar = "#".repeat((n * 60 / max.max(1)).min(60));
         if n * 200 > max || i < 20 {
-            println!(
+            show!(
                 "  {:>4.2}-{:<4.2} {:>7} {:>5.1}% cum{:>5.1}% {}",
                 lo,
                 lo + 0.05,
@@ -273,11 +279,12 @@ pub(crate) fn gaps(target: &Path) {
             );
         }
     }
-    println!(
+    show!(
         "  >5.00      {:>7} {:>5.1}%",
         over,
         100.0 * over as f64 / total as f64
     );
+    0
 }
 
 /// Print the measured gap around a specific character pair, to diagnose a
@@ -299,12 +306,12 @@ pub(crate) fn pair(pdf: &Path, needle: &str) {
             if gl[i..i + n.len()] != n[..] {
                 continue;
             }
-            println!("page {} at glyph {}:", p.index, i);
+            show!("page {} at glyph {}:", p.index, i);
             for j in i..i + n.len() - 1 {
                 let (a, b) = (&p.glyphs[j], &p.glyphs[j + 1]);
                 let fs = a.font_size.max(b.font_size).max(1.0) as f64;
                 match (a.bbox, b.bbox) {
-                    (Some(ba), Some(bb)) => println!(
+                    (Some(ba), Some(bb)) => show!(
                         "   {:?}->{:?}  gap={:.4} fs-units (raw {:.2}, fs {:.1})",
                         a.text,
                         b.text,
@@ -312,7 +319,7 @@ pub(crate) fn pair(pdf: &Path, needle: &str) {
                         bb.x0 - ba.x1,
                         fs
                     ),
-                    _ => println!(
+                    _ => show!(
                         "   {:?}->{:?}  *** one has NO BBOX (a={} b={}) origins {:.2} -> {:.2}",
                         a.text,
                         b.text,
@@ -326,7 +333,7 @@ pub(crate) fn pair(pdf: &Path, needle: &str) {
             return;
         }
     }
-    println!("not found: {needle:?}");
+    show!("not found: {needle:?}");
 }
 
 /// Report detected page furniture. T2.7 in eval/TEST_PLAN.md.
@@ -349,7 +356,7 @@ pub(crate) fn furn(pdf: &Path) {
         let t: String = text.chars().take(66).collect();
         *seen.entry((format!("{kind:?}"), t)).or_default() += 1;
     }
-    println!(
+    show!(
         "{} pages, {} lines removed as furniture",
         doc.pages.len(),
         a.furniture_removed
@@ -357,11 +364,11 @@ pub(crate) fn furn(pdf: &Path) {
     let mut rows: Vec<_> = seen.into_iter().collect();
     rows.sort_by_key(|((k, _), n)| (k.clone(), std::cmp::Reverse(*n)));
     for ((kind, text), n) in rows.iter().filter(|(_, n)| *n > 1) {
-        println!("  {:<11} x{:<4} {:?}", kind, n, text);
+        show!("  {:<11} x{:<4} {:?}", kind, n, text);
     }
     let singles = rows.iter().filter(|(_, n)| *n == 1).count();
     if singles > 0 {
-        println!("  ({singles} more seen once)");
+        show!("  ({singles} more seen once)");
     }
     let with: Vec<(usize, &str)> = a
         .folios
@@ -373,14 +380,14 @@ pub(crate) fn furn(pdf: &Path) {
     distinct.sort_unstable();
     distinct.dedup();
     if with.is_empty() {
-        println!("no folio: no page-number line covers enough pages");
+        show!("no folio: no page-number line covers enough pages");
     } else {
         let sample: Vec<String> = with
             .iter()
             .take(4)
             .map(|(i, f)| format!("p{} {f:?}", i + 1))
             .collect();
-        println!(
+        show!(
             "folio on {} of {} pages ({} distinct): {}{}",
             with.len(),
             doc.pages.len(),
@@ -397,18 +404,16 @@ pub(crate) fn furn(pdf: &Path) {
             .map(|(i, _)| format!("p{}", i + 1))
             .collect();
         if !missing.is_empty() {
-            println!("  none on {}", missing.join(" "));
+            show!("  none on {}", missing.join(" "));
         }
     }
 }
 
 /// Histogram of vertical gaps between consecutive lines, normalized by font
 /// size. Used to separate intra-paragraph leading from paragraph breaks.
-pub(crate) fn leading(target: &Path) {
-    let files: Vec<PathBuf> = if target.is_dir() {
-        sources_in(target)
-    } else {
-        vec![target.to_path_buf()]
+pub(crate) fn leading(target: &Path) -> i32 {
+    let Some(files) = files_of(target) else {
+        return 1;
     };
     let mut hist = vec![0usize; 120];
     let mut over = 0usize;
@@ -448,7 +453,7 @@ pub(crate) fn leading(target: &Path) {
     }
     let total: usize = hist.iter().sum::<usize>() + over;
     let max = *hist.iter().max().unwrap_or(&1);
-    println!(
+    show!(
         "line-to-line vertical distance over {} file(s), {} pairs",
         files.len(),
         total
@@ -460,7 +465,7 @@ pub(crate) fn leading(target: &Path) {
             continue;
         }
         let lo = i as f64 * 0.05;
-        println!(
+        show!(
             "  {:>4.2}-{:<4.2} {:>7} {:>5.1}% cum{:>5.1}% {}",
             lo,
             lo + 0.05,
@@ -470,11 +475,12 @@ pub(crate) fn leading(target: &Path) {
             "#".repeat((n * 55 / max.max(1)).min(55))
         );
     }
-    println!(
+    show!(
         "  >6.00      {:>7} {:>5.1}%",
         over,
         100.0 * over as f64 / total as f64
     );
+    0
 }
 
 /// Dump the link annotations and the text each one covers.
@@ -487,7 +493,7 @@ pub(crate) fn links(pdf: &Path) {
     let raw = fluree_doc_pdf::open(data).expect("parse");
     let links = fluree_doc_pdf::link::extract(&raw);
     if links.is_empty() {
-        println!("(no link annotations in this document)");
+        show!("(no link annotations in this document)");
         return;
     }
     let mut doc = fluree_doc_pdf::extract_pdf(&raw).expect("extract");
@@ -501,9 +507,9 @@ pub(crate) fn links(pdf: &Path) {
         .flatten()
         .filter(|l| l.span().is_some())
         .count();
-    println!("{} link annotation(s)", links.len());
+    show!("{} link annotation(s)", links.len());
     for l in links.iter().take(60) {
-        println!(
+        show!(
             "  p{} [{:.0},{:.0},{:.0},{:.0}] {}",
             l.page,
             l.bbox.x0,
@@ -519,18 +525,19 @@ pub(crate) fn links(pdf: &Path) {
         );
     }
     if links.len() > 60 {
-        println!("  … {} more", links.len() - 60);
+        show!("  … {} more", links.len() - 60);
     }
-    println!("\nanchors located in element text: {resolved}");
+    show!();
+    show!("anchors located in element text: {resolved}");
     for e in &a.elements {
         let Some(ls) = &e.links else { continue };
         for l in ls {
             match l.span() {
                 Some((b, end)) => {
                     let anchor: String = e.text.chars().skip(b).take(end - b).collect();
-                    println!("  p{} \"{anchor}\" -> {}", e.page, l.href());
+                    show!("  p{} \"{anchor}\" -> {}", e.page, l.href());
                 }
-                None => println!("  p{} (whole element) -> {}", e.page, l.href()),
+                None => show!("  p{} (whole element) -> {}", e.page, l.href()),
             }
         }
     }
@@ -542,19 +549,19 @@ pub(crate) fn outline_cmd(pdf: &Path) {
     let doc = fluree_doc_pdf::open(data).expect("parse");
     let items = fluree_doc_pdf::outline::extract(&doc);
     if items.is_empty() {
-        println!("(no outline in this document)");
+        show!("(no outline in this document)");
         return;
     }
-    println!("{} outline items", items.len());
+    show!("{} outline items", items.len());
     for i in items.iter().take(40) {
-        println!(
+        show!(
             "  {}{}",
             "  ".repeat(i.level - 1),
             i.title.chars().take(80).collect::<String>()
         );
     }
     if items.len() > 40 {
-        println!("  … {} more", items.len() - 40);
+        show!("  … {} more", items.len() - 40);
     }
 }
 
@@ -655,7 +662,7 @@ pub(crate) fn blocks(pdf: &Path, page: Option<usize>) {
                 .as_deref()
                 .map(|m| format!("{m:?} "))
                 .unwrap_or_default();
-            println!(
+            show!(
                 "  [{} line(s) sz={:.1} y={:.0}] {}{}",
                 b.lines.len(),
                 b.font_size,
@@ -665,9 +672,12 @@ pub(crate) fn blocks(pdf: &Path, page: Option<usize>) {
             );
         }
     }
-    println!(
+    show!(
         "modal leading {:.2}x — {} body lines -> {} blocks ({} furniture removed)",
-        d.leading, d.body_lines, total, d.furniture_removed
+        d.leading,
+        d.body_lines,
+        total,
+        d.furniture_removed
     );
 }
 
@@ -683,24 +693,24 @@ pub(crate) fn headings(pdf: &Path) {
     for h in &hs {
         *by_ev.entry(format!("{:?}", h.evidence)).or_default() += 1;
     }
-    println!(
+    show!(
         "body font {body:.1}pt · outline {} items · {} headings",
         ol.len(),
         hs.len()
     );
     for (k, n) in &by_ev {
-        println!("   {k:<10} {n}");
+        show!("   {k:<10} {n}");
     }
     // Precision per evidence source, so tightening targets the right detector.
     // FDOC_HEADING_SOURCES=1 fdoc headings <pdf> | join against ground truth.
     if std::env::var("FDOC_HEADING_SOURCES").is_ok() {
         for h in &hs {
-            println!("SRC\t{:?}\t{}", h.evidence, h.text);
+            crate::term::show_row(&[&"SRC", &format_args!("{:?}", h.evidence), &h.text]);
         }
         return;
     }
     for h in hs.iter().take(20) {
-        println!(
+        show!(
             "  p{:<3} h{} [{:?}] {}",
             h.page + 1,
             h.level,
@@ -736,7 +746,7 @@ pub(crate) fn fidelity(pdf: &Path) {
                 if !fluree_doc_pdf::fidelity::on_page(&v, &lines) {
                     bad += 1;
                     if bad <= 8 {
-                        println!("  p{pi} not on page: {v:?}");
+                        show!("  p{pi} not on page: {v:?}");
                     }
                 }
             }
@@ -747,7 +757,7 @@ pub(crate) fn fidelity(pdf: &Path) {
     } else {
         bad as f64 / tot as f64 * 100.0
     };
-    println!("{bad} of {tot} values not found ({pct:.2}%)");
+    show!("{bad} of {tot} values not found ({pct:.2}%)");
 }
 
 pub(crate) fn figures(pdf: &Path, page: Option<usize>) {
@@ -768,7 +778,7 @@ pub(crate) fn figures(pdf: &Path, page: Option<usize>) {
             continue;
         }
         for im in &p.images {
-            println!(
+            show!(
                 "page {:4} image      bbox=({:.0},{:.0})-({:.0},{:.0}) {:.0}x{:.0}{}",
                 p.index,
                 im.bbox.x0,
@@ -785,7 +795,7 @@ pub(crate) fn figures(pdf: &Path, page: Option<usize>) {
             );
         }
         for f in &found {
-            println!(
+            show!(
                 "page {:4} shapes={:3} bbox=({:.0},{:.0})-({:.0},{:.0}) {:.0}x{:.0}",
                 p.index,
                 f.shapes,
@@ -798,7 +808,7 @@ pub(crate) fn figures(pdf: &Path, page: Option<usize>) {
             );
         }
     }
-    println!("{total} figure region(s) across {} pages", doc.pages.len());
+    show!("{total} figure region(s) across {} pages", doc.pages.len());
 }
 
 pub(crate) fn rules(pdf: &Path, page: Option<usize>) {
@@ -818,22 +828,25 @@ pub(crate) fn rules(pdf: &Path, page: Option<usize>) {
         v += pv;
         f += p.fills.len();
         if page == Some(p.index) {
-            println!(
+            show!(
                 "page {}: {ph} horizontal, {pv} vertical rules, {} fills, {} dots",
                 p.index,
                 p.fills.len(),
                 p.dots.len()
             );
             for d in &p.dots {
-                println!(
+                show!(
                     "   Dot bbox=({:.1},{:.1})-({:.1},{:.1})",
-                    d.x0, d.y0, d.x1, d.y1
+                    d.x0,
+                    d.y0,
+                    d.x1,
+                    d.y1
                 );
             }
             let mut rs: Vec<_> = p.rules.iter().collect();
             rs.sort_by(|a, b| a.axis_pos().partial_cmp(&b.axis_pos()).unwrap());
             for r in rs.iter().take(14) {
-                println!(
+                show!(
                     "   {:?} axis={:7.1} len={:6.1} bbox=({:.0},{:.0})-({:.0},{:.0})",
                     r.orientation,
                     r.axis_pos(),
@@ -853,7 +866,7 @@ pub(crate) fn rules(pdf: &Path, page: Option<usize>) {
                     Some(Paint::Tiled) => "tiled".to_string(),
                     None => "-".to_string(),
                 };
-                println!(
+                show!(
                     "   Fill bbox=({:.0},{:.0})-({:.0},{:.0}) {paint}{}",
                     fill.bbox.x0,
                     fill.bbox.y0,
@@ -864,7 +877,7 @@ pub(crate) fn rules(pdf: &Path, page: Option<usize>) {
             }
         }
     }
-    println!(
+    show!(
         "total: {h} horizontal, {v} vertical rules, {f} fills across {} pages",
         doc.pages.len()
     );
@@ -887,7 +900,7 @@ pub(crate) fn tables(pdf: &Path, page: Option<usize>) {
         for g in grids.iter_mut() {
             g.trim_to_content(&p.glyphs);
             let spanning = g.split_by_alignment(&p.glyphs);
-            println!(
+            show!(
                 "grid on p{}: {} cols x {} rows{}",
                 g.page,
                 g.cols(),
@@ -901,17 +914,17 @@ pub(crate) fn tables(pdf: &Path, page: Option<usize>) {
             let cells = g.cell_texts(&p.glyphs);
             for r in 0..g.rows() {
                 if spanning.contains(&r) {
-                    println!("  | {}", g.row_text(&p.glyphs, r));
+                    show!("  | {}", g.row_text(&p.glyphs, r));
                     continue;
                 }
                 let row: Vec<&str> = (0..g.cols())
                     .map(|c| cells[r * g.cols() + c].as_str())
                     .collect();
-                println!("  | {}", row.join(" | "));
+                show!("  | {}", row.join(" | "));
             }
         }
     }
-    println!("{total} grid(s) across {} pages", doc.pages.len());
+    show!("{total} grid(s) across {} pages", doc.pages.len());
 }
 
 /// Diagnostic: how many aligned-table candidates exist before/after the
@@ -923,7 +936,7 @@ pub(crate) fn aligned_diag(pdf: &Path) {
         let lines = line::assemble_page(&p.glyphs);
         let candidates = fluree_doc_pdf::table::detect_aligned_candidates(&p.glyphs, p.index);
         let gated = fluree_doc_pdf::table::detect_aligned(&p.glyphs, &p.rules, &p.fills, p.index);
-        println!(
+        show!(
             "page {}: {} lines, {} h-rules, {} fills -> {} candidates, {} corroborated",
             p.index,
             lines.len(),
@@ -937,7 +950,7 @@ pub(crate) fn aligned_diag(pdf: &Path) {
         );
         for g in candidates.iter().take(3) {
             let accepted = gated.iter().any(|accepted| accepted.bbox == g.bbox);
-            println!(
+            show!(
                 "   cand {}x{} bbox=({:.0},{:.0})-({:.0},{:.0}) {}",
                 g.cols(),
                 g.rows(),
@@ -962,7 +975,7 @@ pub(crate) fn columns(pdf: &Path, page: Option<usize>) {
     for p in doc.pages.iter_mut() {
         dedup::remove_faux_bold(&mut p.glyphs, 8);
         let cols = fluree_doc_pdf::column::detect_with_rules(&p.glyphs, &p.rules, p.index);
-        println!(
+        show!(
             "page {}: {} column(s) {:?}",
             p.index,
             cols.len(),
@@ -1000,11 +1013,10 @@ pub(crate) fn columns(pdf: &Path, page: Option<usize>) {
                 }
             }
             let mx = *hist.iter().max().unwrap_or(&1);
-            println!("  x-profile {:.0}..{:.0}:", x0, x1);
-            print!("  ");
-            for h in &hist {
-                print!(
-                    "{}",
+            show!("  x-profile {:.0}..{:.0}:", x0, x1);
+            let bars: String = hist
+                .iter()
+                .map(|h| {
                     if *h == 0 {
                         ' '
                     } else if h * 8 < mx {
@@ -1012,9 +1024,9 @@ pub(crate) fn columns(pdf: &Path, page: Option<usize>) {
                     } else {
                         '#'
                     }
-                );
-            }
-            println!();
+                })
+                .collect();
+            show!("  {bars}");
         }
     }
 }
@@ -1025,8 +1037,14 @@ pub(crate) fn columns(pdf: &Path, page: Option<usize>) {
 /// descriptor omits `/FontWeight` and whose PostScript name uses a house
 /// convention (URW writes the bold face as `-Medi`) reads as regular, and every
 /// weight-based signal silently goes dark. This shows what the extractor saw.
-pub(crate) fn weights(path: &Path) {
-    let doc = extract_file(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+pub(crate) fn weights(path: &Path) -> i32 {
+    let doc = match extract_file(path) {
+        Ok(doc) => doc,
+        Err(e) => {
+            say!("error: cannot read {}: {e}", path.display());
+            return 1;
+        }
+    };
     let mut hist: std::collections::BTreeMap<(i32, Option<u32>), usize> = Default::default();
     for page in &doc.pages {
         for g in &page.glyphs {
@@ -1039,12 +1057,13 @@ pub(crate) fn weights(path: &Path) {
         }
     }
     for ((sz, w), n) in &hist {
-        println!(
+        show!(
             "  sz={:5.2}  weight={:<8}  {n:6} glyphs",
             *sz as f64 / 4.0,
             w.map_or("None".to_string(), |x| x.to_string())
         );
     }
+    0
 }
 
 /// Raw glyphs in draw order, optionally restricted to a y-band.
@@ -1052,11 +1071,17 @@ pub(crate) fn weights(path: &Path) {
 /// The layout passes all consume sorted views; when a line comes out scrambled
 /// the question is always what the extractor actually saw, in the order the
 /// page drew it. `lines` cannot answer that — it has already sorted.
-pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>) {
-    let doc = extract_file(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>) -> i32 {
+    let doc = match extract_file(path) {
+        Ok(doc) => doc,
+        Err(e) => {
+            say!("error: cannot read {}: {e}", path.display());
+            return 1;
+        }
+    };
     let Some(p) = doc.pages.get(page) else {
-        eprintln!("no page {page}");
-        return;
+        say!("no page {page}");
+        return 1;
     };
     for g in &p.glyphs {
         let y = g.origin.1;
@@ -1067,7 +1092,7 @@ pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>)
             .bbox
             .map(|b| format!("({:7.2},{:7.2})-({:7.2},{:7.2})", b.x0, b.y0, b.x1, b.y1))
             .unwrap_or_else(|| "(no bbox)".into());
-        println!(
+        show!(
             "  #{:<5} {:8.2},{:7.2}  sz={:5.2} weight={:<4} rot={:6.1} adv={:<6} {b}  {:?}",
             g.draw_index,
             g.origin.0,
@@ -1083,6 +1108,7 @@ pub(crate) fn glyphs(path: &Path, page: usize, y0: Option<f64>, y1: Option<f64>)
             g.text
         );
     }
+    0
 }
 
 /// The manifest record of the region crop `tag` on page `page`, cut to `b`:
@@ -1116,14 +1142,12 @@ pub(crate) fn render_routed(
     ocr_regions: bool,
     stored_resolution: bool,
     mode: Option<crate::mode::Mode>,
-) {
+) -> i32 {
     use std::io::Write;
 
     std::fs::create_dir_all(outdir).expect("create outdir");
-    let files: Vec<PathBuf> = if path.is_dir() {
-        sources_in(path)
-    } else {
-        vec![path.to_path_buf()]
+    let Some(files) = files_of(path) else {
+        return 1;
     };
     let mut manifest =
         std::fs::File::create(outdir.join("manifest.jsonl")).expect("create manifest");
@@ -1137,7 +1161,7 @@ pub(crate) fn render_routed(
         ..Default::default()
     };
     if let Err(e) = tiers.resolve_mode(&flags, false, false) {
-        eprintln!("error: {e}");
+        say!("error: {e}");
         std::process::exit(2);
     }
     let ocr_regions = ocr_regions || tiers.mode >= crate::mode::Mode::Ocr;
@@ -1153,7 +1177,7 @@ pub(crate) fn render_routed(
             l.config.ocr.max_small_regions_per_page(),
         ),
         Some(Err(e)) => {
-            eprintln!("warning: {e}");
+            say!("warning: {e}");
             (
                 crate::config::DEFAULT_OCR_MAX_CROPS,
                 fluree_doc_pdf::ocr::DEFAULT_SMALL_REGIONS_PER_PAGE,
@@ -1171,7 +1195,7 @@ pub(crate) fn render_routed(
     for f in &files {
         let stem = crate::commands::common::stem_of(f);
         if !stems.insert(stem.to_string()) {
-            eprintln!(
+            say!(
                 "warning: {}: another input is named {stem}, and its crops would share names with this one's: skipped",
                 f.display()
             );
@@ -1189,7 +1213,7 @@ pub(crate) fn render_routed(
         let bytes = match std::fs::read(f) {
             Ok(bytes) => bytes,
             Err(e) => {
-                eprintln!("warning: {}: {e}", f.display());
+                say!("warning: {}: {e}", f.display());
                 continue;
             }
         };
@@ -1223,7 +1247,7 @@ pub(crate) fn render_routed(
                         writeln!(manifest, "{rec}").unwrap();
                     }
                 }
-                Err(e) => eprintln!("warning: {}: {e}", f.display()),
+                Err(e) => say!("warning: {}: {e}", f.display()),
             }
             continue;
         }
@@ -1234,7 +1258,7 @@ pub(crate) fn render_routed(
                         n_pages += 1;
                         writeln!(manifest, "{rec}").unwrap();
                     }
-                    Err(e) => eprintln!("warning: {}: {e}", f.display()),
+                    Err(e) => say!("warning: {}: {e}", f.display()),
                 }
                 continue;
             }
@@ -1246,7 +1270,7 @@ pub(crate) fn render_routed(
         let doc = match fluree_doc_pdf::extract_bytes_with(bytes.clone(), &eopts) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("warning: {}: {e}", f.display());
+                say!("warning: {}: {e}", f.display());
                 continue;
             }
         };
@@ -1289,13 +1313,13 @@ pub(crate) fn render_routed(
             let (ocr, capped, crowded) =
                 fluree_doc_pdf::ocr::ocr_jobs_within(&doc, None, max_ocr_crops, small_per_page);
             if capped > 0 {
-                eprintln!(
+                say!(
                     "{}",
                     crate::commands::convert::ocr_cap_note(stem, max_ocr_crops, capped)
                 );
             }
             if crowded > 0 {
-                eprintln!(
+                say!(
                     "{}",
                     crate::commands::convert::ocr_crowded_note(stem, small_per_page, crowded)
                 );
@@ -1457,16 +1481,17 @@ pub(crate) fn render_routed(
             writeln!(manifest, "{rec}").unwrap();
         }
     }
-    println!(
+    show!(
         "{n_pages} full pages, {n_crops} region crops, {n_media} embedded images -> {}",
         outdir.display()
     );
     if let Some(note) = vetoed_note(n_vetoed) {
-        eprintln!("{note}");
+        say!("{note}");
     }
     if let Some(note) = crate::escalate::jobs::column_note(&tiers, n_columns) {
-        eprintln!("{note}");
+        say!("{note}");
     }
+    0
 }
 
 /// What `dev render-routed` says on stderr when it wrote `n` table crops
@@ -1739,16 +1764,16 @@ fn media_crops(
             // else that fails is worth a word.
             Unread::Failed(e) => {
                 if !cropper.drawings.contains(&picture.tag()) {
-                    eprintln!("warning: {stem}: {}: {e}", picture.source);
+                    say!("warning: {stem}: {}: {e}", picture.source);
                 }
             }
-            Unread::NotInPackage => eprintln!("warning: {stem}: {}", picture.source),
+            Unread::NotInPackage => say!("warning: {stem}: {}", picture.source),
             Unread::PastAllowance => past += 1,
             Unread::NotAsked => {}
         }
     }
     if past > 0 {
-        eprintln!("warning: {stem}: {past} image(s) past what one document may have read were not cropped");
+        say!("warning: {stem}: {past} image(s) past what one document may have read were not cropped");
     }
     Ok(reads.read.into_iter().map(|(_, rec)| rec).collect())
 }
@@ -1762,7 +1787,7 @@ fn write_png(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result<(), 
         fluree_doc_vision::Layout::Luma8 => png::ColorType::Grayscale,
         fluree_doc_vision::Layout::Rgb8 => png::ColorType::Rgb,
         fluree_doc_vision::Layout::Rgba8 => {
-            for p in pixels.data.chunks_exact_mut(4) {
+            for p in pixels.data.as_chunks_mut::<4>().0 {
                 let a = u16::from(p[3]);
                 for c in &mut p[..3] {
                     *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
@@ -1812,7 +1837,7 @@ fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
         }));
     });
     for e in failed {
-        eprintln!("warning: {stem}: {e}");
+        say!("warning: {stem}: {e}");
     }
     written?;
     // The pictures no crop is cut from, each read whole as a figure's
@@ -1847,10 +1872,10 @@ fn image_crop(bytes: &[u8], stem: &str, outdir: &Path) -> Result<serde_json::Val
         _ => fluree_doc_pdf::escalate::CropReason::Scanned,
     };
     if image.more_pages {
-        eprintln!("warning: {stem}: only the first page of a multi-page image is cropped");
+        say!("warning: {stem}: only the first page of a multi-page image is cropped");
     }
     if image.truncated {
-        eprintln!("warning: {stem}: the file ends before its image does; part of it may be blank");
+        say!("warning: {stem}: the file ends before its image does; part of it may be blank");
     }
     let name = format!("{stem}_p0_full.png");
     write_png(&outdir.join(&name), &mut image.pixels)?;
@@ -1931,16 +1956,16 @@ pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
             n += 1;
         }
     }
-    println!("{n} crops rendered -> {}", outdir.display());
+    show!("{n} crops rendered -> {}", outdir.display());
 
     let missing: Vec<&String> = wanted
         .iter()
         .filter(|name| !outdir.join(format!("{name}.png")).exists())
         .collect();
     if !missing.is_empty() {
-        eprintln!("{} manifest entries produced no crop:", missing.len());
+        say!("{} manifest entries produced no crop:", missing.len());
         for m in &missing {
-            eprintln!("  {m}");
+            say!("  {m}");
         }
         std::process::exit(1);
     }
@@ -1948,15 +1973,13 @@ pub(crate) fn render_crops(manifest: &Path, corpus: &Path, outdir: &Path) {
 
 /// Render every page of every document at the VLM scale: page images for a
 /// reader that runs outside `fdoc`.
-pub(crate) fn render_pages(path: &Path, outdir: &Path) {
+pub(crate) fn render_pages(path: &Path, outdir: &Path) -> i32 {
     use hayro::vello_cpu::color::{AlphaColor, Srgb};
     use hayro::{render, RenderCache, RenderSettings};
 
     std::fs::create_dir_all(outdir).expect("create outdir");
-    let files: Vec<PathBuf> = if path.is_dir() {
-        sources_in(path)
-    } else {
-        vec![path.to_path_buf()]
+    let Some(files) = files_of(path) else {
+        return 1;
     };
     let mut n = 0usize;
     for f in &files {
@@ -1998,7 +2021,8 @@ pub(crate) fn render_pages(path: &Path, outdir: &Path) {
             n += 1;
         }
     }
-    println!("{n} pages -> {}", outdir.display());
+    show!("{n} pages -> {}", outdir.display());
+    0
 }
 
 /// Per-stage wall clock over a file or corpus, measured in one process.
@@ -2010,17 +2034,15 @@ pub(crate) fn render_pages(path: &Path, outdir: &Path) {
 /// This runs everything in one process, warms up, and reports the median of
 /// several passes, so a stage's share is readable and a change to one stage
 /// is visible.
-pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
+pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) -> i32 {
     use std::time::{Duration, Instant};
 
-    let files: Vec<PathBuf> = if path.is_dir() {
-        sources_in(path)
-    } else {
-        vec![path.to_path_buf()]
+    let Some(files) = files_of(path) else {
+        return 1;
     };
     if files.is_empty() {
-        println!("no PDFs under {}", path.display());
-        return;
+        show!("no PDFs under {}", path.display());
+        return 0;
     }
 
     // One pass: extraction timed around the call, stages from the analysis.
@@ -2064,11 +2086,11 @@ pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     let share = |d: Duration| 100.0 * d.as_secs_f64() / total.as_secs_f64().max(f64::EPSILON);
 
-    println!(
+    show!(
         "{} documents, {pages} pages — median of {runs} pass(es) after {warmup} warmup",
         files.len()
     );
-    println!(
+    show!(
         "  {:<12}{:>9.1} ms{:>9.3} ms/doc{:>8.1}%",
         "extract",
         ms(extract),
@@ -2076,7 +2098,7 @@ pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
         share(extract)
     );
     for (name, d) in stages.ranked() {
-        println!(
+        show!(
             "  {name:<12}{:>9.1} ms{:>9.3} ms/doc{:>8.1}%",
             ms(d),
             ms(d / docs),
@@ -2084,19 +2106,106 @@ pub(crate) fn timings(path: &Path, warmup: usize, runs: usize) {
         );
     }
     let other = whole.saturating_sub(stages.measured());
-    println!(
+    show!(
         "  {:<12}{:>9.1} ms{:>9.3} ms/doc{:>8.1}%   (emission, interleave, sidecars)",
         "unattributed",
         ms(other),
         ms(other / docs),
         share(other)
     );
-    println!(
+    show!(
         "  {:<12}{:>9.1} ms{:>9.3} ms/doc",
         "TOTAL",
         ms(total),
         ms(total / docs)
     );
+    0
+}
+
+/// `fdoc dev conform`: each file's projections read back and held to the
+/// element model. Prints each violation, then the counts by format and
+/// class; with `json`, one line per file. Exits 1 where any file has a
+/// violation, 2 where one could not be read.
+pub fn conform(inputs: &[PathBuf], json: bool) -> i32 {
+    let mut files = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            match sources_in(input) {
+                Ok(found) => files.extend(found),
+                Err(e) => {
+                    say!("error: {e}");
+                    return 2;
+                }
+            }
+        } else {
+            files.push(input.clone());
+        }
+    }
+    let mut totals: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    let (mut failed, mut violating) = (false, false);
+    for f in &files {
+        let name = f.display().to_string();
+        let report = crate::commands::convert::conform_report(f).and_then(|r| {
+            serde_json::from_str::<Vec<serde_json::Value>>(&r).map_err(|e| e.to_string())
+        });
+        let vs = match report {
+            Ok(vs) => vs,
+            Err(e) => {
+                failed = true;
+                if json {
+                    crate::term::show_json(&serde_json::json!({ "file": name, "error": e }));
+                } else {
+                    say!("{name}: error: {e}");
+                }
+                continue;
+            }
+        };
+        violating |= !vs.is_empty();
+        let field = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+        for v in &vs {
+            *totals
+                .entry((field(v, "format"), field(v, "class")))
+                .or_default() += 1;
+        }
+        if json {
+            crate::term::show_json(&serde_json::json!({ "file": name, "violations": vs }));
+            continue;
+        }
+        if vs.is_empty() {
+            continue;
+        }
+        show!("{name}");
+        for v in &vs {
+            let at = v["element"]
+                .as_u64()
+                .map_or_else(|| "-".to_string(), |n| format!("#{n}"));
+            show!(
+                "  {:5} {:24} {:>7}  {}",
+                field(v, "format"),
+                field(v, "class"),
+                at,
+                field(v, "detail")
+            );
+        }
+    }
+    if !json {
+        if totals.is_empty() {
+            show!("{} files conform", files.len());
+        } else {
+            show!();
+            show!("by format and class ({} files):", files.len());
+            for ((format, class), n) in &totals {
+                show!("  {format:5} {class:24} {n:>7}");
+            }
+        }
+    }
+    if failed {
+        2
+    } else if violating {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -2203,84 +2312,5 @@ mod tests {
             note.contains("`convert --escalate` does not send them"),
             "{note}"
         );
-    }
-}
-
-/// `fdoc dev conform`: each file's projections read back and held to the
-/// element model. Prints each violation, then the counts by format and
-/// class; with `json`, one line per file. Exits 1 where any file has a
-/// violation, 2 where one could not be read.
-pub fn conform(inputs: &[PathBuf], json: bool) -> i32 {
-    let mut files = Vec::new();
-    for input in inputs {
-        if input.is_dir() {
-            files.extend(sources_in(input));
-        } else {
-            files.push(input.clone());
-        }
-    }
-    let mut totals: std::collections::BTreeMap<(String, String), usize> = Default::default();
-    let (mut failed, mut violating) = (false, false);
-    for f in &files {
-        let name = f.display().to_string();
-        let report = crate::commands::convert::conform_report(f).and_then(|r| {
-            serde_json::from_str::<Vec<serde_json::Value>>(&r).map_err(|e| e.to_string())
-        });
-        let vs = match report {
-            Ok(vs) => vs,
-            Err(e) => {
-                failed = true;
-                if json {
-                    println!("{}", serde_json::json!({ "file": name, "error": e }));
-                } else {
-                    eprintln!("{name}: error: {e}");
-                }
-                continue;
-            }
-        };
-        violating |= !vs.is_empty();
-        let field = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-        for v in &vs {
-            *totals
-                .entry((field(v, "format"), field(v, "class")))
-                .or_default() += 1;
-        }
-        if json {
-            println!("{}", serde_json::json!({ "file": name, "violations": vs }));
-            continue;
-        }
-        if vs.is_empty() {
-            continue;
-        }
-        println!("{name}");
-        for v in &vs {
-            let at = v["element"]
-                .as_u64()
-                .map_or_else(|| "-".to_string(), |n| format!("#{n}"));
-            println!(
-                "  {:5} {:24} {:>7}  {}",
-                field(v, "format"),
-                field(v, "class"),
-                at,
-                field(v, "detail")
-            );
-        }
-    }
-    if !json {
-        if totals.is_empty() {
-            println!("{} files conform", files.len());
-        } else {
-            println!("\nby format and class ({} files):", files.len());
-            for ((format, class), n) in &totals {
-                println!("  {format:5} {class:24} {n:>7}");
-            }
-        }
-    }
-    if failed {
-        2
-    } else if violating {
-        1
-    } else {
-        0
     }
 }

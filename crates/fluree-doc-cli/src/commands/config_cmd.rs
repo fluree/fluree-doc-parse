@@ -21,14 +21,14 @@ pub(crate) fn run(command: ConfigCommands) -> i32 {
 fn path() -> i32 {
     match config::load() {
         Ok(l) => {
-            println!("{}", l.path.display());
+            show!("{}", l.path.display());
             if !l.exists {
-                eprintln!("note: no file there yet — `fdoc config init` writes one");
+                say!("note: no file there yet — `fdoc config init` writes one");
             }
             0
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             1
         }
     }
@@ -38,11 +38,11 @@ fn show() -> i32 {
     let l = match config::load() {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 1;
         }
     };
-    println!(
+    show!(
         "config   {}{}",
         l.path.display(),
         if l.exists { "" } else { "  (not written yet)" }
@@ -51,20 +51,20 @@ fn show() -> i32 {
     // decides it, and where from.
     let mut tiers = crate::commands::common::TierConfig::from_env();
     match tiers.resolve_mode(&Default::default(), false, true) {
-        Ok(r) => println!("mode     {}   (from {})", r.mode, r.source),
-        Err(e) => println!("mode     not usable: {e}"),
+        Ok(r) => show!("mode     {}   (from {})", r.mode, r.source),
+        Err(e) => show!("mode     not usable: {e}"),
     }
     let e = &l.config.escalation;
-    println!("provider {}", e.provider.as_deref().unwrap_or("(unset)"));
-    println!("model    {}", l.config.model());
-    println!("workers  {}", e.concurrency);
-    println!(
+    show!("provider {}", e.provider.as_deref().unwrap_or("(unset)"));
+    show!("model    {}", l.config.model());
+    show!("workers  {}", e.concurrency);
+    show!(
         "columns  {}   (escalate pages whose panels a projection cannot see)",
         e.on_column_doubt
     );
     // The path, not the key. A credential file is a secret and printing its
     // location is the useful half.
-    println!(
+    show!(
         "gemini   credentials {}",
         e.gemini
             .credentials
@@ -73,31 +73,31 @@ fn show() -> i32 {
             .unwrap_or_else(|| "(unset)".into())
     );
     if let Some(p) = &e.gemini.project {
-        println!("         project {p}");
+        show!("         project {p}");
     }
     // What a document may take, the environment over the file; what of
     // the file's `[limits]` is not taken, said as every command says it.
     for w in l.config.limits.warnings() {
-        eprintln!("warning: {}: {w}", l.path.display());
+        say!("warning: {}: {w}", l.path.display());
     }
     match l
         .config
         .limits
         .resolve(&crate::cli::LimitArgs::default(), |v| std::env::var(v).ok())
     {
-        Ok(m) => println!(
+        Ok(m) => show!(
             "limits   {} MiB of memory, {} steps, {} pages, {} pixels a render",
             m.memory >> 20,
             m.work,
             m.pages,
             m.render_pixels
         ),
-        Err(e) => println!("limits   {e}"),
+        Err(e) => show!("limits   {e}"),
     }
-    println!();
+    show!();
     match l.config.missing() {
-        None => println!("the model reader is ready: mode vlm uses it"),
-        Some(why) => println!("no model reader: {why}"),
+        None => show!("the model reader is ready: mode vlm uses it"),
+        Some(why) => show!("no model reader: {why}"),
     }
     0
 }
@@ -109,29 +109,29 @@ fn init(global: bool) -> i32 {
         match std::env::current_dir() {
             Ok(d) => d.join(config::FDOC_DIR),
             Err(e) => {
-                eprintln!("error: {e}");
+                say!("error: {e}");
                 return 1;
             }
         }
     };
     let path = dir.join(config::CONFIG_FILE);
     if path.exists() {
-        eprintln!("error: {} already exists", path.display());
+        say!("error: {} already exists", path.display());
         return 1;
     }
     // Writing through `set` would drop the template's comments, which are the
     // point of `init` — the file is documentation as much as configuration.
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("error: {}: {e}", dir.display());
+        say!("error: {}: {e}", dir.display());
         return 1;
     }
     if let Err(e) = std::fs::write(&path, config::TEMPLATE) {
-        eprintln!("error: {}: {e}", path.display());
+        say!("error: {}: {e}", path.display());
         return 1;
     }
     restrict(&path);
-    println!("wrote {}", path.display());
-    println!("next: fdoc config gemini --credentials <service-account.json>");
+    show!("wrote {}", path.display());
+    show!("next: fdoc config gemini --credentials <service-account.json>");
     0
 }
 
@@ -157,15 +157,15 @@ fn set(key: &str, value: &str) -> i32 {
     let path = match target_path() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 1;
         }
     };
     if let Err(e) = config::set(&path, key, Value::parse(value)) {
-        eprintln!("error: {e}");
+        say!("error: {e}");
         return 1;
     }
-    println!("{key} = {value}   ({})", path.display());
+    show!("{key} = {value}   ({})", path.display());
     0
 }
 
@@ -177,7 +177,7 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
     let credentials = match credentials.canonicalize() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {}: {e}", credentials.display());
+            say!("error: {}: {e}", credentials.display());
             return 1;
         }
     };
@@ -185,31 +185,31 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
     let text = match std::fs::read_to_string(&credentials) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("error: {}: {e}", credentials.display());
+            say!("error: {}: {e}", credentials.display());
             return 1;
         }
     };
     let key: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("error: {} is not JSON: {e}", credentials.display());
+            say!("error: {} is not JSON: {e}", credentials.display());
             return 1;
         }
     };
     for field in ["client_email", "private_key", "project_id"] {
         if key.get(field).and_then(serde_json::Value::as_str).is_none() {
-            eprintln!(
+            say!(
                 "error: {} has no {field} — this does not look like a service-account key",
                 credentials.display()
             );
-            eprintln!("       create one under IAM > Service Accounts > Keys, with the Vertex AI User role");
+            say!("       create one under IAM > Service Accounts > Keys, with the Vertex AI User role");
             return 1;
         }
     }
     let path = match target_path() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 1;
         }
     };
@@ -230,7 +230,7 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
         Ok(())
     })();
     if let Err(e) = result {
-        eprintln!("error: {e}");
+        say!("error: {e}");
         return 1;
     }
     let project = project.or_else(|| {
@@ -238,21 +238,20 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
             .and_then(serde_json::Value::as_str)
             .map(String::from)
     });
-    println!("escalation configured in {}", path.display());
-    println!(
+    show!("escalation configured in {}", path.display());
+    show!(
         "  provider gemini, model {}, project {}",
         model.as_deref().unwrap_or(config::DEFAULT_MODEL),
         project.as_deref().unwrap_or("(from the key)")
     );
-    println!("  mode = \"vlm\": `fdoc convert <pdf>` sends a model what OCR cannot read");
+    show!("  mode = \"vlm\": `fdoc convert <pdf>` sends a model what OCR cannot read");
     let assets = crate::config::load()
         .ok()
         .is_some_and(|l| crate::commands::ocr::models_dir(None, &l.config.ocr).is_some());
     if !assets {
-        println!(
-            "\nvlm builds on ocr, which needs the OCR assets: set ocr.models (or FDOC_OCR_MODELS)"
-        );
+        show!();
+        show!("vlm builds on ocr, which needs the OCR assets: set ocr.models (or FDOC_OCR_MODELS)");
     }
-    println!("`--no-escalate` or `--mode ocr` turns the model off for one run; `fdoc triage <pdf>` shows what would go.");
+    show!("`--no-escalate` or `--mode ocr` turns the model off for one run; `fdoc triage <pdf>` shows what would go.");
     0
 }

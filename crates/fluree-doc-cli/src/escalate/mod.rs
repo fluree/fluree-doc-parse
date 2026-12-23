@@ -82,7 +82,7 @@ pub(crate) fn read_images<'b>(
         .ok_or("no credentials are set for gemini")?;
     let reader = gemini::Reader::open(credentials, gemini.project.as_deref(), config.model())?;
     if verbose {
-        eprintln!(
+        say!(
             "{}: reading {} image(s) as one page each with {}",
             file.display(),
             images.len(),
@@ -223,7 +223,7 @@ pub(crate) fn to_read(
     // a thousand templated tables asked for a reading each and printed
     // nothing for six minutes.
     let planned = fluree_doc_pdf::escalate::crop_count(&jobs);
-    eprintln!(
+    say!(
         "note: {}: {planned} crop(s) to read with {}",
         file.display(),
         config.model()
@@ -231,7 +231,7 @@ pub(crate) fn to_read(
     let max = config.escalation.max_crops;
     if max > 0 && planned > max {
         let (kept, dropped) = fluree_doc_pdf::escalate::within_budget(jobs, reasons, max);
-        eprintln!(
+        say!(
             "note: {}: reading the {max} most valuable and leaving {dropped} to the deterministic pass — raise `escalation.max_crops` (0 for no limit) to read them all",
             file.display()
         );
@@ -276,7 +276,7 @@ pub(crate) fn read_document(
     let links = fluree_doc_pdf::link::extract(pdf);
 
     if verbose {
-        eprintln!(
+        say!(
             "{}: escalating {} crop(s) to {}",
             file.display(),
             crops.len(),

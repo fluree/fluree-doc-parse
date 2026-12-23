@@ -34,6 +34,33 @@
   `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
   `media_head`, and borrows the archive. `fdoc dev render-routed` writes the
   images as `<stem>_m<n>.png`.
+- What `fdoc` writes to a terminal about a file is printed escaped: each
+  control character (C0, DEL, C1) and each invisible format character that
+  reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
+  U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, the tags
+  U+E0000–U+E007F) reads `\u{1b}`, `\n`, `\0`, `\u{202e}`, as Rust's
+  `char::escape_debug` writes it, and every other character as it is
+  (accents, any script, quotes, a backslash in a Windows path). An EPUB or
+  OpenDocument image path is percent-decoded, so `%1b` in one put an ESC on
+  the terminal. Covered: every line the CLI writes to stderr (warnings,
+  notes, errors, `--verbose` timings, the readers' messages it quotes,
+  clap's errors, which quote the arguments a shell glob filled with file
+  names, and every panic's message), and the reports `triage`, `config`,
+  `render` and `dev` write to stdout (`triage` escapes each column and keeps
+  its tabs; `dev conform --json` escapes with JSON's `\uXXXX`, surrogate
+  pairs for the tags). Not covered: the converted document and `forms`'
+  JSON, written as they are where the user sends them, and the PDF reader's
+  `FDOC_*_DEBUG` trace lines, a developer's switch. The escaping is for
+  reading, not reversible: a name holding the characters `\u{1b}` prints as
+  one holding an ESC. clap's errors are written without colour. A directory
+  that cannot be read is an error, where it was a panic, and the `dev`
+  commands that read a path (`probe`, `gaps`, `leading`, `timings`,
+  `render-pages`, `render-routed`, `weights`, `glyphs`) exit 1 where it
+  cannot be read. A config file whose
+  TOML does not read is said on one line, `path: line L, column C: why`,
+  where the parser's message of several lines quoted the line at fault;
+  `fdoc config set` refusing a value says why, by the key, without a
+  position.
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a

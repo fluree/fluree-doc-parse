@@ -150,12 +150,16 @@ fn luma(image: &Pixels) -> Vec<u8> {
         Layout::Luma8 => image.data.clone(),
         Layout::Rgb8 => image
             .data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| rgb(p[0], p[1], p[2]))
             .collect(),
         Layout::Rgba8 => image
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
                 let a = p[3] as u16;
                 let over = |c: u8| ((c as u16 * a + 255 * (255 - a)) / 255) as u8;
@@ -326,7 +330,11 @@ mod tests {
     /// boxes have their strokes in them.
     fn letters(x: u32, y: u32, cells: &[[u32; 4]]) -> bool {
         cells.iter().any(|c| {
-            x >= c[0] + 4 && x < c[2] - 4 && y >= c[1] + 6 && y < c[3] - 6 && (x / 3) % 2 == 0
+            x >= c[0] + 4
+                && x < c[2] - 4
+                && y >= c[1] + 6
+                && y < c[3] - 6
+                && (x / 3).is_multiple_of(2)
         })
     }
 
@@ -338,10 +346,10 @@ mod tests {
                 (0..3).map(move |c| [10 + c * 100, 10 + r * 30, 110 + c * 100, 40 + r * 30])
             })
             .collect();
-        let on_rule = |v: u32| (v - 10) % 100 == 0 || v == 310;
+        let on_rule = |v: u32| (v - 10).is_multiple_of(100) || v == 310;
         let img = image(320, 110, |x, y| {
             let h = (10..=100).contains(&y) && (y - 10) % 30 == 0 && (10..=310).contains(&x);
-            let v = (10..=100).contains(&y) && x >= 10 && x <= 310 && on_rule(x);
+            let v = (10..=100).contains(&y) && (10..=310).contains(&x) && on_rule(x);
             if letters(x, y, &cells) {
                 0
             } else if h || v {

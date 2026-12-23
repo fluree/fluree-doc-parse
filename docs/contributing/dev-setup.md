@@ -59,9 +59,33 @@ you want to preview.
 
 ```bash
 cargo fmt --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build --release --workspace
 cargo test --workspace
 ./eval/run.sh                        # if you touched extraction or layout
 ```
 
-The first three are what CI runs.
+The first four are what CI runs, on the toolchain `rust-toolchain.toml`
+pins (rustup installs it on first use). A new Rust release brings new
+clippy lints only when the pin moves: moving it, in that file and in
+`.github/workflows/ci.yml`, means fixing what clippy then finds, or allowing
+a lint on the item with a comment saying why.
+
+The crates also promise a minimum supported Rust version (MSRV), older
+than the pin: `rust-version` in the root `Cargo.toml`, 1.97, which every
+crate inherits. CI's `msrv` job checks it:
+
+```bash
+cargo +1.97.0 check --locked --workspace --all-targets --all-features
+```
+
+`+1.97.0` is needed, since `rust-toolchain.toml` wins otherwise. Code that
+needs a newer compiler (a standard library function, a language feature or
+a dependency update that raises its own `rust-version`) fails this check;
+moving the MSRV is a deliberate change, made in `Cargo.toml`
+(`[workspace.package]`) and in the `msrv` job of
+`.github/workflows/ci.yml` together, and it raises the compiler every
+downstream build needs. The MSRV never moves past the pin.
+`.cargo/config.toml` sets `incompatible-rust-versions = "fallback"`, so a
+`cargo update` on the pinned toolchain keeps to dependency releases the
+MSRV can build, where one exists.
