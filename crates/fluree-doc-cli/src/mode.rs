@@ -19,20 +19,15 @@ use std::fmt;
 /// One parser reads its name wherever it is given ([`std::str::FromStr`]):
 /// `--mode`, `FDOC_MODE` and the config's `mode` take the same names, in any
 /// case, and refuse the same others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Mode {
     /// The document alone: no OCR, no model; nothing leaves the machine.
+    #[default]
     Deterministic,
     /// And the built-in OCR engine on pages and regions whose text is pixels.
     Ocr,
     /// And a model reader, for what OCR cannot do.
     Vlm,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Mode::Deterministic
-    }
 }
 
 impl Mode {
@@ -555,7 +550,9 @@ mod tests {
 
     #[test]
     fn contradictions_and_unmet_needs_are_errors() {
-        let cases: Vec<(&str, fn(&mut Inputs), &str)> = vec![
+        /// The flags given, how they set the inputs, and the error's words.
+        type Case = (&'static str, fn(&mut Inputs), &'static str);
+        let cases: Vec<Case> = vec![
             (
                 "--escalate --no-escalate",
                 |i| {

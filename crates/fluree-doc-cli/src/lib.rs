@@ -4,11 +4,40 @@
 //! mounted as a subcommand of a larger Fluree CLI: embed [`cli::Commands`]
 //! (or the whole [`cli::Cli`]) and dispatch through [`commands::run`].
 
+// Only `term` writes to a terminal, so that every line is escaped; the
+// crate's `clippy.toml` refuses `stdout` and `stderr` to the rest.
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
+// First, so its `say!` and `show!` are in scope in every module after it.
+#[macro_use]
+mod term;
+
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub(crate) mod escalate;
 pub mod mode;
+
+/// The `fdoc` binary: parse the command line, run the command, and return
+/// the exit code. Every panic's message and clap's errors are written
+/// escaped, as the commands' own lines are: an error quotes the arguments,
+/// and a shell glob (`fdoc convert *`) puts file names nobody typed in
+/// them. A program that mounts the commands calls [`commands::run`] and
+/// keeps its own panic hook.
+pub fn fdoc_main() -> i32 {
+    fdoc_main_from(std::env::args_os())
+}
+
+/// [`fdoc_main`] on the command line `args` (the program's name first).
+pub fn fdoc_main_from(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
+    use clap::Parser;
+    term::install_panic_hook();
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    match cli::Cli::try_parse_from(&args) {
+        Ok(cli) => commands::run(cli),
+        Err(e) => term::clap_error(&e, args),
+    }
+}
 
 /// The reader `convert` sends a file named `name` holding `data` to, as
 /// `fluree_doc_read::detect` names it, and then where a file of that kind

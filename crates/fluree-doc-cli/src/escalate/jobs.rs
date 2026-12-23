@@ -96,7 +96,7 @@ pub(crate) fn columns_override(env: Option<&OsStr>) -> Option<bool> {
         Some("0" | "false" | "off" | "no") => false,
         Some("" | "1" | "true" | "on" | "yes") => true,
         _ => {
-            eprintln!(
+            say!(
                 "warning: {COLUMNS_ENV}={} is neither on nor off; reading it as on (0 turns it off)",
                 v.to_string_lossy()
             );

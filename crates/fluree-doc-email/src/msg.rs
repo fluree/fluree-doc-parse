@@ -118,7 +118,7 @@ impl<'c, 'a> Store<'c, 'a> {
             .borrow_mut()
             .stream(&format!("{dir}/__properties_version1.0"));
         if let Some(b) = properties {
-            for rec in b.get(header_len..).unwrap_or(&[]).chunks_exact(16) {
+            for rec in b.get(header_len..).unwrap_or(&[]).as_chunks::<16>().0 {
                 let tag = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
                 let mut value = [0u8; 8];
                 value.copy_from_slice(&rec[8..16]);
