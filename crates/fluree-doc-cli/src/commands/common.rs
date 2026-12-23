@@ -442,16 +442,30 @@ fn crop_pixels(
     Some((cut(pixels, rect)?, bbox))
 }
 
-/// The files in a directory `convert` reads, in name order.
-pub(crate) fn sources_in(dir: &Path) -> Vec<PathBuf> {
+/// The files in a directory `convert` reads, in name order; why not, where
+/// the directory cannot be read (`cannot read <dir>: <why>`).
+///
+/// An error, not a panic: a panic's message is printed by the panic hook,
+/// and a directory the user did not name (one inside the one given) can
+/// carry a name of any characters.
+pub(crate) fn sources_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_file() && fluree_doc_read::Kind::by_name(p).is_some())
         .collect();
     v.sort();
-    v
+    Ok(v)
+}
+
+/// `path` alone, or the files [`sources_in`] the directory it is; `None`,
+/// the error said on stderr, where that directory cannot be read.
+pub(crate) fn files_of(path: &Path) -> Option<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Some(vec![path.to_path_buf()]);
+    }
+    sources_in(path).map_err(|e| say!("error: {e}")).ok()
 }
 
 /// The records in a directory `convert` reads, in name order: media assets
@@ -460,9 +474,11 @@ pub(crate) fn sources_in(dir: &Path) -> Vec<PathBuf> {
 ///
 /// Kept apart from [`sources_in`], which the other commands share: those
 /// read documents, and a record is one only to `convert`.
-pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
+///
+/// Why not, as [`sources_in`] says it, where the directory cannot be read.
+pub(crate) fn records_in(dir: &Path, planned: bool) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
@@ -471,7 +487,7 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
         })
         .collect();
     v.sort();
-    v
+    Ok(v)
 }
 
 pub(crate) fn stem_of(pdf: &Path) -> &str {
@@ -637,24 +653,22 @@ impl TierConfig {
         self.escalate = r.call_model;
         if !quiet {
             for note in &r.notes {
-                eprintln!("{note}");
+                say!("{note}");
             }
             // The layout detector's path is gone, and its variables with it:
             // said once, so a pipeline that still sets them learns they do
             // nothing.
             for var in ["FDOC_TITLE_BOXES", "FDOC_INSERT_TABLES"] {
                 if set(var) {
-                    eprintln!(
-                        "note: {var} is no longer read: the layout detector's path was removed"
-                    );
+                    say!("note: {var} is no longer read: the layout detector's path was removed");
                 }
             }
             if r.mode == Mode::Vlm && self.tier_results.is_some() && inputs.provider {
-                eprintln!("note: --tier-results supplies the readings; not calling the model");
+                say!("note: --tier-results supplies the readings; not calling the model");
             }
         }
         if verbose {
-            eprintln!("mode: {} (from {})", r.mode, r.source);
+            say!("mode: {} (from {})", r.mode, r.source);
         }
         Ok(r)
     }
@@ -741,7 +755,7 @@ pub(crate) fn ocr_readings(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                     continue;
                 }
@@ -750,7 +764,7 @@ pub(crate) fn ocr_readings(
                 Ok(r) => out.push((p.index, crop, r)),
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                 }
             }
@@ -772,7 +786,7 @@ pub(crate) fn ocr_readings(
 /// noise at all.
 pub(crate) fn warn_scores_out_of_range(name: &str, n: usize, words: usize, quiet: bool) {
     if n > 0 && !quiet {
-        eprintln!(
+        say!(
             "warning: --ocr-words: {name}: {n} of {words} word score(s) outside 0-1, so no confidence is reported for it, nor, for a region or a picture, is it judged noise by its confidence (`conf` is 0-1)"
         );
     }

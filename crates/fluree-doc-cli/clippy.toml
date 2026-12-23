@@ -1,0 +1,6 @@
+# What fdoc says on a terminal goes through src/term.rs, which escapes it.
+# The print macros are refused by the lints src/lib.rs and src/main.rs deny.
+disallowed-methods = [
+    { path = "std::io::stdout", reason = "write through term's say!, show!, show_row or show_json; a sink for the command's document expects this lint" },
+    { path = "std::io::stderr", reason = "write through term's say!" },
+]
