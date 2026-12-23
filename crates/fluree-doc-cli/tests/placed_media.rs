@@ -1,6 +1,6 @@
-//! `fdoc convert` on the pictures a PPTX, an OpenDocument file, an EPUB and
-//! an XPS document place: each a figure, its image read as a DOCX
-//! picture's is, the words read in it after the figure. Words come from a
+//! `fdoc convert` on the pictures a PPTX, an OpenDocument file, an EPUB, a
+//! web archive and an XPS document place: each a figure, its image read as a
+//! DOCX picture's is, the words read in it after the figure. Words come from a
 //! sidecar (`--ocr-words`); no engine is run and no model is called.
 
 use std::io::Write;
@@ -83,6 +83,8 @@ fn each_formats_picture_is_read_after_its_figure_or_listed_unread() {
         ("odf/seed_text.odt", "seed_text", "A small picture"),
         ("odf/seed_deck.odp", "seed_deck", "Logo"),
         ("epub/seed.epub", "seed", "Site plan"),
+        ("mhtml/seed.mht", "seed", "Logo"),
+        ("mhtml/seed_frames.mht", "seed_frames", "Chart"),
         ("xps/seed.xps", "seed", "Seed logo"),
     ] {
         let dir = scratch(&path.replace('/', "-"));
@@ -176,6 +178,80 @@ fn a_books_image_outside_it_is_never_read() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("(outside the file)"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_web_archives_images_are_read_from_it_alone_by_what_they_hold() {
+    let dir = scratch("mhtml");
+    // Beside the archive, a file its sources name: never opened.
+    std::fs::write(dir.join("near.png"), png(8, 6)).unwrap();
+    let near = format!("file://{}", dir.join("near.png").display());
+    let input = dir.join("page.mht");
+    // Each part's declared type is not its own.
+    let mut archive = format!(
+        "From: <Saved by Blink>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/related; boundary=\"B\"\r\n\r\n--B\r\n\
+         Content-Type: text/html\r\nContent-Location: https://example.com/a/p.htm\r\n\r\n\
+         <html><head><base href=\"../img/\"></head><body><p>Shown</p>\
+         <img src=\"a.png\"><img src=\"/img/a.png\"><img src=\"cid:text\">\
+         <img src=\"near.png\"><img src=\"{near}\"></body></html>\r\n\
+         --B\r\nContent-Type: image/jpeg\r\nContent-Location: https://example.com/img/a.png\r\n\r\n"
+    )
+    .into_bytes();
+    archive.extend(png(8, 6));
+    archive.extend(
+        b"\r\n--B\r\nContent-Type: image/png\r\nContent-ID: <text>\r\n\r\nthis part holds no image\r\n--B--\r\n",
+    );
+    std::fs::write(&input, archive).unwrap();
+    let ocr = dir.join("words");
+    std::fs::create_dir_all(&ocr).unwrap();
+    for n in 1..=5 {
+        words(&ocr, &format!("page_m{n}"), &format!("read as m{n}"));
+    }
+    let with: [&std::ffi::OsStr; 2] = ["--ocr-words".as_ref(), ocr.as_os_str()];
+    let out = convert(&dir, &input, "doco", &with);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let listed = unread(&document(&out.stdout));
+    let listed: Vec<(&str, &str)> = (listed.iter())
+        .map(|(_, part, reason)| (part.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("cid:text", "UnsupportedFormat"),
+            ("near.png", "Missing"),
+            (near.as_str(), "Missing")
+        ]
+    );
+    // Drawn twice, read once, its words after each figure.
+    let out = convert(&dir, &input, "text", &with);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.matches("read as m1").count(), 2, "{text}");
+    assert_eq!(text.matches("read as").count(), 2, "{text}");
+    // `render-routed` writes it under the name its reading takes.
+    let crops = dir.join("crops");
+    let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
+        .args(["dev", "render-routed"])
+        .arg(&input)
+        .arg(&crops)
+        .env("HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = std::fs::read_to_string(crops.join("manifest.jsonl")).unwrap();
+    let records: Vec<serde_json::Value> = (manifest.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(records.len(), 1, "{manifest}");
+    assert_eq!(records[0]["png"], "page_m1.png");
+    assert_eq!(records[0]["part"], "https://example.com/img/a.png");
+    assert!(crops.join("page_m1.png").is_file());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -450,6 +526,115 @@ fn screen(w: u32, h: u32) -> Vec<u8> {
         .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .unwrap();
     out
+}
+
+/// The package or web archive `bytes`, each PNG it holds replaced by `image`, its part's
+/// name kept: a picture's format is told by its content.
+fn with_pictures(bytes: &[u8], image: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    if !bytes.starts_with(b"PK") {
+        // A web archive, its image a line of base64.
+        use base64::Engine;
+        let image = base64::engine::general_purpose::STANDARD.encode(image);
+        let archive = std::str::from_utf8(bytes).unwrap();
+        let lines = archive.split("\r\n").map(|line| match line {
+            png if png.starts_with("iVBOR") => image.as_str(),
+            other => other,
+        });
+        return lines.collect::<Vec<_>>().join("\r\n").into_bytes();
+    }
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut to = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let mut part = from.by_index(i).unwrap();
+        let mut body = Vec::new();
+        part.read_to_end(&mut body).unwrap();
+        if body.starts_with(b"\x89PNG") {
+            body = image.to_vec();
+        }
+        // An OpenDocument file's and a book's `mimetype` is stored as it is.
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(part.compression());
+        to.start_file(part.name().unwrap(), options).unwrap();
+        to.write_all(&body).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_gif_a_bmp_and_a_webp_a_document_places_are_read_as_a_png_is() {
+    // One capture in each format, placed in each kind of file: read by
+    // OCR's words, listed with the same reason, and sent the model, as the
+    // PNG is. A model is configured whose key it cannot use, so nothing
+    // leaves the machine.
+    let shot = image::load_from_memory(&screen(600, 200))
+        .unwrap()
+        .to_rgb8();
+    let as_format = |format| {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(shot.clone())
+            .write_to(&mut std::io::Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    };
+    use image::ImageFormat::{Bmp, Gif, Png, WebP};
+    for path in [
+        "pptx/seed_deck.pptx",
+        "odf/seed_text.odt",
+        "odf/seed_deck.odp",
+        "epub/seed.epub",
+        "mhtml/seed.mht",
+        "xps/seed.xps",
+    ] {
+        let dir = scratch(&format!("formats-{}", path.replace('/', "-")));
+        let input = dir.join(Path::new(path).file_name().unwrap());
+        let stem = input.file_stem().unwrap().to_str().unwrap().to_string();
+        let package = std::fs::read(seed(path)).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = home.join("config.toml");
+        let key = home.join("key.json");
+        std::fs::write(&key, "{}").unwrap();
+        let ocr = dir.join("words");
+        std::fs::create_dir_all(&ocr).unwrap();
+        words(&ocr, &format!("{stem}_m1"), "Quarterly revenue grew");
+        let read = |format| {
+            std::fs::write(&input, with_pictures(&package, &as_format(format))).unwrap();
+            let run = |format: &str, extra: &[&std::ffi::OsStr]| {
+                let out = convert(&dir, &input, format, extra);
+                let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                assert!(out.status.success(), "{path}: {err}");
+                (out.stdout, err)
+            };
+            let _ = std::fs::remove_file(&config);
+            let (plain, _) = run("doco", &[]);
+            let (text, _) = run("text", &["--ocr-words".as_ref(), ocr.as_os_str()]);
+            std::fs::write(
+                &config,
+                format!(
+                    "mode = \"vlm\"\n[escalation]\nprovider = \"gemini\"\n\
+                     [escalation.gemini]\ncredentials = {:?}\n",
+                    key.to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            let none = dir.join("no-words");
+            std::fs::create_dir_all(&none).unwrap();
+            let (_, sent) = run("text", &["--ocr-words".as_ref(), none.as_os_str()]);
+            (
+                unread(&document(&plain)),
+                String::from_utf8(text).unwrap(),
+                sent.matches("the configured model").count(),
+            )
+        };
+        let png = read(Png);
+        assert!(png.1.contains("Quarterly revenue grew"), "{path}: {png:?}");
+        assert!(png.2 > 0, "{path}: {png:?}");
+        for format in [Gif, Bmp, WebP] {
+            assert_eq!(read(format), png, "{path}: {format:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

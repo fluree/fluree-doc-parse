@@ -101,13 +101,13 @@ has the details, and [Twins](../benchmarks/twins.md) the numbers.
 ## Fuzzing
 
 Every reader that takes a file's bytes, but the transcript reader, has a
-cargo-fuzz target under `fuzz/`, a workspace of its own that needs a nightly toolchain. A target
-fails when a reader panics, hangs, runs out of memory or makes more than
-one document's budget allows (see [Limits](../reference/limits.md)).
+cargo-fuzz target under `fuzz/`, a workspace of its own that needs
+libFuzzer. A target fails when a reader panics, hangs, runs out of memory
+or makes more than one document's budget allows (see [Limits](../reference/limits.md)).
 
 ```bash
 cd fuzz
-cargo +nightly fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
+cargo fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
     -rss_limit_mb=320 -timeout=10 -max_len=262144 -max_total_time=600
 ```
 

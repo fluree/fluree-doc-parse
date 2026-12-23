@@ -322,7 +322,7 @@ pub fn under_model_floor(width: u32, height: u32) -> bool {
 }
 
 /// An image's size in pixels as stored, read from its header by hand, for a
-/// PNG, a JPEG, a classic TIFF, a GIF or a BMP: a phone photo's EXIF
+/// PNG, a JPEG, a classic TIFF, a GIF, a BMP or a WebP: a phone photo's EXIF
 /// orientation is not applied, nor a BigTIFF's size read. `None` for any
 /// other file, or a header cut short.
 pub fn stored_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -336,22 +336,46 @@ pub fn stored_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
         return tiff_size(b);
     }
+    let le16 = |at: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            b.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
     // A GIF's logical screen: two little-endian 16-bit numbers.
     if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        let le16 = |at: usize| {
-            Some(u32::from(u16::from_le_bytes(
-                b.get(at..at + 2)?.try_into().ok()?,
-            )))
-        };
         return Some((le16(6)?, le16(8)?));
     }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        return webp_size(b);
+    }
     // A BMP's info header: its height is negative where its rows run top
-    // down.
+    // down. The oldest, of 12 bytes, states both in 16 bits.
     if b.starts_with(b"BM") {
+        if b.get(14..18) == Some(&[12, 0, 0, 0]) {
+            return Some((le16(18)?, le16(20)?));
+        }
         let le32 = |at: usize| Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
         return Some((le32(18)?.unsigned_abs(), le32(22)?.unsigned_abs()));
     }
     None
+}
+
+/// The size stated by a WebP's first chunk: the canvas of an extended file,
+/// the image of a lossless (`VP8L`) or a lossy (`VP8 `) one.
+fn webp_size(b: &[u8]) -> Option<(u32, u32)> {
+    let le = |at: usize, n: usize| -> Option<u32> {
+        let bytes = b.get(at..at + n)?;
+        Some(bytes.iter().rev().fold(0, |v, &x| v << 8 | u32::from(x)))
+    };
+    match b.get(12..16)? {
+        b"VP8X" => Some((le(24, 3)? + 1, le(27, 3)? + 1)),
+        b"VP8L" => {
+            let bits = le(21, 4)?;
+            Some(((bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1))
+        }
+        b"VP8 " => Some((le(26, 2)? & 0x3FFF, le(28, 2)? & 0x3FFF)),
+        _ => None,
+    }
 }
 
 /// IHDR is required to be the first chunk, so its position is fixed.
@@ -470,8 +494,34 @@ mod tests {
         bmp[18..22].copy_from_slice(&640i32.to_le_bytes());
         bmp[22..26].copy_from_slice(&(-480i32).to_le_bytes());
         assert_eq!(stored_size(&bmp), Some((640, 480)));
+        // The oldest header, with 16-bit sides.
+        let mut old = vec![0u8; 22];
+        old[..2].copy_from_slice(b"BM");
+        old[14] = 12;
+        old[18..22].copy_from_slice(&[64, 0, 48, 0]);
+        assert_eq!(stored_size(&old), Some((64, 48)));
         assert_eq!(stored_size(b"BMW,Audi\n"), None);
         assert_eq!(stored_size(b"%PDF-1.7"), None);
+    }
+
+    #[test]
+    fn a_webps_size_is_read_from_its_first_chunk() {
+        let webp = |chunk: &[u8; 4], body: &[u8]| {
+            let mut v = b"RIFF\0\0\0\0WEBP".to_vec();
+            v.extend(chunk);
+            v.extend((body.len() as u32).to_le_bytes());
+            v.extend(body);
+            v
+        };
+        let canvas = webp(b"VP8X", &[0, 0, 0, 0, 0x7F, 2, 0, 0xDF, 1, 0]);
+        assert_eq!(stored_size(&canvas), Some((640, 480)));
+        assert_eq!(stored_size(&canvas[..29]), None);
+        let bits = 639u32 | 479 << 14;
+        let lossless = webp(b"VP8L", &[&[0x2F], &bits.to_le_bytes()[..]].concat());
+        assert_eq!(stored_size(&lossless), Some((640, 480)));
+        let lossy = [0, 0, 0, 0x9D, 1, 0x2A, 0x80, 2, 0xE0, 1];
+        assert_eq!(stored_size(&webp(b"VP8 ", &lossy)), Some((640, 480)));
+        assert_eq!(stored_size(b"RIFF\0\0\0\0WAVEfmt "), None);
     }
 
     #[test]

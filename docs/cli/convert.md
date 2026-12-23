@@ -6,10 +6,10 @@ Convert documents to Markdown, XHTML, JSON, DoCO JSON-LD or plain text.
 fdoc convert <FILE|DIR|->... [options]
 ```
 
-Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, EPUB, WebVTT and SubRip transcripts,
-email (`.eml`, `.msg`), media assets (AXF) and, with a reading plan, XML and JSON records.
-PDF structure is inferred from layout; the others declare theirs and carry no geometry. See
-[Input formats](../inputs/README.md).
+Reads PDF, Markdown, plain text, HTML, DOCX, PPTX, XLSX, EPUB, MHTML web archives (`.mht`), WebVTT and SubRip transcripts,
+email (`.eml`, `.msg`, `winmail.dat`), media assets (AXF), XML and JSON records with a reading plan, and
+other XML as text. PDF structure is inferred from layout; the others declare theirs and carry no geometry.
+See [Input formats](../inputs/README.md).
 
 ```bash
 fdoc convert report.pdf                       # Markdown to stdout
@@ -55,7 +55,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
 | `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
 | `--max-pages <N>` | the pages a PDF or XPS document is read to (default 10,000); those past it are listed unread, `PastPageLimit`, and warned about, under `-q` too where the output carries no notes (`-f json`, `-f text`). Past 250,000, it also raises the pages a document may list before it is refused. Env: `FDOC_MAX_PAGES` |
-| `--max-render-pixels <N>` | the pixels a page is rendered with for a crop (default 64 million); a larger page is drawn at the scale that fits. Env: `FDOC_MAX_RENDER_PIXELS` |
+| `--max-render-pixels <N>` | the pixels a page is rendered with for a crop (default 64 million); a larger page is drawn at the scale that fits, and a larger GIF or BMP sent to a model as a PNG is reduced to fit ([Images](../inputs/images.md#read-by-a-model)). Env: `FDOC_MAX_RENDER_PIXELS` |
 
 The `--max-*` flags are taken by every command, over the `FDOC_MAX_*`
 variables, over the config's [`[limits]`](config.md#limits); see
@@ -205,8 +205,8 @@ Each crop is read at the resolution of the image under it, between 2× and
 crops](../integration/escalation-tiers.md#producing-the-crops)), where a model
 gets 2×.
 
-A bare PNG, JPEG or TIFF is read the same way, as one page decoded upright;
-see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
+A bare image (PNG, JPEG, TIFF, GIF, BMP or WebP) is read the same way, as one
+page decoded upright; see [Images](../inputs/images.md). So are the pictures in a DOCX, whose text
 follows their figure (see [Office files](../inputs/office-and-web.md)), the
 pictures anchored to an XLSX sheet's cells, placed by their anchor, and
 the images an e-mail shows in its body, whose text is placed where they are
@@ -263,13 +263,16 @@ whatever the page's layout.
 
 ## Inputs
 
-Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a
-transcript, an image** (PNG, JPEG, TIFF), **a Word, Excel or PowerPoint
+Files, directories, or `-` for stdin. **Stdin is read as a PDF, an email, a web
+archive, a transcript, an image** (PNG, JPEG, TIFF, GIF, BMP, WebP), **a Word, Excel or PowerPoint
 97-2003 file, an Excel binary workbook, an OpenDocument file, an EPUB book, RTF, a DOCX,
 PPTX or XLSX package, an XPS document, a web page, delimited text (CSV,
 TSV) or a media asset**, which are told apart by their content. A file
 whose signature names its format (a PDF, a DOCX, …) is read as that
-format whatever its name, with a plan or not.
+format whatever its name, with a plan or not. An XML file whose name says
+nothing of it (none, or an extension no reader takes: `.svg`, `.rss`) is
+read as text, its tags with it; an `.xml` file and XML on stdin go where
+records do, below.
 
 **Without `--reading-plan`, every input `convert` read before it read
 records is read as it was, with the same output and exit code** (a web

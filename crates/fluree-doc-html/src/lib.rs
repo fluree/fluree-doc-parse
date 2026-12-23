@@ -44,7 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element, Link};
+use fluree_doc_model::{charset, DocumentInfo, Element, Link, Media, MediaSource};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
@@ -288,17 +288,33 @@ pub fn parse(src: &str) -> Result<Vec<Element>, TooLarge> {
 /// HTML versions of an e-mail do; a page refused spends all of it, since
 /// the parser did that much work before it stopped.
 pub fn parse_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, Images::None, b))?.0;
+    Ok(read_page(src, Images::None, budget, |_, _| Ok(()))?.0)
+}
+
+/// [`parse_within`], figures made of `images`, with what `also` takes from
+/// the same tree, for a caller that needs more of the page than its text.
+fn read_page<T>(
+    src: &str,
+    images: Images,
+    budget: &mut Budget,
+    also: impl FnOnce(&RcDom, &mut Budget) -> Result<T, TooLarge>,
+) -> Result<(Vec<Element>, T), TooLarge> {
+    let (mut elements, more) = shared(budget, |b| {
+        let dom = build(src, b)?;
+        let more = also(&dom, b)?;
+        Ok((read_dom(&dom, b, images)?.0, more))
+    })?;
     if fluree_doc_model::outline::infer_headings(&mut elements) {
         number(&mut elements);
     }
-    Ok(elements)
+    Ok((elements, more))
 }
 
 /// What [`parse_with_images_within`] writes before the source of an image
 /// a page draws, in its figure's `figure`: no page writes it there itself,
 /// so a figure the page names (`<figure data-figure>`, as the XHTML writer
 /// sets it) is told from an image it draws. HTML has no NUL in an attribute.
+/// [`Pictures`] resolves it.
 pub const IMAGE_SOURCE: &str = "\0src:";
 
 /// [`parse_within`], each image the page draws (`<img src>`, an SVG
@@ -307,14 +323,10 @@ pub const IMAGE_SOURCE: &str = "\0src:";
 /// ([`parse_with_quote_depth`]): its text the image's alternative text, on
 /// one line, and its `figure` [`IMAGE_SOURCE`] then the source as the page
 /// writes it, for the caller to resolve (an EPUB's page, against its
-/// package). An image the page does not draw, or one whose bytes its source
-/// holds (`data:`), is none. Each source is spent from `budget` as text.
+/// package: [`Pictures`]). An image the page does not draw, or one whose
+/// bytes its source holds (`data:`), is none. Each source is spent from `budget` as text.
 pub fn parse_with_images_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, Images::Sourced, b))?.0;
-    if fluree_doc_model::outline::infer_headings(&mut elements) {
-        number(&mut elements);
-    }
-    Ok(elements)
+    Ok(read_page(src, Images::Sourced, budget, |_, _| Ok(()))?.0)
 }
 
 /// Run `read` on `budget`, which is left with what it leaves; or, where
@@ -335,20 +347,262 @@ fn shared<T>(
     })
 }
 
+/// Set a page's elements after `elements`, those of the pages read before
+/// it: how a document of several pages (a book's spine, a web archive's
+/// frames) is read as one, its ids numbered on from theirs.
+fn append_page(elements: &mut Vec<Element>, mut page: Vec<Element>) {
+    number_from(elements.len(), &mut page);
+    elements.append(&mut page);
+}
+
+/// The images the pages of a document of several pages draw (a book's, a
+/// web archive's), each a figure among its elements: gathered as the pages
+/// are set one after another, and numbered once they all are.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    /// Where each figure is among the elements, and where its image is.
+    drawn: Vec<(usize, MediaSource)>,
+}
+
+impl Pictures {
+    /// Set `page`, read by [`parse_with_images_within`], after `elements`,
+    /// as [`append_page`] does, and find each image it draws with `source`,
+    /// given the source as the page writes it.
+    pub fn append(
+        &mut self,
+        elements: &mut Vec<Element>,
+        mut page: Vec<Element>,
+        mut source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        for (i, e) in page.iter_mut().enumerate() {
+            let src = (e.figure.as_deref()).and_then(|f| f.strip_prefix(IMAGE_SOURCE));
+            if let Some(src) = src {
+                self.drawn.push((elements.len() + i, source(src)?));
+                e.figure = None;
+            }
+        }
+        append_page(elements, page);
+        Ok(())
+    }
+
+    /// Name each image's figure among `elements`, all the document's,
+    /// `figure-0-<n>`, `n` counted through it, and list its [`Media`]. Past
+    /// the ids its pages name themselves (`<figure data-figure>`, as the
+    /// XHTML writer sets them): the text read in an image is placed after
+    /// the figure of its id, and listed under it when nothing read it, so an
+    /// id the document uses twice would put one image's text after another
+    /// figure.
+    pub fn name(self, elements: &mut [Element]) -> Vec<Media> {
+        let named: HashSet<String> = elements.iter().filter_map(|e| e.figure.clone()).collect();
+        let mut n = 0usize;
+        let mut media = Vec::with_capacity(self.drawn.len());
+        for (at, source) in self.drawn {
+            let figure = loop {
+                n += 1;
+                let figure = format!("figure-0-{n}");
+                if !named.contains(&figure) {
+                    break figure;
+                }
+            };
+            elements[at].figure = Some(figure.clone());
+            media.push(Media {
+                figure,
+                source,
+                index: 0,
+            });
+        }
+        media
+    }
+}
+
+/// A page of a document of several pages, parsed once and read as
+/// [`parse_with_images_within`] reads it, and not yet set after the pages
+/// before it: for a reader that must know first which other pages it shows
+/// and opens, to read those in its place or after it (a web archive).
+pub struct Page {
+    elements: Vec<Element>,
+    around: Around,
+    info: DocumentInfo,
+    /// The memory its tree and its elements took of the budget.
+    memory: u64,
+}
+
+/// Another page that one names, by its address as written: one it shows in
+/// a frame, or one a link of it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub address: String,
+    /// The name of the frame shown, or of the one the link opens it in:
+    /// none where the page gives none.
+    pub frame: Option<String>,
+}
+
+/// What a page's tree says of the pages around it.
+#[derive(Default)]
+struct Around {
+    frameset: bool,
+    base: Option<String>,
+    target: Option<String>,
+    frames: Vec<Named>,
+    links: Vec<Named>,
+    /// Whether it shows text outside its links.
+    text: bool,
+}
+
+impl Around {
+    /// Read from `dom` in one pass, its copies of addresses spent from
+    /// `budget`. The parser decides what is a tag: what a comment, a script
+    /// or a `<template>` holds is none, nor is a `<frame>` outside a
+    /// frameset.
+    fn of(dom: &RcDom, budget: &mut Budget) -> Result<Self, TooLarge> {
+        let mut around = Around {
+            frameset: page_part(dom, "frameset").is_some(),
+            ..Around::default()
+        };
+        let mut named = |h: &Handle, address, frame| {
+            let Some(address) = attr_of(h, address) else {
+                return Ok(None);
+            };
+            let frame = attr_of(h, frame);
+            let held = address.len() + frame.as_ref().map_or(0, String::len);
+            budget.spend_blocks(std::mem::size_of::<Named>() + held)?;
+            Ok(Some(Named { address, frame }))
+        };
+        // The nodes to go down to, each with whether text in it is looked
+        // for (not in a link, nor where the reading leaves it out) and
+        // whether it is in an article.
+        let mut next = vec![(dom.document.clone(), true, false)];
+        while let Some((h, mut loose, mut in_article)) = next.pop() {
+            let tag = tag_of(&h);
+            if let Some(tag) = tag.as_deref().filter(|_| loose && !around.text) {
+                let link = tag == "a" && attr_of(&h, "href").is_some();
+                loose = !link && !left_out(&h, tag, in_article);
+                in_article |= matches!(tag, "article" | "section");
+            }
+            if let (NodeData::Text { contents }, true) = (&h.data, loose) {
+                // What sets links apart (`|`, `-`) is no text.
+                around.text |= contents.borrow().chars().any(char::is_alphanumeric);
+            }
+            match tag.as_deref() {
+                // The first of each, on one `<base>` or two.
+                Some("base") => {
+                    around.base = around.base.or_else(|| attr_of(&h, "href"));
+                    around.target = around.target.or_else(|| attr_of(&h, "target"));
+                }
+                Some("frame" | "iframe") => around.frames.extend(named(&h, "src", "name")?),
+                Some("a" | "area") => around.links.extend(named(&h, "href", "target")?),
+                _ => {}
+            }
+            let children = h.children.borrow();
+            next.extend(
+                children
+                    .iter()
+                    .rev()
+                    .map(|c| (c.clone(), loose, in_article)),
+            );
+        }
+        Ok(around)
+    }
+}
+
+impl Page {
+    /// Parse and read `src`, spending `budget`, as
+    /// [`parse_with_images_within`] does.
+    pub fn parse(src: &str, budget: &mut Budget) -> Result<Page, TooLarge> {
+        let before = budget.memory_spent();
+        let (elements, (around, info)) = read_page(src, Images::Sourced, budget, |dom, b| {
+            Ok((Around::of(dom, b)?, info_of(dom)))
+        })?;
+        Ok(Page {
+            elements,
+            around,
+            info,
+            memory: budget.memory_spent().saturating_sub(before),
+        })
+    }
+
+    /// What it declares about itself, as [`info`] gives it.
+    pub fn info(&self) -> &DocumentInfo {
+        &self.info
+    }
+
+    /// Whether it is a frameset: what it shows is its [`Self::frames`],
+    /// other pages, and the text it holds is for a browser that shows none.
+    pub fn is_frameset(&self) -> bool {
+        self.around.frameset
+    }
+
+    /// The address its first `<base href>` gives, wherever it is set, as a
+    /// browser takes it: what its own relative addresses are from, rather
+    /// than where it was read.
+    pub fn base(&self) -> Option<&str> {
+        self.around.base.as_deref()
+    }
+
+    /// The pages it shows in frames, in its order: a frameset's
+    /// `<frame src>`, or another page's `<iframe src>`.
+    pub fn frames(&self) -> &[Named] {
+        &self.around.frames
+    }
+
+    /// The name of the frame that its links open in where they name none, as
+    /// its first `<base target>` gives it.
+    pub fn target(&self) -> Option<&str> {
+        self.around.target.as_deref()
+    }
+
+    /// The pages its links open (`<a href>`, an image map's `<area href>`),
+    /// in its order.
+    pub fn links(&self) -> &[Named] {
+        &self.around.links
+    }
+
+    /// Whether it shows text outside its links, beyond what sets them apart
+    /// (`|`): a menu or a bar of tabs shows none.
+    pub fn has_text_outside_links(&self) -> bool {
+        self.around.text
+    }
+
+    /// Set its elements after `elements`, those of the pages read before
+    /// it, the images it draws gathered in `pictures`
+    /// ([`Pictures::append`]).
+    pub fn append_to(
+        self,
+        elements: &mut Vec<Element>,
+        pictures: &mut Pictures,
+        source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        pictures.append(elements, self.elements, source)
+    }
+
+    /// Let it go unread, the memory it took given back to `budget`, the
+    /// one it was parsed on; the work it took stays spent.
+    pub fn discard(self, budget: &mut Budget) {
+        budget.free_blocks(usize::try_from(self.memory).unwrap_or(usize::MAX));
+    }
+}
+
 fn number(elements: &mut [Element]) {
+    number_from(0, elements);
+}
+
+/// Number `elements` by their place after `before` others, each reference
+/// to one of them (`continues`) following it.
+fn number_from(before: usize, elements: &mut [Element]) {
+    let id = |i: usize| format!("elem-{:05}", before + i + 1);
     let renamed: std::collections::HashMap<String, String> = elements
         .iter()
         .enumerate()
-        .map(|(i, e)| (e.id.clone(), format!("elem-{:05}", i + 1)))
+        .map(|(i, e)| (e.id.clone(), id(i)))
         .collect();
     for (i, e) in elements.iter_mut().enumerate() {
-        e.id = format!("elem-{:05}", i + 1);
+        e.id = id(i);
         e.continues = e.continues.take().and_then(|c| renamed.get(&c).cloned());
     }
 }
 
-/// Decode an HTML or XML file's bytes. A byte-order mark decides; then an
-/// XML declaration readable as UTF-16 alone, which needs no mark to be told;
+/// Decode an HTML or XML file's bytes. A byte-order mark decides; then a
+/// first tag readable as UTF-16 alone, which needs no mark to be told;
 /// then UTF-8, when the bytes are valid UTF-8; then the charset the page
 /// declares, in its `<meta>` or else its XML declaration, as browsers read
 /// them; then Windows-1252, unless the page's text shows that it is in
@@ -357,20 +611,43 @@ fn number(elements: &mut [Element]) {
 /// Valid UTF-8 is taken before the declaration because a saved page is often
 /// re-encoded by whatever fetched it while its `<meta>` still names the old
 /// charset, and text in a legacy encoding that uses any byte above ASCII is
-/// almost never valid UTF-8 by accident. Labels resolve as browsers resolve
-/// them, so `iso-8859-1` is read as Windows-1252, which has the curly quotes
-/// pages declared as Latin-1 actually use.
+/// almost never valid UTF-8 by accident. The other way, a page that declares
+/// UTF-8 and is not valid UTF-8 is believed unless UTF-8 reads next to
+/// nothing of it: less than an eighth of its bytes past ASCII as characters
+/// ([`utf8_read`]). A page in UTF-8 with a character damaged, or with a piece
+/// of binary pasted in, keeps far more; a page in a code page of one byte a
+/// character (Windows-1252, Windows-1250, Windows-1251) saved under a
+/// template's `<meta charset=utf-8>` keeps almost none, even where two of its
+/// capitals read as a letter of another script (`ÓŁ` of Windows-1250 as
+/// `ӣ`), and is read as if it declared nothing, as is one of a Chinese,
+/// Japanese or Korean page: in the encoding its text shows, or else
+/// Windows-1252, which misreads it in a way that can be undone, where U+FFFD
+/// would lose it. Labels resolve as browsers resolve them, so `iso-8859-1` is read
+/// as Windows-1252, which has the curly quotes pages declared as Latin-1
+/// actually use, and `x-user-defined` as Windows-1252 too; a label that
+/// resolves to the `replacement` encoding (`iso-2022-kr`), which reads a page
+/// as one U+FFFD, declares nothing.
 pub fn decode(bytes: &[u8]) -> String {
-    let marked = encoding_rs::Encoding::for_bom(bytes).or_else(|| {
-        let opens = |utf16: &[u8]| bytes.starts_with(utf16);
-        if opens(b"<\0?\0x\0m\0l\0") {
-            Some((encoding_rs::UTF_16LE, 0))
-        } else if opens(b"\0<\0?\0x\0m\0l") {
-            Some((encoding_rs::UTF_16BE, 0))
-        } else {
-            None
-        }
-    });
+    decode_with(bytes, charset::decode_undeclared)
+}
+
+/// Decode an HTML file's bytes as [`decode`] does, with `fallback` in place
+/// of the encoding the text shows where neither a byte-order mark, UTF-8 nor
+/// the page's own charset decides: the page its container states for it,
+/// such as the code page of an Outlook message's language.
+pub fn decode_or(bytes: &[u8], fallback: &'static encoding_rs::Encoding) -> String {
+    decode_with(bytes, |b| {
+        fallback.decode_without_bom_handling(b).0.into_owned()
+    })
+}
+
+/// [`decode`], with `undeclared` reading the bytes where nothing decides.
+fn decode_with(bytes: &[u8], undeclared: impl FnOnce(&[u8]) -> String) -> String {
+    use encoding_rs::{
+        Encoding, REPLACEMENT, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252, X_USER_DEFINED,
+    };
+    let marked =
+        Encoding::for_bom(bytes).or_else(|| charset::markup_utf16(bytes).map(|enc| (enc, 0)));
     if let Some((enc, bom)) = marked {
         return enc
             .decode_without_bom_handling(&bytes[bom..])
@@ -380,46 +657,250 @@ pub fn decode(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
     }
-    let meta = declared_charset(bytes)
-        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    let declared = [meta, xml_encoding(bytes)]
-        .into_iter()
-        .flatten()
-        // A page cannot declare itself UTF-16 from inside its own bytes.
-        .find(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+    // Counted once, for however many tags declare UTF-8.
+    let in_utf8 = std::cell::OnceCell::new();
+    // The `<meta>` tags' first, then the XML declaration's, as in a browser.
+    let declared = declared_charsets(bytes)
+        .iter()
+        .filter_map(|label| Encoding::for_label(label.as_bytes()))
+        .chain(charset::xml_encoding(bytes))
+        // A page cannot declare itself UTF-16 from inside its own bytes, and
+        // the `replacement` encoding reads it as one U+FFFD.
+        .filter(|e| ![UTF_16LE, UTF_16BE, REPLACEMENT].contains(e))
+        // A browser reads `x-user-defined` in a `<meta>` as Windows-1252.
+        .map(|e| if e == X_USER_DEFINED { WINDOWS_1252 } else { e })
+        // Bytes that are not UTF-8, of which it reads next to nothing, are
+        // not in it, whatever the page says.
+        .find(|e| {
+            *e != UTF_8 || *in_utf8.get_or_init(|| 8 * utf8_read(bytes) >= past_ascii(bytes))
+        });
     match declared {
         Some(enc) => enc.decode_without_bom_handling(bytes).0.into_owned(),
-        None => fluree_doc_model::charset::decode_undeclared(bytes),
+        None => undeclared(bytes),
     }
 }
 
-/// The encoding a page's XML declaration names, where it opens with one.
-/// UTF-8, by whichever of its labels (`utf8` too), is none: the bytes were
-/// found not to be.
-fn xml_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
-    let head = &bytes[..bytes.len().min(256)];
-    let end = head.windows(2).position(|w| w == b"?>")?;
-    let declaration = head[..end].strip_prefix(b"<?xml")?;
-    let label = label_after(declaration, b"encoding")?;
-    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8)
+/// How many of the bytes of `b` UTF-8 reads as characters past ASCII that
+/// tell it is UTF-8.
+///
+/// Text of a Chinese, Japanese or Korean page is runs of bytes past ASCII;
+/// where UTF-8 does not read one, it picks up again inside a character, and
+/// what it reads there is by chance, as often as one pair of bytes in seven.
+/// So what it reads after a byte it does not read counts only once it reads
+/// an ASCII character, or three characters of three bytes or more in a row,
+/// as Chinese, Japanese and Korean are in UTF-8: then those three count
+/// too. By chance, bytes of such a page read as characters of two bytes far
+/// more often than of three (`Ǯɰѥ` in a page of Big5), and seldom as three
+/// of those in a row. A page in UTF-8 with damage keeps all but what follows
+/// each damaged spot to the next space, tag or third such character; a
+/// paragraph of Chinese with a damaged byte keeps all but a character or
+/// two.
+///
+/// A page of one byte a character reads as almost no character of UTF-8 at
+/// all, but for two capitals whose bytes read as a letter of two bytes:
+/// `ÓŁ` in Windows-1250 as `ӣ`, `ÚŽ` as `ڎ`. A letter of two bytes from
+/// U+0400 on, Cyrillic, Armenian, Hebrew, Arabic and the rest, beside an
+/// ASCII letter therefore does not count: such a letter is written beside
+/// other letters of its script, or apart (`iPhone Привет`). Latin letters,
+/// the modifiers of IPA, combining accents (`e` and U+0301 for `é`) and
+/// Greek letters are written beside ASCII ones (`10kΩ`, `100μF`) and do
+/// count.
+fn utf8_read(b: &[u8]) -> usize {
+    // Characters of three bytes or more read in a row since a byte UTF-8
+    // did not read, and their bytes, while too few to tell.
+    let (mut read, mut lost, mut run, mut pending) = (0, false, 0, 0);
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    for chunk in b.utf8_chunks() {
+        let mut prev = None;
+        let mut chars = chunk.valid().chars().peekable();
+        while let Some(c) = chars.next() {
+            let next = chars.peek().copied();
+            if c.is_ascii() {
+                lost = false;
+            } else {
+                let foreign = c.len_utf8() == 2 && c >= '\u{400}';
+                let n = match foreign && (letter(prev) || letter(next)) {
+                    true => 0,
+                    false => c.len_utf8(),
+                };
+                if !lost {
+                    read += n;
+                } else if c.len_utf8() < 3 {
+                    (run, pending) = (0, 0);
+                } else {
+                    (run, pending) = (run + 1, pending + n);
+                    if run == 3 {
+                        (read, lost, run, pending) = (read + pending, false, 0, 0);
+                    }
+                }
+            }
+            prev = Some(c);
+        }
+        if !chunk.invalid().is_empty() {
+            (lost, run, pending) = (true, 0, 0);
+        }
+    }
+    read
 }
 
-/// The `charset=` a page declares near its top, as written.
-fn declared_charset(bytes: &[u8]) -> Option<String> {
-    label_after(&bytes[..bytes.len().min(4096)], b"charset=")
+fn past_ascii(b: &[u8]) -> usize {
+    b.iter().filter(|c| !c.is_ascii()).count()
 }
 
-/// The encoding's label after the first `key` in `head`, lowercased.
-fn label_after(head: &[u8], key: &[u8]) -> Option<String> {
-    let lower = head.to_ascii_lowercase();
-    let at = lower.windows(key.len()).position(|w| w == key)? + key.len();
-    let label: String = lower[at..]
+/// The charsets the `<meta>` tags near a page's top declare, in order, as
+/// written: a tag's `charset`, or the `charset=` of its `content` where its
+/// `http-equiv` is `content-type`, whichever of the two comes first, as a
+/// browser reads them; a `content` counts only where its label is one an
+/// encoding has, so a tag's `charset` after a `content` of `charset=bogus`
+/// is read. Text that says `charset=` declares nothing, nor does the
+/// `content` of a `<meta name=description>`. Spaces around the value of
+/// `http-equiv` are passed over, where a browser compares it as written.
+///
+/// A comment is passed over whole, to the first `-->`, the dashes of its
+/// `<!--` counting (`<!-->` is one); one not closed in what is read hides
+/// all that follows it. Other tags are not read, so a `<!--` or a `<meta`
+/// in one's quoted value counts here, where a browser passes over it.
+///
+/// A tag is looked for in the first 4096 bytes, and read up to 1024 bytes
+/// past them, so that a tag cut by the limit is read whole: one longer than
+/// that is read as far as it goes.
+fn declared_charsets(bytes: &[u8]) -> Vec<String> {
+    const HEAD: usize = 4096;
+    let head = bytes[..bytes.len().min(HEAD + 1024)].to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut rest = &head[..];
+    // Comments and tags are found in one pass, so that a head of nothing
+    // but comments is read once.
+    let opens = |w: &[u8]| w == b"<meta" || w.starts_with(b"<!--");
+    while let Some(at) = rest.windows(5).position(opens) {
+        if head.len() - rest.len() + at >= HEAD {
+            break;
+        }
+        if rest[at..].starts_with(b"<!--") {
+            // The dashes that open a comment may be those that close it.
+            let dashes = &rest[at + 2..];
+            let Some(end) = dashes.windows(3).position(|w| w == b"-->") else {
+                break;
+            };
+            rest = &dashes[end + 3..];
+            continue;
+        }
+        rest = &rest[at + 5..];
+        // `<metadata>` and the like are other tags.
+        if !matches!(
+            rest.first(),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/')
+        ) {
+            continue;
+        }
+        // The first of `charset` and of a `content` that names a known
+        // charset counts, and the latter only beside
+        // `http-equiv=content-type`; the first of each attribute, as in a
+        // browser.
+        let (mut declared, mut content, mut equiv) = (None, false, None);
+        while let Some((name, value, after)) = attribute(rest) {
+            match name {
+                b"charset" => {
+                    declared.get_or_insert((value, false));
+                }
+                b"content" if !content => {
+                    content = true;
+                    let known = |v: &&[u8]| encoding_rs::Encoding::for_label(v).is_some();
+                    if let Some(v) = content_charset(value).filter(known) {
+                        declared.get_or_insert((v, true));
+                    }
+                }
+                b"http-equiv" => {
+                    equiv.get_or_insert(value);
+                }
+                _ => {}
+            }
+            rest = after;
+        }
+        let pragma = equiv.is_some_and(|v: &[u8]| v.trim_ascii() == b"content-type");
+        let Some((value, _)) = declared.filter(|&(_, needs_pragma)| pragma || !needs_pragma) else {
+            continue;
+        };
+        let label: String = value
+            .iter()
+            .skip_while(|b| matches!(b, b'"' | b'\'' | b' '))
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+            .map(|b| *b as char)
+            .collect();
+        if !label.is_empty() {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// The label of the `charset` a `content` attribute names, as in
+/// `text/html; charset=koi8-r`, with spaces around its `=`: in quotes, up to
+/// the quote that closes them, and none where none does; else up to a space
+/// or a `;`.
+fn content_charset(content: &[u8]) -> Option<&[u8]> {
+    let mut rest = content;
+    while let Some(at) = rest.windows(7).position(|w| w == b"charset") {
+        rest = rest[at + 7..].trim_ascii_start();
+        let Some(value) = rest.strip_prefix(b"=") else {
+            continue;
+        };
+        let value = value.trim_ascii_start();
+        return match value.first() {
+            Some(&q @ (b'"' | b'\'')) => {
+                let v = &value[1..];
+                v.iter().position(|&c| c == q).map(|end| &v[..end])
+            }
+            _ => {
+                let end = value
+                    .iter()
+                    .position(|c| c.is_ascii_whitespace() || *c == b';')
+                    .unwrap_or(value.len());
+                Some(&value[..end])
+            }
+        };
+    }
+    None
+}
+
+/// The next attribute of a tag `rest` starts inside, past its name: the
+/// attribute's name, its value (empty where it has none), and what follows
+/// it; `None` at the tag's `>`, or at the end of `rest` where the head cuts
+/// the tag. A `>` inside a quoted value does not end the tag.
+fn attribute(rest: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let space = |c: &u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+    let rest = &rest[rest.iter().position(|c| !space(c) && *c != b'/')?..];
+    if rest[0] == b'>' {
+        return None;
+    }
+    // A name is at least one byte: one that starts with `=` keeps it.
+    let n = 1 + rest[1..]
         .iter()
-        .skip_while(|b| matches!(b, b'=' | b'"' | b'\'' | b' '))
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
-        .map(|b| *b as char)
-        .collect();
-    (!label.is_empty()).then_some(label)
+        .position(|c| space(c) || matches!(c, b'/' | b'=' | b'>'))
+        .unwrap_or(rest.len() - 1);
+    let (name, after) = rest.split_at(n);
+    let skip = |b: &[u8]| b.iter().position(|c| !space(c)).unwrap_or(b.len());
+    let past = &after[skip(after)..];
+    let Some(past) = past.strip_prefix(b"=") else {
+        return Some((name, b"", after));
+    };
+    let past = &past[skip(past)..];
+    Some(match past.first() {
+        Some(&q @ (b'"' | b'\'')) => {
+            let v = &past[1..];
+            match v.iter().position(|&c| c == q) {
+                Some(end) => (name, &v[..end], &v[end + 1..]),
+                None => (name, v, &[][..]),
+            }
+        }
+        _ => {
+            let end = past
+                .iter()
+                .position(|c| space(c) || *c == b'>')
+                .unwrap_or(past.len());
+            (name, &past[..end], &past[end..])
+        }
+    })
 }
 
 /// The Windows-1252 character a C1 control stands for. Text that holds one
@@ -1726,6 +2207,17 @@ fn is_citation(h: &Handle) -> bool {
     }
 }
 
+/// The first child of the page's `<html>` of this tag: its `head`, its
+/// `body` or its `frameset`.
+fn page_part(dom: &RcDom, tag: &str) -> Option<Handle> {
+    children_of(&dom.document)
+        .iter()
+        .find(|h| tag_of(h).as_deref() == Some("html"))
+        .iter()
+        .flat_map(|html| children_of(html))
+        .find(|h| tag_of(h).as_deref() == Some(tag))
+}
+
 /// An element node's lowercase tag name, or `None` for text and the rest.
 /// What a page declares about itself in its `<head>`: its `<title>` and a
 /// `<meta name="author">`. Read from the head alone, because a `<title>`
@@ -1734,17 +2226,16 @@ fn is_citation(h: &Handle) -> bool {
 /// pass the budget's work ([`attribute_steps`], counted over the whole
 /// page), declares nothing.
 pub fn info(src: &str) -> DocumentInfo {
+    match build_to(src, &mut Budget::default(), true) {
+        Ok(dom) => info_of(&dom),
+        Err(_) => DocumentInfo::default(),
+    }
+}
+
+/// [`info`], of a page parsed.
+fn info_of(dom: &RcDom) -> DocumentInfo {
     let mut info = DocumentInfo::default();
-    let Ok(dom) = build_to(src, &mut Budget::default(), true) else {
-        return info;
-    };
-    let html = children_of(&dom.document)
-        .into_iter()
-        .find(|h| tag_of(h).as_deref() == Some("html"));
-    let head = html
-        .iter()
-        .flat_map(children_of)
-        .find(|h| tag_of(h).as_deref() == Some("head"));
+    let head = page_part(dom, "head");
     for h in head.iter().flat_map(children_of) {
         match tag_of(&h).as_deref() {
             Some("title") if info.title.is_none() => {
@@ -3693,6 +4184,7 @@ mod tests {
         converting_to, output, Output, CELL_BYTES, ELEMENT_BYTES, FLAT_CELL_BYTES, MAX_MEMORY,
         MAX_WORK, TEXT_BYTES,
     };
+    use fluree_doc_model::charset::decode_undeclared as undeclared;
     use fluree_doc_model::scaling::assert_linear;
 
     fn parse(src: &str) -> Vec<Element> {
@@ -3701,6 +4193,107 @@ mod tests {
 
     fn parse_with_quote_depth(src: &str) -> (Vec<Element>, Vec<usize>) {
         super::parse_with_quote_depth(src).unwrap()
+    }
+
+    #[test]
+    fn a_page_s_base_is_its_first_wherever_it_is_set() {
+        for (html, base) in [
+            ("<base href=/a/><base href=/b/>", Some("/a/")),
+            ("<base target=_top><base href=/b/>", Some("/b/")),
+            (
+                "<p>One</p><div><base href=/a/></div><base href=/b/>",
+                Some("/a/"),
+            ),
+            ("<!--<base href=/a/>--><p>One</p>", None),
+            ("<template><base href=/a/></template><p>One</p>", None),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.base(), base, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_page_s_frames_and_links_are_the_tags_its_parser_finds() {
+        let read = |html: &str| Page::parse(html, &mut Budget::default()).unwrap();
+        let named = |address: &str, frame: Option<&str>| Named {
+            address: address.into(),
+            frame: frame.map(str::to_string),
+        };
+        // A `>` in a value, a `/` before an attribute, references, spaces
+        // around `=`; and none in a comment, a script or text.
+        let page = read(
+            "<html><head><script>write('<frame src=no>')</script></head>\
+             <frameset><frame title=\"a > b\" src=a.htm><frame/src=b.htm name=B>\
+             <!-- <frame src=no> --><frame src = \"c&#46;htm?x&amp;y\" name=\"C\"><frame>\
+             <noframes><iframe src=no></iframe></noframes></frameset></html>",
+        );
+        assert!(page.is_frameset());
+        let frames = [
+            named("a.htm", None),
+            named("b.htm", Some("B")),
+            named("c.htm?x&y", Some("C")),
+        ];
+        assert_eq!(page.frames(), frames);
+        let page = read(
+            "<base target=side><base href=/ target=no><map><area href=0 shape=rect></map>\
+             <p><a name=n>N</a><A HREF=1 Target=main>1</A><nav><a href=2>2</a></nav>\
+             <script>'<a href=no>'</script><!--<a href=no>--><frame src=no>\
+             <iframe data-src=no src=3><a href=no></a></iframe>",
+        );
+        assert!(!page.is_frameset());
+        let links = [named("0", None), named("1", Some("main")), named("2", None)];
+        assert_eq!(page.links(), links);
+        assert_eq!((page.base(), page.target()), (Some("/"), Some("side")));
+        assert_eq!(page.frames(), [named("3", None)]);
+    }
+
+    #[test]
+    fn a_page_of_links_alone_is_told_from_one_that_shows_text() {
+        for (html, text) in [
+            ("<a href=1>One</a> | <a href=2><b>Two</b></a>&nbsp;-", false),
+            ("<title>T</title><style>p{}</style><a href=1>One</a>", false),
+            (
+                "<p hidden>Not shown</p><a href=1>One</a><img src=x alt=Logo>",
+                false,
+            ),
+            ("<a href=1>One</a> Open from nine", true),
+            ("<h2>Contents</h2><a href=1>One</a>", true),
+            ("<p>See<a href=#n>1</a></p>", true),
+            ("<a name=n>One</a>", true),
+            (
+                "<article><aside>A fact</aside></article><a href=1>One</a>",
+                true,
+            ),
+            ("<aside>Other stories</aside><a href=1>One</a>", false),
+            ("<a href=1>One</a><p>\u{5e73}\u{6210}</p>", true),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.has_text_outside_links(), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn the_addresses_a_page_names_are_spent_from_its_budget() {
+        // Not text of the page's: an `<iframe>` is none, nor is its address.
+        let page = |n: usize, address: &str| {
+            let frame = format!("<iframe src={address} name=f></iframe>");
+            format!("<p>One</p>{}", frame.repeat(n))
+        };
+        let spent = |html: &str, read: &dyn Fn(&str, &mut Budget)| {
+            let mut budget = Budget::default();
+            read(html, &mut budget);
+            budget.memory_spent()
+        };
+        let more = |n: usize, address: &str| {
+            let html = page(n, address);
+            let as_page = spent(&html, &|s, b| drop(Page::parse(s, b).unwrap()));
+            as_page - spent(&html, &|s, b| drop(parse_within(s, b).unwrap()))
+        };
+        let named = std::mem::size_of::<Named>() as u64;
+        assert!(more(1_000, "a") >= 1_000 * named);
+        // Its length too, each being a copy.
+        let long = "a".repeat(10_000);
+        assert!(more(100, &long) >= 100 * (named + 10_000));
     }
 
     // An XHTML page's document type may hold an internal subset, which an
@@ -5311,6 +5904,11 @@ mod tests {
         assert_eq!(decode(b"\xef\xbb\xbf<p>x</p>"), "<p>x</p>");
         // No declaration and not UTF-8: Windows-1252.
         assert_eq!(decode(b"<p>\x93q\x94</p>"), "<p>\u{201c}q\u{201d}</p>");
+        // Or the page given in its place, after the page's own.
+        let russian = b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>";
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        assert_eq!(decode_or(russian, cyrillic), "<p>Привет</p>");
+        assert_eq!(decode_or(latin, cyrillic), decode(latin));
         // An XML declaration's, where no `<meta>` names one; UTF-8, as it
         // mostly says, is known to be wrong.
         let polish = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><p>\xb3</p>";
@@ -5325,6 +5923,12 @@ mod tests {
         let both = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>\
             <meta charset=\"windows-1251\"><p>\xe9</p>";
         assert!(decode(both).ends_with("<p>\u{439}</p>"));
+        // A label read as a single U+FFFD names nothing to decode by.
+        for label in ["replacement", "ISO-2022-KR", "HZ-GB-2312"] {
+            let page = format!("<meta charset=\"{label}\"><p>");
+            let page = [page.as_bytes(), b"\xe9t\xe9</p>"].concat();
+            assert!(decode(&page).ends_with("<p>\u{e9}t\u{e9}</p>"), "{label}");
+        }
         // In UTF-16 the declaration can only be read as such, marked or not.
         let page = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><p>\u{e9}\u{6587}</p>";
         let units = || page.encode_utf16();
@@ -5332,6 +5936,46 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn a_page_is_parsed_once_and_told_a_frameset_from_its_tree() {
+        let frameset = "<html><head><title>Plan</title></head>\
+            <frameset><frame src=a></frameset></html>";
+        let page = "<html><head><title>T</title></head><body><p>Text</p></body></html>";
+        let mut budget = Budget::new(MAX_MEMORY, MAX_WORK);
+        let read = Page::parse(frameset, &mut budget).unwrap();
+        assert!(read.is_frameset());
+        // Let go unread, its memory is given back.
+        read.discard(&mut budget);
+        assert_eq!(budget.memory_spent(), 0);
+        let read = Page::parse(page, &mut budget).unwrap();
+        assert!(!read.is_frameset());
+        let mut elements = parse_within("<p>Before</p>", &mut Budget::default()).unwrap();
+        let outside = |src: &str| Ok(MediaSource::External(src.into()));
+        read.append_to(&mut elements, &mut Pictures::default(), outside)
+            .unwrap();
+        let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["elem-00001", "elem-00002"]);
+        assert_eq!(elements[1].text, "Text");
+    }
+
+    #[test]
+    fn a_page_declared_x_user_defined_is_read_as_windows_1252() {
+        // As a browser reads it, whatever the text shows: decoded as
+        // declared, each byte past ASCII would be a private-use character.
+        let cyrillic = encoding_rs::WINDOWS_1251.encode("<p>Привет</p>").0;
+        for head in [
+            "<meta charset=x-user-defined>",
+            "<meta http-equiv=Content-Type content=\"text/html; charset=x-user-defined\">",
+        ] {
+            let page = [head.as_bytes(), &cyrillic].concat();
+            assert_eq!(
+                decode(&page),
+                encoding_rs::WINDOWS_1252.decode(&page).0,
+                "{head}"
+            );
+        }
     }
 
     #[test]
@@ -5348,6 +5992,437 @@ mod tests {
         ]
         .concat();
         assert_eq!(decode(&declared), "<meta charset=\"koi8-r\"><p>Привет</p>");
+    }
+
+    #[test]
+    fn a_page_that_declares_utf8_and_reads_next_to_nothing_in_it_declares_nothing() {
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        let utf8 = "<meta charset=\"utf-8\">";
+        let under = |body: &[u8]| [utf8.as_bytes(), body].concat();
+        // A page of Windows-1252 or of the page given, under a template's
+        // declaration.
+        let french = under(b"<p>D\xe9j\xe0 vu</p>");
+        assert_eq!(decode(&french), format!("{utf8}<p>Déjà vu</p>"));
+        let russian = under(b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>");
+        assert_eq!(
+            decode_or(&russian, cyrillic),
+            format!("{utf8}<p>Привет</p>")
+        );
+        // A page in UTF-8 with a character damaged stays in UTF-8, as does
+        // one where a few bytes are damaged past a name.
+        let damaged = under(b"<p>\xc3\xa9\xe9\xe9</p>");
+        assert_eq!(decode(&damaged), format!("{utf8}<p>é\u{fffd}\u{fffd}</p>"));
+        let name = under(b"<p>Zo\xc3\xa9 \xff\xfe\xe9\xe9 x</p>");
+        assert_eq!(decode(&name), String::from_utf8_lossy(&name));
+        // An eighth of the bytes past ASCII is enough, and less is not.
+        let eighth = |lost: usize| under(&[&b"<p>\xc3\xa9 "[..], &vec![0xff; lost]].concat());
+        assert_eq!(decode(&eighth(14)), String::from_utf8_lossy(&eighth(14)));
+        assert_eq!(decode(&eighth(15)), undeclared(&eighth(15)));
+        let cut = under(b"<p>Zo\xc3\xa9 Lef\xc3");
+        assert_eq!(decode(&cut), format!("{utf8}<p>Zoé Lef\u{fffd}"));
+        // So does one with a piece of binary pasted in, whose bytes UTF-8
+        // reads in part by chance: an eighth of its bytes past ASCII read
+        // is enough, and this one keeps less than a quarter.
+        let mut seed = 12345u32;
+        let blob: Vec<u8> = (0..200)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        let pasted = under(&["<p>a — b — c — d — e — f".as_bytes(), &blob, b"</p>"].concat());
+        let (read, past) = (utf8_read(&pasted), past_ascii(&pasted));
+        assert!(8 * read >= past && 4 * read < past, "{read} of {past}");
+        assert_eq!(decode(&pasted), String::from_utf8_lossy(&pasted));
+        // Text of a Chinese, Japanese or Korean page, which UTF-8 reads in
+        // part by chance, after bytes it does not read, is read as if the
+        // page declared nothing: in the encoding its text shows, or else in
+        // Windows-1252, whose misreading can be undone, where U+FFFD would
+        // lose it.
+        for (page, text) in [
+            (encoding_rs::GBK, "会议改到星期四下午三点，请大家准时参加。"),
+            (encoding_rs::SHIFT_JIS, "会議は木曜日に変更されました。"),
+            (encoding_rs::EUC_KR, "회의가 목요일로 변경되었습니다."),
+            (cyrillic, "Встреча перенесена на четверг."),
+            // Which UTF-8 reads, after bytes it does not, as three
+            // characters of two bytes in a row, `Ǯɰѥ`, at each repeat.
+            (
+                encoding_rs::BIG5,
+                &"會議改到星期四下午三點，請大家準時參加，並帶上上週討論的材料和本季度的銷售數據。"
+                    .repeat(5),
+            ),
+            (
+                encoding_rs::EUC_JP,
+                &"会議は来週の木曜日に変更されました。".repeat(10),
+            ),
+        ] {
+            let bytes = under(&[b"<p>", &page.encode(text).0[..]].concat());
+            let read = decode(&bytes);
+            assert_eq!(read, undeclared(&bytes), "{text}");
+        }
+        // A character past ASCII counts where UTF-8 has read an ASCII one
+        // since the last byte it did not read, or three of three bytes or
+        // more in a row, which count then.
+        let lost = |text: &str| [b"\xff", text.as_bytes()].concat();
+        assert_eq!(utf8_read(b"\xe2\x82A\xc3"), 0);
+        assert_eq!(utf8_read("é—".as_bytes()), 5);
+        assert_eq!(utf8_read(b"\xc3\xa9\xff"), 2);
+        assert_eq!(utf8_read(&lost("éé")), 0);
+        assert_eq!(utf8_read(b"\xffa\xc3\xa9\xff\xc3\xa9"), 2);
+        assert_eq!(utf8_read(&lost("éé——a—")), 3);
+        assert_eq!(utf8_read(&lost("会议")), 0);
+        assert_eq!(utf8_read(&lost("会议改")), 9);
+        assert_eq!(utf8_read(&lost("会议改到")), 12);
+        assert_eq!(utf8_read(&lost("会议😀")), 10);
+        assert_eq!(utf8_read(&lost("ééé")), 0);
+        assert_eq!(utf8_read(&lost("会议é改")), 0);
+        assert_eq!(utf8_read(&[&lost("会议")[..], &lost("改")[..]].concat()), 0);
+        // A letter of two bytes of a script other than Latin beside an ASCII
+        // letter does not count; Latin letters, IPA and combining accents
+        // there do.
+        assert_eq!(utf8_read("Pӣa".as_bytes()), 0);
+        assert_eq!(utf8_read("ڎA".as_bytes()), 0);
+        assert_eq!(utf8_read("iPhone Привет".as_bytes()), 12);
+        assert_eq!(utf8_read("Zoé ʃɪp e\u{301}".as_bytes()), 8);
+        assert_eq!(utf8_read("a\u{36f}".as_bytes()), 2);
+        assert_eq!(utf8_read("a\u{3ff}".as_bytes()), 2);
+        assert_eq!(utf8_read("a\u{400}".as_bytes()), 0);
+        // A page in UTF-8 of Chinese or Japanese, one paragraph with no ASCII
+        // in it, with one byte damaged, or a stray byte of a middle dot of
+        // Windows-1252 before it, stays in UTF-8.
+        let japanese = "会議は来週の木曜日に変更されました。資料は事前に共有しますので、必ず目を通しておいてください。".repeat(5);
+        let chinese =
+            "会议改到星期四下午三点，请大家准时参加，并带上上周讨论的材料和本季度的销售数据。"
+                .repeat(5);
+        let mut damaged = chinese.clone().into_bytes();
+        damaged[30] = 0xff;
+        for bytes in [
+            under(&[b"<p>\xa0", japanese.as_bytes(), b"</p>"].concat()),
+            under(&[b"<p>", &damaged[..], b"</p>"].concat()),
+            under(
+                &[
+                    "<h1>标题</h1><p>".as_bytes(),
+                    b"\xb7",
+                    chinese.as_bytes(),
+                    "</p><p>短</p>".as_bytes(),
+                ]
+                .concat(),
+            ),
+        ] {
+            assert_eq!(decode(&bytes), String::from_utf8_lossy(&bytes));
+        }
+        // A page of Windows-1250 whose capitals read as letters of another
+        // script beside ASCII ones, `ÓŁ` as `ӣ` and `ÚŽ` as `ڎ`, declares
+        // nothing; one in UTF-8 of Cyrillic or Greek beside ASCII words, with
+        // a byte damaged, stays in UTF-8.
+        let central = encoding_rs::WINDOWS_1250;
+        for text in [
+            "<h1>WSPÓŁPRACA</h1><p>Dziękujemy za współpracę. Spotkanie zostało przeniesione na czwartek.</p>",
+            "<h1>ÚŽASNÉ NABÍDKY</h1><p>Schůzka byla přesunuta na čtvrtek. Děkuji.</p>",
+        ] {
+            let bytes = under(&central.encode(text).0);
+            assert_eq!(decode_or(&bytes, central), format!("{utf8}{text}"));
+            assert_eq!(decode(&bytes), undeclared(&bytes));
+        }
+        for text in ["<p>iPhone Привет, Wi-Fi Ελλάδα</p>", "<p>Wi-Fi Ελλάδα</p>"]
+        {
+            let bytes = under(&[text.as_bytes(), b"<p>\xff</p>"].concat());
+            assert_eq!(decode_or(&bytes, central), String::from_utf8_lossy(&bytes));
+        }
+        // Greek letters are written beside ASCII ones: a datasheet in UTF-8
+        // of `10kΩ` and `100μF`, whose `±` lost its first byte, stays in
+        // UTF-8.
+        let rows = "<tr><td>R1</td><td>10kΩ</td></tr><tr><td>C1</td><td>100μF</td></tr>";
+        let sheet = under(&[rows.as_bytes(), b"<tr><td>\xb11%</td></tr>"].concat());
+        assert_eq!(decode(&sheet), String::from_utf8_lossy(&sheet));
+        // One that declares another page is believed.
+        let koi8 = [
+            b"<meta charset=koi8-r><p>".as_slice(),
+            b"\xf0\xd2\xc9\xd7\xc5\xd4</p>",
+        ]
+        .concat();
+        assert_eq!(
+            decode_or(&koi8, cyrillic),
+            "<meta charset=koi8-r><p>Привет</p>"
+        );
+    }
+
+    #[test]
+    fn a_charset_is_declared_by_a_meta_tag_and_not_by_text() {
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        let page = |head: &str| {
+            [
+                head.as_bytes(),
+                &cyrillic.encode("<p>Привет charset=koi8-r</p>").0,
+            ]
+            .concat()
+        };
+        let read = "<p>Привет charset=koi8-r</p>";
+        assert_eq!(decode_or(&page(""), cyrillic), read);
+        let other = "<meta name=\"author\" content=\"x\">";
+        assert_eq!(decode_or(&page(other), cyrillic), format!("{other}{read}"));
+        assert_eq!(
+            decode_or(&page("<metadata charset=koi8-r>"), cyrillic),
+            format!("<metadata charset=koi8-r>{read}")
+        );
+        for head in [
+            "<META CHARSET=\"windows-1251\">",
+            "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\">",
+            "<meta\ncharset=windows-1251>",
+            "<meta/charset=windows-1251>",
+        ] {
+            assert_eq!(decode(&page(head)), format!("{head}{read}"), "{head}");
+        }
+        // The first that declares one: a tag before that declares none
+        // does not end the search, nor does one whose charset is empty,
+        // unknown, or UTF-8 the bytes are not in, or a `content` that says
+        // `charset=` and is not a content type.
+        for head in [
+            "<meta name=\"author\" content=\"x\"><meta charset=windows-1251>",
+            "<meta charset=\"\"><meta charset=windows-1251>",
+            "<meta charset=\"{{cs}}\"><meta charset=windows-1251>",
+            "<meta charset=x-unknown><meta charset=windows-1251>",
+            "<meta charset=utf-8><meta charset=windows-1251>",
+            "<meta name=description content=\"set charset=utf-8 always\"><meta charset=windows-1251>",
+            "<meta name=description content=\"charset=koi8-r\"><meta charset=windows-1251>",
+        ] {
+            assert_eq!(decode(&page(head)), format!("{head}{read}"), "{head}");
+        }
+        // A `>` in a quoted value does not end the tag.
+        let quoted = "<meta content=\"a>b\" charset=windows-1251>";
+        assert_eq!(decode(&page(quoted)), format!("{quoted}{read}"));
+        assert_eq!(declared_charsets(b"<meta charset=koi8-r"), ["koi8-r"]);
+        assert_eq!(
+            declared_charsets(b"<meta charset='koi8-r' charset=utf-8 x=\"a>b"),
+            ["koi8-r"]
+        );
+        assert_eq!(
+            declared_charsets(b"<meta =charset charset = utf-8>"),
+            ["utf-8"]
+        );
+        assert!(declared_charsets(b"<meta content=\"text/html; charset=utf-8\">").is_empty());
+        // An unquoted value ends at a space, and a quote left open runs to
+        // the end of what is read.
+        assert_eq!(
+            declared_charsets(b"<meta content=x charset=windows-1251>"),
+            ["windows-1251"]
+        );
+        assert!(declared_charsets(b"<meta content=\"x><meta charset=koi8-r>").is_empty());
+        // `http-equiv` is read past spaces around its value, and a
+        // `content` names its charset with spaces around its `=`.
+        assert_eq!(
+            declared_charsets(
+                b"<meta http-equiv=\" Content-Type \" content=\"text/html; charset = koi8-r\">"
+            ),
+            ["koi8-r"]
+        );
+        assert_eq!(
+            declared_charsets(
+                b"<meta http-equiv=content-type content='charset koi8-r; charset=cp1251'>"
+            ),
+            ["cp1251"]
+        );
+        assert_eq!(
+            declared_charsets(b"<meta http-equiv=content-type content='charset=\tkoi8-r'>"),
+            ["koi8-r"]
+        );
+        // The first `content` and the first `http-equiv` count.
+        let first = [
+            "<meta http-equiv=content-type content=text/html content='text/html; charset=koi8-r'>",
+            "<meta http-equiv=refresh http-equiv=content-type content='text/html; charset=koi8-r'>",
+        ];
+        for head in first {
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{head}");
+        }
+        assert_eq!(
+            declared_charsets(
+                b"<meta http-equiv=content-type http-equiv=refresh content='charset=koi8-r'>"
+            ),
+            ["koi8-r"]
+        );
+        // The first of `charset` and of a `content` that names one counts.
+        for (head, first) in [
+            (
+                "<meta http-equiv=content-type content=\"text/html; charset=koi8-r\" charset=windows-1251>",
+                "koi8-r",
+            ),
+            (
+                "<meta charset=windows-1251 http-equiv=content-type content=\"text/html; charset=koi8-r\">",
+                "windows-1251",
+            ),
+            (
+                "<meta content=\"text/html\" charset=windows-1251 http-equiv=content-type>",
+                "windows-1251",
+            ),
+        ] {
+            assert_eq!(declared_charsets(head.as_bytes()), [first], "{head}");
+        }
+        // A `content` first that names a charset with no `http-equiv` to
+        // read it under, as a browser has it, leaves the tag declaring none.
+        assert!(declared_charsets(b"<meta content=\"charset=koi8-r\" charset=cp1251>").is_empty());
+        // A tag cut by the 4096 bytes a tag is looked for in is read whole,
+        // and one past them is not.
+        let tag = "<meta content=\"text/html; charset=windows-1251\" http-equiv=\"content-type\">";
+        let cut = format!("{}{tag}", " ".repeat(4096 - 60));
+        assert_eq!(decode(&page(&cut)), format!("{cut}{read}"));
+        let past = format!("{}{tag}", " ".repeat(4096));
+        assert_eq!(decode(&page(&past)), undeclared(&page(&past)));
+        // A tag cut by them is read up to 1024 bytes past them: one of some
+        // 600 bytes, its `http-equiv` after a long `content`, is read whole,
+        // and one whose `http-equiv` lies past those 1024 bytes is not.
+        let long = |pad: usize| {
+            let tag = format!(
+                "<meta content=\"text/html; charset=windows-1251; {}\" http-equiv=\"content-type\">",
+                "x".repeat(pad)
+            );
+            format!("{}{tag}", " ".repeat(4096 - 50))
+        };
+        let cut = long(520);
+        assert!(cut.len() > 4096 + 512 && cut.len() < 4096 + 1024);
+        assert_eq!(decode(&page(&cut)), format!("{cut}{read}"));
+        let past = long(1100);
+        assert!(past.len() - "\" http-equiv=\"content-type\">".len() > 4096 + 1024);
+        assert_eq!(decode(&page(&past)), undeclared(&page(&past)));
+        // A `content` declares a charset only by a label an encoding has, so
+        // the tag's `charset` after one that names no encoding is read; and
+        // one whose quote is left open names none.
+        assert_eq!(
+            declared_charsets(
+                b"<meta http-equiv=content-type content=\"text/html; charset=bogus\" charset=koi8-r>"
+            ),
+            ["koi8-r"]
+        );
+        let koi8 = [
+            &b"<meta http-equiv=content-type content=\"text/html; charset=bogus\" charset=koi8-r>"
+                [..],
+            b"<p>\xf0\xd2\xc9\xd7\xc5\xd4</p>",
+        ]
+        .concat();
+        assert!(decode(&koi8).ends_with("<p>Привет</p>"));
+        for head in [
+            "<meta http-equiv=content-type content=\"text/html; charset='koi8-r\">",
+            "<meta http-equiv=content-type content='text/html; charset=\"koi8-r'>",
+        ] {
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{head}");
+            assert_eq!(decode(&page(head)), undeclared(&page(head)));
+        }
+        assert_eq!(
+            declared_charsets(
+                b"<meta http-equiv=content-type content=\"text/html; charset='koi8-r' x\">"
+            ),
+            ["koi8-r"]
+        );
+        assert_eq!(
+            declared_charsets(b"<meta http-equiv=content-type content='charset=koi8-r;x'>"),
+            ["koi8-r"]
+        );
+        assert_eq!(
+            declared_charsets(b"<meta http-equiv=content-type content='charset=koi8-r x'>"),
+            ["koi8-r"]
+        );
+    }
+
+    #[test]
+    fn a_charset_in_a_comment_declares_nothing() {
+        let koi8 = "<meta charset=koi8-r>";
+        let tag = "<meta charset=windows-1251>";
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        let page = format!("<!-- {koi8} -->{tag}<p>Привет, мир</p>");
+        assert_eq!(decode(&cyrillic.encode(&page).0), page);
+        for head in [
+            format!("<!-- {koi8} -->{tag}"),
+            format!("<!--{koi8}--><!--{koi8}-->{tag}"),
+            // Neither a `>` nor `--` ends one, nor does another `<!--`
+            // open one inside it.
+            format!("<!-- a > b -- <!-- {koi8} --->{tag}"),
+            // Closed by the dashes that open them.
+            format!("<!-->{tag}<!-- -->"),
+            format!("<!--->{tag}<!-- -->"),
+            format!("<!---->{tag}"),
+            // Not comments.
+            format!("<!doctype html><!- {tag} ->"),
+        ] {
+            assert_eq!(
+                declared_charsets(head.as_bytes()),
+                ["windows-1251"],
+                "{head}"
+            );
+        }
+        // One between two tags hides neither.
+        assert_eq!(
+            declared_charsets(format!("{koi8}<!-- <meta charset=big5> -->{tag}").as_bytes()),
+            ["koi8-r", "windows-1251"]
+        );
+        // One that nothing closes hides what follows, even cut at any byte.
+        for head in ["<!--", "<!-- ", "<!-- -- >", "<!--x->"] {
+            let head = format!("{head}{tag}");
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{head}");
+        }
+        let whole = format!("<!-- {koi8} -->");
+        for end in 0..=whole.len() {
+            assert!(declared_charsets(&whole.as_bytes()[..end]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_comment_across_the_limit_hides_what_it_holds() {
+        let tag = "<meta charset=windows-1251>";
+        // Closed before the 4096 bytes a tag is looked for in, or past them.
+        let closed_at =
+            |end: usize| format!("<!--{tag}{}-->{tag}", " ".repeat(end - 7 - tag.len()));
+        assert_eq!(&closed_at(4095)[4092..4096], "--><");
+        assert_eq!(
+            declared_charsets(closed_at(4095).as_bytes()),
+            ["windows-1251"]
+        );
+        for end in [4096, 4097, 4100, 5118, 5119, 5120, 5121, 6000] {
+            let head = closed_at(end);
+            assert!(declared_charsets(head.as_bytes()).is_empty(), "{end}");
+        }
+        // One opened past the limit, or across it, undoes no tag before it.
+        for pad in [4090, 4094, 4096, 4097] {
+            let head = format!("{tag}{}<!-- x", " ".repeat(pad - tag.len()));
+            assert_eq!(
+                declared_charsets(head.as_bytes()),
+                ["windows-1251"],
+                "{pad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_charset_that_cannot_read_a_page_declares_nothing() {
+        let cyrillic = encoding_rs::WINDOWS_1251;
+        let page = |head: &str| [head.as_bytes(), &cyrillic.encode("<p>Привет</p>").0].concat();
+        // UTF-16, which a page cannot declare from inside its own bytes,
+        // and the `replacement` encoding, which reads a page as one U+FFFD.
+        for head in [
+            "<meta charset=utf-16>",
+            "<meta charset=utf-16be>",
+            "<meta http-equiv=content-type content=\"text/html; charset=utf-16\">",
+            "<meta charset=iso-2022-kr>",
+            "<meta charset=hz-gb-2312>",
+        ] {
+            assert_eq!(
+                decode_or(&page(head), cyrillic),
+                format!("{head}<p>Привет</p>"),
+                "{head}"
+            );
+            assert_eq!(
+                decode_or(
+                    &page(&format!("{head}<meta charset=windows-1251>")),
+                    cyrillic
+                ),
+                format!("{head}<meta charset=windows-1251><p>Привет</p>"),
+                "{head}"
+            );
+        }
+        // `x-user-defined` is read as Windows-1252, as a browser reads it.
+        let head = "<meta charset=x-user-defined>";
+        assert_eq!(
+            decode_or(&page(head), cyrillic),
+            encoding_rs::WINDOWS_1252.decode(&page(head)).0
+        );
     }
 
     #[test]

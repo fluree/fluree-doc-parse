@@ -920,7 +920,14 @@ fn screen() -> (u32, u32, Vec<u8>) {
         &vec![(0, None)],
         |_, _| 2.0,
         |c| {
-            let gray = c.pixels.data.chunks_exact(4).map(|p| p[0]).collect();
+            let gray = c
+                .pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect();
             out = (c.pixels.width, c.pixels.height, gray);
         },
     );

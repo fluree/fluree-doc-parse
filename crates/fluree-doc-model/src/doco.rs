@@ -177,14 +177,38 @@ pub fn slug(name: &str) -> String {
 /// element by interval.
 pub fn to_text(elements: &[Element]) -> String {
     let mut out = String::new();
+    to_text_into(elements, &mut out);
+    out
+}
+
+/// [`to_text`], written at the end of `out`: into a string made with the
+/// capacity [`text_len`] gives, it is made in the one block spent for it,
+/// where growing a string as it is written holds up to twice its length
+/// while the last block is copied.
+pub fn to_text_into(elements: &[Element], out: &mut String) {
+    let start = out.len();
     for p in projection(elements) {
         out.push_str(p.sep);
         out.push_str(&p.text);
     }
-    if !out.is_empty() {
+    if out.len() > start {
         out.push('\n');
     }
-    out
+}
+
+/// The length in bytes of what [`to_text`] makes of `elements`, by the same
+/// walk, without making it: for a reader that spends the text's memory
+/// before it is made. A table's text, a value merged down copied on every
+/// row it covers, can be many times what the file holds.
+pub fn text_len(elements: &[Element]) -> usize {
+    let n = projection(elements).fold(0usize, |n, p| {
+        n.saturating_add(p.sep.len()).saturating_add(p.text.len())
+    });
+    if n == 0 {
+        0
+    } else {
+        n.saturating_add(1)
+    }
 }
 
 /// What the projection puts between one element's text and the next's.
@@ -311,6 +335,10 @@ pub fn projected_cells(e: &Element) -> Option<Vec<Vec<String>>> {
     Some(rows)
 }
 
+/// Each non-empty cell's `(start, end)` char span in a table projection,
+/// keyed `(row, column)` in the raw grid.
+pub type CellSpans = BTreeMap<(usize, usize), (usize, usize)>;
+
 /// A table's projection text together with each non-empty cell's char span
 /// within it.
 ///
@@ -322,12 +350,10 @@ pub fn projected_cells(e: &Element) -> Option<Vec<Vec<String>>> {
 /// the RAW grid — the same indices the cell-emission loop iterates — and
 /// exist only for cells whose trimmed text is non-empty, i.e. the cells
 /// that actually appear in the projection.
-pub fn table_projection(
-    rows: &[Vec<String>],
-) -> (String, BTreeMap<(usize, usize), (usize, usize)>) {
+pub fn table_projection(rows: &[Vec<String>]) -> (String, CellSpans) {
     let mut out = String::new();
     let mut cursor = 0usize; // chars, not bytes
-    let mut spans: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    let mut spans: CellSpans = BTreeMap::new();
     for (r, row) in rows.iter().enumerate() {
         if r > 0 {
             out.push('\n');
@@ -504,8 +530,8 @@ fn spread_across_columns(
                 if let Some(p) = group {
                     found.heads.insert((r, c), p.to_string());
                 } else if all_named && named.len() == end - c && alone {
-                    for k in c + 1..end {
-                        out[r][k] = rows[r][c].clone();
+                    for cell in &mut out[r][c + 1..end] {
+                        *cell = rows[r][c].clone();
                     }
                     changed = true;
                 }
@@ -3564,6 +3590,8 @@ mod tests {
             to_text(&els),
             "decisions and\n\ncan affect inflation.\n\nNext paragraph.\n"
         );
+        assert_eq!(text_len(&els), to_text(&els).len());
+        assert_eq!(text_len(&[]), 0);
         assert!(parts(&els).iter().all(|p| p.2.is_none()));
     }
 
@@ -4885,6 +4913,14 @@ mod tests {
         t.merged_down = Some(vec![false, false, false, false, true, false]);
         let text = to_text(std::slice::from_ref(&t));
         assert_eq!(text.trim(), "H1\tH2\nAlpha\t1\nAlpha\t2");
+        assert_eq!(text_len(std::slice::from_ref(&t)), text.len());
+        // Made into a string of the length it is given, the text takes
+        // the one block that string was made with.
+        let mut into = String::with_capacity(text.len());
+        let block = into.as_ptr();
+        to_text_into(std::slice::from_ref(&t), &mut into);
+        assert_eq!(into, text);
+        assert_eq!((into.as_ptr(), into.capacity()), (block, text.len()));
         let g = graph(&[t]);
         let cells = find(&g, "doc:TableCell");
         let filled = cells

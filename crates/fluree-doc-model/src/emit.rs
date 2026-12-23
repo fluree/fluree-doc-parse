@@ -1875,7 +1875,6 @@ mod tests {
         );
         let opts = MarkdownOptions {
             links: MdLinks::Text,
-            ..Default::default()
         };
         assert_eq!(
             to_markdown_with_options(&[e], &Notes::default(), &opts).trim(),
@@ -1893,7 +1892,6 @@ mod tests {
         let e = para("Γ[w](t)", vec![Link::uri("https://e.org").spanning(4, 7)]);
         let opts = MarkdownOptions {
             links: MdLinks::Text,
-            ..Default::default()
         };
         assert_eq!(
             to_markdown_with_options(&[e], &Notes::default(), &opts).trim(),

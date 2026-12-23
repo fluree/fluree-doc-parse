@@ -49,10 +49,13 @@ const FIXTURES: &[(&str, Kind, Option<&str>)] = &[
     ("ppt/ppt_ok.ppt", Kind::Ppt, None),
     ("rtf/seed_text.rtf", Kind::Rtf, None),
     ("epub/seed.epub", Kind::Epub, Some("Chapter Two")),
+    ("mhtml/seed.mht", Kind::Mhtml, Some("Opens in May")),
+    ("mhtml/seed_frames.mht", Kind::Mhtml, Some("Second sheet")),
     ("pdf/seed_text.pdf", Kind::Pdf, None),
     ("xps/seed.xps", Kind::Xps, None),
     ("email/seed.eml", Kind::Email, None),
     ("email/seed.msg", Kind::Email, None),
+    ("email/seed_winmail.dat", Kind::Email, None),
     ("image/seed.png", Kind::Image, None),
     ("image/seed_rotated.jpg", Kind::Image, None),
     ("image/seed_pages.tif", Kind::Image, None),
@@ -115,6 +118,7 @@ fn a_file_with_a_signature_is_told_without_its_name() {
                 | Kind::Xps
                 | Kind::Rtf
                 | Kind::Epub
+                | Kind::Mhtml
                 | Kind::Email
         );
         let bytes = bytes(path);
@@ -160,6 +164,34 @@ fn a_format_no_reader_reads_is_refused_by_name() {
     .unwrap_err();
     assert!(matches!(e, ReadError::Unsupported(_)), "{e}");
     assert!(e.to_string().contains("Apple Keynote"), "{e}");
+}
+
+/// A file sent with an XML `Content-Type` is read as its name and content
+/// say, as one sent with none is: a record or a media asset is handed back
+/// for the record reader, an Office document saved as XML is refused, and
+/// an XHTML page is read as a page, not as its tags.
+#[test]
+fn an_xml_media_type_is_read_as_its_name_and_content_say() {
+    let typed = |name: &'static str| Hint::named(name).with_media_type("application/xml");
+    let read = |data: &[u8], hint: &Hint| read_any(data.to_vec(), hint, &Options::default());
+    let asset = std::fs::read(seed("record/seed.axf")).unwrap();
+    let record = std::fs::read(seed("record/seed.xml")).unwrap();
+    for (data, name) in [(&asset, "clip.axf"), (&record, "data.xml")] {
+        let e = read(data, &typed(name)).unwrap_err();
+        assert!(matches!(e, ReadError::OwnReader(Kind::Pdf)), "{name}: {e}");
+    }
+    let word = b"<?xml version=\"1.0\"?>\n\
+        <w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\
+        <w:body/></w:wordDocument>";
+    let e = read(word, &typed("report.xml")).unwrap_err();
+    assert!(
+        e.to_string().contains("a Word document saved as XML"),
+        "{e}"
+    );
+    let xhtml = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Text</p></body></html>";
+    let hint = Hint::named("page.xml").with_media_type("text/xml");
+    let text = fluree_doc_model::to_text(&read(xhtml, &hint).unwrap().elements);
+    assert_eq!(text.trim(), "Text");
 }
 
 /// The record fuzz target's seeds (`fuzz/seeds/record/`): each sent to the
@@ -216,6 +248,31 @@ fn text_in_an_undeclared_legacy_encoding_is_read_in_the_one_it_is_in() {
         let reading = read_any(bytes, &Hint::named(name), &Options::default()).unwrap();
         let text = fluree_doc_model::to_text(&reading.elements);
         assert!(text.contains("Договор поставки"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn an_xml_file_read_as_text_is_decoded_by_its_declaration() {
+    for (label, bytes, text) in [
+        ("ISO-8859-2", &b"Za\xbf\xf3\xb3\xe6"[..], "Zażółć"),
+        ("windows-1250", b"\xa3\xf3d\x9f", "Łódź"),
+        ("Shift_JIS", b"\x93\x8c\x8b\x9e", "東京"),
+    ] {
+        let head = format!("<?xml version=\"1.0\" encoding=\"{label}\"?>\n<r><v>");
+        let xml = [head.as_bytes(), bytes, b"</v></r>\n"].concat();
+        // Named by an extension no reader takes, or named as nothing and
+        // opening with a line end. (Named `.xml`, it is a record's.)
+        for (name, xml) in [
+            ("data.xsd", xml.clone()),
+            ("data", [b"\n", &xml[..]].concat()),
+        ] {
+            let reading = read_any(xml, &Hint::named(name), &Options::default()).unwrap();
+            let read = fluree_doc_model::to_text(&reading.elements);
+            assert!(
+                read.contains(&format!("<v>{text}</v>")),
+                "{label} {name}: {read}"
+            );
+        }
     }
 }
 

@@ -98,7 +98,9 @@ fn deterministic_is_the_default_and_reads_as_the_flags_that_asked_for_it() {
 #[test]
 fn a_mode_whose_needs_are_not_met_stops_the_run_and_names_what_to_set() {
     let dir = workdir("unmet", None);
-    let cases: &[(&[&str], &[(&str, &str)], &str)] = &[
+    /// The arguments, the environment set, and the message the run stops on.
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case] = &[
         (
             &["--mode", "ocr"],
             &[],
