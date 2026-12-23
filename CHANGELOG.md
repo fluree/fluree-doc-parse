@@ -176,6 +176,37 @@
   with a condition, an exponent or a fraction, is still shown as a bare
   percentage at the decimals it always shows; one whose `%` is only in a
   later section, as `[=0]?;0%`, shows as General, as before.
+- **Output changes (PDF tables):** three kinds of table that fell to
+  paragraphs, or read a row to each wrapped line, read a row to each item:
+  one boxed round its outside whose sides break where its rows end (#694);
+  one with no rules whose rows are set apart by space (#696), its group
+  labels as rows spanning it; and an unruled invoice's line items (#704),
+  single items, details lines and long names among them. A section's
+  number beside a running title stays in the text where it was taken for a
+  page number (#694), and a katakana middle dot opens a list item (#704).
+- **Output changes (DOCX):** raised and lowered digits and signs that join
+  the text before them are written as superscripts and subscripts (`10⁴`,
+  `H₂O`, `reported¹`), where a power ran into its number (`104`). An
+  equation reads in a linear form (`a/b`, `t_R`, `√(x)`), where it was its
+  runs in a row (#693). One nested past 256 elements still reads as its
+  runs in a row, and a small hostile equation no longer hangs or aborts
+  the reader (#703).
+- **Output changes (HTML):** an XHTML page's internal subset
+  (`<!DOCTYPE html [ … ]>`) is no text of the page: its end (`]>`) was
+  read as the first paragraph, and the page's title and author as body
+  text (#698).
+- Records are read (`fluree-doc-record`): XML and JSON by a reading plan
+  (`fdoc convert --reading-plan plan.json`), and AXF media assets with or
+  without one. An element read from a record says which field it came from
+  (`doc:sourcePath`, `doc:sourceField`), and a media asset's turns and
+  sections carry `doc:startMs` and `doc:endMs`. A directory scan now lists
+  `.axf` files, and an e-mail's `.axf` attachment is read (#697).
+- An element read from a record's repeating group states the group and its
+  place in it (`doc:groupName`, `doc:position`; `group` in JSON), one read
+  from a media asset's track the segments it came from
+  (`doc:firstSegment`, `doc:lastSegment`, `doc:trackOrdinal`; `track_span`
+  in JSON), and the document node the record's syntax and root
+  (`doc:recordSyntax`, `doc:recordRoot`) (#716).
 
 ## 1.0.0 - 2026-12-04
 

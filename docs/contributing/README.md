@@ -24,6 +24,27 @@ goes into the ablation table with its number rather than being quietly
 deleted. Several ideas in there are plausible enough to be proposed again, and
 the record is what stops that costing a second afternoon.
 
+## The changelog
+
+**A change that someone using the parser could notice adds an entry to
+[`CHANGELOG.md`](https://github.com/fluree/fluree-doc-parse/blob/main/CHANGELOG.md),
+under `## Unreleased`, in the same pull request.** Consumers pin a version
+and read it to decide what an upgrade asks of them.
+
+- **What needs one:** different text, structure or offsets for a document
+  that already read; a new or changed element type, property, JSON field or
+  CLI flag; a changed public Rust API; a newly read format; a changed limit,
+  warning or exit code. A refactor, a test or a docs edit does not.
+- **How to write it:** open with `**Output changes (<format>):**` where
+  existing documents read differently. Say what it was before and what it is
+  now, name the types, properties and fields as they are written, and say
+  what a consumer has to change, if anything.
+
+To release, rename `## Unreleased` to `## <version> - <date>`, open an empty
+`## Unreleased` over it, and set the version in `Cargo.toml`, all before
+pushing the tag. The GitHub Release takes its notes from that version's
+section.
+
 ## Documentation
 
 If your change alters behavior these docs describe, update them in the same
@@ -36,5 +57,6 @@ changeset. In particular:
 | the sidecar contract | [`docs/integration/sidecar-formats.md`](../integration/sidecar-formats.md) |
 | the supported Rust API | [`rust-library.md`](../getting-started/rust-library.md) **and** `examples/library_usage.rs` |
 | a measured number | `eval/TEST_PLAN.md` |
+| anything a user of the parser could notice | `CHANGELOG.md` |
 
 New top-level pages go in `docs/SUMMARY.md`, or mdBook will not link them.
