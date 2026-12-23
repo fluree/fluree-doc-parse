@@ -1066,7 +1066,10 @@ mod tests {
             );
             took
         };
-        let (small, large) = (time(1_000), time(4_000));
+        // The fastest of three runs: one run is a few milliseconds, and the
+        // other tests running beside it can double any single one.
+        let fastest = |n: usize| (0..3).map(|_| time(n)).fold(f64::INFINITY, f64::min);
+        let (small, large) = (fastest(1_000), fastest(4_000));
         assert!(
             large < 8.0 * small.max(0.01),
             "1k strips {small:.3}s, 4k {large:.3}s"

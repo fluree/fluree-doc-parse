@@ -1,34 +1,32 @@
 //! `fdoc render` — pages as PNG, in the space the output's coordinates use.
 
-use crate::commands::common::sources_in;
-use std::path::{Path, PathBuf};
+use crate::commands::common::files_of;
+use std::path::Path;
 
 pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -> i32 {
     if !(scale.is_finite() && scale > 0.0) {
-        eprintln!("error: --scale must be a positive number");
+        say!("error: --scale must be a positive number");
         return 2;
     }
     let keep = match pages.map(crate::commands::convert::parse_pages) {
         Some(Ok(set)) => Some(set),
         Some(Err(e)) => {
-            eprintln!("error: --pages: {e}");
+            say!("error: --pages: {e}");
             return 2;
         }
         None => None,
     };
     if let Err(e) = std::fs::create_dir_all(outdir) {
-        eprintln!("error: {}: {e}", outdir.display());
+        say!("error: {}: {e}", outdir.display());
         return 1;
     }
-    let files: Vec<PathBuf> = if path.is_dir() {
-        sources_in(path)
-    } else {
-        vec![path.to_path_buf()]
+    let Some(files) = files_of(path) else {
+        return 1;
     };
     let (mut written, mut failed) = (0usize, 0usize);
     for f in &files {
         let Ok(data) = std::fs::read(f) else {
-            eprintln!("error: cannot read {}", f.display());
+            say!("error: cannot read {}", f.display());
             failed += 1;
             continue;
         };
@@ -36,7 +34,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
             Ok(pdf) => pdf,
             // Past a bound, it says which, rather than that it is broken.
             Err(e @ fluree_doc_pdf::ExtractError::TooLarge(_)) => {
-                eprintln!(
+                say!(
                     "error: {}: {}",
                     f.display(),
                     crate::commands::common::refused(&e)
@@ -45,7 +43,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
                 continue;
             }
             Err(_) => {
-                eprintln!("error: cannot parse {}", f.display());
+                say!("error: cannot parse {}", f.display());
                 failed += 1;
                 continue;
             }
@@ -74,7 +72,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
                         fluree_doc_model::budget::limits().render_pixels
                     ),
                 };
-                eprintln!(
+                say!(
                     "note: {}: page {} drawn at {}x ({}x{} px), {held}",
                     f.display(),
                     index + 1,
@@ -86,7 +84,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
             // A page so long and thin that its short side is under a pixel
             // at that scale draws nothing.
             if let Some(r) = raster.as_ref().filter(|r| r.width == 0 || r.height == 0) {
-                eprintln!(
+                say!(
                     "error: {}: page {} is less than a pixel {} at {}x, not drawn",
                     f.display(),
                     index + 1,
@@ -97,7 +95,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
                 continue;
             }
             let Some(png) = raster.and_then(|r| r.to_png()) else {
-                eprintln!(
+                say!(
                     "error: {}: page {} would not render",
                     f.display(),
                     index + 1
@@ -107,7 +105,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
             };
             let dst = outdir.join(format!("{stem}_p{index}.png"));
             if let Err(e) = std::fs::write(&dst, png) {
-                eprintln!("error: writing {}: {e}", dst.display());
+                say!("error: writing {}: {e}", dst.display());
                 failed += 1;
                 continue;
             }
@@ -116,7 +114,7 @@ pub(crate) fn run(path: &Path, outdir: &Path, scale: f32, pages: Option<&str>) -
     }
     // The scale is what turns a bbox into a pixel, so it is reported rather
     // than left for the caller to remember.
-    println!(
+    show!(
         "{written} page(s) -> {} at {scale}x (multiply a bbox by {scale} for pixels)",
         outdir.display()
     );

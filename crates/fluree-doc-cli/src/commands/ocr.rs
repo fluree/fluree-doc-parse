@@ -129,7 +129,7 @@ pub(crate) fn open_engine(
                 memory: settings
                     .memory
                     .unwrap_or_else(|| default_memory(super::convert::free_memory())),
-                notices: Some(Arc::new(|msg: &str| eprintln!("{}", engine_warning(msg)))),
+                notices: Some(Arc::new(|msg: &str| say!("{}", engine_warning(msg)))),
                 ..defaults
             };
             let engine = fluree_doc_vision::oar::OarEngine::open(models, &opts)?;
@@ -237,7 +237,7 @@ impl OcrEngine for OpenedOnRead {
     ) -> Result<fluree_doc_vision::WordReading, String> {
         let engine = self.engine.get_or_init(|| {
             open_engine(self.name, &self.models, &self.settings).map_err(|e| {
-                eprintln!("error: --ocr: {e}");
+                say!("error: --ocr: {e}");
                 UNOPENED.store(true, std::sync::atomic::Ordering::Relaxed);
                 "the OCR engine could not be opened".to_string()
             })
@@ -374,25 +374,23 @@ pub fn run(args: &OcrArgs, verbose: bool, quiet: bool) -> i32 {
     let config = match crate::config::load() {
         Ok(l) => l.config,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
     let Some(dir) = models_dir(args.models.as_deref(), &config.ocr) else {
-        eprintln!(
-            "error: --models DIR is required (or FDOC_OCR_MODELS, or ocr.models in the config)"
-        );
+        say!("error: --models DIR is required (or FDOC_OCR_MODELS, or ocr.models in the config)");
         return 2;
     };
     let images = match images(&args.inputs) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
     if let Err(e) = distinct_outputs(&images) {
-        eprintln!("error: {e}");
+        say!("error: {e}");
         return 2;
     }
     // The assets before anything is written: a run that cannot read leaves
@@ -402,12 +400,12 @@ pub fn run(args: &OcrArgs, verbose: bool, quiet: bool) -> i32 {
     {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
     if let Err(e) = std::fs::create_dir_all(&args.out) {
-        eprintln!("error: {}: {e}", args.out.display());
+        say!("error: {}: {e}", args.out.display());
         return 1;
     }
     let workers = match args.jobs {
@@ -418,17 +416,17 @@ pub fn run(args: &OcrArgs, verbose: bool, quiet: bool) -> i32 {
     let failed = std::sync::atomic::AtomicUsize::new(0);
     in_workers(workers, &images, |path| {
         match read_one(engine.as_ref(), path, &args.out) {
-            Ok((name, words)) if verbose => eprintln!("{name}: {words} words"),
+            Ok((name, words)) if verbose => say!("{name}: {words} words"),
             Ok(_) => {}
             Err(e) => {
                 failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("error: {e}");
+                say!("error: {e}");
             }
         }
     });
     let failed = failed.into_inner();
     if !quiet {
-        eprintln!(
+        say!(
             "{} image(s) read into {}{}",
             images.len() - failed,
             args.out.display(),
@@ -468,13 +466,13 @@ fn read_one(engine: &dyn OcrEngine, path: &Path, out: &Path) -> Result<(String, 
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let image = fluree_doc_image::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     if image.more_pages {
-        eprintln!(
+        say!(
             "warning: {}: only the first page of a multi-page image is read",
             path.display()
         );
     }
     if image.truncated {
-        eprintln!(
+        say!(
             "warning: {}: the file ends before its image does; part of it may be blank",
             path.display()
         );

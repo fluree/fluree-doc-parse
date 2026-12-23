@@ -141,7 +141,9 @@ fn dest_page(dest: &Array<'_>, index_of: &HashMap<(i32, i32), usize>) -> Option<
 fn decode_uri(bytes: &[u8]) -> String {
     let s = if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
