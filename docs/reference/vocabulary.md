@@ -45,15 +45,18 @@ those dates, so a store compares them as times.
 | `doc:Message` | one message of an [email](../inputs/email.md); contains its elements |
 | `doc:Mailbox` | a sender or recipient, one per address in the document |
 | `doc:Signature` | a message's signature; contains its elements |
+| `doc:SpeakerNotes` | a slide's speaker notes, inside the slide; contains their elements |
+| `doc:Description` | what a model wrote about a figure or a stretch of a recording, where a caller asked for one: [told apart, not hidden](../formats/doco.md#a-models-description-is-told-apart-not-hidden) |
 
-That is the complete set — fourteen types, and no others are emitted. Every
+That is the complete set — seventeen types, and no others are emitted. Every
 one is a standard class where a standard one exists. DoCO roots a document in
 a bibliographic class such as `fabio:JournalArticle`, which a spreadsheet or
 an email is not, so the root is FOAF's general `foaf:Document`. DoCO has no
 list item class: a list contains its members, each typed as what it is, and
 an item here is the paragraph it holds. Its order among them is its
 `nif:beginIndex`. The `doc:` types are the parts no standard ontology names: a
-table's cells, a link, a message and its mailboxes and signature. Notably
+table's cells, a link, a message and its mailboxes and signature, a slide's
+speaker notes, a model's description. Notably
 **`doco:Caption` and `doco:FrontMatter` are not produced.** DoCO defines both
 and an earlier design assigned them, but caption classification measured
 −0.0004 against the benchmark twice (its ground truth blesses prominent
@@ -150,13 +153,22 @@ not take for text), and most are logos and screenshots, so any reading
 clears the entry, an empty one too, except an OCR reading set aside
 (`NotTexty` for noise, `Failed` for words that could not be placed on it).
 
-**Transcript turns**
+**Recordings**
 
 | property | on | value |
 |---|---|---|
 | `doc:speaker` | [transcript](../inputs/transcripts.md) turns that name one | the speaker as the file names them, unresolved |
-| `doc:startMs` | transcript turns, a media asset's turns and sections | integer, milliseconds from the start of the recording to the turn's start |
-| `doc:endMs` | transcript turns, a media asset's turns and sections | integer, milliseconds from the start of the recording to the turn's end |
+| `doc:startMs` | transcript turns, a media asset's turns and sections, and everything else a recording places in time: text on the screen, a description of a shot, a still | integer, milliseconds from the start of the recording to where it starts |
+| `doc:endMs` | the same | integer, milliseconds from the start of the recording to where it ends; equal to `doc:startMs` for an instant |
+| `doc:onScreen` | text shown on a recording's screen | `true`: seen, not said |
+
+**Descriptions**
+
+| property | on | value |
+|---|---|---|
+| `doc:describes` | `doc:Description` | every node of the figure it describes, each read before it, as `{"@id": …}` references |
+| `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
+| `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?}}]` — the [model readings that made a description](../formats/doco.md#description-readings) |
 
 **Structure**
 

@@ -492,11 +492,17 @@ pub fn splice(
 /// of a footer and its page number — `12 MORGAN STANLEY WEALTH MANAGEMENT`
 /// scrubs to `12` — and goes with it. A line that merely *contains* a number
 /// is untouched, because nothing was removed from it.
+///
+/// A description ([`fluree_doc_model::DESCRIPTION`]) is left as it is: it
+/// says what a picture shows in the model's own words, and the company
+/// whose logo it names may be the one the header names.
 pub fn scrub_furniture(elements: &mut [Element], furniture: &[(String, bool)]) {
     if furniture.is_empty() {
         return;
     }
-    for e in elements.iter_mut().filter(|e| e.provenance == "vlm") {
+    let transcribed =
+        |e: &&mut Element| e.provenance == "vlm" && e.kind != fluree_doc_model::DESCRIPTION;
+    for e in elements.iter_mut().filter(transcribed) {
         let mut kept: Vec<String> = Vec::new();
         for line in e.text.lines() {
             let scrubbed = crate::furniture::scrub_cell(line, furniture);
@@ -1362,6 +1368,19 @@ mod tests {
         let mut els = vec![vlm("85,159\n\n12")];
         scrub_furniture(&mut els, &furniture);
         assert_eq!(els[0].text, "85,159\n\n12");
+    }
+
+    #[test]
+    fn a_description_keeps_the_words_a_running_header_holds() {
+        let furniture = vec![("Acme Corporation".to_string(), false)];
+        for text in [
+            "The Acme Corporation logo on a red field.",
+            "Acme Corporation",
+        ] {
+            let mut els = vec![Element::description(text, None, "vlm")];
+            scrub_furniture(&mut els, &furniture);
+            assert_eq!(els[0].text, text);
+        }
     }
 
     #[test]

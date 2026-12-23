@@ -24,9 +24,9 @@ pub mod symbols;
 pub use doco::{to_doco, to_text, to_text_into, write_doco, DocoOptions};
 pub use element::{
     is_past_limit, is_stray_control, past_limit_reason, xsd_date_time, xsd_temporal, Attachment,
-    Datum, DocumentInfo, Element, GroupOccurrence, Link, Notes, OcrReading, ParseWarning, Target,
-    TrackSpan, Turn, UnreadImage, UnreadPage, UnreadRegion, PAST_MEMORY_LIMIT, PAST_PAGE_LIMIT,
-    PAST_WORK_LIMIT,
+    Datum, DescriptionReading, DocumentInfo, Element, GroupOccurrence, Link, Notes, OcrReading,
+    ParseWarning, Sent, Target, TimeSpan, TrackSpan, Turn, UnreadImage, UnreadPage, UnreadRegion,
+    DESCRIPTION, PAST_MEMORY_LIMIT, PAST_PAGE_LIMIT, PAST_WORK_LIMIT,
 };
 pub use emit::{
     to_markdown, to_markdown_with, to_markdown_with_options, to_xhtml, to_xhtml_with,

@@ -315,6 +315,16 @@ fn reference(elements: &[Element], format: Format) -> Vec<Unit> {
                         last_para = Some(i);
                     }
                     _ => {
+                        // Markdown labels a description, and text a
+                        // recording places in time, with what it is and
+                        // when: the label reads back as part of its text.
+                        let labelled = match (format, fluree_doc_model::emit::md_label(e)) {
+                            (Format::Md, Some(label)) if !text.trim().is_empty() => {
+                                Some(format!("{label} {text}"))
+                            }
+                            _ => None,
+                        };
+                        let text = labelled.as_deref().unwrap_or(text);
                         if let Some(mut u) = Unit::block(Kind::Para, i, text) {
                             if e.turn.is_some() && format == Format::Md {
                                 u.may_add = "()0123456789:";

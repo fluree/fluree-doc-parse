@@ -338,6 +338,16 @@ field. `Page` and `ImagePlacement` have no `Default`: a literal of either,
 a test's page, names every field. Read the other structs below rather than
 build them.
 
+### Time and descriptions (#724)
+
+- `Turn`'s times are in its `span`: read `turn.span.start_ms` and
+  `turn.span.end_ms` where you read `turn.start_ms` and `turn.end_ms`, or
+  `Element::time_span()`, which covers speech and everything else a
+  recording places in time. Build a turn with
+  `Turn::new(speaker, start_ms, end_ms)`. Its JSON is unchanged.
+- `Element` gains `describes`, `time` and `on_screen`. The first two are
+  boxed, as `group` and `track_span` are.
+
 ### The OCR engine, its crops and bare images (#17 to #21)
 
 - `escalate::render_crops(pdf, jobs)` is now

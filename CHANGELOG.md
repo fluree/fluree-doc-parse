@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- The element model can say what a model wrote about a picture or a stretch
+  of a recording, and place more than speech in time, for the readers that
+  will describe images and read audio and video. A `doc:Description`
+  element (`Element::description`, `Element::describes`) holds a model's
+  description of a figure or a shot: in the text projection as its own block
+  at its place, with no marker, told apart by its kind, its provenance and a
+  `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
+  sent, why an answer was dropped; a dropped one is said by
+  `Notes::summary`, on stderr and in the Markdown and XHTML comment, as an
+  unread page is, and is not in the graph). DoCO writes it as a `doc:Description`
+  node with `doc:describes` to the figure's nodes and `doc:provenance`, and
+  the readings as `doc:descriptionReadings`; Markdown as a quote labelled
+  `*Description:*`; XHTML as `<p class="doc-description">`. Time is one
+  `TimeSpan`, which a `Turn` holds and `Element::time` holds for what is not
+  speech, with `Element::on_screen` for text shown on the screen
+  (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
+  `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
+  output of a document without these elements, but a media asset's JSON and
+  XHTML and an escaped `"` (both below). No reader produces them yet.
+- XHTML's `data-speaker` and `data-figure` escape a `"` in the name they
+  hold (`&quot;`), which ended the attribute.
+- A media asset's section titles carry their span as `time`, not as a
+  `turn` with no speaker: a turn is speech. In `--format json` a section
+  title's `"turn": {"start_ms": …, "end_ms": …}` is now
+  `"time": {"start_ms": …, "end_ms": …}`; a consumer that took every
+  element with a `turn` for speech no longer counts the titles. XHTML
+  writes the span on the heading (`data-start-ms`, `data-end-ms`), as on
+  every other element placed in time. DoCO, Markdown and the text are
+  unchanged.
 - An XML file whose name says nothing of it (none, or an extension no reader
   takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration or a
   first element of XML's (closed at its end: told, in a file past 128 KiB,

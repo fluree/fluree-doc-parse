@@ -157,8 +157,9 @@ A plan's `tracks` say which tracks to read:
   the same recording are the same words twice. Another that holds words
   too (captions in a second language) is not read, and a warning names it
   and the one read (on stderr from the CLI); a track of sections alike.
-- **Sections**: each segment is a `doco:SectionTitle` with its times,
-  level 2 under a title, level 1 without one, and what was said from its
+- **Sections**: each segment is a `doco:SectionTitle` with its times
+  (its `time` in [JSON](../formats/json.md): a title is not speech, so it
+  has no `turn`), level 2 under a title, level 1 without one, and what was said from its
   start to the next section's is its content. A turn never runs across the
   start of a section: the first words of a story are not the last of the
   one before.

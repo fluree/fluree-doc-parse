@@ -101,6 +101,11 @@ pub struct DocoOptions {
     /// confidence. Emitted on the document node as `doc:ocrReadings`, so a
     /// caller can spot a reading that failed as a whole.
     pub ocr_readings: Vec<crate::element::OcrReading>,
+    /// The model readings asked for a description, taken or dropped
+    /// ([`crate::Notes::descriptions`]). Emitted on the document node as
+    /// `doc:descriptionReadings`: which model wrote each description, with
+    /// which prompt, from what it was sent.
+    pub description_readings: Vec<crate::element::DescriptionReading>,
     /// Page sizes, in PDF user units, for sources that have pages.
     ///
     /// Emitted on the document node as `doc:pages`. A `doc:bbox` cannot be
@@ -1555,6 +1560,9 @@ struct Emitter<'a, W: Write> {
     /// Each paragraph's node, by element id, for a part that carries it on
     /// across a page break.
     paragraphs: HashMap<String, String>,
+    /// The `doco:Figure` nodes made so far, by figure id, for a
+    /// description of the figure read after them.
+    figures: HashMap<String, Vec<String>>,
     body_idx: usize,
 }
 
@@ -1607,6 +1615,7 @@ impl<'a, W: Write> Emitter<'a, W> {
             mailboxes: HashMap::new(),
             tables: HashMap::new(),
             paragraphs: HashMap::new(),
+            figures: HashMap::new(),
             open_notes: None,
             slide_sections: HashMap::new(),
             slide_ends: HashMap::new(),
@@ -2026,14 +2035,21 @@ impl<'a, W: Write> Emitter<'a, W> {
             .insert("doc:evidence".into(), Value::String(e.evidence.into()));
         // A recording places an element in time rather than on a page.
         // Plain integers, so "what was said between minute 4 and 5" is a
-        // numeric comparison in any query language.
-        if let Some(t) = &e.turn {
-            if let Some(s) = &t.speaker {
-                self.at(idx)
-                    .insert("doc:speaker".into(), Value::String(s.clone()));
-            }
+        // numeric comparison in any query language. Speech, text on the
+        // screen and a description of a shot carry the same two; speech is
+        // told by its speaker where it has one, text on the screen by
+        // `doc:onScreen`, a description by its class.
+        if let Some(s) = e.turn.as_ref().and_then(|t| t.speaker.as_ref()) {
+            self.at(idx)
+                .insert("doc:speaker".into(), Value::String(s.clone()));
+        }
+        if let Some(t) = e.time_span() {
             self.at(idx).insert("doc:startMs".into(), json!(t.start_ms));
             self.at(idx).insert("doc:endMs".into(), json!(t.end_ms));
+        }
+        if e.on_screen {
+            self.at(idx)
+                .insert("doc:onScreen".into(), Value::Bool(true));
         }
         // A record places an element in one of its fields.
         if let Some(path) = &e.source_path {
@@ -2320,6 +2336,19 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
         em.at(doc_idx).insert(
             "doc:ocrReadings".into(),
             json!({ "@type": "@json", "@value": opts.ocr_readings }),
+        );
+    }
+    // As the OCR readings are: how the descriptions came to be written,
+    // beside the description nodes that hold them. A reading dropped made
+    // none: that is about the run, which `Notes::summary` says, and would
+    // stay in a graph as if it were about the document.
+    let taken: Vec<_> = (opts.description_readings.iter())
+        .filter(|r| r.dropped.is_none())
+        .collect();
+    if !taken.is_empty() {
+        em.at(doc_idx).insert(
+            "doc:descriptionReadings".into(),
+            json!({ "@type": "@json", "@value": taken }),
         );
     }
     if !opts.pages.is_empty() {
@@ -3273,8 +3302,41 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
                 if let Some(id) = &e.figure {
                     em.at(f)
                         .insert("doc:figure".into(), Value::String(id.clone()));
+                    let iri = em.iri_of(Kind::Element, f);
+                    em.figures.entry(id.clone()).or_default().push(iri);
                 }
                 em.attach(parent, f);
+            }
+            // What a model wrote about a figure or a stretch of a
+            // recording: a node of its own class, in the section open where
+            // it is read, its text and offsets as any element's, so its
+            // offsets cut its text out of the projection. It points at every
+            // node of the figure it describes (`doc:describes`), each read
+            // before it; a stretch of a recording it describes is its
+            // `doc:startMs`/`doc:endMs`. `doc:provenance` names the reader:
+            // the reading itself is on the document node,
+            // `doc:descriptionReadings`.
+            crate::element::DESCRIPTION => {
+                let parent = em.current_parent();
+                let d = em.node(Kind::Element, crate::element::DESCRIPTION, Some("p"));
+                let text = projection_text(e);
+                em.set_text(d, &text);
+                em.set_provenance(d, e);
+                em.at(d)
+                    .insert("doc:provenance".into(), Value::String(e.provenance.into()));
+                if let Some((s, t)) = span {
+                    em.set_offsets(d, s, t);
+                }
+                // Node references written out, as `doc:notesFor` is, so the
+                // context every document carries stays as it was.
+                let described = e.describes.as_deref().and_then(|id| em.figures.get(id));
+                if let Some(nodes) = described {
+                    let refs: Vec<Value> = nodes.iter().map(|n| json!({ "@id": n })).collect();
+                    em.at(d).insert("doc:describes".into(), Value::Array(refs));
+                }
+                let start = span.map(|(s, _)| s);
+                em.set_links(d, e, start);
+                em.attach(parent, d);
             }
             // doco:Paragraph and anything else text-bearing.
             _ => {
@@ -3342,19 +3404,24 @@ fn item_number(text: &str) -> Option<u32> {
 /// before it numbered `n`, the next item after the drawing's text `n + 1`?
 /// A product sheet's numbered features run on into the next column, with
 /// the photo's callouts read between the columns; they are one list.
+///
+/// A description of the drawing read after it is the drawing's as its text
+/// is: the count carries on across it too.
 fn counted_across(elements: &[Element], i: usize) -> bool {
-    if elements[i].kind != "doco:Figure" {
+    let drawing =
+        |e: &Element| matches!(e.kind.as_str(), "doco:Figure" | crate::element::DESCRIPTION);
+    if !drawing(&elements[i]) {
         return false;
     }
     let before = elements[..i]
         .iter()
         .rev()
-        .find(|e| e.kind != "doco:Figure")
+        .find(|e| !drawing(e))
         .filter(|e| e.kind == "doc:ListItem")
         .and_then(|e| item_number(&e.text));
     let after = elements[i..]
         .iter()
-        .find(|e| e.kind != "doco:Figure")
+        .find(|e| !drawing(e))
         .filter(|e| e.kind == "doc:ListItem")
         .and_then(|e| item_number(&e.text));
     matches!((before, after), (Some(n), Some(m)) if m == n + 1)
@@ -5376,11 +5443,11 @@ mod tests {
     fn a_turn_carries_its_speaker_and_times_and_its_text_carries_no_time() {
         let mut e = el("doco:Paragraph", "Ada Park: Renewal is at risk.", None);
         e.bbox = None;
-        e.turn = Some(crate::element::Turn {
-            speaker: Some("Ada Park".into()),
-            start_ms: 272_404,
-            end_ms: 279_000,
-        });
+        e.turn = Some(crate::element::Turn::new(
+            Some("Ada Park".into()),
+            272_404,
+            279_000,
+        ));
         let g = graph(std::slice::from_ref(&e));
         let p = &find(&g, "doco:Paragraph")[0];
         assert_eq!(p["doc:speaker"], "Ada Park");
@@ -5388,6 +5455,244 @@ mod tests {
         assert_eq!(p["doc:endMs"], json!(279_000));
         assert!(p.get("doc:bbox").is_none());
         assert_eq!(to_text(&[e]), "Ada Park: Renewal is at risk.\n");
+    }
+
+    /// A figure of two fragments, described, between two paragraphs.
+    fn described_figure() -> Vec<Element> {
+        let mut a = el("doco:Figure", "Sales", None);
+        a.figure = Some("figure-0-1".into());
+        let mut b = el("doco:Figure", "40%", None);
+        b.figure = Some("figure-0-1".into());
+        vec![
+            el("doco:Paragraph", "Before the chart.", None),
+            a,
+            b,
+            Element::description(
+                "A bar chart of sales by region, rising.",
+                Some("figure-0-1".into()),
+                "vlm",
+            ),
+            el("doco:Paragraph", "After the chart.", None),
+        ]
+    }
+
+    /// What the offsets of `node` cut out of `text`, in characters.
+    fn cut_out(text: &str, node: &Value) -> String {
+        let b = node["nif:beginIndex"].as_u64().unwrap() as usize;
+        let e = node["nif:endIndex"].as_u64().unwrap() as usize;
+        text.chars().skip(b).take(e - b).collect()
+    }
+
+    #[test]
+    fn a_description_is_in_the_text_after_its_figure_and_its_node_says_what_it_describes() {
+        let els = described_figure();
+        let text = to_text(&els);
+        assert_eq!(
+            text,
+            "Before the chart.\n\nSales\n\n40%\n\n\
+             A bar chart of sales by region, rising.\n\nAfter the chart.\n"
+        );
+        let g = graph(&els);
+        let d = &find(&g, "doc:Description")[0];
+        assert_eq!(cut_out(&text, d), "A bar chart of sales by region, rising.");
+        assert_eq!(d["nif:isString"], "A bar chart of sales by region, rising.");
+        assert_eq!(d["doc:provenance"], "vlm");
+        assert_eq!(d["doc:evidence"], "model");
+        // Every node of the figure it describes, and no fragment's id.
+        let figures: Vec<Value> = find(&g, "doco:Figure")
+            .iter()
+            .map(|f| json!({ "@id": f["@id"] }))
+            .collect();
+        assert_eq!(figures.len(), 2);
+        assert_eq!(d["doc:describes"], Value::Array(figures));
+        assert!(d.get("doc:figure").is_none());
+        // Every other element keeps its offsets: cutting its text out.
+        for p in find(&g, "doco:Paragraph") {
+            assert_eq!(cut_out(&text, p), p["nif:isString"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_description_shifts_the_offsets_after_it_by_its_own_block_alone() {
+        let with = described_figure();
+        let without: Vec<Element> = with
+            .iter()
+            .filter(|e| e.kind != crate::element::DESCRIPTION)
+            .cloned()
+            .collect();
+        let after = |els: &[Element]| {
+            let g = graph(els);
+            let p = find(&g, "doco:Paragraph")[1].clone();
+            p["nif:beginIndex"].as_u64().unwrap()
+        };
+        let added = "A bar chart of sales by region, rising.\n\n"
+            .chars()
+            .count() as u64;
+        assert_eq!(after(&with), after(&without) + added);
+        // And before it, nothing moves.
+        let g = (graph(&with), graph(&without));
+        for (a, b) in find(&g.0, "doco:Figure")
+            .iter()
+            .zip(find(&g.1, "doco:Figure"))
+        {
+            assert_eq!(a["nif:beginIndex"], b["nif:beginIndex"]);
+        }
+    }
+
+    #[test]
+    fn a_description_read_before_any_figure_it_names_points_at_none() {
+        let mut fig = el("doco:Figure", "Sales", None);
+        fig.figure = Some("figure-0-1".into());
+        let d = Element::description("A chart.", Some("figure-0-1".into()), "vlm");
+        let lone = Element::description("A photograph of a harbour.", None, "vlm");
+        let g = graph(&[d, fig, lone]);
+        for d in find(&g, "doc:Description") {
+            assert!(d.get("doc:describes").is_none(), "{d}");
+            assert!(d.get("nif:beginIndex").is_some());
+        }
+    }
+
+    #[test]
+    fn a_figure_described_twice_has_two_descriptions_pointing_at_it() {
+        let mut fig = el("doco:Figure", "", None);
+        fig.figure = Some("figure-0-2".into());
+        let one = Element::description("A logo.", Some("figure-0-2".into()), "vlm");
+        let two = Element::description("A red logo.", Some("figure-0-2".into()), "vlm");
+        let els = [fig, one, two];
+        let text = to_text(&els);
+        assert_eq!(text, "A logo.\n\nA red logo.\n");
+        let g = graph(&els);
+        let fig_id = find(&g, "doco:Figure")[0]["@id"].clone();
+        let ds = find(&g, "doc:Description");
+        assert_eq!(ds.len(), 2);
+        for d in ds {
+            assert_eq!(d["doc:describes"], json!([{ "@id": fig_id }]));
+            assert_eq!(cut_out(&text, d), d["nif:isString"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn speech_text_on_the_screen_and_a_shot_share_one_timeline() {
+        use crate::element::{TimeSpan, Turn};
+        let mut said = el("doco:Paragraph", "Ada Park: Sales rose.", None);
+        said.turn = Some(Turn::new(Some("Ada Park".into()), 1_000, 4_000));
+        let shown = Element {
+            time: Some(Box::new(TimeSpan::new(2_000, 6_500))),
+            on_screen: true,
+            ..el("doco:Paragraph", "Q3 RESULTS", None)
+        };
+        let shot = Element {
+            time: Some(Box::new(TimeSpan::new(0, 7_000))),
+            ..Element::description("A woman at a lectern before a screen.", None, "vlm")
+        };
+        let flash = Element {
+            time: Some(Box::new(TimeSpan::new(7_000, 7_000))),
+            on_screen: true,
+            ..el("doco:Paragraph", "www.example.com", None)
+        };
+        let els = [shot, said, shown, flash];
+        let text = to_text(&els);
+        let g = graph(&els);
+        let ps = find(&g, "doco:Paragraph");
+        let d = &find(&g, "doc:Description")[0];
+        assert_eq!(ps[0]["doc:speaker"], "Ada Park");
+        assert!(ps[0].get("doc:onScreen").is_none());
+        assert_eq!(
+            (ps[0]["doc:startMs"].clone(), ps[0]["doc:endMs"].clone()),
+            (json!(1_000), json!(4_000))
+        );
+        assert_eq!(ps[1]["doc:onScreen"], true);
+        assert!(ps[1].get("doc:speaker").is_none());
+        assert_eq!(
+            (ps[1]["doc:startMs"].clone(), ps[1]["doc:endMs"].clone()),
+            (json!(2_000), json!(6_500))
+        );
+        // An instant is a span from one time to the same.
+        assert_eq!(
+            (ps[2]["doc:startMs"].clone(), ps[2]["doc:endMs"].clone()),
+            (json!(7_000), json!(7_000))
+        );
+        assert_eq!(
+            (d["doc:startMs"].clone(), d["doc:endMs"].clone()),
+            (json!(0), json!(7_000))
+        );
+        assert!(d.get("doc:speaker").is_none() && d.get("doc:onScreen").is_none());
+        assert!(d.get("doc:describes").is_none());
+        for n in ps.iter().chain([d]) {
+            assert_eq!(cut_out(&text, n), n["nif:isString"].as_str().unwrap());
+        }
+        // No time in the text.
+        assert!(!text.contains("00:0"));
+    }
+
+    #[test]
+    fn the_document_node_lists_the_description_readings_taken() {
+        let reading = crate::element::DescriptionReading {
+            figure: Some("figure-0-1".into()),
+            image: None,
+            page: Some(0),
+            time: None,
+            model: Some("a-model".into()),
+            prompt: "describe-image-v1".into(),
+            sent: crate::element::Sent {
+                mime: "image/png".into(),
+                bytes: 1_204,
+                width: Some(640),
+                height: Some(480),
+            },
+            dropped: None,
+        };
+        let dropped = crate::element::DescriptionReading {
+            figure: Some("figure-0-2".into()),
+            dropped: Some("empty".into()),
+            ..reading.clone()
+        };
+        let o = DocoOptions {
+            description_readings: vec![dropped.clone(), reading],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        let doc = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
+        assert_eq!(doc["doc:descriptionReadings"]["@type"], "@json");
+        let listed = doc["doc:descriptionReadings"]["@value"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let r = &listed[0];
+        assert_eq!(r["figure"], "figure-0-1");
+        assert_eq!(r["prompt"], "describe-image-v1");
+        assert_eq!(r["pageIndex"], 0);
+        assert_eq!(r["sent"]["bytes"], 1_204);
+        // None taken, none listed.
+        let o = DocoOptions {
+            description_readings: vec![dropped],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        assert!(find(v["@graph"].as_array().unwrap(), "foaf:Document")[0]
+            .get("doc:descriptionReadings")
+            .is_none());
+        // None asked, none listed.
+        let g = graph(&described_figure());
+        assert!(find(&g, "foaf:Document")[0]
+            .get("doc:descriptionReadings")
+            .is_none());
+    }
+
+    #[test]
+    fn a_numbered_list_counts_on_across_a_described_drawing() {
+        let mut fig = el("doco:Figure", "1", None);
+        fig.figure = Some("figure-0-1".into());
+        let els = [
+            el("doc:ListItem", "1. Lift the lid.", None),
+            fig,
+            Element::description(
+                "A photograph of a kettle.",
+                Some("figure-0-1".into()),
+                "vlm",
+            ),
+            el("doc:ListItem", "2. Fill it.", None),
+        ];
+        let g = graph(&els);
+        assert_eq!(find(&g, "doco:List").len(), 1);
     }
 
     #[test]

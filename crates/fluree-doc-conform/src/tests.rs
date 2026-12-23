@@ -314,3 +314,100 @@ fn a_paragraph_a_page_break_cut_conforms_as_one() {
         assert_eq!(conform(&els, &Notes::default()), [], "{:?}", els[1].text);
     }
 }
+
+#[test]
+fn a_described_figure_and_a_timeline_read_back_as_written() {
+    use fluree_doc_model::{TimeSpan, Turn};
+    let figure = Element {
+        figure: Some("figure-0-1".into()),
+        ..el("doco:Figure", "Sales 40%")
+    };
+    let mut said = el("doco:Paragraph", "Ada Park: Sales rose.");
+    said.turn = Some(Turn::new(Some("Ada Park".into()), 61_000, 65_000));
+    let els = vec![
+        heading("Results", 1),
+        el("doco:Paragraph", "Before the chart."),
+        figure,
+        Element::description(
+            "A bar chart: sales *rising* in # regions.\nNo labels.",
+            Some("figure-0-1".into()),
+            "vlm",
+        ),
+        item("A point.", 0),
+        Element::description("A photograph.", None, "vlm"),
+        Element {
+            time: Some(Box::new(TimeSpan::new(0, 72_250))),
+            ..Element::description("A woman at a lectern.", None, "vlm")
+        },
+        said,
+        Element {
+            time: Some(Box::new(TimeSpan::new(65_000, 65_000))),
+            on_screen: true,
+            ..el("doco:Paragraph", "Q3 RESULTS")
+        },
+    ];
+    let v = conform(&els, &Notes::default());
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
+fn a_description_of_any_words_reads_back_as_written_wherever_it_falls() {
+    use fluree_doc_model::{TimeSpan, Turn};
+    // What a model may answer: markup of either language, a blank line, an
+    // indent that would open a code block, a quote's mark, a list's.
+    let answers = [
+        "A chart.\n\nIt rises.",
+        "    indented like code",
+        "1. First\n2. Second",
+        "> quoted\n>> twice",
+        "<figure>not a tag</figure> & <p>",
+        "*stars* _under_ `ticks` [link](x) ![img](y)",
+        "| a | b |\n|---|---|",
+        "---",
+        "Line one\\\nline two",
+        "<!-- a comment -->",
+        "A chart.\r\nIt rises.\rThen falls.",
+        "\"Quoted\" 'words' & </p>",
+    ];
+    let figure = Element {
+        figure: Some("figure-0-1".into()),
+        ..el("doco:Figure", "Sales")
+    };
+    let mut said = el("doco:Paragraph", "Ada Park: Sales rose.");
+    said.turn = Some(Turn::new(Some("Ada Park".into()), 61_000, 65_000));
+    for answer in answers {
+        let described = Element::description(answer, Some("figure-0-1".into()), "vlm");
+        let timed = Element {
+            time: Some(Box::new(TimeSpan::new(0, 72_250))),
+            ..Element::description(answer, None, "vlm")
+        };
+        let shown = Element {
+            time: Some(Box::new(TimeSpan::new(65_000, 65_000))),
+            on_screen: true,
+            // The lines a reader hands over, as `Element::description`
+            // makes a model's.
+            ..el("doco:Paragraph", &described.text)
+        };
+        let noted = |e: &Element| Element {
+            notes_for: Some(0),
+            page: 0,
+            ..e.clone()
+        };
+        let els = vec![
+            heading("Results", 1),
+            item("One.", 0),
+            figure.clone(),
+            described.clone(),
+            item("Two.", 0),
+            table("t1", &[&["Year", "Sales"], &["2024", "10"]], 1),
+            described.clone(),
+            timed,
+            said.clone(),
+            shown,
+            noted(&figure),
+            noted(&described),
+        ];
+        let v = conform(&els, &Notes::default());
+        assert!(v.is_empty(), "{answer:?}: {v:#?}");
+    }
+}

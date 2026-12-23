@@ -93,6 +93,35 @@ impl Link {
     }
 }
 
+/// Where an element sits in a recording: from `start_ms` to `end_ms`,
+/// milliseconds from its start.
+///
+/// The one notion of time the model has. Speech carries it in its
+/// [`Turn`]; anything else a recording shows, text on the screen, a
+/// description of a shot, a still of the video, carries it as
+/// [`Element::time`]. DoCO writes either, read through
+/// [`Element::time_span`], as the same `doc:startMs` and `doc:endMs`, so a
+/// query for what happened between minute 4 and 5 finds them all by the
+/// same two numbers.
+///
+/// `start_ms == end_ms` is an instant: a frame, a caption flashed for less
+/// than the source can time. `start_ms > end_ms` is no span: a reader
+/// orders or drops what it was given before it makes one, and the writers
+/// write what they are given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TimeSpan {
+    /// Milliseconds from the start of the recording to where it begins.
+    pub start_ms: u64,
+    /// Milliseconds from the start of the recording to where it ends.
+    pub end_ms: u64,
+}
+
+impl TimeSpan {
+    pub fn new(start_ms: u64, end_ms: u64) -> Self {
+        TimeSpan { start_ms, end_ms }
+    }
+}
+
 /// A stretch of speech: who said it, and where it sits in the recording.
 ///
 /// The speaker is also written into the element's text, as `"<speaker>: "`
@@ -103,18 +132,52 @@ impl Link {
 /// consumer linking it to a person record needs no other offsets.
 ///
 /// Times are kept here and nowhere in the text: a timestamp in the prose is
-/// read as a time the speaker mentioned.
+/// read as a time the speaker mentioned. The span is flattened into the
+/// turn, `{speaker, start_ms, end_ms}`, as it was before [`TimeSpan`]
+/// existed: a turn's JSON is what it always was.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Turn {
     /// The speaker as the source names them (`"Ada Park"`, `"Speaker 2"`),
     /// unresolved. Absent for captions that name no one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
-    /// Milliseconds from the start of the recording to the first word.
-    pub start_ms: u64,
-    /// Milliseconds from the start of the recording to the end of the last.
-    pub end_ms: u64,
+    /// From the start of the first word to the end of the last.
+    #[serde(flatten)]
+    pub span: TimeSpan,
 }
+
+impl Turn {
+    /// The turn of `speaker` from `start_ms` to `end_ms`.
+    pub fn new(speaker: Option<String>, start_ms: u64, end_ms: u64) -> Self {
+        Turn {
+            speaker,
+            span: TimeSpan::new(start_ms, end_ms),
+        }
+    }
+}
+
+/// The class of an element whose text a model wrote about a picture or a
+/// stretch of a recording ([`Element::description`]): not text the document
+/// holds.
+///
+/// Its text is in the text projection, as its own block at the place of what
+/// it describes (after the figure, or at its time on a timeline), with real
+/// offsets: chunks for search, a chat's context and entity occurrences are all
+/// cut from the projection, and a description outside it would reach none of
+/// them. It stays told apart from the document's own words by three things,
+/// none of them in the text: this kind, its provenance (`"vlm"`, and the
+/// reading recorded in [`Notes::descriptions`]), and what it describes
+/// ([`Element::describes`], or its [`Element::time`]). A consumer that does
+/// not want a model's sentence (NER, say) skips what falls inside its
+/// offsets.
+///
+/// No marker such as `[Description]` opens its text in the projection. The
+/// kind already marks it, for every consumer that has the offsets; a marker
+/// would be a word neither the document nor the model wrote, read into every
+/// embedding of the chunk it falls in, and in one language whatever the
+/// document's. Descriptions exist only where a caller asked for them, so a
+/// document read without asking keeps exactly its text and offsets.
+pub const DESCRIPTION: &str = "doc:Description";
 
 /// The occurrence of a repeating group an element was read from, for
 /// elements read from a record: the group's name and the occurrence's
@@ -304,10 +367,36 @@ pub struct Element {
     /// the text in one pass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<Link>>,
+    /// The figure a [`DESCRIPTION`] element describes: the
+    /// [`Element::figure`] of the `doco:Figure` element (or elements, a
+    /// figure of several fragments) it is about, read before it. Absent on a
+    /// description of a stretch of a recording alone (its
+    /// [`Element::time`]), and of whatever its place holds where it has
+    /// neither (an image read on its own, whole). Only on a description.
+    ///
+    /// Boxed, as [`Element::group`] is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub describes: Option<Box<String>>,
     /// Who said this and when, for elements read from a recording's
     /// transcript. Absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// Where in a recording an element that is not speech sits: text shown
+    /// on the screen ([`Element::on_screen`]), a description of a shot, a
+    /// still of the video. Speech carries its span in its [`Turn`] and
+    /// leaves this absent; [`Element::time_span`] reads either, the turn's
+    /// where a reader set both.
+    ///
+    /// Boxed, as [`Element::group`] is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<Box<TimeSpan>>,
+    /// Text shown on the screen during [`Element::time`] (a title card, a
+    /// slide filmed, a caption burnt into the picture), read from the
+    /// picture rather than heard. It is the recording's content, in the text
+    /// projection like speech; the flag tells a consumer it was seen, not
+    /// said, so it has no speaker.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on_screen: bool,
     /// The header of the message this element opens, on the first element of
     /// each message in an email. The elements after it, up to the next that
     /// opens or resumes one, are that message's body.
@@ -487,7 +576,10 @@ impl Element {
             datums: None,
             figure: None,
             links: None,
+            describes: None,
             turn: None,
+            time: None,
+            on_screen: false,
             message: None,
             resumes: None,
             signature: false,
@@ -500,6 +592,37 @@ impl Element {
             provenance,
             evidence,
         }
+    }
+
+    /// A [`DESCRIPTION`] element: what a model wrote, `text`, about the
+    /// figure `describes` names, if any, from the reader `provenance` names
+    /// (`"vlm"` for a vision-language model), its evidence `"model"`. A
+    /// caller places it after what it describes, in time with
+    /// [`Element::time`], on a page with [`Element::page`]. Its lines end in
+    /// `\n`, whichever line ends the model wrote (`\r\n`, `\r`): a writer
+    /// that sets each line apart looks for that one.
+    pub fn description(
+        text: impl Into<String>,
+        describes: Option<String>,
+        provenance: &'static str,
+    ) -> Self {
+        let mut text: String = text.into();
+        if text.contains('\r') {
+            text = text.replace("\r\n", "\n").replace('\r', "\n");
+        }
+        Element {
+            describes: describes.map(Box::new),
+            ..Element::new(DESCRIPTION, text, provenance, "model")
+        }
+    }
+
+    /// Where in a recording the element sits: its turn's span for speech,
+    /// else its [`Element::time`]. `None` for an element of no recording.
+    pub fn time_span(&self) -> Option<TimeSpan> {
+        self.turn
+            .as_ref()
+            .map(|t| t.span)
+            .or(self.time.as_deref().copied())
     }
 
     /// A table that is nothing but its header: no letter or digit in any row
@@ -771,6 +894,66 @@ pub struct OcrReading {
     pub set_aside: Option<String>,
 }
 
+/// What a model was sent to describe, as the engine prepared it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    /// The media type declared for it: `image/jpeg`, `video/mp4`.
+    pub mime: String,
+    /// Its size in bytes, as sent.
+    pub bytes: u64,
+    /// Its width and height in pixels, as sent (after any downscaling), for
+    /// a picture. Absent for audio and video.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// One model reading asked for a description, taken or dropped: the
+/// counterpart of [`OcrReading`] for a [`DESCRIPTION`] element.
+///
+/// The description element says what was written about what; this says how
+/// it came to be written, which is the reading's and not the document's: a
+/// figure described twice by two models has two of these. A reading whose
+/// answer was dropped (empty, a refusal, malformed) made no element and is
+/// listed here with [`dropped`](DescriptionReading::dropped), so a caller
+/// can tell a figure nobody described from one whose description failed.
+/// That is about the run, not the document: [`Notes::summary`] says it, and
+/// the graph lists only the readings taken.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescriptionReading {
+    /// The figure described, as [`Element::describes`] names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
+    /// The picture read, by the name its crop goes by (`m0`, `m3_1`), as
+    /// [`OcrReading::image`] names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// 0-based physical page, the space of [`Element::page`], for a
+    /// document with pages.
+    #[serde(rename = "pageIndex", skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    /// The stretch of the recording sent, for a reading of one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeSpan>,
+    /// The model as the caller that sent the request reports it
+    /// (`gemini-2.5-flash`): the engine sends nothing itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The name and version of the prompt the engine supplied
+    /// (`describe-image-v1`), so a description can be traced to the words
+    /// it was asked with.
+    pub prompt: String,
+    /// What was sent.
+    pub sent: Sent,
+    /// Why the answer made no element: `empty`, `refused`, `invalid`, said
+    /// by the reader that dropped it. Absent for a reading taken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
+}
+
 /// What a document says about itself: its title, who made it, and when.
 ///
 /// Declared, never inferred: a PDF's Info dictionary, an Office file's core
@@ -942,6 +1125,8 @@ pub struct Notes {
     pub unread_images: Vec<UnreadImage>,
     /// The OCR readings taken into the output, with their confidence.
     pub ocr: Vec<OcrReading>,
+    /// The model readings asked for a description, taken or dropped.
+    pub descriptions: Vec<DescriptionReading>,
     /// Running header and footer text, kept once because it identifies the
     /// document even though it is noise inside the body.
     pub running_text: Vec<String>,
@@ -956,6 +1141,7 @@ impl Notes {
             && self.warnings.is_empty()
             && self.unread_images.is_empty()
             && self.ocr.is_empty()
+            && self.descriptions.is_empty()
             && self.running_text.is_empty()
             && self.info.is_empty()
             && self.attachments.is_empty()
@@ -971,7 +1157,10 @@ impl Notes {
     /// routes it like a capture, and nothing tells the two apart until a
     /// reader has read it. So a writer is given the regions only when its
     /// caller asks for them (`fdoc convert --unread-regions`); otherwise
-    /// they are said on stderr alone, beside the output, not in it.
+    /// they are said on stderr alone, beside the output, not in it. A
+    /// description a caller asked for and a model's answer could not give
+    /// ([`DescriptionReading::dropped`]) is said too: the output is without
+    /// it.
     pub fn summary(&self) -> Option<String> {
         let mut said: Vec<String> = Vec::new();
         // What the output is missing: the pages nothing read, then those a
@@ -1064,7 +1253,68 @@ impl Notes {
                 at.join("; ")
             ));
         }
+        // A description a caller asked for that a model's answer could not
+        // give: the output is without it, as it is without an unread
+        // page's text, and a figure nobody described must not pass for one
+        // whose description failed. Each is named by what it was to
+        // describe, the first few, and the rest counted; every reading is in
+        // `doc:descriptionReadings`.
+        let dropped: Vec<&DescriptionReading> = self
+            .descriptions
+            .iter()
+            .filter(|r| r.dropped.is_some())
+            .collect();
+        if !dropped.is_empty() {
+            let mut why: Vec<&str> = dropped
+                .iter()
+                .filter_map(|r| r.dropped.as_deref())
+                .collect();
+            why.sort_unstable();
+            why.dedup();
+            let mut named: Vec<String> = dropped
+                .iter()
+                .take(DROPPED_NAMED)
+                .map(|r| r.subject())
+                .collect();
+            if dropped.len() > DROPPED_NAMED {
+                named.push(format!("{} more", dropped.len() - DROPPED_NAMED));
+            }
+            let one = dropped.len() == 1;
+            said.push(format!(
+                "{} description{} asked of a model {} dropped ({}), not written: {}.",
+                dropped.len(),
+                if one { "" } else { "s" },
+                if one { "was" } else { "were" },
+                why.join(", "),
+                named.join("; ")
+            ));
+        }
         (!said.is_empty()).then(|| format!("fluree-doc-parse: {}", said.join(" ")))
+    }
+}
+
+/// How many dropped descriptions [`Notes::summary`] names before it counts
+/// the rest: a line for a person, where a document of a thousand pictures
+/// whose every answer failed would otherwise make a line of a thousand.
+const DROPPED_NAMED: usize = 5;
+
+impl DescriptionReading {
+    /// What the reading was to describe, for a person: the figure, else
+    /// the picture, else the stretch of the recording, else the page.
+    fn subject(&self) -> String {
+        if let Some(f) = &self.figure {
+            return f.clone();
+        }
+        if let Some(i) = &self.image {
+            return format!("image {i}");
+        }
+        if let Some(t) = self.time {
+            return crate::emit::clock_span(t);
+        }
+        match self.page {
+            Some(p) => format!("page {}", p + 1),
+            None => "the document".to_string(),
+        }
     }
 }
 
@@ -1127,16 +1377,96 @@ mod tests {
     }
 
     #[test]
+    fn a_description_a_model_could_not_give_is_said_and_one_taken_is_not() {
+        use super::*;
+        let reading = |figure: Option<&str>, dropped: Option<&str>| DescriptionReading {
+            figure: figure.map(Into::into),
+            image: None,
+            page: Some(2),
+            time: None,
+            model: Some("a-model".into()),
+            prompt: "describe-image-v1".into(),
+            sent: Sent {
+                mime: "image/png".into(),
+                bytes: 1,
+                width: Some(1),
+                height: Some(1),
+            },
+            dropped: dropped.map(Into::into),
+        };
+        let taken = Notes {
+            descriptions: vec![reading(Some("figure-0-1"), None)],
+            ..Default::default()
+        };
+        assert_eq!(taken.summary(), None);
+        let shot = DescriptionReading {
+            time: Some(TimeSpan::new(65_000, 72_250)),
+            page: None,
+            ..reading(None, Some("invalid"))
+        };
+        let notes = Notes {
+            descriptions: vec![
+                reading(Some("figure-0-1"), None),
+                reading(Some("figure-2-4"), Some("empty")),
+                reading(None, Some("refused")),
+                shot,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            notes.summary().unwrap(),
+            "fluree-doc-parse: 3 descriptions asked of a model were dropped \
+             (empty, invalid, refused), not written: figure-2-4; page 3; 01:05–01:12."
+        );
+        // A thousand failed, five named: a line, not a page.
+        let many = Notes {
+            descriptions: (0..1000)
+                .map(|i| reading(Some(&format!("figure-{i}")), Some("empty")))
+                .collect(),
+            ..Default::default()
+        };
+        let s = many.summary().unwrap();
+        assert!(s.ends_with("figure-3; figure-4; 995 more."), "{s}");
+        assert!(s.starts_with("fluree-doc-parse: 1000 descriptions"), "{s}");
+    }
+
+    #[test]
     fn an_element_s_rarely_filled_fields_take_a_pointer_s_room() {
         // Every element of every document holds these, and only a record's
         // fill them: held inline they made each element 80 bytes larger.
-        // The types are pinned: this does not build if either is held
-        // inline again. An optional box takes a pointer's room.
-        fn fields(e: &Element) -> (&Option<Box<GroupOccurrence>>, &Option<Box<TrackSpan>>) {
-            (&e.group, &e.track_span)
+        // The types are pinned: this does not build if one is held inline
+        // again. An optional box takes a pointer's room.
+        type Boxed<'e> = (
+            &'e Option<Box<GroupOccurrence>>,
+            &'e Option<Box<TrackSpan>>,
+            &'e Option<Box<String>>,
+            &'e Option<Box<TimeSpan>>,
+        );
+        fn fields(e: &Element) -> Boxed<'_> {
+            (&e.group, &e.track_span, &e.describes, &e.time)
         }
         let e = Element::new("Paragraph", "a", "rust", "declared");
-        assert!(fields(&e).0.is_none() && fields(&e).1.is_none());
+        let (group, span, describes, time) = fields(&e);
+        assert!(group.is_none() && span.is_none() && describes.is_none() && time.is_none());
+    }
+
+    /// The whole element's size, so that a new field held inline is seen
+    /// too. A document has an element a paragraph: a field most of them
+    /// leave empty is boxed, and only one nearly all fill raises this.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn an_element_takes_no_more_room_than_it_did() {
+        assert!(
+            std::mem::size_of::<Element>() <= 632,
+            "an element takes {} bytes: box the field that was added",
+            std::mem::size_of::<Element>()
+        );
+    }
+
+    #[test]
+    fn a_description_s_lines_end_in_a_line_feed_however_the_model_wrote_them() {
+        let d = Element::description("A chart.\r\nIt rises.\rThen falls.\n", None, "vlm");
+        assert_eq!(d.text, "A chart.\nIt rises.\nThen falls.\n");
     }
 
     #[test]
@@ -1170,6 +1500,85 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_turn_is_written_as_it_was_before_its_span_had_a_type() {
+        let t = Turn::new(Some("Ada Park".into()), 1_000, 4_500);
+        assert_eq!(
+            serde_json::to_string(&t).unwrap(),
+            r#"{"speaker":"Ada Park","start_ms":1000,"end_ms":4500}"#
+        );
+        let t = Turn::new(None, 0, 0);
+        assert_eq!(
+            serde_json::to_string(&t).unwrap(),
+            r#"{"start_ms":0,"end_ms":0}"#
+        );
+    }
+
+    #[test]
+    fn speech_and_what_is_not_speech_are_timed_by_one_span() {
+        let mut said = Element::new("doco:Paragraph", "Ada: Hi.", "vtt", "vtt");
+        said.turn = Some(Turn::new(Some("Ada".into()), 10, 20));
+        assert_eq!(said.time_span(), Some(TimeSpan::new(10, 20)));
+        let shown = Element {
+            time: Some(Box::new(TimeSpan::new(30, 30))),
+            on_screen: true,
+            ..Element::new("doco:Paragraph", "Q3 RESULTS", "vlm", "model")
+        };
+        assert_eq!(shown.time_span(), Some(TimeSpan::new(30, 30)));
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(
+            json["time"],
+            serde_json::json!({"start_ms": 30, "end_ms": 30})
+        );
+        assert_eq!(json["on_screen"], true);
+        // Neither, nothing: a page's paragraph is in no recording.
+        let page = Element::new("doco:Paragraph", "Text.", "rust", "layout");
+        assert_eq!(page.time_span(), None);
+        let json = serde_json::to_value(&page).unwrap();
+        assert!(json.get("time").is_none() && json.get("on_screen").is_none());
+    }
+
+    #[test]
+    fn a_description_is_told_apart_by_its_kind_its_provenance_and_what_it_describes() {
+        let d = Element::description("A bar chart of sales.", Some("figure-0-1".into()), "vlm");
+        assert_eq!(d.kind, DESCRIPTION);
+        assert_eq!(d.text, "A bar chart of sales.");
+        assert_eq!((d.provenance, d.evidence), ("vlm", "model"));
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["type"], "doc:Description");
+        assert_eq!(json["describes"], "figure-0-1");
+        let reading = DescriptionReading {
+            figure: Some("figure-0-1".into()),
+            image: Some("m1".into()),
+            page: None,
+            time: None,
+            model: Some("a-model".into()),
+            prompt: "describe-image-v1".into(),
+            sent: Sent {
+                mime: "image/jpeg".into(),
+                bytes: 48_213,
+                width: Some(1024),
+                height: Some(683),
+            },
+            dropped: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&reading).unwrap(),
+            serde_json::json!({
+                "figure": "figure-0-1",
+                "image": "m1",
+                "model": "a-model",
+                "prompt": "describe-image-v1",
+                "sent": {"mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683}
+            })
+        );
+        let notes = Notes {
+            descriptions: vec![reading],
+            ..Default::default()
+        };
+        assert!(!notes.is_empty());
+    }
 
     #[test]
     fn unread_pages_in_a_run_are_summarised_as_a_range() {

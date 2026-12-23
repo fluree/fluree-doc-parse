@@ -416,6 +416,35 @@ signed e-mail carries a small logo, a vector drawing has no
 text to read anyway, and a photograph is what it is as often as not, so
 these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
 
+## Description readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:descriptionReadings": { "@type": "@json",
+                               "@value": [
+    { "figure": "figure-0-1", "image": "m1", "model": "gemini-2.5-flash",
+      "prompt": "describe-image-v1",
+      "sent": { "mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683 } } ] } }
+```
+
+Present only when a description was asked for and written: one entry per
+model reading taken. `figure`, `image`, `pageIndex` and `time` (`{start_ms,
+end_ms}`) say what was described, as the description does; `model` is the
+model as the caller that sent the request reports it (the library sends
+nothing itself); `prompt` the name and version of the prompt the library
+supplied; `sent` what it was sent, its media type, its bytes and, for a
+picture, its pixels after any downscaling. A reading whose answer made no
+description (`empty`, `refused`, `invalid`) is not in the graph: that a call
+failed is about the run, not the document. `Notes::descriptions` lists it
+with why (`dropped`), which tells a figure nobody described from one whose
+description failed, and it is said where the pages nothing read are, on stderr and in the Markdown and XHTML
+comment, by what it was to describe (the first five, the rest counted):
+
+```text
+fluree-doc-parse: 1 description asked of a model was dropped (empty), not
+written: figure-2-4.
+```
+
 ## OCR readings
 
 ```json
@@ -755,6 +784,67 @@ stays `Speaker 2`. The same name opens `nif:isString`, followed by `": "`, so
 the speaker's mention spans `nif:beginIndex` to `nif:beginIndex` plus the
 length of the name. That is the span to link to a person record. The times
 never appear in the text, so they never become entities.
+
+## Recordings also show
+
+```json
+{ "@type": "doco:Paragraph", "doc:onScreen": true,
+  "doc:startMs": 65000, "doc:endMs": 72250, "doc:evidence": "model",
+  "nif:beginIndex": 214, "nif:endIndex": 224, "nif:isString": "Q3 RESULTS" }
+```
+
+Speech is not all a recording holds. Text shown on the screen (a title card, a
+filmed slide, a caption burnt into the picture), a still of the video and a
+description of a shot sit on the same timeline, and carry the same
+`doc:startMs` and `doc:endMs` a turn does: one query for what happened between
+minute 4 and 5 finds all of them. They are told apart by what else they carry:
+speech by its `doc:speaker` where it names one, text on the screen by
+`doc:onScreen`, a description by its class (below). `doc:startMs` equal to
+`doc:endMs` is an instant, a frame. Text on the screen is the recording's
+content, in the text projection like speech.
+
+## A model's description is told apart, not hidden
+
+```json
+{ "@type": "doc:Description",
+  "doc:xhtmlTag": "p",
+  "doc:provenance": "vlm",
+  "doc:evidence": "model",
+  "doc:describes": [ { "@id": "urn:…-element-7" }, { "@id": "urn:…-element-8" } ],
+  "nif:beginIndex": 312, "nif:endIndex": 351,
+  "nif:isString": "A bar chart of sales by region, rising.",
+  "rdfs:label": "A bar chart of sales by region, rising." }
+```
+
+What a model wrote about a picture or a stretch of video, when a caller asked
+for one, is a `doc:Description` node: not a `doco:Paragraph`, since the words
+are the model's and not the document's. Its text is in the [text
+projection](../concepts/text-projection.md), its own block at the place of
+what it describes (after the figure's text, or at its time on a timeline),
+and its offsets cut it out of the projection as any element's do: search
+chunks, a chat's context and entity occurrences are all taken from the
+projection, and a description outside it would reach none of them. A
+consumer that does not want a model's sentence (NER, say) skips or
+down-weights what falls inside a `doc:Description`'s offsets.
+
+No marker opens its text in the projection: its class marks it for every
+consumer holding the offsets, and a marker would be a word nobody wrote,
+embedded with the chunk it falls in, in one language whatever the
+document's. A document read without asking for descriptions has none, and
+its text and offsets are what they always were.
+
+It is told apart by three things, none of them in its text:
+
+- its class, `doc:Description`;
+- its provenance: `doc:provenance` names the reader (`vlm`), and the reading
+  that wrote it is on the document node ([`doc:descriptionReadings`](#description-readings));
+- what it describes: `doc:describes`, a reference to every node of the
+  figure it describes (one per fragment of a drawing), each read before it;
+  or the stretch of a recording, its `doc:startMs` and `doc:endMs`; or both,
+  for a still of a video, which is a figure placed in time. With neither, it
+  describes what its place holds: an image read on its own, whole.
+
+It sits in the section open where it is read, as a paragraph would.
 
 ## Records say which field
 
