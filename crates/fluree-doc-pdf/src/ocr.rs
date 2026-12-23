@@ -721,14 +721,15 @@ fn fragment(text: &str) -> bool {
 /// (one unit a pixel), is noise ([`MIN_PICTURE_CONFIDENCE`],
 /// [`MIN_FRAGMENTS_CONFIDENCE`], [`NOISE_BOX_SHARE`]): a photograph or a
 /// chart read for text it does not hold. The rule an OCR reading of a
-/// region of a PDF page is held to, for the pictures of a DOCX, an XLSX or
-/// an e-mail: a net behind the pixel probe, which has taken the picture for
-/// text before it is read. Not for an image read as a file, read as a scan
-/// is. A reading that cannot be placed is not noise: [`inject`] says why it
-/// is refused. Nor is one it refuses for where its words land, none of them
-/// on the picture or under half of them: that is decided first, so a
-/// reading of the wrong origin or scale is listed as failed, not set aside
-/// as one of a picture with no text.
+/// region of a PDF page is held to, for the pictures a document places in
+/// its flow (a DOCX's, an e-mail's, …): a net behind the pixel probe,
+/// which has taken the picture for text before it is read. Not for an
+/// image read as a file, read as a scan is. A reading that cannot be
+/// placed is not noise: [`inject`] says why it is refused. Nor is one it
+/// refuses for where its words land, none of them on the picture or under
+/// half of them: that is decided first, so a reading of the wrong origin
+/// or scale is listed as failed, not set aside as one of a picture with no
+/// text.
 ///
 /// Its fragments are judged only in a picture under the pixels a model is
 /// sent ([`fluree_doc_model::under_model_floor`]), as only in a PDF's small

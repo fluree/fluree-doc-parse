@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+- **Output changes (XPS):** a picture on an XPS page that no crop of the
+  page is cut from (one beside a page's own picture, one a page of text
+  holds outside its routed regions, any on a page read as text) is a
+  `doco:Figure` where it is drawn, its text its path's
+  `AutomationProperties.Name` (else `HelpText`), its id
+  `figure-<page>-<n>`; its image part is read whole as a DOCX picture's is
+  (OCR, `--ocr-words`, `--tier-results`, a model), the text read after the
+  figure, or listed in `doc:unreadImages`. Such pictures were left out
+  without a word before. A page that is a picture, and a raster region of a
+  page of text, are read as they were. `fdoc dev render-routed` writes
+  their crops as `<stem>_m<n>.png`. `fluree_doc_xps::PageImage` gains
+  `alt`; `fluree_doc_xps::place_figures` places pictures as figures with
+  their `Media`.
+- **Output changes (EPUB):** an image a book's page draws (`<img src>`, an
+  SVG `<image>`) is a `doco:Figure` after the paragraph, list item or table
+  holding it, its text its `alt`, its id `figure-0-<n>`, `n` counted through
+  the book past any id a page names itself (`<figure data-figure>`); its
+  image is listed as media, by the part its source names
+  relative to the page, and read as a DOCX picture's is (OCR,
+  `--ocr-words`, `--tier-results`, a model), the text read after the figure,
+  or listed in `doc:unreadImages`. A book's images were left out before. A
+  source naming anything outside the package (a URL, `file:`, a path
+  climbing above its root) is a figure whose image is not in the file, never
+  read; a `data:` image, or one the page hides, is no figure.
+  `fluree_doc_epub::Epub` gains `media`, and `parse_package_within` reads an
+  opened package; `fluree_doc_html::parse_with_images_within` reads a page
+  with the images it draws.
+- **Output changes (OpenDocument):** a picture in an `.odt`, `.ods` or
+  `.odp` is a `doco:Figure` where it is read (after the paragraph it is
+  anchored to, after the table whose cell holds it, in a slide's order, on a
+  sheet by its cell), its text its description (`svg:desc`) else its title
+  (`svg:title`), its id `figure-<page>-<n>`; its image is listed as media and
+  read as a DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a
+  model), the text read after the figure, or listed in `doc:unreadImages`.
+  Pictures were left out before. A chart's or an embedded object's
+  replacement image is one, and so is a picture in a text box whose text
+  is not read (in a table's or a sheet's cell, among a sheet's shapes or
+  in a group of them); a table's or a text box's preview image, a header's
+  or footer's logo, a comment's or a slide's notes' picture is not; a
+  footnote's picture is a figure with its note; a linked image is a figure
+  whose image is not in the file.
+  `fluree_doc_odf::parse_package_within` reads an opened package within a
+  budget with its pictures (`Odf`); `fluree_doc_xlsx::GridSheet` gains
+  `figures` (`GridFigure`), placed by `grid_elements`;
+  `fluree_doc_ooxml::href_part` and `PartNames::href` resolve a relative
+  URI reference to a part, never to anything outside the package.
+- **Output changes (PPTX):** a picture on a slide (`p:pic`) is a
+  `doco:Figure` where the slide places it, its text the picture's
+  alternative text (`descr`, else its `title`, as a DOCX picture's) and its
+  id `figure-<slide>-<n>`, `n` counted through the deck; its image is listed
+  as media, as a DOCX's is: with `fdoc convert --mode ocr` (or `--ocr-words`,
+  `--tier-results`, a model in `vlm` mode) the text read in it follows the
+  figure, and with nothing to read it, it is listed in `doc:unreadImages`
+  (`NotRead`) and in the summary of what the output is missing. A deck's
+  pictures were left out before. A picture an `mc:Fallback` repeats for the
+  choice it stands in for is listed once; one linked to a file outside the
+  package (`r:link`) is a figure listed as not in the file; a picture filling
+  a shape or a background is decoration, and not listed.
+  `fluree_doc_pptx::parse_package_within` gives a deck's elements,
+  information and pictures from an opened package, `read_media` and
+  `read_media_head` their bytes.
 - EPUB is read (`fluree-doc-epub`, `fdoc convert book.epub`): the spine's
   XHTML pages in reading order, each by the HTML reader, within the book's one
   budget; title, creators (at most 256) and dates from the package document.
@@ -52,7 +113,30 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read.
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  page of the language it states where its declared code page does not
+  read it, the message's strings deciding together, and where it declares
+  none. Its HTML body, where the message names no code page for it, or one
+  unknown, is read in the charset its `<meta>` declares, else in the page
+  its 8-bit strings are found in; where no string past ASCII tells (a
+  message of Unicode strings), in the page it declares for them, or in its
+  language's where that is Windows-1252; it was read as Windows-1252,
+  unless valid UTF-8. Under UTF-16 the same, unless its bytes show UTF-16
+  from their first character, and under US-ASCII, Latin-1 or Windows-1252
+  valid UTF-8 and its `<meta>` come first. Code pages 51949 (EUC-KR) and
+  38598 (Hebrew) are read.
+- An HTML file, and an Outlook message's HTML body, that declares UTF-8 in
+  its `<meta>` and of which UTF-8 reads next to nothing (a page in
+  Windows-1252 saved under a template's `<meta charset="utf-8">`) is read as
+  declaring nothing: an HTML file in Windows-1252, a message's body in the
+  page its strings are found in, where most of its accented letters were
+  U+FFFD; so is one of Windows-1250 whose capitals read as letters of
+  another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
+  first that declares one known and fitting: `charset=` in a page's text, or
+  in a description, declares nothing, nor does a tag in a comment.
+  `iso-2022-kr` and the other labels of
+  the `replacement` encoding declare nothing, where they made the page one
+  U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -64,7 +148,34 @@
   takes the document's `&mut Budget` and returns
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
+  files, as a pair; `fluree_doc_ooxml::short_name` and
+  `fluree_doc_html::decode_or` are new.
   files, as a pair; `fluree_doc_ooxml::short_name` is new.
+- XLSX: a number format that asks for more decimals than the 30 Excel's
+  Format Cells dialog offers no longer panics the reader, or spells its
+  zeros into every cell it styles. Such a format is read at 30 decimals, and
+  one that pads with more than 255 integer zeros, or quotes more than 255
+  characters of text on either side of its digits, at 255, the length of
+  Excel's longest format code. A PPTX chart's cached values, shown through
+  the same number formats, are fixed with it.
+- XLSX: a percentage is rounded as the other number formats are, from the
+  fifteen significant digits Excel keeps and half away from zero: `0.00%`
+  shows 0.02675 as 2.68%, not the binary double's 2.67%, thirty decimals
+  show no binary noise, and a negative that rounds to zero shows 0%, not
+  -0%. A percent format with optional decimals (`0.##%`) or more than one
+  `%` is read placeholder by placeholder where the number format reads it;
+  one it does not, with a condition such as `[>0]`, shows the decimals it
+  always shows. Many `%` or scaling commas no longer overflow on their
+  multiplier alone, and a value a format scales past the largest double
+  shows as General rather than as a wrong number.
+- XLSX: a percent format keeps its literals, sections and grouping, as any
+  other number format: `#,##0.00%` shows 12.345 as 1,234.50%, not
+  1234.50%, `0.00%;(0.00%)` a negative in parentheses, `0.00 %` its space,
+  and an accounting format's zero section its dash rather than 0%. One
+  whose first section has a `%` but which the number format does not read,
+  with a condition, an exponent or a fraction, is still shown as a bare
+  percentage at the decimals it always shows; one whose `%` is only in a
+  later section, as `[=0]?;0%`, shows as General, as before.
 
 ## 1.0.0 - 2026-12-04
 
