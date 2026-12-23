@@ -227,7 +227,7 @@ fn read_into(
             sections_read += 1;
             let span = boxed_span(budget, s.segment, s.segment, sections_read)?;
             let section = Element {
-                time: Some(TimeSpan::new(s.start_ms, s.end_ms)),
+                time: Some(Box::new(TimeSpan::new(s.start_ms, s.end_ms))),
                 track_span: Some(span),
                 ..heading(s.title, section_level, &s.at, tag)
             };
@@ -1719,7 +1719,10 @@ mod tests {
                 e.turn
             );
         }
-        assert_eq!(c.elements[2].time, Some(TimeSpan::new(10_000, 20_000)));
+        assert_eq!(
+            c.elements[2].time,
+            Some(Box::new(TimeSpan::new(10_000, 20_000)))
+        );
     }
 
     /// An element's text and the segments and place it states, as

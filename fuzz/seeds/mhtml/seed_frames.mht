@@ -1,0 +1,27 @@
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html"; boundary="----B"
+
+
+------B
+Content-Location: file:///C:/A1/Book1.htm
+Content-Type: text/html; charset="us-ascii"
+
+<html><frameset rows="*,39"><frame src="Book1_files/sheet001.htm"><frame src="Book1_files/sheet002.htm"></frameset></html>
+------B
+Content-Location: file:///C:/A1/Book1_files/sheet001.htm
+Content-Type: text/html; charset=windows-1252
+Content-Transfer-Encoding: base64
+
+PHRhYmxlPjx0cj48dGg+U2l0ZTx0aD5Db/t0PHRyPjx0ZD5MZWVkczx0ZD4xMjwvdGFibGU+
+------B
+Content-Location: file:///C:/A1/Book1_files/sheet002.htm
+Content-Type: text/html
+
+<p>Second sheet</p><img src="image001.gif" alt="Chart">
+------B
+Content-Location: file:///C:/A1/Book1_files/image001.gif
+Content-Type: image/gif
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAKklEQVR4nA3HMQEAMAzDMAMriMDpaSgBUYCbPgEOLh5CnLjx8lOnbr36AOO3DflsbMvSAAAAAElFTkSuQmCC
+------B--

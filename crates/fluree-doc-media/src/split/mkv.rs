@@ -516,8 +516,10 @@ mod tests {
         let times = |codec, frame_us| {
             let mut s = Stream::new(TrackKind::Audio, codec, String::new());
             (s.rate, s.frame_us) = (32_000, frame_us);
-            let mut out = Demuxed::default();
-            out.audio = Some(s);
+            let mut out = Demuxed {
+                audio: Some(s),
+                ..Demuxed::default()
+            };
             block(
                 &b,
                 0,

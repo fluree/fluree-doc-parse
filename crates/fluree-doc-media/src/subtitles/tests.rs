@@ -596,7 +596,7 @@ fn a_subtitle_file_is_read_as_a_transcript_and_named_in_the_reading() {
 fn turns_are_placed_among_what_the_picture_shows_by_their_time() {
     let at = |text: &str, start: u64, id: &str| Element {
         id: id.into(),
-        time: Some(TimeSpan::new(start, start + 500)),
+        time: Some(Box::new(TimeSpan::new(start, start + 500))),
         on_screen: true,
         ..Element::new("doco:Paragraph", text, "vlm", "model")
     };

@@ -515,7 +515,7 @@ impl Pcm {
             }
             let have = self.held + n;
             let whole = have / 4;
-            out.extend(self.buf[..whole * 4].chunks_exact(4).map(|b| {
+            out.extend(self.buf[..whole * 4].as_chunks::<4>().0.iter().map(|b| {
                 let s = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 // A float recording may hold anything.
                 if s.is_finite() {

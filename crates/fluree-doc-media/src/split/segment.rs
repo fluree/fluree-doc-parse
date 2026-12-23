@@ -41,9 +41,9 @@ use std::borrow::Cow;
 
 /// What a packet costs in a segment besides its bytes: its entries in the
 /// sample tables (size, time, offset, sync, chunk), or its block or chunk
-/// header and index entry. A bound: an MP4 sample costs at most 4 (`stsz`)
-/// + 8 (`stts`) + 8 (`ctts`) + 4 (`stss`) + 12 (`stsc`) + 8 (`co64`), a
-/// WebM block 15, an AVI chunk 9 and its index entry 16.
+/// header and index entry. A bound: an MP4 sample costs at most 44 (4 in
+/// `stsz`, 8 in `stts`, 8 in `ctts`, 4 in `stss`, 12 in `stsc`, 8 in
+/// `co64`), a WebM block 15, an AVI chunk 9 and its index entry 16.
 const PER_PACKET: u64 = 48;
 
 /// What a segment costs besides its packets and its track descriptions:
@@ -303,11 +303,15 @@ fn decode_and_show(s: &Stream, packets: &[Packet]) -> Vec<(u64, i64)> {
         .collect()
 }
 
+/// H.264 pictures as MP4 holds them: their bytes, one after the other, where
+/// each lies in them, and their configuration record.
+type AvccPictures = (Vec<u8>, Vec<std::ops::Range<usize>>, Vec<u8>);
+
 /// H.264 pictures with start codes (Annex B, as AVI and transport streams
 /// hold them) rewritten with four-byte lengths, as MP4 holds them, and the
 /// configuration record (`avcC`) of the first sequence and picture
 /// parameter sets among them. `None` where they name none.
-fn avcc(pictures: &[&[u8]]) -> Option<(Vec<u8>, Vec<std::ops::Range<usize>>, Vec<u8>)> {
+fn avcc(pictures: &[&[u8]]) -> Option<AvccPictures> {
     let (mut sps, mut pps): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
     let mut out = Vec::new();
     let mut ranges = Vec::with_capacity(pictures.len());

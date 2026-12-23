@@ -223,26 +223,76 @@ fn configured(dir: &Path, credentials: Option<&str>) {
 }
 
 #[test]
-fn a_recording_is_read_with_the_configured_model_in_any_mode() {
+fn a_recording_is_sent_to_the_configured_model_in_mode_vlm_alone() {
     // No network here: a key file that holds no key is opened before any
-    // request, and refused. That it is opened at all, with no `--mode vlm`
-    // and in `--mode deterministic`, is what this shows.
+    // request, and refused. That it is opened is what shows the recording
+    // would be sent; every other mode stops before it.
     let dir = workdir("configured", &[]);
     configured(&dir, Some("{}"));
     let path = fixture("tone.wav");
-    for extra in [&[][..], &["--mode", "deterministic"][..]] {
-        let mut args = vec!["convert", path.to_str().unwrap()];
+    let path = path.to_str().unwrap();
+    // On its own it builds on no OCR: the mode's assets are not asked for.
+    let err = failed(&fdoc(&dir, &["convert", path, "--mode", "vlm"]));
+    assert!(err.contains("key.json: no client_email"), "{err}");
+    for (extra, mode) in [
+        (&[][..], "deterministic"),
+        (&["--mode", "deterministic"][..], "deterministic"),
+        (&["--mode", "ocr"][..], "ocr"),
+        (&["--describe-shots"][..], "deterministic"),
+    ] {
+        let mut args = vec!["convert", path];
         args.extend(extra);
         let err = failed(&fdoc(&dir, &args));
+        assert!(!err.contains("client_email"), "{extra:?}: {err}");
         assert!(
-            err.contains("key.json: no client_email"),
+            err.contains("a recording is read only with `--mode vlm`")
+                && err.contains(&format!("mode {mode} sends nothing")),
             "{extra:?}: {err}"
         );
     }
-    // A provider set up with a key file that is not there says which.
+    // A folder's recordings are refused one by one, and the run fails.
+    let rec = dir.join("mixed");
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::copy(fixture("tone.wav"), rec.join("memo.wav")).unwrap();
+    std::fs::write(rec.join("notes.txt"), "Read as before.").unwrap();
+    let out = fdoc(
+        &dir,
+        &["convert", "mixed", "--out-dir", "out", "-f", "text"],
+    );
+    let err = failed(&out);
+    assert!(
+        err.contains("`--mode vlm`") && !err.contains("client_email"),
+        "{err}"
+    );
+    let notes = std::fs::read_to_string(dir.join("out").join("notes.txt")).unwrap();
+    assert_eq!(notes.trim(), "Read as before.");
+    // An e-mail's are said left out, with what reads them.
+    std::fs::write(
+        dir.join("mail.eml"),
+        eml_with("voicemail.wav", &std::fs::read(path).unwrap()),
+    )
+    .unwrap();
+    let out = fdoc(
+        &dir,
+        &[
+            "convert",
+            "mail.eml",
+            "--attachments",
+            "saved",
+            "--parse-attachments",
+        ],
+    );
+    stdout(&out);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("voicemail.wav: a recording is read only with `--mode vlm`")
+            && !err.contains("client_email"),
+        "{err}"
+    );
+    // A provider set up with a key file that is not there says so.
     let dir = workdir("missing-key", &[]);
     configured(&dir, None);
-    let err = failed(&fdoc(&dir, &["convert", path.to_str().unwrap()]));
+    let err = failed(&fdoc(&dir, &["convert", path]));
     assert!(err.contains("credentials file is missing"), "{err}");
 }
 
@@ -366,7 +416,7 @@ fn a_recording_attached_to_an_email_is_read_by_the_model_or_said_left_out() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("0 of 1 attached file(s) converted")
-            && err.contains("voicemail.wav: a recording is read by a multimodal model"),
+            && err.contains("voicemail.wav: a recording is read with `--mode vlm`"),
         "{err}"
     );
 }

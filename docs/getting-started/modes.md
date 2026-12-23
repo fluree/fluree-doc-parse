@@ -8,7 +8,7 @@ reach OCR or a model in any mode.
 |---|---|---|---|
 | `deterministic` | the document's own text, layout, tables and headings | nothing | yes |
 | `ocr` | the built-in OCR engine, on pages and regions whose text is pixels | the OCR assets | yes |
-| `vlm` | a model reader, for what OCR cannot do: a scan's structure, a table in a picture, lettering OCR is unsure of | the OCR assets and a model reader | no |
+| `vlm` | a model reader, for what OCR cannot do: a scan's structure, a table in a picture, lettering OCR is unsure of; and [audio and video](../inputs/audio-video.md) | the OCR assets (not for recordings alone) and a model reader | no |
 
 How each mode scores on a public corpus is on [the benchmarks
 page](../benchmarks/README.md).
@@ -57,10 +57,11 @@ files (`--ocr-words`) for the engine, and model readings from files
 (`--tier-results`) for the model. Giving them asks for the mode they belong
 to, so they are never ignored. See [sidecar formats](../integration/sidecar-formats.md).
 
-**A recording** (audio or video) is the exception: it has no reading but a
-model's, so it is read with the configured model in any mode, `--no-escalate`
-aside, and it builds on no OCR: a run of recordings alone with
-`--tier-results` needs no OCR assets. See [Audio and video](../inputs/audio-video.md#without-a-model).
+**A recording** (audio or video) has no reading but a model's, so it is read
+in `vlm` alone and refused in the other modes, which send nothing. It builds
+on no OCR: a run of recordings alone needs no OCR assets, in `vlm` or with
+`--tier-results`. A folder or an e-mail that holds other files too needs
+them, as those files do. See [Audio and video](../inputs/audio-video.md#without-a-model).
 
 ## The two principles
 

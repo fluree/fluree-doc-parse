@@ -1,5 +1,5 @@
 //! Email to DoCO-typed document elements: `.eml` (RFC 5322 and MIME) and
-//! Outlook's `.msg`.
+//! Outlook's `.msg` and `winmail.dat` (TNEF).
 //!
 //! An email is a thread more often than a message. A reply carries the
 //! messages before it in its body, each written by someone else at another
@@ -16,7 +16,7 @@
 //! the HTML states it in markup each client writes differently, and it
 //! carries the same words. A body sent only as HTML is read by the HTML
 //! reader, and so is one whose plain text a sender's converter left markup
-//! in.
+//! in. One Outlook kept in rich text alone is read by the RTF reader.
 //!
 //! Attachments are not read here. Each is a document of its own for its
 //! own reader, so they come back beside the elements as bytes, described;
@@ -38,12 +38,16 @@ mod address;
 mod children;
 mod date;
 mod eml;
+mod mapi;
 mod markup;
+pub mod mhtml;
 mod mime;
 mod msg;
+mod rtf;
 mod signature;
 mod text;
 mod thread;
+mod tnef;
 
 pub use children::{
     parse_attachments, parse_attachments_of, AttachmentLimits, Child, Outcome, ReadAttachment,
@@ -82,10 +86,14 @@ pub struct Email {
     /// the body shows spends what their readings make from it, so a message
     /// and its pictures are bounded together.
     pub budget: Budget,
-    /// What the file holds that is not read, in words: an Outlook
-    /// message's attachment or recipient whose data does not read, or that
-    /// it names and does not hold (a file kept online). For a caller to say,
-    /// rather than have it lost without a word.
+    /// What the file holds that is not read, in words: an Outlook message's
+    /// body, attachment or recipient whose data does not read, or an
+    /// attachment it names and does not hold (a file kept online). For a
+    /// caller to say, rather than have it lost without a word. Of an Outlook
+    /// message, with what the messages attached whole in it leave out, the
+    /// first 20 are said and the rest counted (`and 12 more`); a file, a
+    /// recipient and a message are named by the first 100 characters of
+    /// their name or subject.
     pub left_out: Vec<String>,
 }
 
@@ -165,11 +173,13 @@ impl AttachedFile {
     }
 }
 
-/// The two email formats this crate reads.
+/// The email formats this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Eml,
     Msg,
+    /// Outlook's `winmail.dat`.
+    Tnef,
 }
 
 impl Format {
@@ -177,19 +187,25 @@ impl Format {
     ///
     /// An `.msg` is an OLE compound file with Outlook's property streams at
     /// its root; the magic number alone would take in `.doc` and `.xls`.
+    /// A `winmail.dat` has a magic number of its own.
     /// An `.eml` has no magic number and is recognised by its opening: a
-    /// run of header fields that names a sender or a mail route.
+    /// run of header fields that names a sender or a mail route. A web
+    /// archive opens the same way and is none ([`mhtml::is_mhtml`]).
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
         if msg::is_msg(bytes) {
             return Some(Self::Msg);
         }
-        eml::looks_like(bytes).then_some(Self::Eml)
+        if tnef::is_tnef(bytes) {
+            return Some(Self::Tnef);
+        }
+        (eml::looks_like(bytes) && !mhtml::is_mhtml(bytes)).then_some(Self::Eml)
     }
 
     pub fn mime(self) -> &'static str {
         match self {
             Self::Eml => "message/rfc822",
             Self::Msg => "application/vnd.ms-outlook",
+            Self::Tnef => "application/ms-tnef",
         }
     }
 }
@@ -198,8 +214,8 @@ impl Format {
 pub enum EmailError {
     /// No header a message has.
     NotAnEmail,
-    /// A compound file that is not an Outlook message, or one that could
-    /// not be read.
+    /// A compound file that is not an Outlook message, or one, or a
+    /// `winmail.dat`, that could not be read.
     Msg(String),
     /// A body that makes more than one document may, or an Outlook message
     /// whose streams come to more than twice its file.
@@ -226,12 +242,31 @@ impl std::error::Error for EmailError {
     }
 }
 
-/// Parse an email, `.eml` or `.msg`, by its content.
+/// Parse an email, `.eml`, `.msg` or `winmail.dat`, by its content.
 pub fn parse(bytes: &[u8]) -> Result<Email, EmailError> {
+    assemble(read(bytes, Reading::Elements)?)
+}
+
+/// What a reader makes of an Outlook message's formatted body as it reads
+/// the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// The body as it is: for a caller after the files the message carries,
+    /// or after its body to size it.
+    Files,
+    /// The body made into elements before the files are read, so that
+    /// those take what it leaves of the budget: for [`assemble`].
+    Elements,
+}
+
+/// Read the message `bytes` hold, by the reader of what they open as.
+fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
     if msg::is_compound(bytes) {
-        parse_msg(bytes)
+        msg::read(bytes, reading)
+    } else if tnef::is_tnef(bytes) {
+        tnef::read(bytes, reading)
     } else {
-        parse_eml(bytes)
+        eml::read(bytes)
     }
 }
 
@@ -242,20 +277,19 @@ pub fn parse_eml(bytes: &[u8]) -> Result<Email, EmailError> {
 
 /// Parse an Outlook `.msg` file.
 pub fn parse_msg(bytes: &[u8]) -> Result<Email, EmailError> {
-    assemble(msg::read(bytes)?)
+    assemble(msg::read(bytes, Reading::Elements)?)
 }
 
-/// The files a message carries, `.eml` or `.msg`, by its content: what
-/// [`parse`] would list, without making its body into elements. An HTML
-/// body is read for the images it shows, and those are inline, as
-/// [`parse`] marks them: a logo the body draws is not a file to read. With
-/// them, [`Email::left_out`].
+/// The files a message carries, whatever its format, without making its
+/// body into elements. An HTML body is read for the images it shows, and
+/// those are inline, as [`parse`] marks them: a logo the body draws is not
+/// a file to read. Of an Outlook message, not always what [`parse`] lists:
+/// [`parse`] makes the body into elements before it reads the files, and
+/// the messages attached whole take what the body leaves of the budget, so
+/// one whose body takes much of it keeps less of them there than here. With
+/// the files, [`Email::left_out`], of this reading.
 pub(crate) fn attachments_of(bytes: &[u8]) -> Result<(Vec<AttachedFile>, Vec<String>), EmailError> {
-    let mut read = if msg::is_compound(bytes) {
-        msg::read(bytes)?
-    } else {
-        eml::read(bytes)?
-    };
+    let mut read = read(bytes, Reading::Files)?;
     if let Body::Html(html) = &read.body {
         match fluree_doc_html::cid_ids_within(html, &mut read.budget) {
             Ok(ids) => read.shown.extend(ids.shown),
@@ -264,7 +298,7 @@ pub(crate) fn attachments_of(bytes: &[u8]) -> Result<(Vec<AttachedFile>, Vec<Str
     }
     read_set_aside(&mut read);
     mark_shown(&mut read);
-    Ok((read.attachments, read.left_out))
+    Ok((read.attachments, read.left_out.into_vec()))
 }
 
 /// Read the HTML versions the body is not for the images they show: shown
@@ -308,8 +342,66 @@ pub(crate) struct Read {
     /// [`fluree_doc_html::CidIds`]).
     pub around: Vec<String>,
     /// [`Email::left_out`].
-    pub left_out: Vec<String>,
+    pub left_out: mapi::LeftOut,
     pub provenance: &'static str,
+    /// The elements of a formatted body, and how many cited quotations
+    /// enclose each, where the reader made them before reading the files
+    /// ([`Reading::Elements`]): [`assemble`] takes them rather than make
+    /// them from the body.
+    pub formatted: Option<Result<Formatted, EmailError>>,
+}
+
+impl Read {
+    /// The message Outlook holds as `properties`.
+    fn of(properties: &impl mapi::Properties, provenance: &'static str, reading: Reading) -> Self {
+        // One budget for the message and those embedded in it, spent by each
+        // HTML body read to choose the text, then by the body, then by the
+        // messages attached whole in it, each written into an `.eml`.
+        let mut budget = Budget::default();
+        let m = mapi::message(properties, &mut budget);
+        let mut read = Read {
+            own: m.own,
+            header: m.header,
+            body: m.body,
+            attachments: Vec::new(),
+            set_aside: Vec::new(),
+            shown: Vec::new(),
+            shown_unread: false,
+            budget,
+            around: Vec::new(),
+            left_out: m.left_out,
+            provenance,
+            formatted: None,
+        };
+        // The body is made into elements before the files are read: the
+        // `.eml`s written of the messages attached whole in it stay spent
+        // while they are held, and take what the body leaves, rather than
+        // leave it no room and the message refused for what it forwards.
+        if reading == Reading::Elements && matches!(read.body, Body::Html(_) | Body::Rtf(_)) {
+            let body = std::mem::replace(&mut read.body, Body::None);
+            let made = formatted(&body, &mut read);
+            read.body = body;
+            // A body that does not fit on its own refuses the message: its
+            // files are not read for nothing.
+            let refused = made.is_err();
+            read.formatted = Some(made);
+            if refused {
+                return read;
+            }
+        }
+        // Held with the message, the `.eml`s stay spent.
+        let (mut nested, mut ahead) = (Vec::new(), 0);
+        read.attachments = mapi::files(
+            properties,
+            0,
+            &mut read.budget,
+            &mut read.left_out,
+            &mut nested,
+            &mut ahead,
+        );
+        read.left_out.extend(properties.unread().map(String::from));
+        read
+    }
 }
 
 /// A message's body, decoded: what [`parse`] makes into elements.
@@ -319,20 +411,57 @@ pub enum Body {
     Plain(String),
     /// Its HTML, read by the HTML reader.
     Html(String),
+    /// Its rich text, read by the RTF reader: one Outlook kept in no other
+    /// form.
+    Rtf(Vec<u8>),
     /// No body.
     None,
 }
 
-/// The body of a message, `.eml` or `.msg`, by its content: what [`parse`]
+/// The body of a message, whatever its format: what [`parse`]
 /// would make into elements, decoded, without making it into them. For a
 /// caller that sizes what reading the message takes before reading it.
 pub fn body_of(bytes: &[u8]) -> Result<Body, EmailError> {
-    let read = if msg::is_compound(bytes) {
-        msg::read(bytes)?
-    } else {
-        eml::read(bytes)?
-    };
-    Ok(read.body)
+    Ok(read(bytes, Reading::Files)?.body)
+}
+
+/// The elements of a formatted body, and how many cited quotations
+/// enclose each.
+type Formatted = (Vec<Element>, Vec<usize>);
+
+/// The elements of a formatted `body` of the message `read`, and how many
+/// cited quotations enclose each.
+fn formatted(body: &Body, read: &mut Read) -> Result<Formatted, EmailError> {
+    match body {
+        Body::Html(html) => {
+            let (els, depths, ids) = fluree_doc_html::parse_message_within(html, &mut read.budget)
+                .map_err(|e| EmailError::TooLarge(e.within("its HTML body,")))?;
+            read.shown.extend(ids.shown);
+            read.around.extend(ids.around);
+            Ok((els, depths))
+        }
+        Body::Rtf(rtf) => {
+            let mut els = match fluree_doc_rtf::parse_within(rtf, &mut read.budget) {
+                Ok((els, _)) => els,
+                Err(fluree_doc_rtf::RtfError::TooLarge(e)) => {
+                    return Err(EmailError::TooLarge(e.within("its rich text body,")))
+                }
+                Err(e) => {
+                    // Made once its recipients are read, each of which may
+                    // have lost something, the body is said first all the
+                    // same: it is what matters most.
+                    read.left_out.push_first(mapi::unread_body(&e));
+                    Vec::new()
+                }
+            };
+            // Rich text quotes by indenting, which the reader does not
+            // keep, and its pictures are none of the message's files.
+            els.retain(|e| e.kind != "doco:Figure");
+            let depths = vec![0; els.len()];
+            Ok((els, depths))
+        }
+        Body::Plain(_) | Body::None => Ok(Default::default()),
+    }
 }
 
 fn assemble(mut read: Read) -> Result<Email, EmailError> {
@@ -387,11 +516,11 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
                 }
             }
         }
-        Body::Html(html) => {
-            let (els, depths, ids) = fluree_doc_html::parse_message_within(&html, &mut read.budget)
-                .map_err(|e| EmailError::TooLarge(e.within("its HTML body,")))?;
-            read.shown.extend(ids.shown);
-            read.around.extend(ids.around);
+        body @ (Body::Html(_) | Body::Rtf(_)) => {
+            let (els, depths) = match read.formatted.take() {
+                Some(made) => made?,
+                None => formatted(&body, &mut read)?,
+            };
             // A paragraph holding nothing but a zero-width character, as
             // Apple Mail and Outlook leave, is not text.
             let (els, depths): (Vec<Element>, Vec<usize>) = els
@@ -491,15 +620,15 @@ fn assemble(mut read: Read) -> Result<Email, EmailError> {
         media,
         media_at,
         budget: read.budget,
-        left_out: read.left_out,
+        left_out: read.left_out.into_vec(),
     })
 }
 
 /// Is this file an image: declared as one, or declared as no type in
 /// particular (`application/octet-stream`, as a client may send one, or
-/// none) and opening as a PNG, JPEG, TIFF, GIF or BMP does? A file declared
-/// as another type is that type, whatever its first bytes: a CSV whose
-/// first cell is `BMW` is no bitmap.
+/// none) and opening as a PNG, JPEG, TIFF, GIF, WebP or BMP does? A file
+/// declared as another type is that type, whatever its first bytes: a CSV
+/// whose first cell is `BMW` is no bitmap.
 fn is_image(a: &AttachedFile) -> bool {
     let b = &a.bytes;
     let declared = a.info.content_type.trim();
@@ -514,6 +643,7 @@ fn is_image(a: &AttachedFile) -> bool {
         || b.starts_with(b"II*\0")
         || b.starts_with(b"MM\0*")
         || b.starts_with(b"GIF8")
+        || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
         || b.starts_with(b"BM")
 }
 

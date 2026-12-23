@@ -17,7 +17,15 @@ fn fixture(name: &str) -> Vec<u8> {
 /// a clock tick: an MP3 timed by its frame count keeps the encoder's delay
 /// and padding, a transport stream is timed from its first clock reference
 /// to its last, not to its last frame's end.
-const EXPECTED: &[(&str, Container, &[&str], u64, u64, &str)] = &[
+type Expected = (
+    &'static str,
+    Container,
+    &'static [&'static str],
+    u64,
+    u64,
+    &'static str,
+);
+const EXPECTED: &[Expected] = &[
     ("tone.wav", Container::Wav, &["PCM"], 2000, 0, "audio/wav"),
     (
         "tone.aiff",

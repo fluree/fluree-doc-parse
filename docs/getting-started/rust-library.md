@@ -158,8 +158,8 @@ at once may take (`memory`, 8 GiB by default, counted at
 (`notices`; nobody by default). `OarEngine::memory_held` says what the passes
 being read hold now.
 
-A bare image (PNG, JPEG, TIFF) is one call, decoded upright and laid out as a
-scanned page:
+A bare image (PNG, JPEG, TIFF, GIF, BMP, WebP) is one call, decoded upright
+and laid out as a scanned page:
 
 ```rust
 let read = fluree_doc_image::elements(&bytes, &engine)?;
@@ -173,7 +173,7 @@ The pictures of a DOCX, their text after each figure (`fluree-doc-docx`'s
 let read = fluree_doc_docx::parse_with_ocr(&bytes, &engine)?;
 // read.elements, read.info; read.unread: each picture not read, with why, as
 // doc:unreadImages lists it (read.errors: what went wrong, by picture);
-// read.first_page_only: multi-page images of which only the first page was read;
+// read.first_page_only: multi-page or animated images, read to the first page or frame;
 // read.ocr: each reading taken, with its confidence, as doc:ocrReadings lists it
 // (a fluree_doc_model::OcrReading, new, as is the `ocr` field of each parse)
 ```
@@ -230,8 +230,8 @@ set as they are, and they are built by `Hint::named(…)`,
 `.with_media_type(…)`, `Options::default().with_comments(true)` and
 `ImagesRead::default()`. `fluree_doc_read::read_any` is `detect` then
 `read`. The pictures a DOCX, an XLSX, a PowerPoint deck (`.pptx` or
-`.ppt`), an OpenDocument file or an EPUB places in its flow are listed
-unread (`notes.unread_images`, `NotRead`) unless an
+`.ppt`), an OpenDocument file, an EPUB or a web archive places in its flow
+are listed unread (`notes.unread_images`, `NotRead`) unless an
 `ImagesReader` reads them (`read_with`), as `fdoc` does with OCR or a model.
 A `ReadError`'s message says all its cause says, so it has no source and a
 chain of sources says each cause once; `ReadError::limit_passed` gives the
@@ -263,7 +263,7 @@ let els = fluree_doc_odf::parse(&bytes)?;         // &[u8], .odt, .ods or .odp
 let els = fluree_doc_rtf::parse(&bytes)?;         // &[u8], RTF
 let els = fluree_doc_csv::parse(&bytes)?;         // &[u8], delimiter sniffed
 let els = fluree_doc_transcript::parse(&bytes)?;  // &[u8], WebVTT or SubRip
-let email = fluree_doc_email::parse(&bytes)?;     // &[u8], .eml or .msg
+let email = fluree_doc_email::parse(&bytes)?;     // &[u8], .eml, .msg or winmail.dat
 let els = &email.elements;                        //   plus email.info, email.attachments
 ```
 
@@ -337,6 +337,16 @@ gains breaks a caller building it with a struct literal: build
 field. `Page` and `ImagePlacement` have no `Default`: a literal of either,
 a test's page, names every field. Read the other structs below rather than
 build them.
+
+### Time and descriptions (#724)
+
+- `Turn`'s times are in its `span`: read `turn.span.start_ms` and
+  `turn.span.end_ms` where you read `turn.start_ms` and `turn.end_ms`, or
+  `Element::time_span()`, which covers speech and everything else a
+  recording places in time. Build a turn with
+  `Turn::new(speaker, start_ms, end_ms)`. Its JSON is unchanged.
+- `Element` gains `describes`, `time` and `on_screen`. The first two are
+  boxed, as `group` and `track_span` are.
 
 ### The OCR engine, its crops and bare images (#17 to #21)
 
@@ -452,7 +462,10 @@ build them.
   every field needs (`..`). New: `fluree_doc_pptx::parse_package_within`,
   `fluree_doc_odf::parse_package_within` (`Odf`),
   `fluree_doc_epub::parse_package_within`,
-  `fluree_doc_html::parse_with_images_within` (`IMAGE_SOURCE`),
+  `fluree_doc_html::parse_with_images_within` (`IMAGE_SOURCE`, resolved by
+  `fluree_doc_html::Pictures`), `fluree_doc_html::Page` and `Named`,
+  `fluree_doc_email::mhtml::Archive` (`media`, `media_bytes`, `media_head`,
+  `left_out`),
   `fluree_doc_xps::place_figures`, `fluree_doc_ooxml::href_part`,
   `PartNames::href` and `PartNames::find`, and `read_media`,
   `read_media_head` and `Package` re-exported by the PPTX, OpenDocument

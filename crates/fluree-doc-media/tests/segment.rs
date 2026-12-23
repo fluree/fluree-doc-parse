@@ -108,8 +108,7 @@ fn the_answers_of_segments_are_put_back_on_one_timeline_joined_at_their_cuts() {
     let s = segment(&data, &short()).unwrap();
     let requests = s.requests(&Options::default()).unwrap();
     // The same speaker and the same caption either side of the cut at 1 s.
-    let answers = vec![
-        Ok(json!({
+    let answers = [Ok(json!({
             "turns": [{"speaker": "Ada", "start": "00:00.200", "end": "00:01.000", "text": "Here is"}],
             "on_screen": [{"start": "00:00.500", "end": "00:01.000", "text": "Plan"}],
         })
@@ -121,8 +120,7 @@ fn the_answers_of_segments_are_put_back_on_one_timeline_joined_at_their_cuts() {
         .to_string()),
         Ok(json!({"turns": [], "on_screen": [{"start": "00:00.100", "end": "00:00.400", "text": "End"}]})
             .to_string()),
-        Ok(json!({"turns": [], "on_screen": []}).to_string()),
-    ];
+        Ok(json!({"turns": [], "on_screen": []}).to_string())];
     let reading = s
         .place(&requests, &answers[..s.parts.len()], Some("m"))
         .unwrap();

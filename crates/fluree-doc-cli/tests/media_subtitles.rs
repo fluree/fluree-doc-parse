@@ -385,7 +385,8 @@ fn a_subtitled_recording_attached_to_an_email_is_read_with_no_model() {
     // The model asked for: left out, none being configured.
     let (_, err) = ok(&run("model", &["--transcript", "model"]));
     assert!(
-        err.contains("0 of 1 attached file(s) converted") && err.contains("multimodal model"),
+        err.contains("0 of 1 attached file(s) converted")
+            && err.contains("a recording is read with `--mode vlm`"),
         "{err}"
     );
     // A file --subtitles names is the speech of the input given, not of

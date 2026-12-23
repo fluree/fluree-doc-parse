@@ -102,7 +102,7 @@ struct Entry {
 /// dropped.
 pub fn parse_time(v: &Value) -> Option<u64> {
     if let Some(n) = v.as_f64() {
-        return (n.is_finite() && n >= 0.0 && n < 1e12).then(|| (n * 1000.0).round() as u64);
+        return (n.is_finite() && (0.0..1e12).contains(&n)).then(|| (n * 1000.0).round() as u64);
     }
     let s = v.as_str()?.trim();
     let s = s
@@ -546,7 +546,7 @@ fn assemble(
             1,
             e.end,
             Element {
-                time: Some(TimeSpan::new(e.start, e.end)),
+                time: Some(Box::new(TimeSpan::new(e.start, e.end))),
                 on_screen: true,
                 ..Element::new("doco:Paragraph", e.text, "vlm", "model")
             },
@@ -558,7 +558,7 @@ fn assemble(
             0,
             e.end,
             Element {
-                time: Some(TimeSpan::new(e.start, e.end)),
+                time: Some(Box::new(TimeSpan::new(e.start, e.end))),
                 ..Element::description(e.text, None, "vlm")
             },
         ));
@@ -985,7 +985,7 @@ mod tests {
                 ("doco:Paragraph", "Ada Park: Welcome to the demo."),
             ]
         );
-        assert_eq!(r.elements[0].time, Some(TimeSpan::new(0, 30_000)));
+        assert_eq!(r.elements[0].time, Some(Box::new(TimeSpan::new(0, 30_000))));
         assert!(r.elements[0].describes.is_none());
         assert!(r.elements[2].on_screen);
         assert_eq!(
@@ -1104,7 +1104,10 @@ mod tests {
         let texts: Vec<&str> = r.elements.iter().map(|e| e.text.as_str()).collect();
         // At the same instant, what is shown before what is said.
         assert_eq!(texts, ["Agenda", "Speaker 1: hi", "Agenda"]);
-        assert_eq!(r.elements[0].time, Some(TimeSpan::new(1_000, 3_000)));
+        assert_eq!(
+            r.elements[0].time,
+            Some(Box::new(TimeSpan::new(1_000, 3_000)))
+        );
     }
 
     #[test]

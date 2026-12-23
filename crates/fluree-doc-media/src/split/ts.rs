@@ -142,7 +142,7 @@ pub(crate) fn demux_ts(data: &[u8], track: Option<u64>) -> Result<Demuxed, NotDe
         };
         if pid == 0 && start && pmt.is_none() {
             if let Some((0x00, body)) = section(payload) {
-                pmt = body.chunks_exact(4).find_map(|e| {
+                pmt = body.as_chunks::<4>().0.iter().find_map(|e| {
                     let program = u16::from_be_bytes([e[0], e[1]]);
                     (program != 0).then(|| (u16::from(e[2] & 0x1F) << 8) | u16::from(e[3]))
                 });
@@ -430,7 +430,7 @@ pub(crate) fn index(data: &[u8], track: Option<u64>) -> Result<Index, String> {
         };
         if pid == 0 && start && pat_packet.is_none() {
             if let Some((0x00, body)) = section(payload) {
-                pmt = body.chunks_exact(4).find_map(|e| {
+                pmt = body.as_chunks::<4>().0.iter().find_map(|e| {
                     let program = u16::from_be_bytes([e[0], e[1]]);
                     (program != 0).then(|| (u16::from(e[2] & 0x1F) << 8) | u16::from(e[3]))
                 });

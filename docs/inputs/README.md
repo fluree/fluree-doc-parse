@@ -3,10 +3,10 @@
 Many sources, one [element model](../concepts/element-model.md). The format is
 detected from the file extension, and a transcript, an email, an Office
 97-2003 file, an OpenDocument file, an Excel binary workbook, RTF, an
-Office package, an XPS document, a web page or a media asset from its
-content as well; `-` reads any of those, or a PDF, from stdin. An XML or
-JSON record is read when a [reading plan](records.md#the-reading-plan) says
-which of its fields are text, from a file or, with the plan, from stdin.
+Office package, an XPS document, a web page, a web archive or a media asset
+from its content as well; `-` reads any of those, or a PDF, from stdin. An
+XML or JSON record is read when a [reading plan](records.md#the-reading-plan)
+says which of its fields are text, from a file or, with the plan, from stdin.
 
 ```bash
 fdoc convert report.pdf
@@ -52,20 +52,36 @@ structure](../concepts/geometry-vs-declared.md).
 ## Detection
 
 By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx`, `.ppt`, `.xlsx`,
-`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
-text file that writes Markdown's markup is read as Markdown. A transcript or an email is
-also recognised by its content whatever its name, because both often arrive
+`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.mht`/`.mhtml`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, `winmail.dat`, and plain text, `.txt`/`.text`. A
+text file that writes Markdown's markup is read as Markdown. A transcript, an email or a
+[web archive](mhtml.md#detection) is also recognised by its content whatever its name, because each often arrives
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
 [Email](email.md#detection). An audio or video recording is recognised by its
 container (WAV, MP3, MP4, WebM, …), and read only by a multimodal model:
-see [Audio and video](audio-video.md). A PDF-only command given another format fails cleanly rather
-than producing empty output.
+see [Audio and video](audio-video.md). An XML document whose name says nothing of
+it is read as text, its tags with it: one named as nothing, or by an
+extension no reader takes (`.svg`, `.rss`), that opens with an XML
+declaration or with a first element of XML's (closed at its end; in a file
+past 128 KiB, told by its first and last 64 KiB alone, so that one with no
+declaration whose prolog or first start tag runs past 64 KiB is not taken
+for XML), or one typed
+`application/xml` under such a name (see [Text](office-and-web.md)); one
+whose root is `html` is a web page. Its encoding is its declaration's, and
+UTF-16 is told by its byte-order mark or by its first tag. An `.xml` file,
+XML on stdin and a media asset whatever its name go where
+[records](records.md#detection) do, an `.xml` file and a media asset typed as
+XML too: an XML media type says what a file is written in, as `.xml` does,
+not which reader takes it. So does `application/xhtml+xml`, which makes a
+web page of neither, nor of an Office document saved as XML. A PDF-only
+command given another format fails cleanly rather than producing empty
+output.
 
 A format with no reader yet is refused by name: `convert` fails on it with
 `unsupported format (.key, Apple Keynote presentation): no reader for it
 yet`, rather than reading it as a PDF and failing as a corrupt one. That holds
-for WordPerfect's `.wpd` and Apple's
-`.pages`, `.numbers` and `.key`, and for an OLE compound file that is no
+for WordPerfect's `.wpd`, Apple's
+`.pages`, `.numbers` and `.key`, flat OpenDocument's `.fodt`, `.fods` and
+`.fodp`, and for an OLE compound file that is no
 document a reader here reads nor an Outlook message, whatever its name, on
 stdin too. Word, Excel and PowerPoint 97-2003 files, and [OpenDocument](opendocument.md)
 files by their `mimetype`, [EPUB](epub.md) by its `mimetype` and [RTF](rtf.md) by its opening, are recognised by their content and read. A
@@ -94,11 +110,26 @@ content (a NUL in its first 64 KiB of text) rather than read it as a table.
 A file named as a Word, Excel or PowerPoint 97-2003 one that is no compound
 file is read as what it holds: a web page or comma-, semicolon- or
 tab-separated text (an export named `.xls`, as many systems write one), or
-an Office package or XPS document renamed. An Excel 2003 XML workbook
-(SpreadsheetML), whose `<Table>` is no web page's, is refused by name:
-`unsupported format (an Excel 2003 XML spreadsheet)`. An Office package, an XPS
-document, a web page or delimited text is recognised on stdin too, and in a
-file named with no extension. Any other file named as a
+an Office package or XPS document renamed. An Office document saved as one
+XML file (Excel's and Word's 2003 formats, a flat Office package, a flat
+OpenDocument file) is refused by name, whether it is named `.xml`, `.fodt` or
+as nothing: `unsupported format (an Excel 2003 XML spreadsheet): no reader for
+it yet; save it as .xlsx`. Read as XML, each of its words would come out in a
+thicket of tags. Each is told by the instruction Office opens it with,
+`<?mso-application progid="…"?>`, in its prolog (not one a comment there
+cites), else by its root element: Excel's `Workbook`, Word's
+`wordDocument`, a flat Office package's `package` and a flat OpenDocument
+file's `document`, in that case, each in the namespace the root declares for
+it (`urn:schemas-microsoft-com:office:spreadsheet`,
+`http://schemas.microsoft.com/office/word/2003/wordml`,
+`http://schemas.microsoft.com/office/2006/xmlPackage`,
+`urn:oasis:names:tc:opendocument:xmlns:office:1.0`), whatever its
+prefix, its start tag read to its `>` (within 64 KiB, as Word declares
+many namespaces on it). What a document holds below its root says nothing,
+and a web page is none, whatever its head names: the page Word saves holds
+its settings in a `<w:WordDocument>`, and is read as a page. An Office
+package, an XPS document, a web page or delimited text is recognised on stdin
+too, and in a file named with no extension. Any other file named as a
 format a reader takes goes to that reader, which says what is wrong with it:
 never to the PDF reader, whose `parse: Invalid` would read as a corrupt
 PDF.
@@ -138,7 +169,7 @@ is; see [Read a non-PDF source](../getting-started/rust-library.md#read-a-non-pd
   the PDF pipeline, with its geometry.
 - **PPTX, PPT, ODP** — slides are pages, so `page` is the slide index.
 - **XLSX, XLS, ODS** — sheets are pages, so `page` is the sheet's index in the workbook.
-- **DOCX, DOC, ODT, HTML, EPUB, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
+- **DOCX, DOC, ODT, HTML, MHTML, EPUB, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
   has page breaks only once something lays it out, and that something is not
   this.
 - **Transcripts** — no pagination either. A turn is placed in time instead,

@@ -858,6 +858,23 @@ impl Budget {
         r
     }
 
+    /// Run `read` against this budget, then give back the memory it spent,
+    /// whether it succeeds or is refused: for what is made and let go
+    /// before the document goes on, a message attached to another whose
+    /// body is read into elements for their text alone. Within it, `read`
+    /// is held to what is left, so its peak is too: what it means to keep
+    /// is spent in it while what it reads from still is. What it returns
+    /// is given back with the rest, so the caller spends again what it
+    /// keeps of it, or the document holds more than its budget. The work
+    /// it did stays spent, and the tables it counted are its own, as in
+    /// [`Budget::apart`].
+    pub fn released<R>(&mut self, read: impl FnOnce(&mut Budget) -> R) -> R {
+        let memory = self.memory;
+        let r = self.apart(read);
+        self.memory = memory;
+        r
+    }
+
     /// The estimated memory not spent yet.
     pub fn memory_left(&self) -> u64 {
         self.max_memory.saturating_sub(self.memory)
@@ -993,6 +1010,25 @@ mod tests {
         assert!(refused.is_err());
         assert_eq!(b.memory_left(), 70 * TEXT_BYTES);
         assert!(b.spend_work(6).is_ok());
+        assert!(b.spend_work(1).is_err());
+    }
+
+    #[test]
+    fn a_read_released_gives_back_its_memory_and_not_its_work() {
+        let mut b = Budget::new(100 * TEXT_BYTES, 10);
+        b.spend_text_cost(30).unwrap();
+        // Held to what is left while it runs.
+        let refused = b.released(|b| b.spend_text_cost(71));
+        assert!(refused.is_err());
+        for _ in 0..3 {
+            b.released(|b| {
+                b.spend_work(2)?;
+                b.spend_text_cost(70)
+            })
+            .unwrap();
+            assert_eq!(b.memory_left(), 70 * TEXT_BYTES);
+        }
+        assert!(b.spend_work(4).is_ok());
         assert!(b.spend_work(1).is_err());
     }
 

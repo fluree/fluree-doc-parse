@@ -229,8 +229,10 @@ pub(super) fn mpeg(data: &[u8]) -> Result<Probe, Unreadable> {
         .get(at..)
         .and_then(Mpeg::parse)
         .ok_or_else(|| Unreadable::new("no MPEG audio frame where its frames should start"))?;
-    // A VBR file's first frame carries a Xing (or Info) or VBRI header with
-    // the count of its frames; a constant-rate file is timed by its size.
+    // A VBR file's first frame usually carries a Xing (or Info) or VBRI
+    // header with the count of its frames. A file without one may be of
+    // either kind, which its first frame does not say: it is timed by
+    // walking its frames.
     let side = match (first.version == 1, first.mono) {
         (true, true) => 17,
         (true, false) => 32,
@@ -255,8 +257,7 @@ pub(super) fn mpeg(data: &[u8]) -> Result<Probe, Unreadable> {
             } else {
                 data.len()
             };
-            let bytes = end.saturating_sub(at) as u64;
-            Some(bytes * 8 / u64::from(first.kbps))
+            walked(data, at, end, &first)
         }
     };
     Ok(Probe {
@@ -265,6 +266,30 @@ pub(super) fn mpeg(data: &[u8]) -> Result<Probe, Unreadable> {
         duration_ms,
         bytes: data.len() as u64,
     })
+}
+
+/// How long the frames from `at` to `end` play, as each frame's header says
+/// its length: a few bytes read for each, no payload. What no frame of the
+/// stream follows (bytes lost or added in the middle, or past
+/// [`MAX_FRAMES`]) is counted at the rate of the frames before it, so that
+/// speech after it is not taken for speech past the end.
+fn walked(data: &[u8], start: usize, end: usize, first: &Mpeg) -> Option<u64> {
+    let (mut at, mut frames) = (start, 0u64);
+    while frames < MAX_FRAMES && at < end {
+        let Some(f) = data.get(at..end).and_then(Mpeg::parse) else {
+            break;
+        };
+        if !first.same_stream(&f) {
+            break;
+        }
+        frames += 1;
+        at += f.len().max(1);
+    }
+    let played = ms(frames * first.samples(), u64::from(first.rate))?;
+    let (read, left) = ((at - start) as u64, end.saturating_sub(at) as u64);
+    // In 128 bits: a file's length times its duration.
+    let rest = u128::from(left) * u128::from(played) / u128::from(read.max(1));
+    Some(played.saturating_add(u64::try_from(rest).ok()?))
 }
 
 pub(super) fn adts(data: &[u8]) -> Result<Probe, Unreadable> {
@@ -324,10 +349,37 @@ mod tests {
         assert_eq!(p.tracks[0].codec, "MP3");
         // 834 bytes at 128 kbps.
         assert_eq!(p.duration_ms, Some(834 * 8 / 128));
+        // What follows the frames is counted at their rate.
+        let mut more = two.repeat(10);
+        more.extend([0; 4170]);
+        assert_eq!(
+            mpeg(&more).unwrap().duration_ms,
+            ms(20 * 1152, 44_100).map(|t| t + t / 2)
+        );
         // A sync word followed by anything but another frame is no MP3.
         let mut lone = mp3_frame();
         lone.extend(b"and then some text that is not a frame");
         assert_eq!(sniff(&lone), None);
+    }
+
+    #[test]
+    fn an_mp3_of_a_varying_rate_that_does_not_say_so_is_timed_by_its_frames() {
+        // The first frame at 320 kbps, the others at 64: by its size at the
+        // first one's rate, a fifth of its length.
+        let frame = |index: u8, len: usize| {
+            let mut f = vec![0xFF, 0xFB, index << 4, 0x00];
+            f.resize(len, 0);
+            f
+        };
+        let mut f = frame(14, 1044);
+        for _ in 0..999 {
+            f.extend(frame(5, 208));
+        }
+        assert_eq!(
+            mpeg(&f).unwrap().duration_ms,
+            ms(1000 * 1152, 44_100),
+            "26 seconds"
+        );
     }
 
     #[test]
