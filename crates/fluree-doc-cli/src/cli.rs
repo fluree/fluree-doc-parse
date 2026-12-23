@@ -56,7 +56,8 @@ pub struct LimitArgs {
     pub max_pages: Option<usize>,
 
     /// Pixels a page is rendered with; a larger page is drawn at the scale
-    /// that fits (default 64000000) [env: FDOC_MAX_RENDER_PIXELS]
+    /// that fits, a larger GIF or BMP sent to a model reduced to fit
+    /// (default 64000000) [env: FDOC_MAX_RENDER_PIXELS]
     #[arg(long, global = true, value_name = "N")]
     pub max_render_pixels: Option<u64>,
 }
@@ -70,11 +71,19 @@ pub enum OcrEngineName {
 }
 
 #[derive(Subcommand, Debug)]
+// `Convert` carries every flag and is much the largest variant. Boxing it
+// would change a public type (`cli` is part of the library), and an outside
+// caller that builds or matches `Commands::Convert(ConvertArgs { .. })` would
+// break; one `Commands` is parsed per process, so the size costs nothing.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "public API: Convert keeps ConvertArgs unboxed for outside callers"
+)]
 pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///
-    /// Reads PDF and XPS, Markdown, plain text, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
-    /// ODT, ODS and ODP, RTF, EPUB, CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg) and
+    /// Reads PDF and XPS, Markdown, plain text and XML, HTML, DOCX and DOC, PPTX and PPT, XLSX, XLS and XLSB,
+    /// ODT, ODS and ODP, RTF, EPUB, MHTML web archives (.mht), CSV and TSV, WebVTT and SubRip transcripts, email (.eml, .msg, winmail.dat) and
     /// images. PDF and XPS structure is inferred from layout; the others
     /// declare theirs and carry no geometry.
     ///
@@ -232,10 +241,10 @@ impl From<MdLinks> for fluree_doc_model::MdLinks {
 #[derive(Args, Debug, Clone)]
 pub struct ConvertArgs {
     /// Input documents: files, directories, or `-` for stdin (a PDF, a
-    /// transcript, an email, a PNG, JPEG or TIFF image, a Word, Excel or
-    /// PowerPoint 97-2003 file, an Excel binary workbook, an OpenDocument
-    /// file, an EPUB book, RTF, an audio or video recording, a media asset
-    /// or a record)
+    /// transcript, an email, a web archive, an image (PNG, JPEG, TIFF, GIF, BMP,
+    /// WebP), a Word, Excel or PowerPoint 97-2003 file, an Excel binary
+    /// workbook, an OpenDocument file, an EPUB book, RTF, an XML document, an
+    /// audio or video recording, a media asset or a record)
     #[arg(required = true, value_name = "FILE|DIR|-")]
     pub inputs: Vec<PathBuf>,
 
@@ -268,15 +277,16 @@ pub struct ConvertArgs {
     /// `deterministic` (the default): the document alone, nothing leaves the
     /// machine. `ocr`: and the built-in OCR engine on pages and regions
     /// whose text is pixels; needs the OCR assets (`--models`). `vlm`: and
-    /// the configured model reader, for what OCR cannot do; needs the assets
-    /// and a reader (`fdoc config gemini`). Overrides `mode` in the config.
+    /// the configured model reader, for what OCR cannot do and for audio and
+    /// video; needs the assets (not for recordings alone) and a reader
+    /// (`fdoc config gemini`). Overrides `mode` in the config.
     /// A mode whose needs are not met is an error.
     #[arg(long, value_name = "MODE")]
     pub mode: Option<crate::mode::Mode>,
 
     /// Directory of model-tier readings (`<stem>_<crop>.json`; `<stem>_m<n>.json`
     /// for an image a document places in its flow: DOCX, XLSX, PPTX, .ppt,
-    /// OpenDocument, EPUB, XPS, e-mail) to splice into
+    /// OpenDocument, EPUB, web archive, XPS, e-mail) to splice into
     /// the output [env: FDOC_TIER_RESULTS]
     #[arg(long, value_name = "DIR")]
     pub tier_results: Option<PathBuf>,
@@ -397,8 +407,8 @@ pub struct ConvertArgs {
     /// A recording's speech, and a video's text on the screen, are always
     /// asked for: they are its content. A shot's description is the
     /// model's text, not the recording's, so it is asked for only with
-    /// this flag. A recording is read by the configured model, or its
-    /// answer given with --tier-results, in any mode.
+    /// this flag. A recording is read by the configured model, with --mode
+    /// vlm, or from its answer given with --tier-results.
     #[arg(long)]
     pub describe_shots: bool,
 
@@ -434,7 +444,7 @@ pub struct ConvertArgs {
 #[derive(Args, Debug)]
 pub struct OcrArgs {
     /// A crops directory with its `manifest.jsonl`, or image files (PNG,
-    /// JPEG, TIFF, …)
+    /// JPEG, TIFF, GIF, BMP, WebP)
     #[arg(required = true, value_name = "DIR|IMAGE")]
     pub inputs: Vec<PathBuf>,
 

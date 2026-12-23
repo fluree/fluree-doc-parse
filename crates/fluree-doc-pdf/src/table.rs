@@ -1217,6 +1217,9 @@ impl Grid {
                     };
                     at(self.xs[0]) && at(self.xs[cols])
                 };
+                // `r` is the row: it names its neighbours and its edges as
+                // well as its flags.
+                #[allow(clippy::needless_range_loop)]
                 for r in 0..rows {
                     // A banner is the whole-row case, and must also be drawn
                     // as one: un-ruled rows equally occur where two separate
@@ -1354,6 +1357,8 @@ impl Grid {
                     .any(|(g, h)| *h == Some(cell) && !g.text.trim().is_empty())
             };
             for k in underlined {
+                // `i` is the cell: it names the cell above it and its column.
+                #[allow(clippy::needless_range_loop)]
                 for i in k * cols..(k + 1) * cols {
                     if merges.continues_above[i] && held(i) && held(i - cols) && !boxed(k, i % cols)
                     {
@@ -2403,8 +2408,8 @@ impl Grid {
                 .filter(|t| !t.is_empty())
                 .collect()
         };
-        let taken: Vec<&str> = (header_rows..n).flat_map(|r| trimmed(r)).collect();
-        let below: Vec<&str> = (n..rows.len()).flat_map(|r| trimmed(r)).collect();
+        let taken: Vec<&str> = (header_rows..n).flat_map(&trimmed).collect();
+        let below: Vec<&str> = (n..rows.len()).flat_map(&trimmed).collect();
         // A stub labels a table's rows: three of data or more under the
         // header, not a form's box of two.
         let named = rows.len() >= n + 3
@@ -3270,7 +3275,8 @@ impl Grid {
     /// two shaded rows at least, a bare one between.
     fn stripes_from(&self, fills: &[crate::rule::Fill], r: usize) -> bool {
         let n = self.rows();
-        r + 2 < n && (r..n.min(r + 5)).all(|k| self.band_has_fill(fills, k) == ((k - r) % 2 == 0))
+        r + 2 < n
+            && (r..n.min(r + 5)).all(|k| self.band_has_fill(fills, k) == (k - r).is_multiple_of(2))
     }
     /// Cell index containing a point, as (row, col).
     pub fn cell_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
@@ -5064,9 +5070,7 @@ impl Grid {
             return;
         }
         for g in wide {
-            for c in g.cols.start + 1..g.cols.end {
-                merges.continues_left[c] = true;
-            }
+            merges.continues_left[g.cols.start + 1..g.cols.end].fill(true);
         }
         merges.full_width_row[0] = false;
     }
@@ -7254,7 +7258,7 @@ fn detect_framed_rules(
                 if out
                     .iter()
                     .filter(|o| overlaps(&o.bbox, &g.bbox))
-                    .all(|o| band_within(o))
+                    .all(&band_within)
                 {
                     out.retain(|o| !band_within(o));
                     out.push(g);
@@ -8888,9 +8892,11 @@ pub(crate) fn unbroken_stacks(rules: &[Rule]) -> Vec<(BBox, Vec<f64>)> {
     // row lines fall level draw two lines there, one across each. A line is
     // unbroken when its pieces end only at its two ends.
     let mut whole: Vec<(f64, f64, f64)> = Vec::new();
+    /// A stretch of a level's pieces: its low end, its high end, its pieces.
+    type Stretch = (f64, f64, Vec<(f64, f64)>);
     for (axis, mut pieces) in levels {
         pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut runs: Vec<(f64, f64, Vec<(f64, f64)>)> = Vec::new();
+        let mut runs: Vec<Stretch> = Vec::new();
         for p in pieces {
             match runs.last_mut() {
                 Some((_, hi, run)) if p.0 <= *hi + EDGE_TOLERANCE => {
@@ -10383,6 +10389,9 @@ fn fit_heads_to_figures(g: &mut Grid, glyphs: &[crate::glyph::Glyph]) {
         None => figures[c],
     };
     let mut xs = g.xs.clone();
+    // `k` names the edge between columns `k - 1` and `k`: it indexes
+    // `block` on both sides as well as `xs`.
+    #[allow(clippy::needless_range_loop)]
     for k in 1..cols {
         let (left, right) = (block(k - 1).1, block(k).0);
         let edge = (left + right) / 2.0;
@@ -12475,7 +12484,7 @@ fn within_pitch(rows: &[Vec<&crate::glyph::Glyph>], line: &[&crate::glyph::Glyph
 /// run of other rows joined over the line read their pitch from rows that
 /// are not the grid's.
 fn field_row(row: &[&crate::glyph::Glyph], starts: &[f64]) -> bool {
-    if starts.len() < 2 || starts.len() % 2 != 0 {
+    if starts.len() < 2 || !starts.len().is_multiple_of(2) {
         return false;
     }
     (0..starts.len()).step_by(2).all(|k| {
@@ -13016,14 +13025,14 @@ mod header_tests {
             .collect();
         let mut glyphs = row(0, &texts[0], true);
         glyphs.extend(row(1, &texts[1], true));
-        for r in 2..5 {
-            glyphs.extend(row(r, &texts[r], false));
+        for (r, t) in texts.iter().enumerate().skip(2) {
+            glyphs.extend(row(r, t, false));
         }
         assert_eq!(g.header_rows(&rows, &glyphs, &[], &[]), 2);
         // The second row plain: the header is the first alone.
         let mut one = row(0, &texts[0], true);
-        for r in 1..5 {
-            one.extend(row(r, &texts[r], false));
+        for (r, t) in texts.iter().enumerate().skip(1) {
+            one.extend(row(r, t, false));
         }
         assert_eq!(g.header_rows(&rows, &one, &[], &[]), 1);
     }
@@ -13832,7 +13841,7 @@ mod header_tests {
         assert!(grids[0].xs[0].abs() < 1.0, "got {:?}", grids[0].xs);
         assert_eq!(grids[0].cols(), 3);
         // No name over the strip: the band is only wider than its table.
-        let unnamed: Vec<_> = labels.iter().cloned().collect();
+        let unnamed: Vec<_> = labels.to_vec();
         let grids = detect_framed(&rules, &band, &unnamed, 0, &[]);
         assert!(
             (grids[0].xs[0] - 100.0).abs() < 1.0,
@@ -16292,7 +16301,7 @@ mod header_tests {
             ],
             &[("", None), ("8.0", PLAIN), ("10", PLAIN), ("90", PLAIN)],
         ];
-        let frame = vec![
+        let frame = [
             v(100.0, 180.0, 0.0),
             v(100.0, 180.0, 100.0),
             v(100.0, 180.0, 400.0),
@@ -17316,6 +17325,8 @@ mod tests {
     ) -> (Grid, Vec<crate::glyph::Glyph>, Vec<Rule>) {
         let (g, glyphs, mut rules) = grouped_rows(true);
         for (r, w) in g.ys.windows(2).enumerate() {
+            // `e` is the edge: it is looked up in `open` as well.
+            #[allow(clippy::needless_range_loop)]
             for e in 1..g.cols() {
                 if !open.contains(&(r, e)) {
                     rules.push(v(w[0], w[1], g.xs[e]));
@@ -17843,12 +17854,24 @@ mod tests {
         // them on.
         let body = grid(&[72.5, 434.6], &[125.0, 530.0]);
         let set = names(130.0);
-        assert!(opens_under(&head, &[body.clone()], &set, &[], 3.0));
+        assert!(opens_under(
+            &head,
+            std::slice::from_ref(&body),
+            &set,
+            &[],
+            3.0
+        ));
         // A run of words over an edge between the head's columns is
         // another table's.
         let mut over = names(130.0);
         over.extend(run(200.0, 300.0, 160.0));
-        assert!(!opens_under(&head, &[body.clone()], &over, &[], 3.0));
+        assert!(!opens_under(
+            &head,
+            std::slice::from_ref(&body),
+            &over,
+            &[],
+            3.0
+        ));
         // Lines over it the head's page sets at the same place are the
         // pages' running head; others are text between the parts.
         let mut headed = set.clone();
@@ -17857,7 +17880,13 @@ mod tests {
             .flat_map(|&y| run(300.0, 400.0, y))
             .collect();
         headed.extend(running.clone());
-        assert!(opens_under(&head, &[body.clone()], &headed, &running, 3.0));
+        assert!(opens_under(
+            &head,
+            std::slice::from_ref(&body),
+            &headed,
+            &running,
+            3.0
+        ));
         assert!(!opens_under(&head, &[body], &headed, &[], 3.0));
     }
 
@@ -17939,7 +17968,13 @@ mod tests {
         // The next page opens on the table, its columns drawn at the head's.
         let body = grid(&xs, &[50.0, 66.0, 82.0, 98.0]);
         let next = vec![mk("Nausea", 72.0, 52.0), mk("28", 190.0, 52.0)];
-        assert!(opens_under(&head, &[body.clone()], &next, &[], 3.0));
+        assert!(opens_under(
+            &head,
+            std::slice::from_ref(&body),
+            &next,
+            &[],
+            3.0
+        ));
         // A table at other columns is another table.
         let other = grid(&[68.0, 240.0, 411.0], &[50.0, 66.0, 82.0]);
         assert!(!opens_under(&head, &[other], &next, &[], 3.0));

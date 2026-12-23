@@ -44,13 +44,16 @@
   `DescriptionReading`, as one call makes a whole recording's elements and
   names no figure. `Sent` gains `duration_ms`, written `duration_ms` as
   `start_ms` and `end_ms` are, what audio and video are billed by. `fdoc`
-  sends a recording to the configured Gemini model in any mode, as it has no
-  other reading, or reads the answer from `--tier-results`
-  (`<stem>_media.json`), which for a run of recordings alone needs no OCR
-  assets; without either, or with `--no-escalate`, a recording is refused
-  saying what to set, and an e-mail's recording attachment is listed as not
-  converted, with why. A `media` fuzz target reads both halves.
-
+  sends a recording to the configured Gemini model with `--mode vlm` alone,
+  or reads the answer from `--tier-results` (`<stem>_media.json`); a run of
+  recordings alone needs no OCR assets for either. In any other mode, which
+  sends nothing, with no model configured or with `--no-escalate`, a
+  recording is refused saying what to set, and an e-mail's recording
+  attachment is listed as not converted, with why. A `media` fuzz target
+  reads both halves.
+- `fdoc convert` on a folder holding recordings, without `--mode vlm`, exits
+  1: each is refused, saying how to have it read, and the other files are
+  converted. They were skipped, and the run exited 0.
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`
@@ -60,7 +63,7 @@
   `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
   sent, why an answer was dropped; a dropped one is said by
   `Notes::summary`, on stderr and in the Markdown and XHTML comment, as an
-  unread page is). DoCO writes it as a `doc:Description`
+  unread page is, and is not in the graph). DoCO writes it as a `doc:Description`
   node with `doc:describes` to the figure's nodes and `doc:provenance`, and
   the readings as `doc:descriptionReadings`; Markdown as a quote labelled
   `*Description:*`; XHTML as `<p class="doc-description">`. Time is one
@@ -68,14 +71,161 @@
   speech, with `Element::on_screen` for text shown on the screen
   (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
   `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
-  output of a document without these elements, but a media asset's JSON
-  (below).
+  output of a document without these elements, but a media asset's JSON and
+  XHTML and an escaped `"` (both below).
+- XHTML's `data-speaker` and `data-figure` escape a `"` in the name they
+  hold (`&quot;`), which ended the attribute.
 - A media asset's section titles carry their span as `time`, not as a
   `turn` with no speaker: a turn is speech. In `--format json` a section
   title's `"turn": {"start_ms": …, "end_ms": …}` is now
   `"time": {"start_ms": …, "end_ms": …}`; a consumer that took every
-  element with a `turn` for speech no longer counts the titles. DoCO,
-  Markdown, XHTML and the text are unchanged.
+  element with a `turn` for speech no longer counts the titles. XHTML
+  writes the span on the heading (`data-start-ms`, `data-end-ms`), as on
+  every other element placed in time. DoCO, Markdown and the text are
+  unchanged.
+- An XML file whose name says nothing of it (none, or an extension no reader
+  takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration or a
+  first element of XML's (closed at its end: told, in a file past 128 KiB,
+  by its first and last 64 KiB, which are all that is decoded,
+  `fluree_doc_text::is_xml_at_ends`, so that one with no declaration whose
+  prolog or first start tag runs past 64 KiB is not taken for XML), or one
+  typed `application/xml` under such a name, is read as text with its tags
+  (`fluree_doc_read::detect`), in the encoding its declaration names
+  (`fluree_doc_text::decode`, `fluree_doc_model::charset::xml_encoding`) and
+  in UTF-16 by its mark or its first tag; it went to the PDF reader, which
+  refused it as a corrupt PDF. One whose root is `html` is read as a web
+  page, as before. An `.xml` file, XML on standard input and a media asset
+  are records', read as before (`--reading-plan`, `fluree_doc_read::route`),
+  an `.xml` file and a media asset typed `application/xml` or `text/xml`
+  too: an XML media type names no reader
+  (`fluree_doc_read::Kind::by_media_type`), as `.xml` names none, and
+  `application/xhtml+xml` makes a web page of neither, nor of an Office
+  document saved as XML. An Office document saved as XML (Word 2003's, a
+  flat Office package, a flat OpenDocument file) is refused by name, as
+  Excel 2003's is, wherever it is named or given, `.xml`, standard input and
+  an XML or XHTML type among them, each by the instruction in its prolog
+  (not one a comment cites) or the name of its root in the namespace the
+  root declares, whatever its prefix (a `package` or a `document` of another
+  namespace is a record's or text), its start tag read to its end, within
+  64 KiB; a web page Word saved, whose head holds a `<w:WordDocument>` of
+  settings, is read as a page, as before, and neither a stylesheet that
+  writes WordML nor a page that names `progid="Excel.Sheet"` is refused.
+- An XML file read as text keeps its tags throughout
+  (`fluree_doc_text::is_markdown`). Two lines of path patterns
+  (`**/target/**`), taken for bold, or a link in a comment had it read as
+  Markdown, which dropped the tags of some of its blocks and ran their lines
+  together. A path's pattern or a power (`2**3**2`) is no longer taken for
+  bold in any text.
+- Text marked as UTF-8 and then marked as UTF-16 (`EF BB BF FF FE`), or
+  whose first tag past the UTF-8 mark is in UTF-16, is decoded in UTF-16
+  (`fluree_doc_text::decode`), as detection already read it. It was decoded
+  as UTF-8: the UTF-16 mark came out as two replacement characters and every
+  character past ASCII was lost. A second UTF-8 mark is still a character.
+- `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
+  in rich text as, is read as a `.msg` is: its header where it has one, its
+  body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
+  `--parse-attachments` follows it for the files it holds.
+  Its 8-bit strings and its HTML body are decoded as a `.msg`'s are, the
+  code page the stream states (`attOemCodepage`) before those its
+  properties name.
+- A `.msg` whose body is in compressed RTF alone is read from it
+  (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
+  read as having no body.
+- An Outlook message's attachment it names and does not hold, and a body whose
+  RTF does not read, are said in a warning (`Email::left_out`). A
+  `winmail.dat` cut short or damaged is read as far as it goes and says what
+  it does not hold, of a message attached whole in it too. A property of a
+  type whose length the format does not say ends what is read of its list,
+  and the rest of the list is said, not the message refused; in a recipient,
+  every recipient after it is said lost with it. Of a message, with what the
+  messages attached whole in it leave out, the first 20 things are said and
+  the rest counted (`and 980 more`), its own body that does not read first,
+  each message attached whole named by the first 100 characters of its
+  subject.
+- A message attached whole in a `.msg` or a `winmail.dat` is spent from the
+  message's budget as it is read, at what it comes to in the `.eml`s it is
+  written into: its body, a file, or the message itself, that does not fit is
+  left out, said in `Email::left_out`, before more of it is read. A message's
+  own body is read before the files it carries, so what it forwards takes what
+  the body leaves. An RTF body read for its text gives back what its elements
+  spent once the text is made (`fluree_doc_model::budget::Budget::released`),
+  and the text is spent before it is made (`fluree_doc_model::doco::text_len`,
+  the length of `to_text`'s string without making it), then made in a string
+  of that length (`fluree_doc_model::to_text_into`).
+- GIF, BMP and WebP images are read, on their own or placed in a document,
+  as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
+  `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
+  read, with a warning on stderr; an animated WebP is refused. The configured
+  model is sent a GIF or a BMP as a PNG, of no more pixels than a page is
+  rendered with (`--max-render-pixels`): a larger one is reduced to fit them,
+  as a page is drawn at the scale that fits, and `--verbose` says so. What
+  decoding, reducing and making that PNG hold, up to 24 bytes a pixel, is
+  charged to the document's memory (`--max-memory`) while it is made, and the
+  PNG's size to the 512 MiB of images one document sends. A GIF or BMP logo,
+  listed `UnsupportedFormat` until now, is listed, and counted on stderr, as a
+  PNG one is. `fluree_doc_image::may_decode` tells from its header whether an
+  image may be decoded, `fitted_size` the size it is reduced to for a number
+  of pixels, and `reduced` reduces it (an area average).
+  `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a BigTIFF.
+- MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
+  page.mht`): the page a browser, Word or Excel saved in one file, by the
+  HTML reader, as its `.html` would be, and a frameset's frames in its
+  place. An archive used to be read as a message; it is told from one by its
+  content, whatever its name (`fluree_doc_read::Kind::Mhtml`), and
+  `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
+  page is the part `start` names, else the first HTML part no other sets in a
+  frame; one in XHTML is read as XML means it, and one that holds no text is
+  said to on stderr. The pages held that a page read links to are read after it
+  and after a frameset's frames, or in the place of a frame that shows links
+  alone (Excel's sheet tabs, a menu). Each part of a frameset, or of a page
+  with no text, that nothing read shows or opens (a hidden sheet) is named on
+  stderr and in `Reading::left_out`, now a `Vec<String>`. A web page or delimited text named `.mht` is read as what it
+  is. A page, in an archive or not, whose `<meta>` declares
+  `x-user-defined` is read as Windows-1252, as a browser reads it, not as
+  private-use characters.
+- **Output changes (web archives):** an image a page of an `.mht` draws
+  (`<img src>`, an SVG `<image>`) is a `doco:Figure` as an EPUB page's is,
+  its text its `alt`, its id `figure-0-<n>`, `n` counted through the archive
+  past any id a page names itself; its image is listed as media and read as a
+  DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a model), the text
+  read after the figure, or listed in `doc:unreadImages`. Its source names a
+  part of the archive by `Content-Location` (from the page's `<base>` where
+  it has one, else from where the page was saved) or by `cid:`, and a frame's
+  source and a link to another page are found so too, whichever of the ways
+  to write one address each uses (`%20` or a space, a host's case, `./`, a
+  Windows path). A source naming no part is a figure
+  whose image is not in the file, never fetched or opened. The part is read
+  once however many times it is drawn, its format told from its bytes.
+  `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
+  `media_head`, and borrows the archive. `fdoc dev render-routed` writes the
+  images as `<stem>_m<n>.png`.
+- What `fdoc` writes to a terminal about a file is printed escaped: each
+  control character (C0, DEL, C1) and each invisible format character that
+  reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
+  U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, the tags
+  U+E0000–U+E007F) reads `\u{1b}`, `\n`, `\0`, `\u{202e}`, as Rust's
+  `char::escape_debug` writes it, and every other character as it is
+  (accents, any script, quotes, a backslash in a Windows path). An EPUB or
+  OpenDocument image path is percent-decoded, so `%1b` in one put an ESC on
+  the terminal. Covered: every line the CLI writes to stderr (warnings,
+  notes, errors, `--verbose` timings, the readers' messages it quotes,
+  clap's errors, which quote the arguments a shell glob filled with file
+  names, and every panic's message), and the reports `triage`, `config`,
+  `render` and `dev` write to stdout (`triage` escapes each column and keeps
+  its tabs; `dev conform --json` escapes with JSON's `\uXXXX`, surrogate
+  pairs for the tags). Not covered: the converted document and `forms`'
+  JSON, written as they are where the user sends them, and the PDF reader's
+  `FDOC_*_DEBUG` trace lines, a developer's switch. The escaping is for
+  reading, not reversible: a name holding the characters `\u{1b}` prints as
+  one holding an ESC. clap's errors are written without colour. A directory
+  that cannot be read is an error, where it was a panic, and the `dev`
+  commands that read a path (`probe`, `gaps`, `leading`, `timings`,
+  `render-pages`, `render-routed`, `weights`, `glyphs`) exit 1 where it
+  cannot be read. A config file whose
+  TOML does not read is said on one line, `path: line L, column C: why`,
+  where the parser's message of several lines quoted the line at fault;
+  `fdoc config set` refusing a value says why, by the key, without a
+  position.
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a
@@ -187,7 +337,30 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read.
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  page of the language it states where its declared code page does not
+  read it, the message's strings deciding together, and where it declares
+  none. Its HTML body, where the message names no code page for it, or one
+  unknown, is read in the charset its `<meta>` declares, else in the page
+  its 8-bit strings are found in; where no string past ASCII tells (a
+  message of Unicode strings), in the page it declares for them, or in its
+  language's where that is Windows-1252; it was read as Windows-1252,
+  unless valid UTF-8. Under UTF-16 the same, unless its bytes show UTF-16
+  from their first character, and under US-ASCII, Latin-1 or Windows-1252
+  valid UTF-8 and its `<meta>` come first. Code pages 51949 (EUC-KR) and
+  38598 (Hebrew) are read.
+- An HTML file, and an Outlook message's HTML body, that declares UTF-8 in
+  its `<meta>` and of which UTF-8 reads next to nothing (a page in
+  Windows-1252 saved under a template's `<meta charset="utf-8">`) is read as
+  declaring nothing: an HTML file in Windows-1252, a message's body in the
+  page its strings are found in, where most of its accented letters were
+  U+FFFD; so is one of Windows-1250 whose capitals read as letters of
+  another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
+  first that declares one known and fitting: `charset=` in a page's text, or
+  in a description, declares nothing, nor does a tag in a comment.
+  `iso-2022-kr` and the other labels of
+  the `replacement` encoding declare nothing, where they made the page one
+  U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -199,7 +372,8 @@
   takes the document's `&mut Budget` and returns
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
+  files, as a pair; `fluree_doc_ooxml::short_name` and
+  `fluree_doc_html::decode_or` are new.
 - XLSX: a number format that asks for more decimals than the 30 Excel's
   Format Cells dialog offers no longer panics the reader, or spells its
   zeros into every cell it styles. Such a format is read at 30 decimals, and

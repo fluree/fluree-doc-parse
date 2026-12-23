@@ -92,7 +92,9 @@ impl Pixels {
             Layout::Luma8 => self.data.iter().flat_map(|&g| [g, g, g]).collect(),
             Layout::Rgba8 => self
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| {
                     let a = p[3] as u16;
                     let over = |c: u8| ((c as u16 * a + 255 * (255 - a)) / 255) as u8;

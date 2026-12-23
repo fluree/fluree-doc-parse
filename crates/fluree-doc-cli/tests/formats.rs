@@ -498,6 +498,54 @@ fn an_emails_attachments_are_converted_on_request_once_each() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn what_an_outlook_message_leaves_out_is_counted_once() {
+    // A `winmail.dat` of 30 files it names and does not hold: the first 20
+    // are said, and the other 10 counted, by the reader alone.
+    let attribute = |level: u8, id: u16, value: &[u8]| {
+        let mut v = vec![level];
+        v.extend(id.to_le_bytes());
+        v.extend([0, 0]);
+        v.extend((value.len() as u32).to_le_bytes());
+        v.extend(value);
+        let sum = value.iter().fold(0u16, |s, &b| s.wrapping_add(b.into()));
+        v.extend(sum.to_le_bytes());
+        v
+    };
+    let message = |name: &dyn Fn(usize) -> String| {
+        let mut v = vec![0x78, 0x9F, 0x3E, 0x22, 1, 0];
+        v.extend(attribute(1, 0x800C, b"See the plans."));
+        for i in 0..30 {
+            v.extend(attribute(2, 0x9002, &[0; 14]));
+            v.extend(attribute(2, 0x8010, name(i).as_bytes()));
+        }
+        v
+    };
+    let dir = scratch("left-out");
+    let input = dir.join("winmail.dat");
+    let said = |bytes: Vec<u8>| {
+        std::fs::write(&input, bytes).unwrap();
+        let out = convert(&dir, &input, "text", &[]);
+        assert!(out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = said(message(&|i| format!("plan{i}.docx")));
+    assert!(
+        err.contains("attachment plan19.docx (the message does not hold it), and 10 more"),
+        "{err}"
+    );
+    assert!(!err.contains("plan20.docx"), "{err}");
+    // Alike, they are said once.
+    let err = said(message(&|_| "plan.docx".into()));
+    assert!(
+        err.contains(
+            "not read: attachment plan.docx (the message does not hold it) (20 times), and 10 more"
+        ),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A two-page XPS document: a page of text, then a page that is only a
 /// picture, as a screen printed to XPS is.
 fn xps() -> Vec<u8> {
@@ -1348,5 +1396,73 @@ fn a_screenshot_pasted_in_a_ppt_is_read_as_a_docx_ones_is() {
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(crops.join("deck_m1.png").is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_web_archive_whose_page_holds_no_text_says_so() {
+    let dir = scratch("mhtml-empty");
+    // As Internet Explorer 8 saves a page whose charset it did not know:
+    // labelled `x-user-defined`, which declares none, the page in
+    // Windows-1252.
+    let head = "From: <Saved by Windows Internet Explorer 8>\r\nSubject: Index Pages\r\n\
+                MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+                \tboundary=\"----=_B\"\r\n\r\n------=_B\r\n\
+                Content-Type: text/html;\r\n\tcharset=\"x-user-defined\"\r\n\
+                Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+    let input = dir.join("index.mht");
+    std::fs::write(
+        &input,
+        format!("{head}<p>Caf=E9 cr=E8me br=FBl=E9e</p>\r\n------=_B--\r\n"),
+    )
+    .unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("Café crème brûlée"), "{text}");
+    // Cut short of its page's body, as one may be: read as a message, it
+    // showed a header.
+    std::fs::write(&input, head).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("page holds no text"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_pages_of_a_frameset_that_nothing_opens_are_named_to_a_bound() {
+    let dir = scratch("mhtml-unread");
+    let part = |path: &str, html: &str| {
+        format!(
+            "--B\r\nContent-Type: text/html\r\n\
+             Content-Location: file:///C:/B/{path}\r\n\r\n{html}\r\n"
+        )
+    };
+    let hidden: String = (2..=23)
+        .map(|n| part(&format!("s{n}.htm"), "<p>Hidden</p>"))
+        .collect();
+    let archive = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=B\r\n\r\n{}{}{hidden}--B--\r\n",
+        part("b.htm", "<frameset><frame src=s1.htm></frameset>"),
+        part("s1.htm", "<p>One</p>"),
+    );
+    let input = dir.join("book.mht");
+    std::fs::write(&input, archive).unwrap();
+    let o = convert(&dir, &input, "text", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "One");
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        said.contains("not read: page file:///C:/B/s2.htm, page"),
+        "{said}"
+    );
+    assert!(
+        said.contains("page file:///C:/B/s21.htm, and 2 more"),
+        "{said}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

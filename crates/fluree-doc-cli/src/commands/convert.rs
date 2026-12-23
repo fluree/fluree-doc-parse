@@ -109,7 +109,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let pages = match args.pages.as_deref().map(parse_pages) {
         Some(Ok(set)) => Some(set),
         Some(Err(e)) => {
-            eprintln!("error: --pages: {e}");
+            say!("error: --pages: {e}");
             return 2;
         }
         None => None,
@@ -138,7 +138,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let mode = match cfg.resolve_mode(&flags, verbose, quiet) {
         Ok(r) => r.mode,
         Err(e) => {
-            eprintln!("error: {e}");
+            say!("error: {e}");
             return 2;
         }
     };
@@ -155,12 +155,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         } else {
             "--models"
         };
-        eprintln!("note: {flag} given, FDOC_OCR_WORDS ignored");
+        say!("note: {flag} given, FDOC_OCR_WORDS ignored");
     }
     // A word directory that is not there is a mistake in the command, not
     // a batch with nothing read yet.
     if let Some(dir) = cfg.ocr_words.as_deref().filter(|d| !d.is_dir()) {
-        eprintln!("error: --ocr-words: {} is not a directory", dir.display());
+        say!("error: --ocr-words: {} is not a directory", dir.display());
         return 2;
     }
     // Words already read win over reading them again with an engine the
@@ -175,18 +175,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         ) {
             Ok(engine) => cfg.ocr = engine.map(common::OcrHandle),
             Err(e) => {
-                eprintln!("error: --ocr: {e}");
+                say!("error: --ocr: {e}");
                 return 2;
             }
         }
     }
     if args.models.is_some() && cfg.ocr.is_none() && !quiet {
         if cfg.ocr_words.is_some() {
-            eprintln!(
+            say!(
                 "warning: --models names the OCR engine's assets, but words read from files (--ocr-words or FDOC_OCR_WORDS) supply the text: no engine runs"
             );
         } else {
-            eprintln!(
+            say!(
                 "warning: --models names the OCR engine's assets, but the mode is {mode}: give --mode ocr to read with them"
             );
         }
@@ -195,7 +195,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let plan = match args.reading_plan.as_deref().map(reading_plan) {
         Some(Ok(plan)) => Some(plan),
         Some(Err(e)) => {
-            eprintln!("error: --reading-plan: {e}");
+            say!("error: --reading-plan: {e}");
             return 2;
         }
         None => None,
@@ -214,12 +214,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         let mut v = Vec::new();
         for input in &args.inputs {
             if input.is_dir() {
-                let mut found = common::sources_in(input);
-                found.extend(
-                    common::records_in(input, plan.is_some())
-                        .into_iter()
-                        .filter(not_the_plan),
-                );
+                let listed = common::sources_in(input).and_then(|mut found| {
+                    let records = common::records_in(input, plan.is_some())?;
+                    found.extend(records.into_iter().filter(not_the_plan));
+                    Ok(found)
+                });
+                let mut found = match listed {
+                    Ok(found) => found,
+                    Err(e) => {
+                        say!("error: {e}");
+                        return 1;
+                    }
+                };
                 found.sort();
                 v.extend(found);
             } else {
@@ -232,7 +238,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     if stdin_input {
         let mut data = Vec::new();
         if let Err(e) = std::io::stdin().lock().read_to_end(&mut data) {
-            eprintln!("error: reading stdin: {e}");
+            say!("error: reading stdin: {e}");
             return 1;
         }
         let src = Source::stdin(&data, args);
@@ -254,7 +260,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         return match converted {
             Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
-                eprintln!("error: stdin: {e}");
+                say!("error: stdin: {e}");
                 1
             }
         };
@@ -267,7 +273,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         for f in &files {
             let stem = common::stem_of(f);
             if let Some(other) = seen.insert(stem, f) {
-                eprintln!(
+                say!(
                     "warning: {} and {} share the name {stem}: readings looked up by it may be the other's",
                     other.display(),
                     f.display()
@@ -285,39 +291,42 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             .iter()
             .filter(|input| input.is_dir())
             .map(|dir| {
-                common::records_in(dir, true)
-                    .iter()
-                    .filter(|p| fluree_doc_read::Hint::named(p).names_a_record())
-                    .count()
+                // Read once already, above, where an error stopped the run.
+                common::records_in(dir, true).map_or(0, |found| {
+                    found
+                        .iter()
+                        .filter(|p| fluree_doc_read::Hint::named(p).names_a_record())
+                        .count()
+                })
             })
             .sum(),
     };
     if files.is_empty() {
         if records_unplanned > 0 {
-            eprintln!(
+            say!(
                 "error: no input to convert: XML and JSON files are read with --reading-plan, \
                  which says which of their fields are text"
             );
         } else {
-            eprintln!("error: no input to convert");
+            say!("error: no input to convert");
         }
         return 2;
     }
     if records_unplanned > 0 && !quiet {
-        eprintln!(
+        say!(
             "note: {records_unplanned} XML or JSON file(s) not converted: they are read with \
              --reading-plan, which says which of their fields are text"
         );
     }
     if files.len() > 1 && args.out_dir.is_none() {
-        eprintln!("error: multiple inputs require --out-dir");
+        say!("error: multiple inputs require --out-dir");
         return 2;
     }
     // Given to several inputs, a flag naming one document would name them
     // all alike: one set of node IRIs, so their graphs merge in a store,
     // and one tag, so a retraction removes them together.
     if let (true, Some(flag)) = (files.len() > 1, single_input_flag(args)) {
-        eprintln!(
+        say!(
             "error: {flag} names one input, and there are {}",
             files.len()
         );
@@ -340,12 +349,12 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             )
         });
         if verbose {
-            eprintln!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
+            say!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
         }
         return match r {
             Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
             Err(e) => {
-                eprintln!("error: {}: {e}", f.display());
+                say!("error: {}: {e}", f.display());
                 1
             }
         };
@@ -354,7 +363,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // Batch: one output file per input, worker threads over a shared cursor.
     let out_dir = args.out_dir.as_deref().unwrap();
     if let Err(e) = std::fs::create_dir_all(out_dir) {
-        eprintln!("error: cannot create {}: {e}", out_dir.display());
+        say!("error: cannot create {}: {e}", out_dir.display());
         return 1;
     }
     let cores = std::thread::available_parallelism()
@@ -376,7 +385,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let (jobs, lowered) = batch_jobs(args.jobs, cores, free, least, ocr);
     // Lowered to no fewer than the files there are, it changes nothing.
     if let Some(why) = lowered.filter(|_| !quiet && jobs < files.len()) {
-        eprintln!("note: {why}");
+        say!("note: {why}");
     }
     let jobs = jobs.min(files.len());
     // `report.pdf` and `report.docx` share a stem, so naming outputs by stem
@@ -416,7 +425,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                         Ok(out) => {
                             let dst = &out_dir.join(format!("{}.{}", slots[i], ext(args.format)));
                             if let Err(e) = out.write_file(dst) {
-                                eprintln!("error: writing {}: {e}", dst.display());
+                                say!("error: writing {}: {e}", dst.display());
                                 failures.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
@@ -424,15 +433,11 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                                 shorts.fetch_add(1, Ordering::Relaxed);
                             }
                             if verbose {
-                                eprintln!(
-                                    "{}: {:.1}ms",
-                                    f.display(),
-                                    t0.elapsed().as_secs_f64() * 1e3
-                                );
+                                say!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
                             }
                         }
                         Err(e) => {
-                            eprintln!("error: {}: {e}", f.display());
+                            say!("error: {}: {e}", f.display());
                             failures.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -448,7 +453,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         } else {
             String::new()
         };
-        eprintln!(
+        say!(
             "converted {}/{} files{of_them} -> {}",
             files.len() - failed,
             files.len(),
@@ -977,13 +982,13 @@ fn read_source(
             Some(fluree_doc_record::Sniffed::Record(_))
         )
     {
-        eprintln!("note: stdin: read as a web page; --reading-plan not applied");
+        say!("note: stdin: read as a web page; --reading-plan not applied");
     }
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
     // declares what a PDF makes us infer. The images a DOCX, an XLSX, a
-    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file or an EPUB
-    // places in its flow are read as a bare image's are, their text placed
+    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file, an EPUB
+    // or a web archive places in its flow are read as a bare image's are, their text placed
     // after their figures.
     let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {
@@ -994,22 +999,27 @@ fn read_source(
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
-    // What a Word 97-2003 document holds and its reader leaves out
-    // (headers and footers, or text boxes, whose list of stories does not
-    // read) is said, rather than lost without a word.
+    // What a document holds and its reader leaves out (a Word 97-2003
+    // one's headers and footers, whose list of stories does not read; the
+    // pages of a saved web page no frame shows) is said, rather than lost
+    // without a word.
     if !read.left_out.is_empty() && !quiet {
-        eprintln!(
-            "warning: {}: not read: {}",
-            src.stem,
-            read.left_out.join(", ")
-        );
+        say!("{}", common::not_read(src.stem, &read.left_out));
     }
     // A transcript with no cues converts to nothing, and says so, because
     // that output is otherwise indistinguishable from a file that was not
     // read.
     if kind == Kind::Transcript && read.elements.is_empty() && !quiet {
-        eprintln!(
+        say!(
             "note: {}: the transcript holds no cues, so the output is empty",
+            src.stem
+        );
+    }
+    // So does a web archive whose page holds no text, as one cut short of
+    // its page's body is: read as a message, it showed a header.
+    if kind == Kind::Mhtml && read.elements.is_empty() && !quiet {
+        say!(
+            "note: {}: the web archive's page holds no text, so the output is empty",
             src.stem
         );
     }
@@ -1063,7 +1073,7 @@ fn convert_media(
     let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
     let options = fluree_doc_media::Options::default().with_describe_shots(args.describe_shots);
     if args.describe_shots && !probe.has_video() && !quiet {
-        eprintln!("note: {stem}: a recording with no picture has no shots to describe");
+        say!("note: {stem}: a recording with no picture has no shots to describe");
     }
     let request = fluree_doc_media::request(&probe, &options).map_err(|e| e.to_string())?;
     // After what the file is and whether it can be sent: a file that is no
@@ -1080,7 +1090,7 @@ fn convert_media(
             let reader = crate::escalate::MediaReader::open(&cfg.config)?;
             // Said before the call: it is paid for.
             if !quiet {
-                eprintln!(
+                say!(
                 "note: {stem}: sending {} of {} ({}, {:.1} MB) to {}, some {} input tokens at most",
                 media_clock(request.duration_ms),
                 if request.on_screen { "video" } else { "audio" },
@@ -1094,7 +1104,7 @@ fn convert_media(
                 .answer(data, &request)
                 .map_err(|e| format!("the model gave no reading: {e}"))?;
             if cfg.verbose {
-                eprintln!("{stem}: {}", reader.usage());
+                say!("{stem}: {}", reader.usage());
             }
             (answer, Some(cfg.config.model().to_string()))
         }
@@ -1103,12 +1113,10 @@ fn convert_media(
         .map_err(|e| e.to_string())?;
     if !quiet {
         for w in &reading.notes.warnings {
-            eprintln!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+            say!("warning: {stem}: {}", media_warning(&w.kind, w.count));
         }
         if reading.elements.is_empty() {
-            eprintln!(
-                "note: {stem}: the model heard no speech and saw no text, so the output is empty"
-            );
+            say!("note: {stem}: the model heard no speech and saw no text, so the output is empty");
         }
     }
     Ok(render(
@@ -1297,19 +1305,19 @@ fn convert_record(
     drop(record);
     if !quiet {
         for w in &converted.warnings {
-            eprintln!("note: {stem}: {w}");
+            say!("note: {stem}: {w}");
         }
         if converted.elements.is_empty() && planned_asset {
             // One plan reads every input of a run: a record's finds
             // nothing in an asset, which its default plan reads.
-            eprintln!(
+            say!(
                 "note: {stem}: the reading plan finds no text in this record; \
                  it is the run's --reading-plan, applied to this media asset too: \
                  convert the asset in a run of its own, with no plan for its \
                  default reading or with one of its own"
             );
         } else if converted.elements.is_empty() {
-            eprintln!("note: {stem}: the reading plan finds no text in this record");
+            say!("note: {stem}: the reading plan finds no text in this record");
         }
     }
     let notes = fluree_doc_model::Notes {
@@ -1405,8 +1413,7 @@ fn convert_email(
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     if !email.left_out.is_empty() && !quiet {
-        let left_out = common::listed(&common::counted(&email.left_out), ", ");
-        eprintln!("warning: {stem}: not read: {left_out}");
+        say!("{}", common::not_read(stem, &email.left_out));
     }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of
@@ -1487,7 +1494,7 @@ fn save_attachments(
                     .map_err(|e| format!("writing {}: {e}", path.display()))?;
             }
             if !quiet {
-                eprintln!(
+                say!(
                     "note: {stem}: {count} {what}{} saved to {}",
                     plural(count),
                     dir.display()
@@ -1522,7 +1529,7 @@ fn save_attachments(
                 "; pass --attachments DIR to save them"
             };
             if left > 0 {
-                eprintln!(
+                say!(
                     "note: {stem}: {left} {what}{} not converted ({}){images}{hint}",
                     plural(left),
                     common::listed(&names, ", ")
@@ -1617,7 +1624,7 @@ fn convert_attachments(
         } else {
             format!("; not converted: {}", common::listed(&left, "; "))
         };
-        eprintln!(
+        say!(
             "note: {}: {converted} of {} attached file(s) converted to {}{tail}",
             src.stem,
             children.len(),
@@ -1822,7 +1829,10 @@ fn convert_image(
     let header = fluree_doc_image::header(&data).ok();
     let pages = header.map_or(1, |h| h.pages);
     if pages > 1 && !quiet {
-        eprintln!("warning: {stem}: only the first of its {pages} pages is read");
+        say!("warning: {stem}: only the first of its {pages} pages is read");
+    }
+    if !quiet && fluree_doc_image::is_animated_gif(&data) {
+        say!("warning: {stem}: only the first frame of an animated GIF is read");
     }
     // A model may read what OCR leaves unread, as on a scanned PDF page.
     let model_after = cfg.escalate && cfg.tier_results.is_none();
@@ -1839,13 +1849,13 @@ fn convert_image(
             }
             Ok(read) => {
                 if !quiet {
-                    eprintln!("note: {stem}: OCR read nothing; the configured model reads it");
+                    say!("note: {stem}: OCR read nothing; the configured model reads it");
                 }
                 ocr_read = Some(read);
             }
             Err(e) if model_after => {
                 if !quiet {
-                    eprintln!("warning: {stem}: {e}; the configured model reads it");
+                    say!("warning: {stem}: {e}; the configured model reads it");
                 }
             }
             Err(e) => return Err(e),
@@ -1869,7 +1879,7 @@ fn convert_image(
         .collect();
     let mut elements: Vec<Element> = Vec::new();
     let page = "p0_full";
-    let readings = match image_readings(stem, page, &data, format.mime(), cfg, cfg.escalate) {
+    let readings = match image_readings(stem, page, &data, cfg, cfg.escalate) {
         Ok(readings) => readings,
         // OCR read it and took no word: the model failing leaves that
         // reading, as it leaves a placed picture's, not the conversion
@@ -1878,7 +1888,7 @@ fn convert_image(
         Err(e) => match ocr_read {
             Some(read) if read.readings > 0 => {
                 if !quiet {
-                    eprintln!("warning: {stem}: the configured model could not read it: {e}");
+                    say!("warning: {stem}: the configured model could not read it: {e}");
                 }
                 return Ok(render_image_ocr(read, src, args, quiet));
             }
@@ -1924,10 +1934,10 @@ fn convert_image(
     // Warned about as a PDF's page nothing read is, with what could read it.
     if !quiet {
         if let Some(note) = notes.summary() {
-            eprintln!("warning: {stem}: {note}");
+            say!("warning: {stem}: {note}");
         }
         if elements.is_empty() {
-            eprintln!(
+            say!(
                 "note: {stem}: {}",
                 if cfg.tier_results.is_some() {
                     "--tier-results holds no reading of it (`<stem>_p0_full.json`)"
@@ -1953,7 +1963,6 @@ fn image_readings(
     stem: &str,
     crop: &str,
     image: &[u8],
-    mime: &str,
     cfg: &TierConfig,
     live: bool,
 ) -> Result<Option<Box<dyn fluree_doc_pdf::arbiter::TierBackend>>, String> {
@@ -1965,11 +1974,13 @@ fn image_readings(
     if !live {
         return Ok(None);
     }
+    // The image is the document: the GIF or BMP made a PNG to be sent is
+    // charged to a budget of its own.
     let readings = crate::escalate::read_image(
         std::path::Path::new(stem),
         crop,
         image,
-        mime,
+        &mut fluree_doc_model::budget::Budget::default(),
         &cfg.config,
         cfg.verbose,
     )?;
@@ -2113,7 +2124,7 @@ fn read_media_with(
             // relationship it does not define) has nothing to read.
             Unread::NotInPackage => {
                 if !quiet {
-                    eprintln!("warning: {stem}_{tag}: {}", picture.source);
+                    say!("warning: {stem}_{tag}: {}", picture.source);
                 }
                 Placed::new(tag, Some(("Missing", String::new())))
             }
@@ -2125,7 +2136,7 @@ fn read_media_with(
             // past the cap).
             Unread::Failed(e) => {
                 if !quiet {
-                    eprintln!("warning: {stem}_{tag}: {e}");
+                    say!("warning: {stem}_{tag}: {e}");
                 }
                 Placed::new(tag, Some(("Failed", e)))
             }
@@ -2177,11 +2188,11 @@ fn read_media_with(
             over_bytes,
             cfg.config.escalation.max_crops,
         ) {
-            eprintln!("{note}");
+            say!("{note}");
         }
         if past > 0 {
             let a = fluree_doc_model::Allowance::DOCUMENT;
-            eprintln!(
+            say!(
                 "note: {stem}: {past} image(s) past what one document may have read \
                  ({} images, {} GiB of their parts, {} million pixels)",
                 a.pictures,
@@ -2190,18 +2201,17 @@ fn read_media_with(
             );
         }
         if past_memory > 0 {
-            eprintln!(
+            say!(
                 "note: {stem}: {past_memory} image(s) past the memory one document may take, \
                  not read (raise it with --max-memory)"
             );
         }
     }
-    // An image no engine decodes (a vector drawing, a GIF or BMP logo) is
-    // listed, not counted: nearly every signed e-mail carries such a logo,
-    // and a note on each message would be noise. So is one under the floor
-    // the model is sent (`Small`), as a PDF's region too small for a model
-    // is: a PNG logo is as common as a GIF one, and was left out by choice,
-    // not by a failure. `--verbose` names each, with `--ocr` to read it. So
+    // An image no engine decodes (a vector drawing) is listed, not counted:
+    // it was not left out by a failure. So is one under the floor the model
+    // is sent (`Small`), as a PDF's region too small for a model is: nearly
+    // every signed e-mail carries such a logo, and a note on each message
+    // would be noise. `--verbose` names each, with `--ocr` to read it. So
     // is one the pixel probe does not take for text, so no model was sent
     // it, or whose OCR reading was noise (`NotTexty`), as a PDF's region the
     // probe does not take for text is: a photograph is what it is as often
@@ -2223,7 +2233,7 @@ fn read_media_with(
         } else {
             ""
         };
-        eprintln!(
+        say!(
             "note: {stem}: {} of {} image(s) in the document were not read{hint}",
             unread.len() - quiet_unread,
             total - quiet_unread,
@@ -2284,7 +2294,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         let tag = picture.tag();
         let name = format!("{}_{tag}", self.stem);
         // An image no engine decodes and no model is sent (an EMF or WMF
-        // drawing, a GIF or BMP logo), told by its first bytes before
+        // drawing), told by its first bytes before
         // anything else, whatever reads the others: listed as what it is,
         // and nothing more of it is read. A part that cannot be read, or
         // that ends before its format could be told (empty, or cut short),
@@ -2292,7 +2302,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
         // anything was there to read it.
         let failed = |e: String, quiet: bool| {
             if !quiet {
-                eprintln!("warning: {name}: {e}");
+                say!("warning: {name}: {e}");
             }
             Placed::new(tag.clone(), Some(("Failed", e)))
         };
@@ -2411,7 +2421,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     ..
                 })) => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: past the memory limit, not read: {e}");
+                        say!("ocr: {name}: past the memory limit, not read: {e}");
                     }
                     failure = Some((
                         fluree_doc_model::past_limit_reason(e.limit()),
@@ -2423,7 +2433,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 // read, and a model may still be sent it.
                 Some(Ok(image)) if image.noise => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: the reading is noise, set aside");
+                        say!("ocr: {name}: the reading is noise, set aside");
                     }
                     failure = Some(("NotTexty", String::new()));
                     // Listed all the same, as one set aside, with the words
@@ -2443,19 +2453,17 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     refused: Some(why), ..
                 })) => {
                     if !quiet {
-                        eprintln!("warning: {name}: {why}");
+                        say!("warning: {name}: {why}");
                     }
                     failure = Some(("Failed", why.to_string()));
                 }
                 // Read, whatever it held: a photo with no text was read too.
                 Some(Ok(image)) => {
                     if cfg.verbose {
-                        eprintln!("ocr: {name}: {} element(s)", image.elements.len());
+                        say!("ocr: {name}: {} element(s)", image.elements.len());
                     }
                     if image.more_pages && !quiet {
-                        eprintln!(
-                            "warning: {name}: only the first page of a multi-page image is read"
-                        );
+                        say!("warning: {name}: only the first page or frame of the image is read");
                     }
                     // A picture has no page of the document's: it goes by
                     // its name, as its words do.
@@ -2470,7 +2478,7 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                 // about, as a PDF page that failed is.
                 Some(Err(e)) => {
                     if !quiet {
-                        eprintln!("warning: {name}: {e}");
+                        say!("warning: {name}: {e}");
                     }
                     failure = Some(("Failed", e));
                 }
@@ -2512,25 +2520,45 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
                     } else {
                         "; --mode ocr reads it"
                     };
-                    eprintln!("model: {name}: not sent ({why}){hint}");
+                    say!("model: {name}: not sent ({why}){hint}");
                 }
                 if why == "Failed" && p.failure.is_none() && !quiet {
-                    eprintln!("warning: {name}: {e}");
+                    say!("warning: {name}: {e}");
                 }
                 p.failure.get_or_insert((why, e));
             } else if max == 0 || self.asked < max {
-                // Only an image a model is sent as it is (PNG, JPEG, TIFF):
-                // a drawing kept as EMF or WMF is not. Its bytes are read
-                // again when it is sent, not held until then, and charged to
-                // what the document sends.
-                if let Some(format) = fluree_doc_pdf::image::Format::sniff(b) {
-                    let size = b.len() as u64;
-                    if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL {
+                // Its bytes are read again when it is sent, not held until
+                // then, and charged to what the document sends: the bytes
+                // that go out, a GIF's or a BMP's those of the PNG it goes
+                // as. One that cannot go as a PNG failed, and takes no place.
+                // Making that PNG is charged to what the document has left,
+                // and given back once it is counted: one past it is not
+                // sent, and is listed past the memory limit, as a picture
+                // OCR had no room left to read is.
+                match crate::escalate::sent_size(b, self.budget) {
+                    Err(crate::escalate::NotPng::PastBudget(e)) => {
+                        let why = fluree_doc_model::past_limit_reason(e.limit());
+                        if cfg.verbose {
+                            say!("model: {name}: not sent ({why}): {e}");
+                        }
+                        p.failure.get_or_insert((why, e.to_string()));
+                    }
+                    Err(crate::escalate::NotPng::Failed(e)) => {
+                        if cfg.verbose {
+                            say!("model: {name}: not sent (Failed)");
+                        }
+                        if p.failure.is_none() && !quiet {
+                            say!("warning: {name}: {e}");
+                        }
+                        p.failure.get_or_insert(("Failed", e));
+                    }
+                    Ok(size) if self.sent_bytes.saturating_add(size) > MOST_BYTES_SENT_TO_MODEL => {
                         self.over_bytes += 1;
-                    } else {
+                    }
+                    Ok(size) => {
                         self.sent_bytes += size;
                         self.asked += 1;
-                        p.send = Some(format.mime());
+                        p.send = true;
                     }
                 }
             } else {
@@ -2547,7 +2575,9 @@ impl fluree_doc_model::PictureReader for MediaReader<'_> {
 /// the decoder refuses), and a document can hold hundreds of them: the
 /// pixels the document may have read ([`fluree_doc_model::Allowance`]) do
 /// not bound what it sends. Charged as each image is chosen to be sent, by
-/// the bytes that go out; one past it is not sent, and counted in a note.
+/// the bytes that go out (a GIF's or a BMP's, the PNG it is sent as:
+/// [`crate::escalate::sent_size`]); one past it is not sent, and counted in
+/// a note.
 const MOST_BYTES_SENT_TO_MODEL: u64 = 512 << 20;
 
 /// Why an image a document places is not sent to the configured model, and
@@ -2640,9 +2670,9 @@ struct Placed {
     scores: Option<(usize, usize)>,
     /// Its bytes are no image OCR or a model reads (EMF, WMF).
     unsupported: bool,
-    /// The MIME type it is sent to the configured model as, where it is:
-    /// its bytes are read again then, not held until the model reads them.
-    send: Option<&'static str>,
+    /// It is to be sent to the configured model: its bytes are read again
+    /// then, not held until the model reads them.
+    send: bool,
 }
 
 impl Placed {
@@ -2656,7 +2686,7 @@ impl Placed {
             ocr_read: Vec::new(),
             scores: None,
             unsupported: false,
-            send: None,
+            send: false,
         }
     }
 
@@ -2680,7 +2710,7 @@ impl Placed {
             .collect();
         if splice_image_reading(&mut els, stem, &self.tag, readings, &lines) {
             if verbose {
-                eprintln!("model: {stem}_{}: read", self.tag);
+                say!("model: {stem}_{}: read", self.tag);
             }
             self.read = Some(els);
             self.failure = None;
@@ -2719,6 +2749,18 @@ impl Placed {
             self.failure = Some(("Failed", e));
         }
     }
+
+    /// It was not sent, the document having no memory left to make the PNG
+    /// it goes as (filled up since it was counted): listed past the limit,
+    /// as one refused when counted is, unless OCR read it.
+    fn past_budget_for_model(&mut self, e: &fluree_doc_model::budget::TooLarge) {
+        if self.read.is_none() {
+            self.failure = Some((
+                fluree_doc_model::past_limit_reason(e.limit()),
+                e.to_string(),
+            ));
+        }
+    }
 }
 
 /// Send the images of `placed` that are to go to the configured model
@@ -2734,9 +2776,10 @@ fn read_by_model(
     cfg: &TierConfig,
     quiet: bool,
 ) {
-    let (sent, parts): (Vec<(&str, &str)>, Vec<&str>) = placed
+    let (sent, parts): (Vec<&str>, Vec<&str>) = placed
         .iter()
-        .filter_map(|(picture, p)| Some(((p.tag.as_str(), p.send?), picture.source.part()?)))
+        .filter(|(_, p)| p.send)
+        .filter_map(|(picture, p)| Some((p.tag.as_str(), picture.source.part()?)))
         .unzip();
     if sent.is_empty() {
         return;
@@ -2745,12 +2788,13 @@ fn read_by_model(
         std::path::Path::new(stem),
         &sent,
         &mut |i| bytes(parts[i]).map(std::borrow::Cow::Owned),
+        budget,
         &cfg.config,
         cfg.verbose,
     );
     // A reader that cannot be opened is said once, for the document.
     if let (Err(e), false) = (&got, quiet) {
-        eprintln!("warning: {stem}: the configured model: {e}");
+        say!("warning: {stem}: the configured model: {e}");
     }
     settle(
         stem,
@@ -2774,14 +2818,23 @@ fn settle<'p>(
     quiet: bool,
 ) {
     for p in placed {
-        if p.send.take().is_none() {
+        if !std::mem::take(&mut p.send) {
             continue;
         }
         match got {
             Ok(read) => match read.failures.iter().find(|(crop, _)| *crop == p.tag) {
-                Some((_, e)) => {
+                // Sent past what the document had left: listed past the
+                // limit, as it would be had it been refused when counted.
+                Some((_, crate::escalate::NotPng::PastBudget(e))) => {
+                    if verbose {
+                        let why = fluree_doc_model::past_limit_reason(e.limit());
+                        say!("model: {stem}_{}: not sent ({why}): {e}", p.tag);
+                    }
+                    p.past_budget_for_model(e);
+                }
+                Some((_, crate::escalate::NotPng::Failed(e))) => {
                     if !quiet {
-                        eprintln!("warning: {stem}_{}: the configured model: {e}", p.tag);
+                        say!("warning: {stem}_{}: the configured model: {e}", p.tag);
                     }
                     p.not_read_by_model(e.clone());
                 }
@@ -2817,7 +2870,7 @@ fn warn_listed_scores(
 fn render_image_ocr(read: ImageOcr, src: &Source, args: &ConvertArgs, quiet: bool) -> Rendered {
     warn_listed_scores(read.scores, &read.notes.ocr, quiet);
     if let (Some(note), false) = (read.notes.summary(), quiet) {
-        eprintln!("warning: {}: {note}", src.stem);
+        say!("warning: {}: {note}", src.stem);
     }
     past_limits(src.stem, &read.notes, args.format, quiet);
     render(read.elements, src, args, read.sizes, &read.notes)
@@ -2856,7 +2909,7 @@ fn ocr_image(
         Some(engine) => {
             let image = fluree_doc_image::decode(data)?;
             if image.truncated && !quiet {
-                eprintln!(
+                say!(
                     "warning: {stem}: the file ends before its image does; part of it may be blank"
                 );
             }
@@ -2895,7 +2948,7 @@ fn ocr_image(
                 (name, vec![taken])
             } else {
                 if !readings.is_empty() && !quiet {
-                    eprintln!(
+                    say!(
                         "warning: --ocr-words: {stem}: no reading is sized as the image ({} × {}): none read",
                         h.width, h.height
                     );
@@ -2903,7 +2956,7 @@ fn ocr_image(
                 (String::new(), Vec::new())
             };
             if pages > 1 && !quiet {
-                eprintln!(
+                say!(
                     "warning: --ocr-words: {stem}: both {stem}_p0_full.json and {stem}.json; read the one sized as the image"
                 );
             }
@@ -3014,7 +3067,7 @@ fn past_limits(stem: &str, notes: &fluree_doc_model::Notes, format: Format, quie
             fluree_doc_model::PAST_WORK_LIMIT => "--max-work",
             _ => "--max-pages",
         };
-        eprintln!(
+        say!(
             "note: {stem}: read to page {} (raise it with {flag})",
             first.index
         );
@@ -3054,7 +3107,7 @@ fn image_words(
         Ok(r) => Some((0, fluree_doc_pdf::ocr::Crop::Page, r)),
         Err(e) => {
             if !quiet {
-                eprintln!("warning: --ocr-words: {}: {e}", path.display());
+                say!("warning: --ocr-words: {}: {e}", path.display());
             }
             None
         }
@@ -3112,6 +3165,10 @@ impl Rendered {
     /// `/dev/fd/1`) is written to as standard output: opening it again
     /// would, on Linux, start the file it is redirected to over from the
     /// start, and lose what `>>` appends to.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the command's document, written as it is, not a message about it"
+    )]
     fn write_file(&self, path: &Path) -> std::io::Result<()> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if names_stdout(path) {
@@ -3202,7 +3259,6 @@ fn render(
             notes,
             &fluree_doc_model::MarkdownOptions {
                 links: args.md_links.into(),
-                ..Default::default()
             },
         )),
         Format::Xhtml => text(fluree_doc_model::to_xhtml_with(&elements, notes)),
@@ -3289,7 +3345,7 @@ pub(crate) fn ocr_cap_note(stem: &str, max: usize, capped: usize) -> String {
 fn report_left(stem: &str, flag: &str, left: &[(String, &'static str)], verbose: bool) {
     if verbose {
         for (crop, why) in left {
-            eprintln!("ocr: {stem}_{crop}: left to the model: {why} ({flag})");
+            say!("ocr: {stem}_{crop}: left to the model: {why} ({flag})");
         }
     }
 }
@@ -3298,7 +3354,7 @@ fn report_left(stem: &str, flag: &str, left: &[(String, &'static str)], verbose:
 fn report_set_aside(stem: &str, flag: &str, aside: &[String], verbose: bool) {
     if verbose {
         for crop in aside {
-            eprintln!("ocr: {stem}_{crop}: set aside: the engine is unsure of it ({flag})");
+            say!("ocr: {stem}_{crop}: set aside: the engine is unsure of it ({flag})");
         }
     }
 }
@@ -3313,8 +3369,8 @@ fn report_ocr(
     for r in injected {
         let name = format!("{stem}_p{}_{}", r.page, r.crop.tag());
         match r.refused {
-            Some(why) if !quiet => eprintln!("warning: {flag}: {name}: {why}"),
-            None if verbose => eprintln!(
+            Some(why) if !quiet => say!("warning: {flag}: {name}: {why}"),
+            None if verbose => say!(
                 "ocr: {name}: {} words taken, {} dropped, skew {:.1}°{}",
                 r.taken,
                 r.dropped,
@@ -3470,17 +3526,17 @@ fn convert_pdf(
             modelled,
         );
         if pass.crowded > 0 && !quiet {
-            eprintln!("{}", ocr_crowded_note(stem, small, pass.crowded));
+            say!("{}", ocr_crowded_note(stem, small, pass.crowded));
         }
         report_left(stem, "--ocr", &pass.left, cfg.verbose);
         report_set_aside(stem, "--ocr", &pass.set_aside, cfg.verbose);
         for (crop, e) in &pass.failed {
             if !quiet {
-                eprintln!("warning: --ocr: {stem}_{crop}: {e}");
+                say!("warning: --ocr: {stem}_{crop}: {e}");
             }
         }
         if pass.capped > 0 && !quiet {
-            eprintln!("{}", ocr_cap_note(stem, max, pass.capped));
+            say!("{}", ocr_cap_note(stem, max, pass.capped));
         }
         report_ocr(stem, "--ocr", &pass.injected, cfg.verbose, quiet);
         (pass.injected, Vec::new())
@@ -3574,12 +3630,12 @@ fn convert_pdf(
     if !quiet {
         for s in &skipped {
             if s.reason == "PastAnnotations" {
-                eprintln!(
+                say!(
                     "warning: {stem}: the pages' annotations were looked through for attached files only in part; a file attached past them, if any, was not taken out"
                 );
                 continue;
             }
-            eprintln!(
+            say!(
                 "warning: {stem}: embedded file {} not taken out ({})",
                 s.name.as_deref().unwrap_or("(unnamed)"),
                 s.reason
@@ -3639,7 +3695,7 @@ fn convert_pdf(
             // the output cannot say it lacks, as a document read short is.
             Err(e) => {
                 mark_short();
-                eprintln!("warning: {stem}: notes left out: {}", common::refused(&e));
+                say!("warning: {stem}: notes left out: {}", common::refused(&e));
             }
         }
     }
@@ -3702,12 +3758,12 @@ fn convert_pdf(
         ..Default::default()
     };
     if let (Some(note), false) = (notes.summary(), quiet) {
-        eprintln!("warning: {stem}: {note}");
+        say!("warning: {stem}: {note}");
     }
     past_limits(stem, &notes, args.format, quiet);
     if !quiet {
         for line in parse_warning_lines(&notes.warnings) {
-            eprintln!("warning: {stem}: {line}");
+            say!("warning: {stem}: {line}");
         }
     }
     let asked_pages = doc.pages.iter().filter(|p| asked(p.index)).count();
@@ -3716,7 +3772,7 @@ fn convert_pdf(
             return Err(why);
         }
         if !quiet {
-            eprintln!("warning: {stem}: {why}");
+            say!("warning: {stem}: {why}");
         }
     }
     // The regions were said on stderr. A region may hold content or may
@@ -3730,20 +3786,25 @@ fn convert_pdf(
 }
 
 /// The pictured pages of an XPS document nothing read (`unread`) that the
-/// configured model is sent, each `(crop, bytes, mime)`, in page order:
-/// at most `max` of them (`escalation.max_crops`, 0 for no limit) and
-/// `most` bytes ([`MOST_BYTES_SENT_TO_MODEL`]), a page past the bytes left
-/// for the next, as a figure's image is. Those past either are counted, for
-/// the notes, and a page past `max` is not read. A page's picture is read
-/// to be told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and dropped when
-/// it is not sent: the pages a model is sent are held in memory until it
-/// is.
+/// configured model is sent, each by its crop with its bytes, in page
+/// order: at most `max` of them (`escalation.max_crops`, 0 for no limit) and
+/// `most` bytes ([`MOST_BYTES_SENT_TO_MODEL`]), counted as a figure's image
+/// is, by the bytes that go out (a GIF's or a BMP's, the PNG it is sent as,
+/// made within `budget`: [`crate::escalate::sent_size`]); a page past the
+/// bytes is left for the next. Those past either are counted, for the
+/// notes, and a page past `max` is not read. A page whose picture cannot be
+/// read, or is of no format a model is sent (JPEG XR), or cannot go as a
+/// PNG, is warned of and takes no place among the `max`. A page's picture
+/// is read to be told, at most [`fluree_doc_xps::MAX_PART_BYTES`], and
+/// dropped when it is not sent: the pages a model is sent are held in
+/// memory until it is.
 fn xps_pages_to_send(
     stem: &str,
     pictured: &[(usize, &fluree_doc_xps::PageImage)],
     unread: &std::collections::HashSet<usize>,
     image: &dyn Fn(&fluree_doc_xps::PageImage) -> Result<Vec<u8>, String>,
     (max, most): (usize, u64),
+    budget: &mut fluree_doc_model::budget::Budget,
     quiet: bool,
 ) -> PagesToSend {
     let mut out = PagesToSend::default();
@@ -3752,27 +3813,21 @@ fn xps_pages_to_send(
             out.over_budget += 1;
             continue;
         }
-        match image(img) {
-            Ok(b) => match fluree_doc_pdf::image::Format::sniff(&b) {
-                Some(f) => {
-                    let size = b.len() as u64;
-                    if out.counted.bytes.saturating_add(size) > most {
-                        out.over_bytes += 1;
-                        continue;
-                    }
-                    out.counted.images += 1;
-                    out.counted.bytes += size;
-                    out.sent.push((format!("p{page}_full"), b, f.mime()));
-                }
-                None => {
-                    if !quiet {
-                        eprintln!("warning: {stem}_p{page}_full: not a PNG, JPEG or TIFF image");
-                    }
-                }
-            },
+        let crop = format!("p{page}_full");
+        let read = image(img).and_then(|b| {
+            let size = crate::escalate::sent_size(&b, budget)?;
+            Ok((b, size))
+        });
+        match read {
+            Ok((_, size)) if out.counted.bytes.saturating_add(size) > most => out.over_bytes += 1,
+            Ok((b, size)) => {
+                out.counted.images += 1;
+                out.counted.bytes += size;
+                out.sent.push((crop, b));
+            }
             Err(e) => {
                 if !quiet {
-                    eprintln!("warning: {stem}_p{page}_full: {e}");
+                    say!("warning: {stem}_{crop}: {e}");
                 }
             }
         }
@@ -3784,8 +3839,8 @@ fn xps_pages_to_send(
 /// ([`xps_pages_to_send`]).
 #[derive(Default)]
 struct PagesToSend {
-    /// Each page's crop name, its picture's bytes and their MIME type.
-    sent: Vec<(String, Vec<u8>, &'static str)>,
+    /// Each page's crop name and its picture's bytes.
+    sent: Vec<(String, Vec<u8>)>,
     /// What they count for against the figures' images sent after them.
     counted: SentToModel,
     /// The pages past `escalation.max_crops`.
@@ -3852,14 +3907,14 @@ fn convert_xps(
                 }
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr: {name}: {e}");
+                        say!("warning: --ocr: {name}: {e}");
                     }
                 }
             }
         });
         for e in failed {
             if !quiet {
-                eprintln!("warning: --ocr: {stem}: {e}");
+                say!("warning: --ocr: {stem}: {e}");
             }
         }
         let injected = fluree_doc_pdf::ocr::inject(&mut doc, &readings);
@@ -3891,7 +3946,7 @@ fn convert_xps(
                     }
                     Err(e) => {
                         if !quiet {
-                            eprintln!("warning: --ocr-words: {stem}_p{page}_{}: {e}", crop.tag());
+                            say!("warning: --ocr-words: {stem}_p{page}_{}: {e}", crop.tag());
                         }
                         (page, crop, reading)
                     }
@@ -3927,6 +3982,10 @@ fn convert_xps(
     // picture as it is, within the document's `escalation.max_crops`; what
     // it is sent is counted against the figures' images (below).
     let mut to_model = SentToModel::default();
+    // The document's: a GIF or a BMP made a PNG to be sent is charged to it
+    // while it is made, a page's picture as a figure's image, then what the
+    // figures' readings make.
+    let mut budget = fluree_doc_model::budget::Budget::default();
     if cfg.escalate && cfg.tier_results.is_none() {
         let unread: std::collections::HashSet<usize> =
             fluree_doc_pdf::unread_pages(&doc, &a.elements)
@@ -3945,20 +4004,22 @@ fn convert_xps(
             &unread,
             &image,
             (max, MOST_BYTES_SENT_TO_MODEL),
+            &mut budget,
             quiet,
         );
         to_model = counted;
         if !quiet {
             for note in not_sent_notes(stem, over_budget, over_bytes, max) {
-                eprintln!("{note}");
+                say!("{note}");
             }
         }
         if !sent.is_empty() {
-            let crops: Vec<(&str, &str)> = sent.iter().map(|(c, _, m)| (c.as_str(), *m)).collect();
+            let crops: Vec<&str> = sent.iter().map(|(c, _)| c.as_str()).collect();
             match crate::escalate::read_images(
                 Path::new(stem),
                 &crops,
                 &mut |i| Ok(std::borrow::Cow::Borrowed(sent[i].1.as_slice())),
+                &mut budget,
                 &cfg.config,
                 cfg.verbose,
             ) {
@@ -3967,7 +4028,7 @@ fn convert_xps(
                 Ok(read) => {
                     for (crop, e) in &read.failures {
                         if !quiet {
-                            eprintln!("warning: {stem}_{crop}: the configured model: {e}");
+                            say!("warning: {stem}_{crop}: the configured model: {e}");
                         }
                     }
                     fluree_doc_pdf::arbiter::splice_with_page(
@@ -3980,7 +4041,7 @@ fn convert_xps(
                 }
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: {stem}: the configured model: {e}");
+                        say!("warning: {stem}: the configured model: {e}");
                     }
                 }
             }
@@ -3995,7 +4056,6 @@ fn convert_xps(
     // figure's crop and words go by the name `render-routed` gives them;
     // only those on the pages kept are read.
     let placed = common::xps_figure_pictures(&xps, &all_plans);
-    let mut budget = fluree_doc_model::budget::Budget::default();
     let mut media = fluree_doc_xps::place_figures(&mut a.elements, &placed, &mut budget)
         .map_err(|e| common::refused(&fluree_doc_xps::XpsError::TooLarge(e)))?;
     if pages.is_some() {
@@ -4082,12 +4142,12 @@ fn convert_xps(
     };
     notes.ocr.extend(pictures.ocr);
     if let (Some(note), false) = (notes.summary(), quiet) {
-        eprintln!("warning: {stem}: {note}");
+        say!("warning: {stem}: {note}");
     }
     past_limits(stem, &notes, args.format, quiet);
     if !quiet {
         for line in parse_warning_lines(&notes.warnings) {
-            eprintln!("warning: {stem}: {line}");
+            say!("warning: {stem}: {line}");
         }
     }
     let asked_pages = doc.pages.iter().filter(|p| asked(p.index)).count();
@@ -4096,7 +4156,7 @@ fn convert_xps(
             return Err(why);
         }
         if !quiet {
-            eprintln!("warning: {stem}: {why}");
+            say!("warning: {stem}: {why}");
         }
     }
     // The regions were said on stderr. A region may hold content or may
@@ -4287,6 +4347,10 @@ fn slots(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the command's document, written as it is, not a message about it"
+)]
 fn write_out(out: &Rendered, dst: Option<&Path>) -> i32 {
     let (written, to) = match dst {
         Some(p) => (out.write_file(p), p.display().to_string()),
@@ -4295,7 +4359,7 @@ fn write_out(out: &Rendered, dst: Option<&Path>) -> i32 {
     match written {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: writing {to}: {e}");
+            say!("error: writing {to}: {e}");
             1
         }
     }
@@ -4914,11 +4978,14 @@ mod tests {
             Placed::new("m2".into(), None),
         ];
         for p in &mut placed {
-            p.send = Some("image/png");
+            p.send = true;
         }
         let got = Ok(crate::escalate::ImagesRead {
             empty: vec!["m1".into()],
-            failures: vec![("m2".into(), "refused".into())],
+            failures: vec![(
+                "m2".into(),
+                crate::escalate::NotPng::Failed("refused".into()),
+            )],
             ..Default::default()
         });
         settle(
@@ -4936,7 +5003,7 @@ mod tests {
         // A reading that says, in prose, that the image holds no text has
         // nothing to place, and read it all the same.
         let mut placed = [Placed::new("m1".into(), None)];
-        placed[0].send = Some("image/png");
+        placed[0].send = true;
         let mut readings = fluree_doc_pdf::escalate::Readings::default();
         readings.insert(
             "m1".into(),
@@ -4956,6 +5023,46 @@ mod tests {
         );
         assert!(placed[0].read.as_ref().is_some_and(Vec::is_empty));
         assert!(placed[0].failure.is_none());
+    }
+
+    #[test]
+    fn an_image_refused_as_sent_for_the_budget_is_listed_past_the_memory_limit() {
+        // Counted with room for its PNG, then refused when sent, the budget
+        // having filled up meanwhile: past the memory limit, not Failed,
+        // unless OCR read it.
+        use crate::escalate::NotPng;
+        use fluree_doc_model::budget::{Limit, TooLarge};
+        let past = || TooLarge::new(Limit::Memory, 1, "memory").within("sending it as a PNG:");
+        let mut placed = vec![
+            Placed::new("m1".into(), Some(("NotTexty", String::new()))),
+            Placed::new("m2".into(), None),
+        ];
+        placed[1].read = Some(Vec::new());
+        for p in &mut placed {
+            p.send = true;
+        }
+        let got = Ok(crate::escalate::ImagesRead {
+            failures: vec![
+                ("m1".into(), NotPng::PastBudget(past())),
+                ("m2".into(), NotPng::PastBudget(past())),
+            ],
+            ..Default::default()
+        });
+        settle(
+            "report",
+            placed.iter_mut(),
+            &got,
+            &mut fluree_doc_model::budget::Budget::default(),
+            false,
+            true,
+        );
+        let (why, e) = placed[0].failure.clone().expect("not read, and why");
+        assert_eq!(why, fluree_doc_model::past_limit_reason(Limit::Memory));
+        assert!(e.starts_with("sending it as a PNG:"), "{e}");
+        assert!(placed[0].read.is_none());
+        // What OCR read of it stands.
+        assert!(placed[1].read.is_some());
+        assert!(placed[1].failure.is_none());
     }
 
     #[cfg(unix)]
@@ -5051,12 +5158,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn an_xps_documents_pages_are_sent_the_model_within_the_bytes_one_document_sends() {
-        // Four pictured pages, a PNG's signature then zeros to the size its
-        // part names: one nothing read is sent, within the bytes left, a
-        // page past them left for the next; page 2 was read already.
-        let page = |page: usize, part: &str| fluree_doc_xps::PageImage {
+    /// The picture a page of an XPS document is, its part named `part`.
+    fn xps_page(page: usize, part: &str) -> fluree_doc_xps::PageImage {
+        fluree_doc_xps::PageImage {
             page,
             part: part.into(),
             bbox: fluree_doc_pdf::geom::BBox {
@@ -5066,8 +5170,20 @@ mod tests {
                 y1: 800.0,
             },
             alt: String::new(),
-        };
-        let images = [page(0, "60"), page(1, "50"), page(2, "10"), page(3, "40")];
+        }
+    }
+
+    #[test]
+    fn an_xps_documents_pages_are_sent_the_model_within_the_bytes_one_document_sends() {
+        // Four pictured pages, a PNG's signature then zeros to the size its
+        // part names: one nothing read is sent, within the bytes left, a
+        // page past them left for the next; page 2 was read already.
+        let images = [
+            xps_page(0, "60"),
+            xps_page(1, "50"),
+            xps_page(2, "10"),
+            xps_page(3, "40"),
+        ];
         let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> =
             images.iter().map(|im| (im.page, im)).collect();
         let image = |im: &fluree_doc_xps::PageImage| {
@@ -5077,24 +5193,28 @@ mod tests {
             Ok(b)
         };
         let unread: std::collections::HashSet<usize> = [0, 1, 3].into();
-        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (0, 100), true);
-        let crops: Vec<&str> = to_send.sent.iter().map(|(c, _, _)| c.as_str()).collect();
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut to_send = |limits| {
+            xps_pages_to_send("doc", &pictured, &unread, &image, limits, &mut budget, true)
+        };
+        let all = to_send((0, 100));
+        let crops: Vec<&str> = all.sent.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(crops, ["p0_full", "p3_full"]);
         assert_eq!(
-            to_send.counted,
+            all.counted,
             SentToModel {
                 images: 2,
                 bytes: 100
             }
         );
-        assert_eq!(to_send.over_bytes, 1);
+        assert_eq!(all.over_bytes, 1);
         // `escalation.max_crops` still stops it, past the bytes too, and
         // the pages past it are counted, for a note, as those past the
         // bytes are.
-        let to_send = xps_pages_to_send("doc", &pictured, &unread, &image, (1, 100), true);
-        assert_eq!(to_send.sent.len(), 1);
-        assert_eq!(to_send.counted.images, 1);
-        assert_eq!((to_send.over_budget, to_send.over_bytes), (2, 0));
+        let one = to_send((1, 100));
+        assert_eq!(one.sent.len(), 1);
+        assert_eq!(one.counted.images, 1);
+        assert_eq!((one.over_budget, one.over_bytes), (2, 0));
     }
 
     #[test]
@@ -5142,7 +5262,7 @@ mod tests {
             }],
         };
         let p = reader.read(&picture, &fake).unwrap();
-        assert!(p.send.is_none());
+        assert!(!p.send);
         assert_eq!(p.failure.map(|f| f.0), Some("Failed"));
         assert_eq!(reader.asked, 0);
     }
@@ -5284,7 +5404,7 @@ mod tests {
                     index: 0,
                 }],
             };
-            sent += usize::from(reader.read(&picture, &part).unwrap().send.is_some());
+            sent += usize::from(reader.read(&picture, &part).unwrap().send);
         }
         assert_eq!(sent, 8);
         assert_eq!(reader.asked, 8);
@@ -5299,6 +5419,123 @@ mod tests {
         // each of its bytes.
         let fake = [&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 4096]].concat();
         assert_eq!(reader.pixels(&fake), Ok(fake.len() as u64));
+    }
+
+    #[test]
+    fn a_gif_is_charged_the_png_it_is_sent_as() {
+        use fluree_doc_model::PictureReader;
+        // Lines of marks, as a capture of text holds, grey speckled so that
+        // the PNG it goes as is larger than the GIF.
+        let img = image::GrayImage::from_fn(600, 200, |x, y| {
+            let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+            let speckle = ((x * 7919 + y * 104_729) % 13) as u8;
+            image::Luma([if ink { 20 + speckle } else { 230 + speckle }])
+        });
+        let mut gif = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        assert_eq!(declined_by_model(&gif, || Some(true)), None);
+        let png = crate::escalate::sent_size(&gif, &mut Default::default()).unwrap();
+        assert!(png > gif.len() as u64, "{png} <= {}", gif.len());
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
+        let mut head = |_: &str| Ok(Vec::new());
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            // Room for the GIF's bytes, not for the PNG's.
+            sent_bytes: MOST_BYTES_SENT_TO_MODEL - png + 1,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let source = fluree_doc_model::MediaSource::Part("word/media/image1.gif".into());
+        let picture = fluree_doc_model::Picture {
+            source: source.clone(),
+            uses: vec![fluree_doc_model::Media {
+                figure: "figure-0-1".into(),
+                source,
+                index: 0,
+            }],
+        };
+        let p = reader.read(&picture, &gif).unwrap();
+        assert!(!p.send);
+        assert_eq!((reader.asked, reader.over_bytes), (0, 1));
+        // With room for the PNG, it is sent, and charged it.
+        reader.sent_bytes = 0;
+        assert!(reader.read(&picture, &gif).unwrap().send);
+        assert_eq!(reader.sent_bytes, png);
+        // Making the PNG was charged to the document and given back.
+        assert_eq!(reader.budget.memory_spent(), 0);
+    }
+
+    #[test]
+    fn a_gif_the_document_has_no_memory_left_to_make_a_png_of_is_not_sent() {
+        use fluree_doc_model::PictureReader;
+        // Lines of marks, as a capture of text holds: the probe sends it.
+        let img = image::GrayImage::from_fn(600, 200, |x, y| {
+            let ink = (y / 4) % 3 == 0 && (x / 3) % 2 == 0;
+            image::Luma([if ink { 20 } else { 230 }])
+        });
+        let mut gif = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        let probe = || fluree_doc_image::looks_like_text(&gif);
+        assert_eq!(declined_by_model(&gif, probe), None);
+        let cfg = TierConfig {
+            escalate: true,
+            ..Default::default()
+        };
+        let mut head = |_: &str| Ok(Vec::new());
+        // What the document has spent leaves less than the 2.9 MB making
+        // a PNG of 600 × 200 pixels may hold.
+        let mut budget = fluree_doc_model::budget::Budget::new(4 << 20, 1 << 20);
+        budget.spend_blocks(2 << 20).unwrap();
+        let mut reader = MediaReader {
+            stem: "report",
+            cfg: &cfg,
+            head: &mut head,
+            given: None,
+            asked: 0,
+            over_budget: 0,
+            sent_bytes: 0,
+            over_bytes: 0,
+            verdicts: HashMap::new(),
+            budget: &mut budget,
+            quiet: true,
+        };
+        let source = fluree_doc_model::MediaSource::Part("word/media/image1.gif".into());
+        let picture = fluree_doc_model::Picture {
+            source: source.clone(),
+            uses: vec![fluree_doc_model::Media {
+                figure: "figure-0-1".into(),
+                source,
+                index: 0,
+            }],
+        };
+        let p = reader.read(&picture, &gif).unwrap();
+        assert!(!p.send);
+        let (why, e) = p.failure.expect("not sent, and why");
+        assert_eq!(
+            why,
+            fluree_doc_model::past_limit_reason(fluree_doc_model::budget::Limit::Memory)
+        );
+        assert!(e.contains("sending it as a PNG"), "{e}");
+        assert_eq!((reader.asked, reader.sent_bytes), (0, 0));
+        // Nothing of the refused PNG stays spent.
+        assert_eq!(reader.budget.memory_spent(), 2 << 20);
     }
 
     #[test]
@@ -5370,7 +5607,7 @@ mod tests {
         // them; it found no text, and the probe keeps the model's call.
         assert_eq!(engine.0.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(p.read.as_ref().is_some_and(Vec::is_empty));
-        assert!(p.send.is_none());
+        assert!(!p.send);
         assert_eq!(p.failure.map(|f| f.0), Some("NotTexty"));
     }
 
@@ -6240,6 +6477,83 @@ mod tests {
         let vetoed = splice(Some(&structure.0));
         assert_eq!(vetoed.len(), 1);
         assert_eq!(vetoed[0].provenance, "rust", "the veto keeps the grid");
+    }
+
+    #[test]
+    fn an_xps_picture_no_model_is_sent_takes_no_place_among_those_sent() {
+        // A JPEG XR picture first, then a part that cannot be read, a JPEG
+        // on a page read already, and a PNG; one picture may be sent.
+        let images = [
+            xps_page(0, "jxr"),
+            xps_page(1, "none"),
+            xps_page(2, "jpeg"),
+            xps_page(3, "png"),
+        ];
+        let pictured: Vec<(usize, &fluree_doc_xps::PageImage)> =
+            images.iter().map(|im| (im.page, im)).collect();
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let image = |im: &fluree_doc_xps::PageImage| match im.part.as_str() {
+            "jxr" => Ok(b"II\xbc\x01 a JPEG XR picture".to_vec()),
+            "jpeg" => Ok(vec![0xFF, 0xD8, 0xFF]),
+            "png" => Ok(png.clone()),
+            _ => Err("no such part".into()),
+        };
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        let mut to_send = |unread: &[usize], max| {
+            let unread = unread.iter().copied().collect();
+            let limits = (max, MOST_BYTES_SENT_TO_MODEL);
+            xps_pages_to_send("doc", &pictured, &unread, &image, limits, &mut budget, true)
+        };
+        let one = to_send(&[0, 1, 3], 1);
+        assert_eq!(one.sent, vec![("p3_full".to_string(), png.clone())]);
+        assert_eq!(one.counted.images, 1);
+        assert_eq!((one.over_budget, one.over_bytes), (0, 0));
+        // No ceiling: each one a model is sent, on a page unread.
+        let all = to_send(&[0, 1, 2, 3], 0);
+        let crops: Vec<&str> = all.sent.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(crops, ["p2_full", "p3_full"]);
+    }
+
+    #[test]
+    fn an_xps_page_that_is_a_gif_is_charged_the_png_it_is_sent_as() {
+        // Speckled, so that the PNG it goes as is larger than the GIF.
+        let img = image::GrayImage::from_fn(600, 200, |x, y| {
+            image::Luma([200 + ((x * 7919 + y * 104_729) % 13) as u8])
+        });
+        let mut gif = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        let png = crate::escalate::sent_size(&gif, &mut Default::default()).unwrap();
+        assert!(png > gif.len() as u64, "{png} <= {}", gif.len());
+        let images = [xps_page(0, "gif")];
+        let pictured = [(0, &images[0])];
+        let unread: std::collections::HashSet<usize> = [0].into();
+        let image = |_: &fluree_doc_xps::PageImage| Ok(gif.clone());
+        let to_send = |most, budget: &mut fluree_doc_model::budget::Budget| {
+            xps_pages_to_send("doc", &pictured, &unread, &image, (0, most), budget, true)
+        };
+        let mut budget = fluree_doc_model::budget::Budget::default();
+        // Room for the GIF's bytes, not for the PNG's.
+        let over = to_send(png - 1, &mut budget);
+        assert_eq!((over.sent.len(), over.over_bytes), (0, 1));
+        let sent = to_send(png, &mut budget);
+        assert_eq!(
+            sent.counted,
+            SentToModel {
+                images: 1,
+                bytes: png
+            }
+        );
+        // Making the PNG was charged to the document and given back.
+        assert_eq!(budget.memory_spent(), 0);
+        // With no memory left to make it, the page is not sent, and takes
+        // no place.
+        let mut spent = fluree_doc_model::budget::Budget::new(1 << 20, 1 << 20);
+        let none = to_send(png, &mut spent);
+        assert!(none.sent.is_empty());
+        assert_eq!(none.counted, SentToModel::default());
     }
 
     #[test]

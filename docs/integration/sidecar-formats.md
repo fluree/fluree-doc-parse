@@ -32,8 +32,8 @@ own, a cover's title drawn in outlines (no text layer) or a caption that
 repeats the screen's name.
 
 An image a document places in its flow (a DOCX, an XLSX, a PPTX or
-`.ppt`, an OpenDocument file, an EPUB, an e-mail; an XPS document's
-picture no crop of its page is cut from) has no page of its own: its
+`.ppt`, an OpenDocument file, an EPUB, a web archive, an e-mail; an XPS
+document's picture no crop of its page is cut from) has no page of its own: its
 crop name is `m{n}` (`m{n}_{k}` for a figure's later images), the name
 `render-routed` gives its crop, `{stem}_m{n}.png`. Its reading is read as a
 whole page's is, its headings read as paragraphs as a pasted screen's are,
@@ -174,8 +174,8 @@ what `render-routed` draws. Any resolution works: `width` and `height` scale
 the reading onto the crop, so an engine may read the same crop rendered
 finer, as `render-routed --stored-resolution` renders it. The image embedded
 in the page is not that crop: it may cover only part of the page, and a
-region crop includes its margin. For a bare image (PNG, JPEG, TIFF) the page
-is the image, so its `full` crop is the image itself, turned upright by its
+region crop includes its margin. For a bare image (PNG, JPEG, TIFF, GIF, BMP,
+WebP) the page is the image, so its `full` crop is the image itself, turned upright by its
 EXIF orientation, one pixel per unit. On a page turned to read upright
 (`/Rotate`, or text drawn sideways), a region crop is cut where the region
 shows on the page as displayed, which is where this mapping places it.

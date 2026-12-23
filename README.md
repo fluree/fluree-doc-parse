@@ -196,8 +196,8 @@ Full documentation is in [`docs/`](docs/README.md) — an mdBook, so
 - `crates/fluree-doc-csv` — CSV and TSV reader
 - `crates/fluree-doc-transcript` — WebVTT and SubRip transcript reader
 - `crates/fluree-doc-vision` — reading pixels: the OCR word format shared by the readers of images
-- `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF) read by OCR as one-page documents
-- `crates/fluree-doc-email` — email reader (`.eml`, `.msg`)
+- `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF, GIF, BMP, WebP) read by OCR as one-page documents
+- `crates/fluree-doc-email` — email reader (`.eml`, `.msg`, `winmail.dat`), and web archives (`.mht`)
 - `crates/fluree-doc-record` — records: XML, JSON and AXF media assets,
   decoded into fields and tables, read by a reading plan
 - `crates/fluree-doc-pdf` — extraction, layout, routing, arbitration

@@ -42,8 +42,9 @@ pub struct Reading {
     pub notes: Notes,
     /// What the file holds and its reader leaves out, named (a Word
     /// 97-2003 document's headers and footers or text boxes, where their
-    /// list of stories does not read), rather than lost without a word.
-    pub left_out: Vec<&'static str>,
+    /// list of stories does not read; the pages of a web archive none it
+    /// shows opens, each by its address), rather than lost without a word.
+    pub left_out: Vec<String>,
 }
 
 /// What came of the images a document places in its flow.
@@ -64,7 +65,8 @@ pub struct ImagesRead {
 }
 
 /// What reads the images a DOCX, an XLSX, a PowerPoint deck (PPTX or
-/// 97-2003), an OpenDocument file or an EPUB places in its flow (a pasted
+/// 97-2003), an OpenDocument file, an EPUB or a web archive places in its flow (a
+/// pasted
 /// screenshot, a scanned page in a workbook): OCR, a model, readings
 /// someone already has. The reader of the document opens it once, and
 /// hands this its pictures with two ways to get at their bytes, and what
@@ -212,11 +214,11 @@ pub fn read_any(data: Vec<u8>, hint: &Hint, options: &Options) -> Result<Reading
 ///
 /// Reads every format [`Kind::is_read_here`] holds: Markdown, plain text
 /// (as Markdown where it reads as Markdown), HTML, DOCX, PPTX, XLSX, CSV
-/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB
-/// and transcripts. Their elements carry no geometry. A PDF, an XPS
-/// document, an image, an e-mail and a recording (`fluree-doc-media`, read
-/// with a model) are [`ReadError::OwnReader`]; a format
-/// no reader reads is [`ReadError::Unsupported`], with [`refusal`]'s reason.
+/// and TSV, the 97-2003 Office formats, `.xlsb`, OpenDocument, RTF, EPUB,
+/// web archives and transcripts. Their elements carry no geometry. A PDF,
+/// an XPS document, an image, an e-mail and a recording (`fluree-doc-media`,
+/// read with a model) are [`ReadError::OwnReader`]; a format no reader reads
+/// is [`ReadError::Unsupported`], with [`refusal`]'s reason.
 ///
 /// Read within the thread's budget, as every reader is: a caller converting
 /// to an output lighter than DoCO says so around the call
@@ -314,6 +316,8 @@ pub fn read_with(
         // A book: its spine's pages in reading order, each read as a web
         // page is.
         Kind::Epub => read_epub(&data, images)?,
+        // A web page saved with what it draws, in one file.
+        Kind::Mhtml => read_mhtml(&data, images)?,
         // A Word 97-2003 document's text, through its piece table, and
         // what its summary information declares.
         Kind::Doc => {
@@ -321,7 +325,7 @@ pub fn read_with(
             Reading {
                 elements: read.elements,
                 notes: declared(read.info),
-                left_out: read.left_out,
+                left_out: read.left_out.into_iter().map(String::from).collect(),
             }
         }
         // An Excel 97-2003 workbook, laid out as an XLSX one is.
@@ -342,10 +346,25 @@ pub fn read_with(
     Ok(read)
 }
 
-/// Read the pictures `media` names in the opened package `pkg` with
-/// `images`, within what the document left of `budget`, and place the text
-/// read after the figures drawing them in `elements`.
+/// Read the pictures `media` names with `images`, within what the document
+/// left of `budget`, and place the text read after the figures drawing them
+/// in `elements`. `head` gives the first bytes of one by its part, `bytes`
+/// all of them.
 fn read_placed(
+    media: Vec<Media>,
+    elements: &mut Vec<Element>,
+    images: &mut dyn ImagesReader,
+    head: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    bytes: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    budget: &mut Budget,
+) -> ImagesRead {
+    let mut read = images.read(media, head, bytes, budget);
+    fluree_doc_image::place_after_figures(elements, std::mem::take(&mut read.read));
+    read
+}
+
+/// [`read_placed`] of the pictures the opened package `pkg` holds.
+fn read_packaged(
     pkg: fluree_doc_ooxml::Package<'_>,
     media: Vec<Media>,
     elements: &mut Vec<Element>,
@@ -353,14 +372,14 @@ fn read_placed(
     budget: &mut Budget,
 ) -> ImagesRead {
     let pkg = std::cell::RefCell::new(pkg);
-    let mut read = images.read(
+    read_placed(
         media,
+        elements,
+        images,
         &mut |part| fluree_doc_ooxml::read_media_head(&mut pkg.borrow_mut(), part),
         &mut |part| fluree_doc_ooxml::read_media(&mut pkg.borrow_mut(), part),
         budget,
-    );
-    fluree_doc_image::place_after_figures(elements, std::mem::take(&mut read.read));
-    read
+    )
 }
 
 /// A DOCX: its body, header, footer and notes, the images placed in its
@@ -381,7 +400,7 @@ fn read_docx(
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_docx::parse_package_within(&mut pkg, &docx, &mut budget).map_err(reader)?;
-    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
+    let media = read_packaged(pkg, media, &mut elements, images, &mut budget);
     // The page header and footer are read into the text, marked as what
     // they are; their lines are also the running text a PDF's identity
     // block is kept in, so a graph finds a document's identity in one place
@@ -419,7 +438,7 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_xlsx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
-    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
+    let media = read_packaged(pkg, media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -441,7 +460,7 @@ fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let (mut elements, info, media) =
         fluree_doc_pptx::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
-    let media = read_placed(pkg, media, &mut elements, images, &mut budget);
+    let media = read_packaged(pkg, media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -466,7 +485,7 @@ fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
     let odf =
         fluree_doc_odf::parse_package_within(&mut pkg, format, &mut budget).map_err(reader)?;
     let mut elements = odf.elements;
-    let media = read_placed(pkg, odf.media, &mut elements, images, &mut budget);
+    let media = read_packaged(pkg, odf.media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -488,7 +507,7 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     let mut budget = Budget::default();
     let book = fluree_doc_epub::parse_package_within(&mut pkg, &mut budget).map_err(reader)?;
     let mut elements = book.elements;
-    let media = read_placed(pkg, book.media, &mut elements, images, &mut budget);
+    let media = read_packaged(pkg, book.media, &mut elements, images, &mut budget);
     Ok(Reading {
         elements,
         notes: Notes {
@@ -497,7 +516,34 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
             info: book.info,
             ..Default::default()
         },
-        left_out: book.left_out,
+        left_out: book.left_out.into_iter().map(String::from).collect(),
+    })
+}
+
+/// A web archive: its page, or the pages its frames show, each read as a
+/// web page is. An image a page draws that the archive holds is read as a
+/// DOCX's picture is, its text placed after its figure.
+fn read_mhtml(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadError> {
+    let mut budget = Budget::default();
+    let mut read = fluree_doc_email::mhtml::parse_within(data, &mut budget).map_err(reader)?;
+    let mut elements = std::mem::take(&mut read.elements);
+    let media = read_placed(
+        std::mem::take(&mut read.media),
+        &mut elements,
+        images,
+        &mut |part| read.media_head(part, fluree_doc_pdf::image::Format::SNIFFED),
+        &mut |part| read.media_bytes(part),
+        &mut budget,
+    );
+    Ok(Reading {
+        elements,
+        notes: Notes {
+            unread_images: media.unread,
+            ocr: media.ocr,
+            info: read.info,
+            ..Default::default()
+        },
+        left_out: read.left_out,
     })
 }
 
@@ -517,13 +563,14 @@ fn read_ppt(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
             .as_ref()
             .map_err(Clone::clone)
     };
-    let media = images.read(
+    let media = read_placed(
         media,
+        &mut elements,
+        images,
         &mut |part| opened()?.head(part, fluree_doc_pdf::image::Format::SNIFFED),
         &mut |part| opened()?.read(part),
         &mut budget,
     );
-    fluree_doc_image::place_after_figures(&mut elements, media.read);
     Ok(Reading {
         elements,
         notes: Notes {

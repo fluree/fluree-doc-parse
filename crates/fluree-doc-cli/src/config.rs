@@ -476,12 +476,37 @@ pub fn load() -> Result<Loaded, String> {
         });
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let config = toml::from_str(&text)
+        .map_err(|e: toml::de::Error| toml_error(path.display(), &text, e.message(), e.span()))?;
     Ok(Loaded {
         path,
         exists: true,
         config,
     })
+}
+
+/// Where a config file's TOML does not read, and why, on one line:
+/// `path: line 3, column 7: message`.
+///
+/// Not the parser's own message, which is several lines that quote the
+/// line at fault: every message fdoc writes to a terminal is one line,
+/// escaped whole (`crate::term`), and a config found walking up from the
+/// working directory may be a file someone else wrote.
+fn toml_error(
+    path: impl std::fmt::Display,
+    text: &str,
+    message: &str,
+    span: Option<std::ops::Range<usize>>,
+) -> String {
+    let message = message.trim_end();
+    match span.and_then(|s| text.get(..s.start)) {
+        Some(before) => {
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            format!("{path}: line {line}, column {column}: {message}")
+        }
+        None => format!("{path}: {message}"),
+    }
 }
 
 /// The config file in effect, if one exists: nearest `.fdoc/` walking up from
@@ -535,9 +560,9 @@ pub fn set(path: &Path, key: &str, value: Value) -> Result<(), String> {
     use toml_edit::{DocumentMut, Item};
 
     let mut doc: DocumentMut = match fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|e| format!("{}: {e}", path.display()))?,
+        Ok(text) => text.parse().map_err(|e: toml_edit::TomlError| {
+            toml_error(path.display(), &text, e.message(), e.span())
+        })?,
         Err(_) => DocumentMut::new(),
     };
     let parts: Vec<&str> = key.split('.').collect();
@@ -563,7 +588,10 @@ pub fn set(path: &Path, key: &str, value: Value) -> Result<(), String> {
     // A value the config would not load with is refused, the file left as
     // it was: written, it would stop every run that reads the config.
     let text = doc.to_string();
-    toml::from_str::<Config>(&text).map_err(|e| format!("{key} not set: {e}"))?;
+    // Why alone: a line and column would be in the text as edited, which
+    // is not the file, and the key is what the user gave.
+    toml::from_str::<Config>(&text)
+        .map_err(|e| format!("{key} not set: {}", e.message().trim_end()))?;
     write(path, &text)
 }
 
@@ -718,6 +746,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_config_that_does_not_read_is_said_in_one_line_with_where() {
+        let text = "[escalation]\nprovider = \"gemini\nmodel = 1\n";
+        let e = toml::from_str::<Config>(text).unwrap_err();
+        let why = toml_error("cfg.toml", text, e.message(), e.span());
+        assert!(why.starts_with("cfg.toml: line 2, column "), "{why}");
+        assert!(!why.contains('\n'), "{why}");
+        // A value of the wrong type, the TOML itself fine.
+        let text = "[escalation]\non_column_doubt = \"yes\"\n";
+        let e = toml::from_str::<Config>(text).unwrap_err();
+        let why = toml_error("cfg.toml", text, e.message(), e.span());
+        assert!(why.starts_with("cfg.toml: line 2, column 19: "), "{why}");
+        assert!(!why.contains('\n'), "{why}");
+        assert_eq!(toml_error("cfg.toml", "", "bad\n", None), "cfg.toml: bad");
+    }
+
+    #[test]
     fn the_per_user_path_is_under_a_home_and_named_for_the_tool() {
         // $FDOC_HOME wins outright; without it the platform's own location is
         // used, which must at least be absolute and ours.
@@ -836,6 +880,24 @@ mod tests {
         assert!(!c.escalation.on_column_doubt);
         let c: Config = toml::from_str("[escalation]\non_column_doubt = true\n").unwrap();
         assert!(c.escalation.on_column_doubt);
+    }
+
+    #[test]
+    fn a_value_the_config_would_not_read_with_is_refused_by_its_key() {
+        let tmp = std::env::temp_dir().join(format!("fdoc-cfg-refused-{}", std::process::id()));
+        let path = tmp.join(CONFIG_FILE);
+        let _ = fs::remove_dir_all(&tmp);
+        let e = set(
+            &path,
+            "escalation.on_column_doubt",
+            Value::Str("yes".into()),
+        )
+        .unwrap_err();
+        // No line or column: they would be in the text as edited, not the file.
+        assert!(e.starts_with("escalation.on_column_doubt not set: "), "{e}");
+        assert!(!e.contains("line ") && !e.contains('\n'), "{e}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

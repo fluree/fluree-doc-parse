@@ -35,6 +35,12 @@ exclude = ["spike/hayro-spike", "vendor/oar-ocr-core"]
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
+# The minimum supported Rust version: the oldest compiler the crates build
+# on, checked by the `msrv` job of .github/workflows/ci.yml (which names the
+# same release). Distinct from rust-toolchain.toml, the newer toolchain this
+# repository builds and lints with. docs/contributing/dev-setup.md says how
+# to move it.
+rust-version = "1.97"
 license = "Apache-2.0"
 repository = "https://github.com/fluree/fluree-doc-parse"
 

@@ -2,6 +2,7 @@
 name = "fluree-doc-rtf"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Rich Text Format (.rtf) to Fluree document elements (DoCO-typed)"

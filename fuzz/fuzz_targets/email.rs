@@ -1,4 +1,4 @@
-//! An e-mail (`.eml` or `.msg`), and the files it carries, read down
+//! An e-mail (`.eml`, `.msg` or `winmail.dat`), and the files it carries, read down
 //! through attached messages as `convert --parse-attachments` reads them:
 //! each attachment converted by the reader `convert` hands it to, within
 //! what the message leaves of the budget, with no OCR and no model, its

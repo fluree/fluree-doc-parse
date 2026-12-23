@@ -336,12 +336,12 @@ fn a_described_figure_and_a_timeline_read_back_as_written() {
         item("A point.", 0),
         Element::description("A photograph.", None, "vlm"),
         Element {
-            time: Some(TimeSpan::new(0, 72_250)),
+            time: Some(Box::new(TimeSpan::new(0, 72_250))),
             ..Element::description("A woman at a lectern.", None, "vlm")
         },
         said,
         Element {
-            time: Some(TimeSpan::new(65_000, 65_000)),
+            time: Some(Box::new(TimeSpan::new(65_000, 65_000))),
             on_screen: true,
             ..el("doco:Paragraph", "Q3 RESULTS")
         },
@@ -366,6 +366,7 @@ fn a_description_of_any_words_reads_back_as_written_wherever_it_falls() {
         "---",
         "Line one\\\nline two",
         "<!-- a comment -->",
+        "A chart.\r\nIt rises.\rThen falls.",
         "\"Quoted\" 'words' & </p>",
     ];
     let figure = Element {
@@ -377,13 +378,15 @@ fn a_description_of_any_words_reads_back_as_written_wherever_it_falls() {
     for answer in answers {
         let described = Element::description(answer, Some("figure-0-1".into()), "vlm");
         let timed = Element {
-            time: Some(TimeSpan::new(0, 72_250)),
+            time: Some(Box::new(TimeSpan::new(0, 72_250))),
             ..Element::description(answer, None, "vlm")
         };
         let shown = Element {
-            time: Some(TimeSpan::new(65_000, 65_000)),
+            time: Some(Box::new(TimeSpan::new(65_000, 65_000))),
             on_screen: true,
-            ..el("doco:Paragraph", answer)
+            // The lines a reader hands over, as `Element::description`
+            // makes a model's.
+            ..el("doco:Paragraph", &described.text)
         };
         let noted = |e: &Element| Element {
             notes_for: Some(0),
