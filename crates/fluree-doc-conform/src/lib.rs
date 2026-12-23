@@ -447,6 +447,9 @@ impl Table {
             sub_headers.extend(p.e.sub_headers.iter().flatten().filter_map(shift));
             restated.extend(p.e.restated_headers.iter().flatten().filter_map(shift));
             let h = p.e.header_rows.unwrap_or(0);
+            // `r` is the row of the part: it also says whether the row is a
+            // header and indexes the flat merge masks (`r * w + c`).
+            #[allow(clippy::needless_range_loop)]
             for r in p.skip..n {
                 let mut row = p.rows[r].clone();
                 row.resize(cols, String::new());

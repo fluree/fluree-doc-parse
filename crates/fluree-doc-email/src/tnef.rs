@@ -588,7 +588,7 @@ pub(crate) mod tests {
                 continue;
             };
             if name == "__properties_version1.0" {
-                for rec in bytes[header_len.min(bytes.len())..].chunks_exact(16) {
+                for rec in bytes[header_len.min(bytes.len())..].as_chunks::<16>().0 {
                     // Not a named one, whose name the list would hold.
                     if u16::from_le_bytes([rec[2], rec[3]]) >= 0x8000 {
                         continue;

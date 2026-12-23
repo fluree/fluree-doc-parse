@@ -1,8 +1,6 @@
-use clap::Parser;
-use fluree_doc_cli::cli::Cli;
-use fluree_doc_cli::commands;
+// As in the library: only its `term` module writes to a terminal.
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 fn main() {
-    let cli = Cli::parse();
-    std::process::exit(commands::run(cli));
+    std::process::exit(fluree_doc_cli::fdoc_main());
 }

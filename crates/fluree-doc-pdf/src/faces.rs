@@ -411,7 +411,7 @@ fn collection_texts(source: &CidSource<'_>) -> HashMap<u32, String> {
             let Ok(data) = map.decoded() else {
                 return texts;
             };
-            for (cid, pair) in data.chunks_exact(2).enumerate() {
+            for (cid, pair) in data.as_chunks::<2>().0.iter().enumerate() {
                 let gid = u32::from(u16::from_be_bytes([pair[0], pair[1]]));
                 if gid != 0 {
                     cids.push((gid, cid as u32));
@@ -1394,12 +1394,11 @@ mod tests {
                  /DW 500 /CIDToGIDMap /Identity /FontDescriptor 7 0 R >>"
             )
             .into_bytes(),
-            format!(
-                "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 \
+            "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 \
                  /FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
                  /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>"
-            )
-            .into_bytes(),
+                .to_string()
+                .into_bytes(),
             stream("", cmap.as_bytes()),
             stream(&format!(" /Length1 {}", program.len()), &program),
         ];
