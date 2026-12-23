@@ -687,8 +687,9 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 #   deterministic  the document alone; nothing leaves the machine (default)
 #   ocr            and the built-in OCR engine, on pages and regions whose
 #                  text is pixels; needs [ocr] models
-#   vlm            and a model reader, for what OCR cannot do; needs [ocr]
-#                  models and a provider below
+#   vlm            and a model reader, for what OCR cannot do and for audio
+#                  and video; needs [ocr] models (not for recordings alone)
+#                  and a provider below
 # `--mode` and FDOC_MODE override it per run.
 # mode = "deterministic"
 

@@ -81,8 +81,8 @@ fdoc convert scan.pdf --mode vlm                       # with the config set up
 fdoc convert scan.pdf --no-escalate                    # never a model call
 ```
 
-A recording is read with the configured model whatever the mode, as it has
-no other reading; see [Audio and video](../inputs/audio-video.md#without-a-model).
+A recording (audio or video) has no reading but a model's: it is read with
+`--mode vlm`, and refused in the other modes, which send nothing; see [Audio and video](../inputs/audio-video.md#without-a-model).
 
 A mode whose needs are not met stops the run and says what to set; `-v`
 prints the mode and where it came from. `--tier-results` takes precedence over

@@ -45,9 +45,10 @@ pub(crate) fn read_image(
 
 /// How long a recording's reading may take, its answer read whole: ten
 /// minutes. The model listens to the whole recording and writes its
-/// transcript, tens of thousands of tokens for an hour of talk, and a
-/// request given up and made again is paid for again, so the bound is
-/// set well past the slowest reading rather than near an image's.
+/// transcript, tens of thousands of tokens for an hour of talk. A request
+/// given up may be paid for all the same, so the bound is set well past
+/// the slowest reading rather than near an image's, and one that reaches
+/// it is not made again.
 const MEDIA_TIMEOUT_SECS: u64 = 600;
 
 /// The configured model, as `fluree-doc-media` asks one: the recording sent
@@ -93,6 +94,7 @@ impl fluree_doc_media::Model for MediaReader {
                 schema: Some(&request.schema),
                 max_output_tokens: request.max_output_tokens,
                 timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
+                resend_late: false,
             })?
             .ok_or_else(|| "the model answered nothing".into())
     }

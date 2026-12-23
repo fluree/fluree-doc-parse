@@ -1027,9 +1027,9 @@ fn read_source(
 }
 
 /// Where a recording's reading comes from: the model's answer read from a
-/// file, or the configured model called, whatever the mode, since a
-/// recording has no reading without a model; or why neither can be had,
-/// in words that say what to set.
+/// file, or the configured model called, in mode `vlm` alone: a recording
+/// has no reading without a model, and the other modes send nothing. Or why
+/// neither can be had, in words that say what to set.
 enum MediaAnswer<'c> {
     File(&'c Path),
     Call,
@@ -1048,19 +1048,26 @@ fn media_answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<MediaAnsw
         ));
     }
     match cfg.config.missing() {
-        None => Ok(MediaAnswer::Call),
+        None if cfg.escalate => Ok(MediaAnswer::Call),
+        // `--mode vlm` comes first: a long reason is cut in its middle where
+        // it is said of an e-mail's attachment.
+        None => Err(format!(
+            "a recording is read only with `--mode vlm`, by the configured multimodal model, and \
+             mode {} sends nothing: give it, {ANSWER}",
+            cfg.mode
+        )),
         Some(why) => Err(format!(
-            "a recording is read by a multimodal model, which hears its speech and sees its \
-             pictures, and none is configured ({why}): run `fdoc config gemini --credentials \
-             <key.json>` (Vertex AI) or `--api-key-file <file>` (the Gemini API), {ANSWER}"
+            "a recording is read with `--mode vlm`, by a multimodal model, and none is \
+             configured ({why}): run `fdoc config gemini --credentials <key.json>` (Vertex AI) \
+             or `--api-key-file <file>` (the Gemini API), {ANSWER}"
         )),
     }
 }
 
 /// An audio or video recording, read by one call to a multimodal model:
 /// its container read (`fluree_doc_media::probe`), the request the engine
-/// makes for it, the answer from the configured model, called in any mode,
-/// or from `<stem>_media.json` in `--tier-results`, placed on one timeline.
+/// makes for it, the answer from the configured model, in mode `vlm`, or
+/// from `<stem>_media.json` in `--tier-results`, placed on one timeline.
 fn convert_media(
     data: &[u8],
     src: &Source,
@@ -3310,8 +3317,7 @@ fn render(
 /// `convert` reads them, deterministically, each format written from them
 /// and read back.
 pub(crate) fn conform_report(path: &Path) -> Result<String, String> {
-    // Read deterministically: never a paid call, not even for a recording,
-    // which a model would otherwise be called for in any mode.
+    // Read deterministically: never a paid call.
     let args = ConvertArgs {
         no_escalate: true,
         ..super::compat(path.to_path_buf(), Format::Conform)

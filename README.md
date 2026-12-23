@@ -13,7 +13,7 @@ building on the one before:
 |---|---|---|---|---|
 | `deterministic` (default) | the document's own text, layout, tables and headings | nothing | 0.923475 | **0.0069** (CPU) |
 | `ocr` | the built-in OCR engine, for text set as pixels | the OCR assets | 0.948890 | 0.356 (CPU) |
-| `vlm` | a model reader, for the pages and regions OCR cannot settle | the OCR assets and a model reader | **0.953445** | 1.086 |
+| `vlm` | a model reader, for the pages and regions OCR cannot settle, and for audio and video | the OCR assets and a model reader | **0.953445** | 1.086 |
 
 In `deterministic` and `ocr`, nothing leaves the machine.
 

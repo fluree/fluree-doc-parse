@@ -101,7 +101,7 @@ struct Entry {
 /// dropped.
 pub fn parse_time(v: &Value) -> Option<u64> {
     if let Some(n) = v.as_f64() {
-        return (n.is_finite() && n >= 0.0 && n < 1e12).then(|| (n * 1000.0).round() as u64);
+        return (n.is_finite() && (0.0..1e12).contains(&n)).then(|| (n * 1000.0).round() as u64);
     }
     let s = v.as_str()?.trim();
     let s = s

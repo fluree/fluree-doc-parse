@@ -26,7 +26,7 @@ pub enum Mode {
     Deterministic,
     /// And the built-in OCR engine on pages and regions whose text is pixels.
     Ocr,
-    /// And a model reader, for what OCR cannot do.
+    /// And a model reader, for what OCR cannot do and for audio and video.
     Vlm,
 }
 
@@ -49,7 +49,7 @@ impl Mode {
                 "The document alone: no OCR, no model; nothing leaves the machine"
             }
             Mode::Ocr => "And the built-in OCR engine on pages and regions whose text is pixels",
-            Mode::Vlm => "And a model reader, for what OCR cannot do",
+            Mode::Vlm => "And a model reader, for what OCR cannot do and for audio and video",
         }
     }
 }

@@ -525,10 +525,11 @@ pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
             return false;
         }
         if input.is_dir() {
-            if !records_in(input, true).is_empty() {
-                return false;
+            // A directory that does not list is said by the run itself.
+            match (records_in(input, true), sources_in(input)) {
+                (Ok(records), Ok(sources)) if records.is_empty() => files.extend(sources),
+                _ => return false,
             }
-            files.extend(sources_in(input));
         } else {
             files.push(input.clone());
         }

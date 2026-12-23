@@ -1,8 +1,8 @@
 # Audio and video
 
 ```bash
-fdoc convert talk.mp3 -f md                     # Gemini configured: `fdoc config gemini`
-fdoc convert demo.mp4 -f doco --describe-shots
+fdoc convert talk.mp3 --mode vlm -f md          # Gemini configured: `fdoc config gemini`
+fdoc convert demo.mp4 --mode vlm -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
 ```
 
@@ -11,8 +11,10 @@ speech and sees its pictures. The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
 call and decodes no sample. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
-gemini`](../cli/config.md)), in any mode: there is no other reading of a
-recording to fall back on. Both services are sent the same request, and the
+gemini`](../cli/config.md)) in [mode](../getting-started/modes.md) `vlm`
+alone: the other modes send nothing, and there is no other reading of a
+recording to fall back on, so they refuse it. `fdoc config gemini` writes
+`mode = "vlm"`, which spares the flag. Both services are sent the same request, and the
 limits below hold for both.
 
 ## Formats
@@ -166,15 +168,22 @@ configured.
 
 ## Without a model
 
-There is no deterministic reading of a recording, so the configured model
-is called for it **in any mode**, `deterministic` included, without `--mode
-vlm`: a recording is never read short, only read or refused. Without a
-provider configured, or with `--no-escalate`, the conversion fails and says
-what to set, unless the model's answer is given with `--tier-results DIR`
-(the file `DIR/<stem>_media.json`, the JSON the model answers). A run of
-recordings alone builds on no OCR: `--tier-results` raises it to `vlm`
-without asking for the OCR assets, which a run with any other document still
-needs.
+There is no deterministic reading of a recording: it is never read short,
+only read or refused. It is sent to the configured model in mode `vlm`, and
+in no other: `deterministic` (the mode of a run that names none) and `ocr`
+send nothing. In those, without a provider configured, or with
+`--no-escalate`, the conversion fails and says what to set, unless the
+model's answer is given with `--tier-results DIR` (the file
+`DIR/<stem>_media.json`, the JSON the model answers). In a folder, each
+recording is refused so, the other files are converted, and the run exits 1.
+
+A run of recordings alone builds on no OCR: neither `--mode vlm` nor
+`--tier-results`, which raises it to `vlm`, asks for the OCR assets. A run
+with any other document in it, a folder or an e-mail, still needs them.
+
+A request not answered in ten minutes is given up and not sent again, as the
+service may bill it all the same; one refused before it was read (no
+connection, a rate limit, a 5xx status) is made again, four times in all.
 
 An e-mail's recording attachment is converted with `--parse-attachments`
 by the same rules; where no model reads it, the message is converted and

@@ -1092,11 +1092,34 @@ MEDIA_ANSWERS = [
 ]
 
 
+def damaged_clock() -> bytes:
+    """A transport stream of seven packets whose first clock reference is at
+    the top of its base with an extension of 511, past the 299 it counts to,
+    and whose last is zero."""
+
+    def packet(pid: int, payload: bytes = b"", clock: bytes | None = None) -> bytes:
+        head = bytes([0x47, 0x40 | pid >> 8, pid & 0xFF, 0x10 if clock is None else 0x30])
+        return (head + (b"" if clock is None else b"\x07\x10" + clock) + payload).ljust(188, b"\xff")
+
+    def table(kind: int, body: bytes) -> bytes:
+        return bytes([0, kind, 0xB0, len(body) + 9, 0, 1, 0xC1, 0, 0]) + body + bytes(4)
+
+    streams = bytes([0xE1, 0x01, 0xF0, 0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00])
+    return b"".join([
+        packet(0, table(0, bytes([0, 1, 0xE1, 0x00]))),
+        packet(0x100, table(2, streams)),
+        packet(0x101, clock=b"\xff" * 6),
+        *[packet(0x101)] * 3,
+        packet(0x101, clock=bytes(6)),
+    ])
+
+
 def media() -> list[tuple[str, bytes]]:
     """The media target's seeds: each committed recording (`fluree-doc-media`'s
     fixtures, made by ffmpeg from synthetic sources) after a 0, read as a
     recording, and model answers after an odd byte, placed."""
     out = [(f.name, b"\0" + f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    out.append(("damaged_clock.ts", b"\0" + damaged_clock()))
     out += [(name, bytes([pick]) + data) for name, pick, data in MEDIA_ANSWERS]
     return out
 
