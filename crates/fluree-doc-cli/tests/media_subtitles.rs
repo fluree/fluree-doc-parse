@@ -1168,18 +1168,21 @@ fn whisper_tells_the_language_that_chooses_the_subtitles_and_hears_the_rest() {
     assert!(out.contains("Le port ouvre"), "{out}");
     assert!(!err.contains("as Whisper hears it"), "{err}");
     // No model is configured, so the speech itself is Whisper's to hear.
-    let (out, _) = ok(&convert(
+    let whole = ["--whisper-model", &model, "-f", "doco"];
+    let whole = [&whole[..], &["--transcript", "model"]].concat();
+    let (out, err) = ok(&convert(&d, &file, &whole));
+    // The language it is heard in is a guess, which is said; one given is not.
+    let guess = "heard in en to its end";
+    assert!(
+        err.contains(guess) && err.contains("--whisper-language"),
+        "{err}"
+    );
+    let (_, err) = ok(&convert(
         &d,
         &file,
-        &[
-            "--whisper-model",
-            &model,
-            "-f",
-            "doco",
-            "--transcript",
-            "model",
-        ],
+        &[&whole[..], &["--whisper-language", "en"]].concat(),
     ));
+    assert!(!err.contains(guess), "{err}");
     assert!(out.contains("\"engine\": \"whisper\""), "{out}");
     assert!(out.contains("\"decoder\": \"ffmpeg "), "{out}");
     assert!(out.contains("noon"), "{out}");

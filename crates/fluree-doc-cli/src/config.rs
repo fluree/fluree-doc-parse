@@ -845,8 +845,8 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 
 # What hears a recording's speech: "model" (the provider below) or
 # "whisper" (on this machine, nothing sent; a build with the `whisper`
-# feature). Unset: the model where one is configured, else Whisper where
-# [whisper] model is set. `--transcribe` and FDOC_TRANSCRIBE override it.
+# feature). Unset: the model where one is configured, in mode vlm, else
+# Whisper where [whisper] model is set. `--transcribe` and FDOC_TRANSCRIBE override it.
 # transcribe = "model"
 
 [escalation]

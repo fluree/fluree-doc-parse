@@ -337,12 +337,18 @@ pub(crate) fn hear(
     let started = std::time::Instant::now();
     let reading =
         fluree_doc_media::hear::hear(data, hearing, &options, engine).map_err(|e| e.to_string())?;
+    let heard_in = reading.notes.transcriptions[0].language.as_deref();
     if !quiet {
         for w in to_say(&reading.notes.warnings, cut_short) {
             say!("note: {stem}: {w}");
         }
         if reading.elements.is_empty() {
             say!("note: {stem}: Whisper heard no speech");
+        } else if let Some(l) = told_language(heard_in, settings, engine) {
+            say!(
+                "note: {stem}: heard in {l} to its end, the language Whisper tells from its \
+                 opening; --whisper-language CODE says another"
+            );
         }
     }
     if verbose {
@@ -357,6 +363,21 @@ pub(crate) fn hear(
         );
     }
     Ok(reading)
+}
+
+/// The language a recording was `heard` in, where `engine` told it itself: a guess from the opening kept for the whole recording. A wrong one
+/// gives fluent sentences nobody said, and no error. A model of English alone
+/// guesses none.
+fn told_language<'r>(
+    heard: Option<&'r str>,
+    settings: &WhisperSettings,
+    engine: &dyn fluree_doc_speech::SpeechEngine,
+) -> Option<&'r str> {
+    let given = |l: &str| !matches!(l.trim(), "" | "auto");
+    if settings.language.as_deref().is_some_and(given) || engine.knows("fr").is_err() {
+        return None;
+    }
+    heard
 }
 
 /// The language Whisper tells the speech of `data` to be in, from its first
@@ -411,6 +432,46 @@ mod tests {
             );
         }
         assert_eq!(to_say(&noted(&[h::SOUND_DAMAGED]), false).len(), 1);
+    }
+
+    /// Of a model that hears English alone, or of any language.
+    struct Model {
+        english: bool,
+    }
+
+    impl fluree_doc_speech::SpeechEngine for Model {
+        fn name(&self) -> &str {
+            "whisper"
+        }
+        fn knows(&self, language: &str) -> Result<(), String> {
+            match self.english && language != "en" {
+                true => Err("English only".into()),
+                false => Ok(()),
+            }
+        }
+        fn hear(&self, _: &[f32], _: Option<&str>) -> Result<fluree_doc_speech::Heard, String> {
+            unreachable!("heard already")
+        }
+    }
+
+    #[test]
+    fn the_language_whisper_tells_is_said_and_one_it_is_given_is_not() {
+        let told = |language: Option<&str>, english| {
+            let settings = WhisperSettings {
+                model: "/m/a.bin".into(),
+                vad: None,
+                language: language.map(String::from),
+                threads: None,
+                beam_size: None,
+                max_minutes: 1,
+            };
+            told_language(Some("en"), &settings, &Model { english }).map(String::from)
+        };
+        for unsaid in [None, Some("auto"), Some("")] {
+            assert_eq!(told(unsaid, false).as_deref(), Some("en"), "{unsaid:?}");
+        }
+        assert_eq!(told(Some("en"), false), None);
+        assert_eq!(told(None, true), None);
     }
 
     const PROVIDER: &str =

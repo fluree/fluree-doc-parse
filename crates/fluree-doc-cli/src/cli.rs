@@ -446,8 +446,8 @@ pub struct ConvertArgs {
     /// What hears a recording's speech: `model` (the configured model) or
     /// `whisper` (Whisper, on this machine) [env: FDOC_TRANSCRIBE]
     ///
-    /// Unset, the model hears it where one is configured, and Whisper
-    /// where none is (or with --no-escalate) and a Whisper model is set.
+    /// Unset, the model hears it where one is configured and called, with
+    /// --mode vlm, and Whisper elsewhere where a Whisper model is set.
     /// Whisper sends nothing anywhere, names no speaker and describes no
     /// shot; --on-screen has the text a video shows read beside it by OCR.
     /// Needs a build with the `whisper` feature. Overrides `transcribe` in the config.
@@ -465,6 +465,9 @@ pub struct ConvertArgs {
 
     /// The language Whisper hears, an ISO 639-1 code (`en`, `fr`), or
     /// `auto` to detect it (the default) [env: FDOC_WHISPER_LANGUAGE]
+    ///
+    /// Detected from the opening and kept to the end, and said on stderr: an
+    /// opening in another language has the rest heard in that one.
     #[arg(long, value_name = "CODE")]
     pub whisper_language: Option<String>,
 

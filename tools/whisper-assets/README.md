@@ -11,7 +11,9 @@ file of another hash is refused; another model is another `fdoc` build.
 ```bash
 python3 -I tools/whisper-assets/fetch.py ~/assets/whisper                        # small-q8_0
 python3 -I tools/whisper-assets/fetch.py ~/assets/whisper --models small-q8_0,base --vad
-fdoc convert talk.mp3 --transcribe whisper --whisper-model ~/assets/whisper/ggml-small-q8_0.bin
+fdoc config set whisper.model ~/assets/whisper/ggml-small-q8_0.bin
+fdoc config set whisper.vad ~/assets/whisper/ggml-silero-v6.2.0.bin              # what --vad fetched
+fdoc convert talk.mp3 --transcribe whisper
 ```
 
 Nothing is converted. Each file is its publisher's own, at a pinned

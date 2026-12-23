@@ -576,8 +576,8 @@ and JSON.
 **The picture.** A video's speech read from its subtitles is read from
 them alone: the text it shows is not read, and `-v` says so: reading it would turn
 a conversion of milliseconds into one of minutes, or a call. `--on-screen`
-asks for it: with no model configured (or with `--no-escalate`, or
-`--transcribe whisper`), the picture is read [on this
+asks for it: with no model configured, outside mode `vlm`, or with
+`--transcribe whisper`, the picture is read [on this
 machine](#the-picture-on-this-machine). With one, `--on-screen` (or
 `--describe-shots`) asks the model for the **picture alone**: the
 request (`screen-video-v1`, `screen-video-shots-v1`) asks for the text on
@@ -654,6 +654,7 @@ carries.
 cargo build --release -p fluree-doc-cli --features whisper      # cmake and a C++ compiler
 python3 -I tools/whisper-assets/fetch.py ~/assets/whisper --models small-q8_0 --vad
 fdoc config set whisper.model ~/assets/whisper/ggml-small-q8_0.bin    # or --whisper-model, FDOC_WHISPER_MODEL
+fdoc config set whisper.vad ~/assets/whisper/ggml-silero-v6.2.0.bin   # or FDOC_WHISPER_VAD: only speech is heard
 fdoc convert talk.mp3 -f md --transcribe whisper
 ```
 
@@ -703,12 +704,12 @@ default: `whisper.model` names the file.
 | --- | --- |
 | `--transcribe whisper` (or `FDOC_TRANSCRIBE=whisper`, or `transcribe = "whisper"` in the config) | Whisper; an error if this build has no `whisper` feature or no model is set |
 | `--transcribe model` (or the variable, or the key) | the model, as without this engine |
-| nothing, a provider configured (and no `--no-escalate`), or `--tier-results` | the model |
-| nothing, no provider (or `--no-escalate`), `whisper.model` set | Whisper |
+| nothing, a provider configured and mode `vlm`, or `--tier-results` | the model |
+| nothing, no provider, or a mode other than `vlm` (`--no-escalate` included), `whisper.model` set | Whisper |
 | nothing, neither | refused, saying what to set |
 
-Whisper is never chosen over a configured model without being asked: the
-model hears more. The flag wins over the variable, the variable over the
+Whisper is never chosen over a model that is called without being asked: the
+model hears more. Outside mode `vlm` none is called, and nothing is sent. The flag wins over the variable, the variable over the
 config. An e-mail's recording attachment (`--parse-attachments`) is heard by
 the same rule.
 
@@ -716,7 +717,7 @@ the same rule.
 | --- | --- |
 | `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
 | `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
-| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it: an opening of music can then have the whole recording heard in another language. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
+| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it, and keeps it to the end. stderr says which (`note: talk: heard in en to its end`), for it is a guess: an announcement in another language before the talk, or music with no detector, has the whole recording heard in the wrong one, as fluent sentences nobody said. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
 | `whisper.threads` | the threads whisper.cpp uses, 1 to 64 (default half the cores, at most 4, and at most 2 in a batch that reads other files than recordings at once). More are a little faster on an idle machine and nearly stop on a busy one, whisper.cpp's threads spinning while they wait for each other ([measured](../design/speech-engines.md#threads)). The detector takes one |
 | `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
 | `whisper.max_minutes` | the longest recording heard (default 240): one whose container states more is refused, one that runs past it unstated is heard to there (`SoundPastLimit`) |
@@ -809,7 +810,7 @@ In `doc:ocrReadings` the frames are one reading, `"image": "frames"`.
 ### What reads what
 
 `text` is the text on the screen. "OCR" is mode `ocr` or above with its
-assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
+assets, or `--ocr-words`; "model", one configured and mode `vlm`, or
 `--tier-results`.
 
 | a video's speech from | flags | text | |
@@ -831,15 +832,16 @@ assets, or `--ocr-words`; "model", one configured and no `--no-escalate`, or
 
 - `--transcribe whisper` says that nothing of a recording goes to a model:
   with subtitles and `--on-screen` or `--split=frames`, the picture is read by
-  OCR though a model is configured. `--no-escalate` sends none of it either.
+  OCR though a model is configured. Modes other than `vlm`, and
+  `--no-escalate`, send none of it either.
   Who hears, who reads the picture and whether a model may be called at all are
   decided once for a recording, before anything of it is read.
 - `--transcript` says where the words come from before what hears them:
   `auto` takes subtitles first, with either engine; `model` passes over them
   and has the engine chosen, Whisper included, hear the speech; `subtitles`
   takes a track or is an error. With `--subtitles`, `model` is an error.
-- `--no-escalate` with no subtitles and no Whisper model is an error, as
-  `--transcribe model` with `--no-escalate` is.
+- A mode other than `vlm`, or `--no-escalate`, with no subtitles and no Whisper
+  model is an error, as `--transcribe model` with either is.
 - `--split`, `--split=segments` and `--max-part-seconds` cut a recording for a
   model: where none reads it, a note says they do nothing. So does
   `--split=frames` for a recording with no picture.
@@ -944,9 +946,8 @@ gives a 2 GB function about one vCPU, and a 10 GB one six, so a function
 should set `whisper.threads` to the vCPUs it has and `whisper.max_minutes`
 to what it can hear in 900 seconds at that speed (at most two hours with
 base on one vCPU, reckoned from those 15 minutes), keeping a margin for sound that is not speech, rather than
-the four-hour default; past it, the
-standalone server, with its cores, is the place for long recordings, or the
-model. The whisper.cpp in the build is compiled for the CPU it was built on
+the four-hour default; past it,
+use a machine with more cores, or the model. The whisper.cpp in the build is compiled for the CPU it was built on
 (`GGML_NATIVE`), so a binary built for Lambda should be built with
 `GGML_NATIVE=OFF` (portable, slower) or on the instance type it runs on.
 

@@ -232,7 +232,11 @@ pub fn hear(
     engine: &dyn SpeechEngine,
 ) -> Result<Reading, MediaError> {
     let probe = crate::probe(data)?;
-    if let Some(ms) = probe.duration_ms.filter(|&ms| ms > options.max_duration_ms) {
+    // Where its sound starts on the recording's clock: hours in, in a file
+    // saved from a live stream, which holds nothing of what came before.
+    let from = crate::split::decoded_from_ms(data, &probe, hearing.audio_track);
+    let stated = probe.duration_ms.map(|ms| ms.saturating_sub(from));
+    if let Some(ms) = stated.filter(|&ms| ms > options.max_duration_ms) {
         return Err(MediaError::NotHeard {
             container: probe.container,
             why: format!(
@@ -247,7 +251,6 @@ pub fn hear(
     let max_ms = options.max_duration_ms.saturating_add(1_000);
     let (transcript, decoding) = decode(data, &probe, hearing, max_ms, |sound, ffmpeg| {
         let mut transcript = fluree_doc_speech::transcribe(sound, engine, options)?;
-        let from = crate::split::decoded_from_ms(data, &probe, hearing.audio_track);
         for s in &mut transcript.segments {
             (s.start_ms, s.end_ms) = (
                 s.start_ms.saturating_add(from),
@@ -652,6 +655,26 @@ mod tests {
             assert!(span.end_ms.abs_diff(at + 2_000) <= 200, "{name}: {span:?}");
             assert!(r.notes.warnings.is_empty(), "{:?}", r.notes.warnings);
         }
+    }
+
+    #[test]
+    fn the_limit_is_on_the_sound_held_not_on_the_clock_it_is_timed_by() {
+        let Some(ffmpeg) = ffmpeg() else {
+            return;
+        };
+        // Two seconds of sound, the first of them seven seconds in.
+        let hear = |ms| {
+            let o = fluree_doc_speech::Options::default().with_max_duration_ms(ms);
+            hear(
+                &fixture("late.opus"),
+                &by(&ffmpeg, None),
+                &o,
+                &Echo::default(),
+            )
+        };
+        assert_eq!(hear(3_000).unwrap().elements.len(), 1);
+        let e = hear(1_000).unwrap_err().to_string();
+        assert!(e.contains("it states 0:02 of sound, past 0:01"), "{e}");
     }
 
     #[test]
