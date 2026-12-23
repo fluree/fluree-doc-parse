@@ -173,7 +173,7 @@ The pictures of a DOCX, their text after each figure (`fluree-doc-docx`'s
 let read = fluree_doc_docx::parse_with_ocr(&bytes, &engine)?;
 // read.elements, read.info; read.unread: each picture not read, with why, as
 // doc:unreadImages lists it (read.errors: what went wrong, by picture);
-// read.first_page_only: multi-page images of which only the first page was read;
+// read.first_page_only: multi-page or animated images, read to the first page or frame;
 // read.ocr: each reading taken, with its confidence, as doc:ocrReadings lists it
 // (a fluree_doc_model::OcrReading, new, as is the `ocr` field of each parse)
 ```

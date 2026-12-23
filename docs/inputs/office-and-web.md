@@ -695,8 +695,8 @@ charset a `<meta>` tag near its top declares, in its `charset` or, where its
 one an XML declaration names, resolved as browsers resolve labels
 (`iso-8859-1` and `x-user-defined` read as Windows-1252), then in the encoding
 a page that declares none most likely is in ([Text encodings](#text-encodings)).
-A page in UTF-16 with no mark is told by its XML declaration. In a tag, the
-first of its `charset` and of a `content` that names a charset counts
+A page in UTF-16 with no mark is told by its first tag, its XML declaration or
+its root. In a `<meta>` tag, the first of its `charset` and of a `content` that names a charset counts
 (`charset = x`, spaces around its `=`, as well), the latter only beside
 `http-equiv=content-type`. A `content`
 names a charset only by a label an encoding has, and names none where the quote
@@ -993,10 +993,21 @@ likely a reference wrapped onto a line of its own.
 Markdown is often saved as `.txt`, and a file that writes Markdown's markup
 is read as Markdown: two headings marked with `#`, the rule under a table's
 header (`|---|---|`), a fenced block, two phrases in `**bold**`, or a link
-written `[label](address)`.
+written `[label](address)`. A pair of `**` in a path's pattern
+(`**/target/**`) or a power (`2**3**2`) is not bold. An XML document (a build
+file, a configuration) is read as plain text, its tags with it, whatever its
+comments and values hold: read as Markdown, its tags would be taken for
+HTML's and dropped. It is told by its XML declaration, or by a first element
+that closes at the end and is XML's: one that declares a namespace, or one
+that is not HTML's and most of whose lines are tags. Markdown set whole in a
+`<div>`, a `<details>` or a model's `<answer>` is Markdown.
 
-A file is decoded by its byte-order mark, then as UTF-8 when it is valid
-UTF-8, then in the legacy encoding it most likely is in ([Text
+A file is decoded by its byte-order mark (past a UTF-8 one, a UTF-16 one,
+or a first tag in UTF-16, still decides: a converter that marks what it
+writes as UTF-8 leaves UTF-16 so), then as UTF-8 when it is valid
+UTF-8, then, an XML document, in the encoding its declaration names
+(`encoding="ISO-8859-2"`), then in the legacy encoding it most likely is in
+([Text
 encodings](#text-encodings)). Windows (CR LF) and classic Mac (CR) line ends
 are read as line ends.
 
