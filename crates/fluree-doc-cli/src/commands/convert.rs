@@ -1704,7 +1704,7 @@ fn attachments_share(email: &fluree_doc_email::Email) -> u64 {
 /// `args` for a child (no attachments of its own saved), the run's reading
 /// plan `plan` for an attached record, its pages `pages`;
 /// `None` where no reader takes it: a format with none, or an image no
-/// tier is configured to read (a signature's logo, drawn in the body, never).
+/// tier is configured to read and none asked to be described (a signature's logo, drawn in the body, never).
 pub(crate) fn convert_carried(
     f: &fluree_doc_email::AttachedFile,
     cfg: &TierConfig,
@@ -1713,8 +1713,11 @@ pub(crate) fn convert_carried(
     pages: Option<&[usize]>,
     quiet: bool,
 ) -> Option<Result<Rendered, String>> {
-    let readable_images =
-        cfg.ocr.is_some() || cfg.ocr_words.is_some() || cfg.tier_results.is_some() || cfg.escalate;
+    let readable_images = cfg.ocr.is_some()
+        || cfg.ocr_words.is_some()
+        || cfg.tier_results.is_some()
+        || cfg.escalate
+        || cfg.describe.is_some();
     let name = f
         .info
         .filename
@@ -2391,7 +2394,7 @@ fn say_dropped(stem: &str, readings: &[fluree_doc_model::DescriptionReading], qu
 /// Say on stderr what was not sent to be described: each picture that
 /// could not be read, by name; those past what one document sends, in one
 /// note; those left out by choice (under the floor, text, a scan)
-/// or in a format nothing here decodes (an EMF drawing, a GIF logo), each
+/// or in a format nothing here decodes (an EMF drawing), each
 /// by name under `--verbose` only, as a signature's logo is in every
 /// e-mail.
 fn report_declined(

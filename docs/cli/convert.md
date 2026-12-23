@@ -37,7 +37,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
-| `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. See [Describing pictures](#describing-pictures) |
+| `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. Contradicts `--no-escalate`. See [Describing pictures](#describing-pictures) |
 | `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, English. A caller that knows the document's language passes it |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--describe-shots` | also ask the model for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
@@ -100,9 +100,10 @@ page of a long document costs one crop rather than all of them.
 reader configured for `vlm` ([`fdoc config gemini`](config.md)), whatever
 `--mode` is, and places its answer, a short paragraph, after the picture's
 figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint deck
-(`.pptx` or `.ppt`), an OpenDocument file, an EPUB or an e-mail places, the
+(`.pptx` or `.ppt`), an OpenDocument file, an EPUB, a web archive or an e-mail places, the
 pictures an XPS page draws as figures, and the figures and images of a PDF
-page are described; a scanned page, a picture under 48 × 400 pixels or one
+page are described, and with `--parse-attachments` the pictures attached to
+an e-mail as on their own; a scanned page, a picture under 48 × 400 pixels or one
 that is text (a page, a screen, a form) is not (OCR reads those), and a
 picture drawn several times is sent once. Where OCR reads a picture
 (`--mode ocr`, `--ocr-words`), whether it is text is decided after OCR, by
@@ -131,8 +132,9 @@ stderr says how many pictures are sent; the summary of what the output is
 missing counts the answers dropped (empty, a refusal, too long, a failed
 call) and names their figures (a PDF's picture that has no figure of its
 own, by its image: `image p0_d0`), and a warning gives why a call failed, each
-reason once. `-v` names every answer dropped, and every picture left out and
-why. Each reading, taken or dropped, is in
+reason once. `-v` names every picture sent, with its type and size, every
+answer dropped, and every picture left out and why. Each reading whose
+description was written is in
 [`doc:descriptionReadings`](../formats/doco.md#description-readings). See
 [Describing pictures](../design/image-description.md) for the rules and
 their measurements.

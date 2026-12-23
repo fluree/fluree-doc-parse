@@ -48,7 +48,6 @@ use fluree_doc_model::{
 use fluree_doc_vision::texty::LineMeasure;
 use fluree_doc_vision::{Layout, Pixels};
 use image::{DynamicImage, ImageBuffer};
-use std::io::Cursor;
 
 /// The name and version of [`prompt`]'s words, recorded in each reading
 /// (`DescriptionReading::prompt`). A change to the words is a new version.
@@ -228,8 +227,8 @@ pub enum Declined {
     Scan,
     /// Past the document's [`Allowance`].
     PastAllowance,
-    /// Not an image this crate decodes (a drawing kept as EMF or WMF, a
-    /// GIF, a WebP): nothing could send it.
+    /// Not an image this crate decodes (a drawing kept as EMF or WMF):
+    /// nothing could send it.
     Unsupported(String),
     /// It does not decode, or decodes cut short.
     Unreadable(String),
@@ -698,8 +697,10 @@ fn encoded(img: &DynamicImage, format: image::ImageFormat) -> Result<Vec<u8>, St
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
             img.write_with_encoder(enc).map_err(|e| e.to_string())?;
         }
+        // Named, not chosen by `format` at run time: that links every
+        // encoder the `image` crate is built with, AVIF's among them.
         _ => img
-            .write_to(&mut Cursor::new(&mut out), format)
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))
             .map_err(|e| e.to_string())?,
     }
     Ok(out)

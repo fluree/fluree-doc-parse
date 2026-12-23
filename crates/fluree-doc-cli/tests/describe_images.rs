@@ -142,6 +142,68 @@ fn describing_with_no_reader_configured_is_an_error_that_says_so() {
 }
 
 #[test]
+fn describing_and_calling_no_model_contradict_each_other() {
+    let dir = scratch("no-escalate");
+    let home = model_home(&dir);
+    let input = dir.join("photo.png");
+    std::fs::write(&input, image(800, 600, false, image::ImageFormat::Png)).unwrap();
+    let args = ["--describe-images", "--no-escalate", "-v"];
+    let (code, out, err) = run(&input, &home, &args);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("cannot be used with"), "{err}");
+    assert!(sent(&err).is_empty(), "{err}");
+    // Each alone is taken.
+    let (code, _, err) = run(&input, &home, &["--describe-images", "-v"]);
+    assert_eq!((code, sent(&err).len()), (0, 1), "{err}");
+    let (code, _, err) = run(&input, &home, &["--no-escalate", "-v"]);
+    assert_eq!((code, sent(&err).len()), (0, 0), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_picture_attached_to_an_email_is_described_as_on_its_own() {
+    let dir = scratch("attached");
+    let home = model_home(&dir);
+    let photo = image(1200, 900, false, image::ImageFormat::Jpeg);
+    let mut mail = b"From: a@example.org\r\nTo: b@example.org\r\nSubject: Harbour\r\n\
+        MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"mix-7\"\r\n\r\n\
+        --mix-7\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee the picture.\r\n\
+        --mix-7\r\nContent-Type: image/jpeg; name=\"c.jpg\"\r\n\
+        Content-Disposition: attachment; filename=\"c.jpg\"\r\n\
+        Content-Transfer-Encoding: binary\r\n\r\n"
+        .to_vec();
+    mail.extend(photo);
+    mail.extend(b"\r\n--mix-7--\r\n");
+    let input = dir.join("mail.eml");
+    std::fs::write(&input, mail).unwrap();
+    let saved = dir.join("saved");
+    let carried = [
+        "--attachments",
+        saved.to_str().unwrap(),
+        "--parse-attachments",
+        "-v",
+    ];
+    let (code, _, err) = run(
+        &input,
+        &home,
+        &[&["--describe-images"], &carried[..]].concat(),
+    );
+    assert_eq!(code, 0, "{err}");
+    let asked = sent(&err);
+    assert_eq!(asked.len(), 1, "{err}");
+    assert_eq!(
+        (asked[0].image.as_str(), asked[0].width),
+        ("c_p0_full", 768)
+    );
+    assert!(err.contains("1 of 1 attached file(s) converted"), "{err}");
+    // With nothing to read it nor asked to describe it, it is left out.
+    let (_, _, err) = run(&input, &home, &carried);
+    assert!(err.contains("c.jpg: no reader"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_photograph_read_on_its_own_is_sent_shrunk_and_one_of_text_is_not() {
     let dir = scratch("bare");
     let home = model_home(&dir);

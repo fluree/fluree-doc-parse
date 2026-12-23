@@ -404,7 +404,7 @@ pub struct ConvertArgs {
     /// Ask the configured model reader (`fdoc config gemini`) for a short
     /// description of each picture: an image given on its own, the pictures
     /// a document places in its flow (DOCX, XLSX, PPTX, .ppt, OpenDocument,
-    /// EPUB, XPS, e-mail), a PDF's figures and photographs
+    /// EPUB, web archive, XPS, e-mail), a PDF's figures and photographs
     ///
     /// Each written as a `doc:Description` after the figure it describes,
     /// in every format, and recorded in `doc:descriptionReadings`. Not sent:
@@ -413,9 +413,9 @@ pub struct ConvertArgs {
     /// with some text in it is described, and OCR still reads its text. Each
     /// image once, shrunk to 768 pixels on its long side, at most 64 a
     /// document. Works in any mode, and is an error without a configured
-    /// reader. Off by default: a description is a model's sentence, not the
+    /// reader or with --no-escalate. Off by default: a description is a model's sentence, not the
     /// document's.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_escalate")]
     pub describe_images: bool,
 
     /// The language descriptions are written in, as the model is told it

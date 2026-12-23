@@ -1,5 +1,6 @@
 use super::*;
 use fluree_doc_model::{MediaSource, MIN_LONG_SIDE_PX};
+use std::io::Cursor;
 
 /// `w × h` RGB pixels of a photograph, as far as the probe and an encoder
 /// can tell: smooth gradients under fine noise, no ground of one colour.

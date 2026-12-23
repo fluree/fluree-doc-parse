@@ -2,87 +2,37 @@
 
 ## Unreleased
 
-- Whether `--describe-images` describes a picture or leaves it to OCR as
-  text is a decision of its own, `fluree_doc_image::describe::DescribeVerdict`
-  (`Describe`, `TextForOcr`), apart from OCR's: `texty::lines_of_text`
-  keeps its rule and its meaning, and without the flag no output changes.
-  Where OCR reads the picture it is decided after OCR, by the reading
-  (`ocr_verdict` on `OcrEvidence`: at least 10 words, a mean confidence of
-  0.95 or more, a quarter of the picture covered), then by the lines probe
-  (`probe_verdict`); with no OCR, by the probe alone. A page laid out in
-  coloured panels and a letter photographed askew, which the probe finds
-  no lines in, are no longer described; a manuscript OCR reads unsurely
-  still is. `describe::sendable` prepares a picture before the decision
-  (`Prepared::decide`); `picture_requests`, `image_request` and
-  `crop_request` take what OCR read; `Declined::Text` is
-  `Declined::TextForOcr`, which says what showed it to be text. Measured
-  in `docs/design/image-description.md`.
-- A PDF's picture that has no figure of its own, and whose description is
-  dropped, is named by its image in the summary and its reading
-  (`image p0_d0`, no `figure`), not by a figure that was never put in
-  the output (`fluree_doc_pdf::describe::forget_unplaced_figures`).
-- `fdoc convert --describe-images` asks Gemini 3 Flash to think at its
-  lowest level (`thinkingConfig.thinkingLevel` `MINIMAL`), as do the
-  other models the provider lists as taking it (3.1 and 3.5 Flash-Lite,
-  3.6 Flash); any other Gemini 3 model, a Pro or 3.8 Flash, which do not
-  take it, is sent `LOW`, as is Gemini 4. At `LOW` a description thought
-  400 to 1,150 tokens for an answer of 60 to 90, 80 to 90 % of its cost;
-  at `MINIMAL` it thinks none, and eight pictures measured were described
-  as well for about a fifth of the cost. A transcription keeps `LOW`.
+- Pictures are described on request: `fdoc convert --describe-images`
+  (`--describe-language`) sends each picture that is not text to the
+  configured model reader and places its answer, a short paragraph, after
+  its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
+  for each one written; an answer dropped is said on stderr. A bare image,
+  the pictures a DOCX, an XLSX, a PowerPoint deck (PPTX or 97-2003), an
+  OpenDocument file, an EPUB, a web archive or an e-mail places, those
+  attached to an e-mail (with `--parse-attachments`), those an XPS page
+  draws as figures, and a PDF's figures and images, cut from the page's
+  render, are described; a scanned page, a picture under the floor a model
+  is sent (48 × 400 pixels) or thinner than 48 pixels once shrunk, or one
+  that is text is not, and a picture drawn several times is sent once. One
+  document sends at most 64 pictures and 32 MiB, each shrunk to 768 pixels on
+  its long side, at the lowest media resolution and thinking level the model
+  takes; the prompt is `describe-image-v1`. Descriptions are written in
+  English unless `--describe-language`
+  (`describe::Options::language`) names a language. Works in any mode;
+  without a reader configured, or with `--no-escalate`, the flag is an error
+  that says so. Without the flag no output changes. The library makes no
+  call: `fluree_doc_image::describe` plans the requests, supplies the prompt
+  and settles the answers (`settle`, `place`), through a `Describer` a
+  caller implements; `fluree_doc_pdf::describe::plan` picks a PDF's
+  figures, and `Analysis::figures` lists them. `ImagesRead` carries the
+  readings (`descriptions`). A description does not make its page read: a
+  page nothing read stays listed in `doc:unreadPages`. What is taken for
+  text, and the measurements, are in `docs/design/image-description.md`.
 - A Gemini 4 model (`gemini-4-carbon`, `-neon`, `-hydrogen`) is asked to
   think by `thinkingConfig.thinkingLevel`, as Gemini 3 is, in an
   escalation as in a description. It was sent `thinkingBudget: 0`, which
   the provider calls deprecated on Gemini 4 and maps to a level with a
   warning: Gemini 4's thinking cannot be turned off.
-- `fdoc convert --describe-images` asks Gemini 3 and later for a
-  description at the lowest media resolution
-  (`generationConfig.mediaResolution` `MEDIA_RESOLUTION_LOW`): at most 280 tokens an image, where the default
-  bills 1,120 whatever the image's size. A transcription keeps the
-  default, and Gemini 2.x, which bills the 768-pixel image as one tile, is
-  sent no resolution.
-- A picture whose short side would be under 48 pixels once shrunk to be
-  described (a 3,000 × 150 ribbon, sent 768 × 38) is not sent
-  (`Declined::Thin`), judged from its header; a 48 × 100,000 strip was sent
-  as a line of pixels. `describe::settle` drops a request left without an
-  answer as `failed`, where a caller's short list of answers left it out
-  without a reading.
-- A picture is taken for text, and left to OCR rather than described, only
-  when it *is* text: its lines of text hold half its ink or more, or cover
-  0.15 of it with a quarter of its ink (a page, a letter, a screen, a form).
-  A chart, a diagram or a photograph whose title, labels or legend stay
-  legible lines at the size sent is described now, where the lines alone
-  turned it away (nine of sixteen charts and diagrams measured), and OCR
-  still reads its text. A PDF's image the router's probe takes for text is
-  cut from its page and judged by the same rule, at most 64 beyond the 64
-  sent. `fluree_doc_vision::texty::measure_lines` says how many lines an
-  image holds and the share of its area and of its ink inside them;
-  `fluree_doc_image::describe::probe_verdict` is the rule, measured with
-  `examples/describe_probe.rs` on public and generated images in
-  `docs/design/image-description.md`.
-- Pictures are described on request: `fdoc convert --describe-images`
-  (`--describe-language`) sends each picture that is not text to the
-  configured model reader and places its answer, a short paragraph, after
-  its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
-  for each answer taken or dropped. A bare image, the pictures a DOCX, an
-  XLSX, a PowerPoint deck (PPTX or 97-2003), an OpenDocument file, an EPUB
-  or an e-mail places, those an XPS page draws as figures, and a PDF's
-  figures and images, cut from the page's render, are described; a scanned page, a picture under
-  the floor a model is sent (48 × 400 pixels) or one that is text is
-  not, and a picture drawn several times is sent once. One document sends at
-  most 64 pictures and 32 MiB, each shrunk to 768 pixels on its long side and
-  sent as a JPEG or a PNG, whichever is smaller; the prompt is
-  `describe-image-v1`. Descriptions are written in English unless
-  `--describe-language` (`describe::Options::language`) names a language:
-  a caller that knows the document's language passes it. Without a reader configured the flag is an error that
-  says so. The library makes no call: `fluree_doc_image::describe` plans the
-  requests (`picture_requests`, `image_request`, `crop_request`), supplies
-  the prompt and settles the answers (`settle`, `place`), through a
-  `Describer` a caller implements; `fluree_doc_pdf::describe::plan` picks a
-  PDF's figures, and `Analysis::figures` lists them. `ImagesRead` carries the
-  readings (`descriptions`). A description does not make its page read: a
-  page nothing read stays listed in `doc:unreadPages`. See
-  `docs/design/image-description.md`.
-
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
   --api-key-file <file>` names a file holding the key

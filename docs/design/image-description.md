@@ -443,7 +443,8 @@ description failed are told apart by the reading alone.
 | A header declaring 60,000 × 60,000 | refused before decoding, by the image decoder's bounds |
 | A 1 × 10,000 strip | under the floor, from its header; not decoded |
 | A JPEG cut short | refused: the image ends before its pixels do |
-| An animated GIF, an EMF, a WebP placed in a document | not decoded; left out quietly, as a format a model is not sent |
+| An EMF or a WMF placed in a document | not decoded; left out quietly, as a format a model is not sent |
+| A GIF, a BMP, a WebP | decoded and sent as any picture, an animated GIF by its first frame |
 | A CMYK JPEG | decoded to RGB and sent as any other |
 | A 20,000 × 2,000 panorama | shrunk to 768 × 77 and sent |
 | A 3,000 × 150 ribbon | would be sent 768 × 38: not sent, from its header |
