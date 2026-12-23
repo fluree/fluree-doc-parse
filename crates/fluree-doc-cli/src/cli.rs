@@ -70,6 +70,14 @@ pub enum OcrEngineName {
 }
 
 #[derive(Subcommand, Debug)]
+// `Convert` carries every flag and is much the largest variant. Boxing it
+// would change a public type (`cli` is part of the library), and an outside
+// caller that builds or matches `Commands::Convert(ConvertArgs { .. })` would
+// break; one `Commands` is parsed per process, so the size costs nothing.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "public API: Convert keeps ConvertArgs unboxed for outside callers"
+)]
 pub enum Commands {
     /// Convert documents to Markdown, XHTML, DoCO JSON-LD, JSON or text
     ///

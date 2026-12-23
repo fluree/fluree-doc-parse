@@ -374,7 +374,9 @@ fn atom_text(typ: u16, data: &[u8], budget: &mut Budget) -> Result<String, PptEr
     let chars = || -> Box<dyn Iterator<Item = char> + '_> {
         if typ == TEXT_CHARS {
             let units = data
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_le_bytes([p[0], p[1]]));
             Box::new(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')))
         } else {
@@ -595,7 +597,9 @@ fn picture(d: &[u8], shape: &Record, budget: &mut Budget) -> Result<Option<Item>
         .and_then(|(_, _, b)| b.as_ref())
         .map(|b| {
             let units: Vec<u16> = b
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_le_bytes([p[0], p[1]]))
                 .take_while(|u| *u != 0)
                 .collect();

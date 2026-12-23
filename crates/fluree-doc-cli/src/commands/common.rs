@@ -1251,7 +1251,12 @@ mod tests {
         let (crop, bbox) = crop_pixels(&pixels, &drawn, &region).unwrap();
         assert_eq!((crop.width, crop.height), (3, 1));
         assert_eq!(
-            crop.data.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(),
+            crop.data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect::<Vec<_>>(),
             [1, 2, 3]
         );
         assert_eq!(
