@@ -57,7 +57,7 @@ pub fn dispatch(name: &str, data: &[u8], planned: bool) -> (String, Option<Strin
     let kind = commands::common::input_kind(path, data);
     let read_first = matches!(
         kind,
-        Kind::Transcript | Kind::Email | Kind::Image | Kind::Xps | Kind::Unsupported
+        Kind::Transcript | Kind::Email | Kind::Mhtml | Kind::Image | Kind::Xps | Kind::Unsupported
     );
     let route = (!read_first).then(|| {
         use commands::convert::Dispatched;

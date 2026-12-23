@@ -44,7 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 use fluree_doc_model::budget::{char_cost, Budget, TooLarge};
-use fluree_doc_model::{DocumentInfo, Element, Link};
+use fluree_doc_model::{DocumentInfo, Element, Link, Media, MediaSource};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
@@ -288,17 +288,33 @@ pub fn parse(src: &str) -> Result<Vec<Element>, TooLarge> {
 /// HTML versions of an e-mail do; a page refused spends all of it, since
 /// the parser did that much work before it stopped.
 pub fn parse_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, Images::None, b))?.0;
+    Ok(read_page(src, Images::None, budget, |_, _| Ok(()))?.0)
+}
+
+/// [`parse_within`], figures made of `images`, with what `also` takes from
+/// the same tree, for a caller that needs more of the page than its text.
+fn read_page<T>(
+    src: &str,
+    images: Images,
+    budget: &mut Budget,
+    also: impl FnOnce(&RcDom, &mut Budget) -> Result<T, TooLarge>,
+) -> Result<(Vec<Element>, T), TooLarge> {
+    let (mut elements, more) = shared(budget, |b| {
+        let dom = build(src, b)?;
+        let more = also(&dom, b)?;
+        Ok((read_dom(&dom, b, images)?.0, more))
+    })?;
     if fluree_doc_model::outline::infer_headings(&mut elements) {
         number(&mut elements);
     }
-    Ok(elements)
+    Ok((elements, more))
 }
 
 /// What [`parse_with_images_within`] writes before the source of an image
 /// a page draws, in its figure's `figure`: no page writes it there itself,
 /// so a figure the page names (`<figure data-figure>`, as the XHTML writer
 /// sets it) is told from an image it draws. HTML has no NUL in an attribute.
+/// [`Pictures`] resolves it.
 pub const IMAGE_SOURCE: &str = "\0src:";
 
 /// [`parse_within`], each image the page draws (`<img src>`, an SVG
@@ -307,14 +323,10 @@ pub const IMAGE_SOURCE: &str = "\0src:";
 /// ([`parse_with_quote_depth`]): its text the image's alternative text, on
 /// one line, and its `figure` [`IMAGE_SOURCE`] then the source as the page
 /// writes it, for the caller to resolve (an EPUB's page, against its
-/// package). An image the page does not draw, or one whose bytes its source
-/// holds (`data:`), is none. Each source is spent from `budget` as text.
+/// package: [`Pictures`]). An image the page does not draw, or one whose
+/// bytes its source holds (`data:`), is none. Each source is spent from `budget` as text.
 pub fn parse_with_images_within(src: &str, budget: &mut Budget) -> Result<Vec<Element>, TooLarge> {
-    let mut elements = shared(budget, |b| read_within(src, Images::Sourced, b))?.0;
-    if fluree_doc_model::outline::infer_headings(&mut elements) {
-        number(&mut elements);
-    }
-    Ok(elements)
+    Ok(read_page(src, Images::Sourced, budget, |_, _| Ok(()))?.0)
 }
 
 /// Run `read` on `budget`, which is left with what it leaves; or, where
@@ -335,14 +347,256 @@ fn shared<T>(
     })
 }
 
+/// Set a page's elements after `elements`, those of the pages read before
+/// it: how a document of several pages (a book's spine, a web archive's
+/// frames) is read as one, its ids numbered on from theirs.
+fn append_page(elements: &mut Vec<Element>, mut page: Vec<Element>) {
+    number_from(elements.len(), &mut page);
+    elements.append(&mut page);
+}
+
+/// The images the pages of a document of several pages draw (a book's, a
+/// web archive's), each a figure among its elements: gathered as the pages
+/// are set one after another, and numbered once they all are.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    /// Where each figure is among the elements, and where its image is.
+    drawn: Vec<(usize, MediaSource)>,
+}
+
+impl Pictures {
+    /// Set `page`, read by [`parse_with_images_within`], after `elements`,
+    /// as [`append_page`] does, and find each image it draws with `source`,
+    /// given the source as the page writes it.
+    pub fn append(
+        &mut self,
+        elements: &mut Vec<Element>,
+        mut page: Vec<Element>,
+        mut source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        for (i, e) in page.iter_mut().enumerate() {
+            let src = (e.figure.as_deref()).and_then(|f| f.strip_prefix(IMAGE_SOURCE));
+            if let Some(src) = src {
+                self.drawn.push((elements.len() + i, source(src)?));
+                e.figure = None;
+            }
+        }
+        append_page(elements, page);
+        Ok(())
+    }
+
+    /// Name each image's figure among `elements`, all the document's,
+    /// `figure-0-<n>`, `n` counted through it, and list its [`Media`]. Past
+    /// the ids its pages name themselves (`<figure data-figure>`, as the
+    /// XHTML writer sets them): the text read in an image is placed after
+    /// the figure of its id, and listed under it when nothing read it, so an
+    /// id the document uses twice would put one image's text after another
+    /// figure.
+    pub fn name(self, elements: &mut [Element]) -> Vec<Media> {
+        let named: HashSet<String> = elements.iter().filter_map(|e| e.figure.clone()).collect();
+        let mut n = 0usize;
+        let mut media = Vec::with_capacity(self.drawn.len());
+        for (at, source) in self.drawn {
+            let figure = loop {
+                n += 1;
+                let figure = format!("figure-0-{n}");
+                if !named.contains(&figure) {
+                    break figure;
+                }
+            };
+            elements[at].figure = Some(figure.clone());
+            media.push(Media {
+                figure,
+                source,
+                index: 0,
+            });
+        }
+        media
+    }
+}
+
+/// A page of a document of several pages, parsed once and read as
+/// [`parse_with_images_within`] reads it, and not yet set after the pages
+/// before it: for a reader that must know first which other pages it shows
+/// and opens, to read those in its place or after it (a web archive).
+pub struct Page {
+    elements: Vec<Element>,
+    around: Around,
+    info: DocumentInfo,
+    /// The memory its tree and its elements took of the budget.
+    memory: u64,
+}
+
+/// Another page that one names, by its address as written: one it shows in
+/// a frame, or one a link of it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub address: String,
+    /// The name of the frame shown, or of the one the link opens it in:
+    /// none where the page gives none.
+    pub frame: Option<String>,
+}
+
+/// What a page's tree says of the pages around it.
+#[derive(Default)]
+struct Around {
+    frameset: bool,
+    base: Option<String>,
+    target: Option<String>,
+    frames: Vec<Named>,
+    links: Vec<Named>,
+    /// Whether it shows text outside its links.
+    text: bool,
+}
+
+impl Around {
+    /// Read from `dom` in one pass, its copies of addresses spent from
+    /// `budget`. The parser decides what is a tag: what a comment, a script
+    /// or a `<template>` holds is none, nor is a `<frame>` outside a
+    /// frameset.
+    fn of(dom: &RcDom, budget: &mut Budget) -> Result<Self, TooLarge> {
+        let mut around = Around {
+            frameset: page_part(dom, "frameset").is_some(),
+            ..Around::default()
+        };
+        let mut named = |h: &Handle, address, frame| {
+            let Some(address) = attr_of(h, address) else {
+                return Ok(None);
+            };
+            let frame = attr_of(h, frame);
+            let held = address.len() + frame.as_ref().map_or(0, String::len);
+            budget.spend_blocks(std::mem::size_of::<Named>() + held)?;
+            Ok(Some(Named { address, frame }))
+        };
+        // The nodes to go down to, each with whether text in it is looked
+        // for (not in a link, nor where the reading leaves it out) and
+        // whether it is in an article.
+        let mut next = vec![(dom.document.clone(), true, false)];
+        while let Some((h, mut loose, mut in_article)) = next.pop() {
+            let tag = tag_of(&h);
+            if let Some(tag) = tag.as_deref().filter(|_| loose && !around.text) {
+                let link = tag == "a" && attr_of(&h, "href").is_some();
+                loose = !link && !left_out(&h, tag, in_article);
+                in_article |= matches!(tag, "article" | "section");
+            }
+            if let (NodeData::Text { contents }, true) = (&h.data, loose) {
+                // What sets links apart (`|`, `-`) is no text.
+                around.text |= contents.borrow().chars().any(char::is_alphanumeric);
+            }
+            match tag.as_deref() {
+                // The first of each, on one `<base>` or two.
+                Some("base") => {
+                    around.base = around.base.or_else(|| attr_of(&h, "href"));
+                    around.target = around.target.or_else(|| attr_of(&h, "target"));
+                }
+                Some("frame" | "iframe") => around.frames.extend(named(&h, "src", "name")?),
+                Some("a" | "area") => around.links.extend(named(&h, "href", "target")?),
+                _ => {}
+            }
+            let children = h.children.borrow();
+            next.extend(
+                children
+                    .iter()
+                    .rev()
+                    .map(|c| (c.clone(), loose, in_article)),
+            );
+        }
+        Ok(around)
+    }
+}
+
+impl Page {
+    /// Parse and read `src`, spending `budget`, as
+    /// [`parse_with_images_within`] does.
+    pub fn parse(src: &str, budget: &mut Budget) -> Result<Page, TooLarge> {
+        let before = budget.memory_spent();
+        let (elements, (around, info)) = read_page(src, Images::Sourced, budget, |dom, b| {
+            Ok((Around::of(dom, b)?, info_of(dom)))
+        })?;
+        Ok(Page {
+            elements,
+            around,
+            info,
+            memory: budget.memory_spent().saturating_sub(before),
+        })
+    }
+
+    /// What it declares about itself, as [`info`] gives it.
+    pub fn info(&self) -> &DocumentInfo {
+        &self.info
+    }
+
+    /// Whether it is a frameset: what it shows is its [`Self::frames`],
+    /// other pages, and the text it holds is for a browser that shows none.
+    pub fn is_frameset(&self) -> bool {
+        self.around.frameset
+    }
+
+    /// The address its first `<base href>` gives, wherever it is set, as a
+    /// browser takes it: what its own relative addresses are from, rather
+    /// than where it was read.
+    pub fn base(&self) -> Option<&str> {
+        self.around.base.as_deref()
+    }
+
+    /// The pages it shows in frames, in its order: a frameset's
+    /// `<frame src>`, or another page's `<iframe src>`.
+    pub fn frames(&self) -> &[Named] {
+        &self.around.frames
+    }
+
+    /// The name of the frame that its links open in where they name none, as
+    /// its first `<base target>` gives it.
+    pub fn target(&self) -> Option<&str> {
+        self.around.target.as_deref()
+    }
+
+    /// The pages its links open (`<a href>`, an image map's `<area href>`),
+    /// in its order.
+    pub fn links(&self) -> &[Named] {
+        &self.around.links
+    }
+
+    /// Whether it shows text outside its links, beyond what sets them apart
+    /// (`|`): a menu or a bar of tabs shows none.
+    pub fn has_text_outside_links(&self) -> bool {
+        self.around.text
+    }
+
+    /// Set its elements after `elements`, those of the pages read before
+    /// it, the images it draws gathered in `pictures`
+    /// ([`Pictures::append`]).
+    pub fn append_to(
+        self,
+        elements: &mut Vec<Element>,
+        pictures: &mut Pictures,
+        source: impl FnMut(&str) -> Result<MediaSource, TooLarge>,
+    ) -> Result<(), TooLarge> {
+        pictures.append(elements, self.elements, source)
+    }
+
+    /// Let it go unread, the memory it took given back to `budget`, the
+    /// one it was parsed on; the work it took stays spent.
+    pub fn discard(self, budget: &mut Budget) {
+        budget.free_blocks(usize::try_from(self.memory).unwrap_or(usize::MAX));
+    }
+}
+
 fn number(elements: &mut [Element]) {
+    number_from(0, elements);
+}
+
+/// Number `elements` by their place after `before` others, each reference
+/// to one of them (`continues`) following it.
+fn number_from(before: usize, elements: &mut [Element]) {
+    let id = |i: usize| format!("elem-{:05}", before + i + 1);
     let renamed: std::collections::HashMap<String, String> = elements
         .iter()
         .enumerate()
-        .map(|(i, e)| (e.id.clone(), format!("elem-{:05}", i + 1)))
+        .map(|(i, e)| (e.id.clone(), id(i)))
         .collect();
     for (i, e) in elements.iter_mut().enumerate() {
-        e.id = format!("elem-{:05}", i + 1);
+        e.id = id(i);
         e.continues = e.continues.take().and_then(|c| renamed.get(&c).cloned());
     }
 }
@@ -1985,6 +2239,17 @@ fn is_citation(h: &Handle) -> bool {
     }
 }
 
+/// The first child of the page's `<html>` of this tag: its `head`, its
+/// `body` or its `frameset`.
+fn page_part(dom: &RcDom, tag: &str) -> Option<Handle> {
+    children_of(&dom.document)
+        .iter()
+        .find(|h| tag_of(h).as_deref() == Some("html"))
+        .iter()
+        .flat_map(|html| children_of(html))
+        .find(|h| tag_of(h).as_deref() == Some(tag))
+}
+
 /// An element node's lowercase tag name, or `None` for text and the rest.
 /// What a page declares about itself in its `<head>`: its `<title>` and a
 /// `<meta name="author">`. Read from the head alone, because a `<title>`
@@ -1993,17 +2258,16 @@ fn is_citation(h: &Handle) -> bool {
 /// pass the budget's work ([`attribute_steps`], counted over the whole
 /// page), declares nothing.
 pub fn info(src: &str) -> DocumentInfo {
+    match build_to(src, &mut Budget::default(), true) {
+        Ok(dom) => info_of(&dom),
+        Err(_) => DocumentInfo::default(),
+    }
+}
+
+/// [`info`], of a page parsed.
+fn info_of(dom: &RcDom) -> DocumentInfo {
     let mut info = DocumentInfo::default();
-    let Ok(dom) = build_to(src, &mut Budget::default(), true) else {
-        return info;
-    };
-    let html = children_of(&dom.document)
-        .into_iter()
-        .find(|h| tag_of(h).as_deref() == Some("html"));
-    let head = html
-        .iter()
-        .flat_map(children_of)
-        .find(|h| tag_of(h).as_deref() == Some("head"));
+    let head = page_part(dom, "head");
     for h in head.iter().flat_map(children_of) {
         match tag_of(&h).as_deref() {
             Some("title") if info.title.is_none() => {
@@ -3963,6 +4227,107 @@ mod tests {
         super::parse_with_quote_depth(src).unwrap()
     }
 
+    #[test]
+    fn a_page_s_base_is_its_first_wherever_it_is_set() {
+        for (html, base) in [
+            ("<base href=/a/><base href=/b/>", Some("/a/")),
+            ("<base target=_top><base href=/b/>", Some("/b/")),
+            (
+                "<p>One</p><div><base href=/a/></div><base href=/b/>",
+                Some("/a/"),
+            ),
+            ("<!--<base href=/a/>--><p>One</p>", None),
+            ("<template><base href=/a/></template><p>One</p>", None),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.base(), base, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_page_s_frames_and_links_are_the_tags_its_parser_finds() {
+        let read = |html: &str| Page::parse(html, &mut Budget::default()).unwrap();
+        let named = |address: &str, frame: Option<&str>| Named {
+            address: address.into(),
+            frame: frame.map(str::to_string),
+        };
+        // A `>` in a value, a `/` before an attribute, references, spaces
+        // around `=`; and none in a comment, a script or text.
+        let page = read(
+            "<html><head><script>write('<frame src=no>')</script></head>\
+             <frameset><frame title=\"a > b\" src=a.htm><frame/src=b.htm name=B>\
+             <!-- <frame src=no> --><frame src = \"c&#46;htm?x&amp;y\" name=\"C\"><frame>\
+             <noframes><iframe src=no></iframe></noframes></frameset></html>",
+        );
+        assert!(page.is_frameset());
+        let frames = [
+            named("a.htm", None),
+            named("b.htm", Some("B")),
+            named("c.htm?x&y", Some("C")),
+        ];
+        assert_eq!(page.frames(), frames);
+        let page = read(
+            "<base target=side><base href=/ target=no><map><area href=0 shape=rect></map>\
+             <p><a name=n>N</a><A HREF=1 Target=main>1</A><nav><a href=2>2</a></nav>\
+             <script>'<a href=no>'</script><!--<a href=no>--><frame src=no>\
+             <iframe data-src=no src=3><a href=no></a></iframe>",
+        );
+        assert!(!page.is_frameset());
+        let links = [named("0", None), named("1", Some("main")), named("2", None)];
+        assert_eq!(page.links(), links);
+        assert_eq!((page.base(), page.target()), (Some("/"), Some("side")));
+        assert_eq!(page.frames(), [named("3", None)]);
+    }
+
+    #[test]
+    fn a_page_of_links_alone_is_told_from_one_that_shows_text() {
+        for (html, text) in [
+            ("<a href=1>One</a> | <a href=2><b>Two</b></a>&nbsp;-", false),
+            ("<title>T</title><style>p{}</style><a href=1>One</a>", false),
+            (
+                "<p hidden>Not shown</p><a href=1>One</a><img src=x alt=Logo>",
+                false,
+            ),
+            ("<a href=1>One</a> Open from nine", true),
+            ("<h2>Contents</h2><a href=1>One</a>", true),
+            ("<p>See<a href=#n>1</a></p>", true),
+            ("<a name=n>One</a>", true),
+            (
+                "<article><aside>A fact</aside></article><a href=1>One</a>",
+                true,
+            ),
+            ("<aside>Other stories</aside><a href=1>One</a>", false),
+            ("<a href=1>One</a><p>\u{5e73}\u{6210}</p>", true),
+        ] {
+            let page = Page::parse(html, &mut Budget::default()).unwrap();
+            assert_eq!(page.has_text_outside_links(), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn the_addresses_a_page_names_are_spent_from_its_budget() {
+        // Not text of the page's: an `<iframe>` is none, nor is its address.
+        let page = |n: usize, address: &str| {
+            let frame = format!("<iframe src={address} name=f></iframe>");
+            format!("<p>One</p>{}", frame.repeat(n))
+        };
+        let spent = |html: &str, read: &dyn Fn(&str, &mut Budget)| {
+            let mut budget = Budget::default();
+            read(html, &mut budget);
+            budget.memory_spent()
+        };
+        let more = |n: usize, address: &str| {
+            let html = page(n, address);
+            let as_page = spent(&html, &|s, b| drop(Page::parse(s, b).unwrap()));
+            as_page - spent(&html, &|s, b| drop(parse_within(s, b).unwrap()))
+        };
+        let named = std::mem::size_of::<Named>() as u64;
+        assert!(more(1_000, "a") >= 1_000 * named);
+        // Its length too, each being a copy.
+        let long = "a".repeat(10_000);
+        assert!(more(100, &long) >= 100 * (named + 10_000));
+    }
+
     // An XHTML page's document type may hold an internal subset, which an
     // HTML parser would end at its first `>`, and read the rest as text.
     #[test]
@@ -5597,6 +5962,46 @@ mod tests {
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&little), page);
         assert_eq!(decode(&big), page);
+    }
+
+    #[test]
+    fn a_page_is_parsed_once_and_told_a_frameset_from_its_tree() {
+        let frameset = "<html><head><title>Plan</title></head>\
+            <frameset><frame src=a></frameset></html>";
+        let page = "<html><head><title>T</title></head><body><p>Text</p></body></html>";
+        let mut budget = Budget::new(MAX_MEMORY, MAX_WORK);
+        let read = Page::parse(frameset, &mut budget).unwrap();
+        assert!(read.is_frameset());
+        // Let go unread, its memory is given back.
+        read.discard(&mut budget);
+        assert_eq!(budget.memory_spent(), 0);
+        let read = Page::parse(page, &mut budget).unwrap();
+        assert!(!read.is_frameset());
+        let mut elements = parse_within("<p>Before</p>", &mut Budget::default()).unwrap();
+        let outside = |src: &str| Ok(MediaSource::External(src.into()));
+        read.append_to(&mut elements, &mut Pictures::default(), outside)
+            .unwrap();
+        let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["elem-00001", "elem-00002"]);
+        assert_eq!(elements[1].text, "Text");
+    }
+
+    #[test]
+    fn a_page_declared_x_user_defined_is_read_as_windows_1252() {
+        // As a browser reads it, whatever the text shows: decoded as
+        // declared, each byte past ASCII would be a private-use character.
+        let cyrillic = encoding_rs::WINDOWS_1251.encode("<p>Привет</p>").0;
+        for head in [
+            "<meta charset=x-user-defined>",
+            "<meta http-equiv=Content-Type content=\"text/html; charset=x-user-defined\">",
+        ] {
+            let page = [head.as_bytes(), &cyrillic].concat();
+            assert_eq!(
+                decode(&page),
+                encoding_rs::WINDOWS_1252.decode(&page).0,
+                "{head}"
+            );
+        }
     }
 
     #[test]

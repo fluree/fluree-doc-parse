@@ -29,6 +29,7 @@
   - [OpenDocument: .odt, .ods, .odp](inputs/opendocument.md)
   - [RTF](inputs/rtf.md)
   - [EPUB](inputs/epub.md)
+  - [MHTML web archives](inputs/mhtml.md)
   - [XPS and OpenXPS](inputs/xps.md)
   - [Transcripts: WebVTT, SubRip](inputs/transcripts.md)
   - [Email: .eml, .msg](inputs/email.md)

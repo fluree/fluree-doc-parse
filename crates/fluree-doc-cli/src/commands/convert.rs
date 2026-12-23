@@ -983,8 +983,8 @@ fn read_source(
     // Every other format, a format no reader reads refused by name: the
     // library's reader for it, which carries no geometry since the source
     // declares what a PDF makes us infer. The images a DOCX, an XLSX, a
-    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file or an EPUB
-    // places in its flow are read as a bare image's are, their text placed
+    // PowerPoint deck (PPTX or 97-2003), an OpenDocument file, an EPUB
+    // or a web archive places in its flow are read as a bare image's are, their text placed
     // after their figures.
     let options = fluree_doc_read::Options::default().with_comments(args.comments);
     let mut images = Images {
@@ -995,15 +995,13 @@ fn read_source(
     };
     let read = fluree_doc_read::read_with(data, kind, &hint, &options, &mut images)
         .map_err(|e| common::refused(&e))?;
-    // What a Word 97-2003 document holds and its reader leaves out
-    // (headers and footers, or text boxes, whose list of stories does not
-    // read) is said, rather than lost without a word.
+    // What a document holds and its reader leaves out (a Word 97-2003
+    // one's headers and footers, whose list of stories does not read; the
+    // pages of a saved web page no frame shows) is said, rather than lost
+    // without a word.
     if !read.left_out.is_empty() && !quiet {
-        say!(
-            "warning: {}: not read: {}",
-            src.stem,
-            read.left_out.join(", ")
-        );
+        let left_out = common::listed(&common::counted(&read.left_out), ", ");
+        say!("warning: {}: not read: {left_out}", src.stem);
     }
     // A transcript with no cues converts to nothing, and says so, because
     // that output is otherwise indistinguishable from a file that was not
@@ -1011,6 +1009,14 @@ fn read_source(
     if kind == Kind::Transcript && read.elements.is_empty() && !quiet {
         say!(
             "note: {}: the transcript holds no cues, so the output is empty",
+            src.stem
+        );
+    }
+    // So does a web archive whose page holds no text, as one cut short of
+    // its page's body is: read as a message, it showed a header.
+    if kind == Kind::Mhtml && read.elements.is_empty() && !quiet {
+        say!(
+            "note: {}: the web archive's page holds no text, so the output is empty",
             src.stem
         );
     }

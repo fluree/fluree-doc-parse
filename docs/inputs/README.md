@@ -3,10 +3,10 @@
 Many sources, one [element model](../concepts/element-model.md). The format is
 detected from the file extension, and a transcript, an email, an Office
 97-2003 file, an OpenDocument file, an Excel binary workbook, RTF, an
-Office package, an XPS document, a web page or a media asset from its
-content as well; `-` reads any of those, or a PDF, from stdin. An XML or
-JSON record is read when a [reading plan](records.md#the-reading-plan) says
-which of its fields are text, from a file or, with the plan, from stdin.
+Office package, an XPS document, a web page, a web archive or a media asset
+from its content as well; `-` reads any of those, or a PDF, from stdin. An
+XML or JSON record is read when a [reading plan](records.md#the-reading-plan)
+says which of its fields are text, from a file or, with the plan, from stdin.
 
 ```bash
 fdoc convert report.pdf
@@ -51,9 +51,9 @@ structure](../concepts/geometry-vs-declared.md).
 ## Detection
 
 By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx`, `.ppt`, `.xlsx`,
-`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
-text file that writes Markdown's markup is read as Markdown. A transcript or an email is
-also recognised by its content whatever its name, because both often arrive
+`.xls`, `.xlsb`, `.odt`/`.ods`/`.odp`, `.rtf`, `.epub`, `.mht`/`.mhtml`, `.csv`, `.tsv`, `.xps`/`.oxps`, `.vtt`, `.srt`, `.eml`, `.msg`, and plain text, `.txt`/`.text`. A
+text file that writes Markdown's markup is read as Markdown. A transcript, an email or a
+[web archive](mhtml.md#detection) is also recognised by its content whatever its name, because each often arrives
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
 [Email](email.md#detection). A PDF-only command given another format fails cleanly rather
 than producing empty output.
@@ -135,7 +135,7 @@ is; see [Read a non-PDF source](../getting-started/rust-library.md#read-a-non-pd
   the PDF pipeline, with its geometry.
 - **PPTX, PPT, ODP** — slides are pages, so `page` is the slide index.
 - **XLSX, XLS, ODS** — sheets are pages, so `page` is the sheet's index in the workbook.
-- **DOCX, DOC, ODT, HTML, EPUB, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
+- **DOCX, DOC, ODT, HTML, MHTML, EPUB, Markdown, CSV**, plain text — no pagination; `page` is `0` throughout. A DOCX
   has page breaks only once something lays it out, and that something is not
   this.
 - **Transcripts** — no pagination either. A turn is placed in time instead,

@@ -33,8 +33,10 @@ pub enum Route {
 /// Where the file `hint` names, holding `data`, of `kind` ([`detect`](fn@crate::detect)),
 /// goes, with a reading plan given or not (`planned`): [`Route`].
 ///
-/// A transcript, a message, an image, an XPS document and a format no
-/// reader reads go to their readers (or their refusal) first, plan or not.
+/// A transcript, a message, a web archive (which was read as a message
+/// before it had a reader of its own), an image, an XPS document and a
+/// format no reader reads go to their readers (or their refusal) first,
+/// plan or not.
 /// A file whose signature names its format (a PDF, a DOCX, ...) goes to the
 /// reader of its kind, whatever its name and plan.
 ///
@@ -63,7 +65,7 @@ pub enum Route {
 pub fn route(data: &[u8], hint: &Hint, kind: Kind, planned: bool) -> Route {
     let read_first = matches!(
         kind,
-        Kind::Transcript | Kind::Email | Kind::Image | Kind::Xps | Kind::Unsupported
+        Kind::Transcript | Kind::Email | Kind::Mhtml | Kind::Image | Kind::Xps | Kind::Unsupported
     );
     if read_first || (!planned && kind != Kind::Pdf) || by_signature(data).is_some() {
         return Route::Kind;

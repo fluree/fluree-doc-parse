@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
+  page.mht`): the page a browser, Word or Excel saved in one file, by the
+  HTML reader, as its `.html` would be, and a frameset's frames in its
+  place. An archive used to be read as a message; it is told from one by its
+  content, whatever its name (`fluree_doc_read::Kind::Mhtml`), and
+  `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
+  page is the part `start` names, else the first HTML part no other sets in a
+  frame; one in XHTML is read as XML means it, and one that holds no text is
+  said to on stderr. The pages held that a page read links to are read after it
+  and after a frameset's frames, or in the place of a frame that shows links
+  alone (Excel's sheet tabs, a menu). Each part of a frameset, or of a page
+  with no text, that nothing read shows or opens (a hidden sheet) is named on
+  stderr and in `Reading::left_out`, now a `Vec<String>`. A web page or delimited text named `.mht` is read as what it
+  is. A page, in an archive or not, whose `<meta>` declares
+  `x-user-defined` is read as Windows-1252, as a browser reads it, not as
+  private-use characters.
+- **Output changes (web archives):** an image a page of an `.mht` draws
+  (`<img src>`, an SVG `<image>`) is a `doco:Figure` as an EPUB page's is,
+  its text its `alt`, its id `figure-0-<n>`, `n` counted through the archive
+  past any id a page names itself; its image is listed as media and read as a
+  DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a model), the text
+  read after the figure, or listed in `doc:unreadImages`. Its source names a
+  part of the archive by `Content-Location` (from the page's `<base>` where
+  it has one, else from where the page was saved) or by `cid:`, and a frame's
+  source and a link to another page are found so too, whichever of the ways
+  to write one address each uses (`%20` or a space, a host's case, `./`, a
+  Windows path). A source naming no part is a figure
+  whose image is not in the file, never fetched or opened. The part is read
+  once however many times it is drawn, its format told from its bytes.
+  `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
+  `media_head`, and borrows the archive. `fdoc dev render-routed` writes the
+  images as `<stem>_m<n>.png`.
 - What `fdoc` writes to a terminal about a file is printed escaped: each
   control character (C0, DEL, C1) and each invisible format character that
   reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
@@ -177,7 +209,6 @@
   public field, `left_out`, and `parse_attachments_of` returns it beside the
   files, as a pair; `fluree_doc_ooxml::short_name` and
   `fluree_doc_html::decode_or` are new.
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
 - XLSX: a number format that asks for more decimals than the 30 Excel's
   Format Cells dialog offers no longer panics the reader, or spells its
   zeros into every cell it styles. Such a format is read at 30 decimals, and

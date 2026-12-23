@@ -502,9 +502,9 @@ as an input that failed (exit code 1).
 This routing is a library's, `fluree_doc_read::route`, which `fdoc` calls
 for every input but those `fluree_doc_read::detect` names a message, an
 image or an XPS document, read by their own readers first. It sends a
-transcript and a format no reader reads to their reader (or their refusal),
-plan or not: a program reading files with the crates sends a record where
-`fdoc` does. Giving a file to the PDF reader first, with no plan, is
+transcript, a web archive and a format no reader reads to their reader (or
+their refusal), plan or not: a program reading files with the crates sends
+a record where `fdoc` does. Giving a file to the PDF reader first, with no plan, is
 `fdoc`'s, as are the reading plan and the messages that point to
 `--reading-plan`.
 
