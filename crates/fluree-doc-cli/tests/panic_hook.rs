@@ -29,6 +29,15 @@ fn main() {
         assert_eq!(code, 0);
         panic!("cannot read d\u{1b}[31mX\u{202e}: Permission denied");
     }
+    // `cargo nextest` asks a test program for its tests before it runs them,
+    // and once more for the ignored ones, of which there is none.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("panic_hook: test");
+        }
+        return;
+    }
     let hint = "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace";
     // What each setting prints after the message: a hint, a backtrace, or
     // its every frame. `RUST_LIB_BACKTRACE` is for `Backtrace::capture`,
