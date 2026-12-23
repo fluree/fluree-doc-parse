@@ -221,7 +221,7 @@ ffmpeg_max_memory = 2048
 
 | key | means |
 |---|---|
-| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs: name one you trust |
+| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs, so it is read from your own config alone (2 and 3 [above](#where-the-config-lives)): a project's `.fdoc/config.toml` may have come with the folder, and one it names is not run, with a note saying so. `fdoc config set media.ffmpeg` writes it to your own |
 | `ffmpeg_timeout_seconds` | the longest one run is waited for (default 3600) |
 | `ffmpeg_max_memory` | the memory one run may take, in MiB (default 2048): enforced by the system on Linux and Windows, looked at ten times a second on macOS |
 
@@ -283,11 +283,12 @@ complete on its own, so the limit truncates rather than fails; see [how many
 readings a document asks for](../concepts/escalation.md#how-many-readings-a-document-asks-for).
 
 The images a document places in its flow (a DOCX's, an XLSX's, a
-presentation's, an OpenDocument file's, an EPUB's, an XPS document's, an
-e-mail's) are also held to the bytes
-they send: at most 512 MiB of them for one document, counted as each is sent.
-A part's header can state a few pixels for 64 MiB of bytes, and one that does
-not decode is sent all the same, so their pixels do not bound what goes out.
+presentation's, an OpenDocument file's, an EPUB's, a web archive's, an XPS
+document's, an e-mail's) are also held to the bytes they send: at most
+512 MiB of them for one document, counted as each is sent, a GIF or a BMP by
+the PNG it is sent as. A part's header can state a few pixels for 64 MiB of
+bytes, and one that does not decode is sent all the same, so their pixels do
+not bound what goes out.
 Past it the rest are not sent, are listed as `NotRead`, and a note says how
 many:
 

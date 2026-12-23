@@ -740,6 +740,42 @@ fn the_pages_after_the_first_of_a_tiff_are_listed_unread() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A one-pixel GIF of `frames` images.
+fn one_pixel_gif(frames: usize) -> Vec<u8> {
+    let mut b = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+    for _ in 0..frames {
+        b.extend(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    }
+    b.push(0x3b);
+    b
+}
+
+#[test]
+fn the_frames_after_the_first_of_a_gif_are_warned_of() {
+    let dir = scratch("frames");
+    for (name, frames, warned) in [("still.gif", 1, false), ("moving.gif", 2, true)] {
+        let input = dir.join(name);
+        std::fs::write(&input, one_pixel_gif(frames)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_fdoc"))
+            .args(["convert", "-f", "text"])
+            .arg(&input)
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", &dir)
+            .env_remove("FDOC_OCR_WORDS")
+            .env_remove("FDOC_TIER_RESULTS")
+            .env_remove("FDOC_OCR_MODELS")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            err.contains("only the first frame"),
+            warned,
+            "{name}: {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn an_image_crop_is_upright_opaque_and_named_for_its_page() {
     // A transparent PNG: black text on nothing. Its crop is drawn over white.

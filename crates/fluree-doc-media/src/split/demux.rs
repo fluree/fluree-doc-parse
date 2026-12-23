@@ -107,6 +107,10 @@ pub(crate) struct Stream {
     pub(crate) channels: u16,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// How its picture is turned to be shown (a phone held upright stores it
+    /// lying on its side): an ISO base media file's track header matrix, or
+    /// the same said of a Matroska track's roll. `None` where none is stated.
+    pub(crate) matrix: Option<[u8; 36]>,
     /// Bytes each packet lost to Matroska's header stripping, put back
     /// before it is used.
     pub(crate) strip: Vec<u8>,
@@ -174,6 +178,7 @@ impl Stream {
             channels: 0,
             width: 0,
             height: 0,
+            matrix: None,
             strip: Vec::new(),
             packets: Vec::new(),
             own: Vec::new(),

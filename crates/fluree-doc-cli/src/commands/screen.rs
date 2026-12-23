@@ -185,7 +185,7 @@ pub(super) fn read(
         (Err(e), None) => return Err(format!("its picture is not read: {e}")),
         (Err(e), Some(said)) => {
             if !quiet {
-                eprintln!("warning: {stem}: its picture is not read ({e}); its speech is kept");
+                say!("warning: {stem}: its picture is not read ({e}); its speech is kept");
             }
             said.notes.warnings.retain(|w| w.kind != PICTURE_NOT_READ);
             said.notes.warnings.push(not_read());
@@ -207,7 +207,7 @@ pub(super) fn read(
         read_frames(&split, &mut elements, &mut notes, &images, figures);
     if !quiet {
         if unread < split.frames.len() {
-            eprintln!(
+            say!(
                 "note: {stem}: {} frame(s) of its picture looked at ({}), and read on this machine",
                 split.frames.len() - unread,
                 split.frame_report.decoder.as_deref().unwrap_or("ffmpeg"),
@@ -219,10 +219,10 @@ pub(super) fn read(
                 true => String::new(),
                 false => format!(": {NO_READER}"),
             };
-            eprintln!("note: {stem}: {unread} frame(s) were not read{hint}");
+            say!("note: {stem}: {unread} frame(s) were not read{hint}");
         }
         if unsure > 0 {
-            eprintln!("note: {stem}: {unsure} frame(s) hold text read too unsurely to keep");
+            say!("note: {stem}: {unsure} frame(s) hold text read too unsurely to keep");
         }
     }
     if unread + unsure < split.frames.len() {
@@ -237,11 +237,7 @@ pub(super) fn read(
 
 /// The note that the text a video's picture shows is not read.
 pub(super) fn not_read() -> ParseWarning {
-    ParseWarning {
-        page: 0,
-        kind: PICTURE_NOT_READ.into(),
-        count: 1,
-    }
+    ParseWarning::new(0, PICTURE_NOT_READ, 1)
 }
 
 /// How many frames nothing read, and how many OCR saw text in and read too

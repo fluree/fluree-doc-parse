@@ -235,7 +235,7 @@ pub(crate) fn clock_span(t: TimeSpan) -> String {
 /// here).
 pub fn md_label(e: &Element) -> Option<String> {
     if e.kind == DESCRIPTION {
-        return Some(match e.time {
+        return Some(match e.time.as_deref().copied() {
             Some(t) => format!("Description ({}):", clock_span(t)),
             None => "Description:".to_string(),
         });
@@ -247,7 +247,7 @@ pub fn md_label(e: &Element) -> Option<String> {
     if e.turn.is_some() || own_form {
         return None;
     }
-    let t = e.time?;
+    let t = e.time.as_deref()?;
     let at = clock(t.start_ms);
     Some(if e.on_screen {
         format!("({at}, on screen)")
@@ -264,6 +264,21 @@ fn time_attrs(t: TimeSpan) -> String {
         " data-start-ms=\"{}\" data-end-ms=\"{}\"",
         t.start_ms, t.end_ms
     )
+}
+
+/// The attributes an XHTML element carries for where a recording holds it:
+/// its [`Element::time`], and whether it was seen on the screen. Empty for
+/// an element of no recording; a turn writes its own.
+fn placed_attrs(e: &Element) -> String {
+    let mut attrs = e
+        .time
+        .as_deref()
+        .copied()
+        .map_or_else(String::new, time_attrs);
+    if e.on_screen {
+        attrs.push_str(" data-on-screen=\"true\"");
+    }
+    attrs
 }
 
 /// A transcript turn's speaker label and the words after it, when its text
@@ -709,7 +724,7 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
         // their own, which a `<figure>` left open would hold.
         let of_open = e.kind == DESCRIPTION
             && e.describes.is_some()
-            && e.describes == open_figure
+            && e.describes.as_deref() == open_figure.as_ref()
             && i > 0
             && elements[i - 1].notes_for == e.notes_for;
         if open_figure.is_some() && e.kind != "doco:Figure" && !of_open {
@@ -737,16 +752,19 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
         }
         match e.kind.as_str() {
             // The document's own title reads as its top heading.
-            "doco:Title" => out.push_str(&format!("<h1>{}</h1>\n", html_linked(e))),
+            "doco:Title" => {
+                out.push_str(&format!("<h1{}>{}</h1>\n", placed_attrs(e), html_linked(e)))
+            }
             "doco:SectionTitle" => {
                 let l = e.level.unwrap_or(1).clamp(1, 6);
                 out.push_str(&format!(
-                    "<h{l}{}>{}</h{l}>\n",
+                    "<h{l}{}{}>{}</h{l}>\n",
                     if level_is_inferred(e) {
                         " class=\"doco-level-uncertain\""
                     } else {
                         ""
                     },
+                    placed_attrs(e),
                     html_linked(e)
                 ));
             }
@@ -775,7 +793,8 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                     .get(i + 1)
                     .is_some_and(|n| n.kind == "doc:ListItem" && n.depth > d);
                 out.push_str(&format!(
-                    "<li>{}{}",
+                    "<li{}>{}{}",
+                    placed_attrs(e),
                     html_linked(e),
                     if holds { "\n" } else { "</li>\n" }
                 ));
@@ -789,7 +808,7 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                         out.truncate(out.len() - "</table>\n".len());
                         repeated_header_rows(elements, i)
                     } else {
-                        out.push_str("<table>\n");
+                        out.push_str(&format!("<table{}>\n", placed_attrs(e)));
                         0
                     };
                     html_table_rows(e, rows, skip, esc, &mut out);
@@ -828,12 +847,9 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                     }
                     open_figure = e.figure.clone();
                 }
-                let mut attrs = e.time.map(time_attrs).unwrap_or_default();
-                if e.on_screen {
-                    attrs.push_str(" data-on-screen=\"true\"");
-                }
                 out.push_str(&format!(
-                    "<div class=\"{FIGURE_TEXT_CLASS}\"{attrs}>{}</div>\n",
+                    "<div class=\"{FIGURE_TEXT_CLASS}\"{}>{}</div>\n",
+                    placed_attrs(e),
                     html_linked(e)
                 ));
             }
@@ -852,9 +868,7 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                 if let Some(f) = &e.describes {
                     attrs.push_str(&format!(" data-describes=\"{}\"", esc_attr(f)));
                 }
-                if let Some(t) = e.time {
-                    attrs.push_str(&time_attrs(t));
-                }
+                attrs.push_str(&placed_attrs(e));
                 let text = html_linked(e).replace('\n', "<br/>\n");
                 out.push_str(&format!("<p{attrs}>{text}</p>\n"));
             }
@@ -866,10 +880,7 @@ pub fn to_xhtml_with(elements: &[Element], notes: &Notes) -> String {
                 // Text a recording shows or places in time: a paragraph
                 // whose attributes say when, and whether it was seen.
                 (None, None) if e.time.is_some() => {
-                    let mut attrs = e.time.map(time_attrs).unwrap_or_default();
-                    if e.on_screen {
-                        attrs.push_str(" data-on-screen=\"true\"");
-                    }
+                    let attrs = placed_attrs(e);
                     let text = html_linked(&written(e)).replace('\n', "<br/>\n");
                     out.push_str(&format!("<p{attrs}>{text}</p>\n"));
                 }
@@ -1229,11 +1240,11 @@ mod tests {
     /// Speech, text on the screen and a description of a shot, in time.
     fn timeline() -> Vec<Element> {
         let shot = Element {
-            time: Some(TimeSpan::new(0, 72_250)),
+            time: Some(Box::new(TimeSpan::new(0, 72_250))),
             ..Element::description("A woman at a lectern before a screen.", None, "vlm")
         };
         let shown = Element {
-            time: Some(TimeSpan::new(65_000, 72_250)),
+            time: Some(Box::new(TimeSpan::new(65_000, 72_250))),
             on_screen: true,
             ..para("Q3 RESULTS", vec![])
         };
@@ -1290,15 +1301,43 @@ mod tests {
         let mut title = para("Part one", vec![]);
         title.kind = "doco:SectionTitle".into();
         title.level = Some(2);
-        title.time = Some(TimeSpan::new(0, 2_000));
+        title.time = Some(Box::new(TimeSpan::new(0, 2_000)));
         assert_eq!(md_label(&title), None);
         assert_eq!(to_markdown(&[title]), "\n## Part one\n\n");
     }
 
     #[test]
+    fn a_filmed_slide_s_headings_items_and_tables_say_when_they_were_shown_in_xhtml() {
+        let shown = |kind: &str, text: &str| Element {
+            time: Some(Box::new(TimeSpan::new(1_000, 2_000))),
+            on_screen: true,
+            ..Element::new(kind, text, "vlm", "model")
+        };
+        let mut section = shown("doco:SectionTitle", "Results");
+        section.level = Some(2);
+        let mut table = shown("doco:Table", "");
+        table.cells = Some(vec![vec!["Year".into(), "Sales".into()]]);
+        let x = to_xhtml(&[
+            shown("doco:Title", "Q3"),
+            section,
+            shown("doc:ListItem", "Sales rose"),
+            table,
+        ]);
+        let at = "data-start-ms=\"1000\" data-end-ms=\"2000\" data-on-screen=\"true\"";
+        for want in [
+            format!("<h1 {at}>Q3</h1>"),
+            format!("<h2 {at}>Results</h2>"),
+            format!("<li {at}>Sales rose</li>"),
+            format!("<table {at}>"),
+        ] {
+            assert!(x.contains(&want), "{want}\n{x}");
+        }
+    }
+
+    #[test]
     fn a_timed_paragraph_with_no_words_has_no_time_over_it() {
         let blank = Element {
-            time: Some(TimeSpan::new(5_000, 6_000)),
+            time: Some(Box::new(TimeSpan::new(5_000, 6_000))),
             on_screen: true,
             ..para("  ", vec![])
         };
@@ -1328,7 +1367,7 @@ mod tests {
         let mut still = para("Q3 RESULTS", vec![]);
         still.kind = "doco:Figure".into();
         still.figure = Some("figure-0-1".into());
-        still.time = Some(TimeSpan::new(65_000, 65_000));
+        still.time = Some(Box::new(TimeSpan::new(65_000, 65_000)));
         still.on_screen = true;
         let x = to_xhtml(&[still]);
         assert!(
@@ -1362,12 +1401,12 @@ mod tests {
         // stretches of a recording, never joined into one.
         let mut a = para("The first words", vec![]);
         a.id = "p1".into();
-        a.time = Some(TimeSpan::new(1_000, 2_000));
+        a.time = Some(Box::new(TimeSpan::new(1_000, 2_000)));
         let mut b = para("and the next.", vec![]);
         b.id = "p2".into();
         b.page = 1;
         b.continues = Some("p1".into());
-        b.time = Some(TimeSpan::new(3_000, 4_000));
+        b.time = Some(Box::new(TimeSpan::new(3_000, 4_000)));
         let els = [a, b];
         assert_eq!(
             crate::doco::to_text(&els),
@@ -1388,7 +1427,7 @@ mod tests {
         );
         let empty = Element::description("  ", None, "vlm");
         let instant = Element {
-            time: Some(TimeSpan::new(5_000, 5_000)),
+            time: Some(Box::new(TimeSpan::new(5_000, 5_000))),
             ..Element::description("A frame.", Some("f\"1".into()), "vlm")
         };
         let els = [item("one", 0), odd, item("two", 0), empty, instant];
@@ -1875,7 +1914,6 @@ mod tests {
         );
         let opts = MarkdownOptions {
             links: MdLinks::Text,
-            ..Default::default()
         };
         assert_eq!(
             to_markdown_with_options(&[e], &Notes::default(), &opts).trim(),
@@ -1893,7 +1931,6 @@ mod tests {
         let e = para("Γ[w](t)", vec![Link::uri("https://e.org").spanning(4, 7)]);
         let opts = MarkdownOptions {
             links: MdLinks::Text,
-            ..Default::default()
         };
         assert_eq!(
             to_markdown_with_options(&[e], &Notes::default(), &opts).trim(),

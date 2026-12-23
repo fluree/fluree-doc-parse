@@ -314,7 +314,12 @@ fn an_mp4_whose_sound_alone_is_cut_off_says_so() {
     // The chunks of a track, from its `from`th, past the end of the file.
     let mut lose = |track: usize, from: usize| {
         let at = tables[track] + 12;
-        for entry in data[at..at + 4 * 31].chunks_exact_mut(4).skip(from) {
+        for entry in data[at..at + 4 * 31]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .skip(from)
+        {
             entry.copy_from_slice(&0x7FFF_0000u32.to_be_bytes());
         }
         held_ms(&data, &probe(&data).unwrap())
@@ -691,13 +696,15 @@ fn the_parts_answers_are_put_back_on_one_timeline_and_a_cut_turn_is_joined() {
             ("Bo".into(), at(3) + 100, at(3) + 400, "Bo: Done.".into()),
         ]
     );
-    let not_read = r
+    // Which stretch nobody read is said, not only that one was not.
+    let not_read: Vec<_> = r
         .notes
         .warnings
         .iter()
-        .find(|w| w.kind == PART_NOT_READ)
-        .map(|w| w.count);
-    assert_eq!(not_read, Some(1));
+        .filter(|w| w.kind == PART_NOT_READ)
+        .map(|w| (w.count, w.time))
+        .collect();
+    assert_eq!(not_read, vec![(1, Some(TimeSpan::new(at(2), at(3))))]);
     assert_eq!(r.notes.transcriptions.len(), 3);
     // With no part read, the reading fails.
     let none = vec![Err("down".to_string()); 4];
@@ -712,7 +719,7 @@ fn frames_are_figures_at_their_times_and_what_is_read_in_them_takes_their_time()
     let figures: Vec<(Option<&str>, Option<TimeSpan>)> = r
         .elements
         .iter()
-        .map(|e| (e.figure.as_deref(), e.time))
+        .map(|e| (e.figure.as_deref(), e.time_span()))
         .collect();
     assert_eq!(
         figures[1],
@@ -733,7 +740,7 @@ fn frames_are_figures_at_their_times_and_what_is_read_in_them_takes_their_time()
     let mut elements = r.elements.clone();
     elements.insert(2, Element::new("doco:Paragraph", "SMPTE", "ocr", "ocr"));
     time_frame_readings(&mut elements);
-    assert_eq!(elements[2].time, Some(TimeSpan::new(10_000, 20_000)));
+    assert_eq!(elements[2].time_span(), Some(TimeSpan::new(10_000, 20_000)));
     assert!(elements[2].on_screen);
 }
 

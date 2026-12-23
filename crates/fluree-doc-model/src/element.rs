@@ -373,8 +373,10 @@ pub struct Element {
     /// description of a stretch of a recording alone (its
     /// [`Element::time`]), and of whatever its place holds where it has
     /// neither (an image read on its own, whole). Only on a description.
+    ///
+    /// Boxed, as [`Element::group`] is.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub describes: Option<String>,
+    pub describes: Option<Box<String>>,
     /// Who said this and when, for elements read from a recording's
     /// transcript. Absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -384,8 +386,10 @@ pub struct Element {
     /// still of the video. Speech carries its span in its [`Turn`] and
     /// leaves this absent; [`Element::time_span`] reads either, the turn's
     /// where a reader set both.
+    ///
+    /// Boxed, as [`Element::group`] is.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub time: Option<TimeSpan>,
+    pub time: Option<Box<TimeSpan>>,
     /// Text shown on the screen during [`Element::time`] (a title card, a
     /// slide filmed, a caption burnt into the picture), read from the
     /// picture rather than heard. It is the recording's content, in the text
@@ -594,14 +598,20 @@ impl Element {
     /// figure `describes` names, if any, from the reader `provenance` names
     /// (`"vlm"` for a vision-language model), its evidence `"model"`. A
     /// caller places it after what it describes, in time with
-    /// [`Element::time`], on a page with [`Element::page`].
+    /// [`Element::time`], on a page with [`Element::page`]. Its lines end in
+    /// `\n`, whichever line ends the model wrote (`\r\n`, `\r`): a writer
+    /// that sets each line apart looks for that one.
     pub fn description(
         text: impl Into<String>,
         describes: Option<String>,
         provenance: &'static str,
     ) -> Self {
+        let mut text: String = text.into();
+        if text.contains('\r') {
+            text = text.replace("\r\n", "\n").replace('\r', "\n");
+        }
         Element {
-            describes,
+            describes: describes.map(Box::new),
             ..Element::new(DESCRIPTION, text, provenance, "model")
         }
     }
@@ -609,7 +619,10 @@ impl Element {
     /// Where in a recording the element sits: its turn's span for speech,
     /// else its [`Element::time`]. `None` for an element of no recording.
     pub fn time_span(&self) -> Option<TimeSpan> {
-        self.turn.as_ref().map(|t| t.span).or(self.time)
+        self.turn
+            .as_ref()
+            .map(|t| t.span)
+            .or(self.time.as_deref().copied())
     }
 
     /// A table that is nothing but its header: no letter or digit in any row
@@ -786,6 +799,22 @@ pub struct ParseWarning {
     /// it.
     pub kind: String,
     pub count: usize,
+    /// The stretch of a recording it is about, where it is about one: a part
+    /// no reading came of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeSpan>,
+}
+
+impl ParseWarning {
+    /// `kind`, `count` times, on `page` (0 for what has no pages).
+    pub fn new(page: usize, kind: impl Into<String>, count: usize) -> Self {
+        ParseWarning {
+            page,
+            kind: kind.into(),
+            count,
+            time: None,
+        }
+    }
 }
 
 /// A box as `doc:bbox` writes it, so one parser reads both.
@@ -817,8 +846,8 @@ pub struct UnreadImage {
     ///   one document may send it (`escalation.max_crops`);
     /// - `Missing`: the file does not hold it (a link to an outside file, a
     ///   relationship it does not define);
-    /// - `UnsupportedFormat`: not a PNG, JPEG or TIFF (a vector drawing kept
-    ///   as EMF or WMF, a GIF);
+    /// - `UnsupportedFormat`: a format no engine decodes (a vector drawing
+    ///   kept as EMF or WMF);
     /// - `PastAllowance`: past the pictures, bytes or pixels one document may have
     ///   read ([`crate::Allowance::DOCUMENT`]);
     /// - `PastMemoryLimit` ([`PAST_MEMORY_LIMIT`]): read, but what its
@@ -913,6 +942,8 @@ pub struct Sent {
 /// answer was dropped (empty, a refusal, malformed) made no element and is
 /// listed here with [`dropped`](DescriptionReading::dropped), so a caller
 /// can tell a figure nobody described from one whose description failed.
+/// That is about the run, not the document: [`Notes::summary`] says it, and
+/// the graph lists only the readings taken.
 /// A recording's transcription is not one: it is a [`TranscriptionReading`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1552,13 +1583,39 @@ mod tests {
     fn an_element_s_rarely_filled_fields_take_a_pointer_s_room() {
         // Every element of every document holds these, and only a record's
         // fill them: held inline they made each element 80 bytes larger.
-        // The types are pinned: this does not build if either is held
-        // inline again. An optional box takes a pointer's room.
-        fn fields(e: &Element) -> (&Option<Box<GroupOccurrence>>, &Option<Box<TrackSpan>>) {
-            (&e.group, &e.track_span)
+        // The types are pinned: this does not build if one is held inline
+        // again. An optional box takes a pointer's room.
+        type Boxed<'e> = (
+            &'e Option<Box<GroupOccurrence>>,
+            &'e Option<Box<TrackSpan>>,
+            &'e Option<Box<String>>,
+            &'e Option<Box<TimeSpan>>,
+        );
+        fn fields(e: &Element) -> Boxed<'_> {
+            (&e.group, &e.track_span, &e.describes, &e.time)
         }
         let e = Element::new("Paragraph", "a", "rust", "declared");
-        assert!(fields(&e).0.is_none() && fields(&e).1.is_none());
+        let (group, span, describes, time) = fields(&e);
+        assert!(group.is_none() && span.is_none() && describes.is_none() && time.is_none());
+    }
+
+    /// The whole element's size, so that a new field held inline is seen
+    /// too. A document has an element a paragraph: a field most of them
+    /// leave empty is boxed, and only one nearly all fill raises this.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn an_element_takes_no_more_room_than_it_did() {
+        assert!(
+            std::mem::size_of::<Element>() <= 632,
+            "an element takes {} bytes: box the field that was added",
+            std::mem::size_of::<Element>()
+        );
+    }
+
+    #[test]
+    fn a_description_s_lines_end_in_a_line_feed_however_the_model_wrote_them() {
+        let d = Element::description("A chart.\r\nIt rises.\rThen falls.\n", None, "vlm");
+        assert_eq!(d.text, "A chart.\nIt rises.\nThen falls.\n");
     }
 
     #[test]
@@ -1613,7 +1670,7 @@ mod tests {
         said.turn = Some(Turn::new(Some("Ada".into()), 10, 20));
         assert_eq!(said.time_span(), Some(TimeSpan::new(10, 20)));
         let shown = Element {
-            time: Some(TimeSpan::new(30, 30)),
+            time: Some(Box::new(TimeSpan::new(30, 30))),
             on_screen: true,
             ..Element::new("doco:Paragraph", "Q3 RESULTS", "vlm", "model")
         };

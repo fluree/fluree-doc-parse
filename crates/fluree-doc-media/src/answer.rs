@@ -102,7 +102,7 @@ struct Entry {
 /// dropped.
 pub fn parse_time(v: &Value) -> Option<u64> {
     if let Some(n) = v.as_f64() {
-        return (n.is_finite() && n >= 0.0 && n < 1e12).then(|| (n * 1000.0).round() as u64);
+        return (n.is_finite() && (0.0..1e12).contains(&n)).then(|| (n * 1000.0).round() as u64);
     }
     let s = v.as_str()?.trim();
     let s = s
@@ -546,7 +546,7 @@ fn assemble(
             1,
             e.end,
             Element {
-                time: Some(TimeSpan::new(e.start, e.end)),
+                time: Some(Box::new(TimeSpan::new(e.start, e.end))),
                 on_screen: true,
                 ..Element::new("doco:Paragraph", e.text, "vlm", "model")
             },
@@ -558,7 +558,7 @@ fn assemble(
             0,
             e.end,
             Element {
-                time: Some(TimeSpan::new(e.start, e.end)),
+                time: Some(Box::new(TimeSpan::new(e.start, e.end))),
                 ..Element::description(e.text, None, "vlm")
             },
         ));
@@ -666,11 +666,7 @@ fn warnings(tally: Tally) -> Vec<ParseWarning> {
     tally
         .0
         .into_iter()
-        .map(|(kind, count)| ParseWarning {
-            page: 0,
-            kind: kind.into(),
-            count,
-        })
+        .map(|(kind, count)| ParseWarning::new(0, kind, count))
         .collect()
 }
 
@@ -711,7 +707,8 @@ pub fn place(
 }
 
 /// A part's answer that is no reading at all (not JSON, no list of turns):
-/// that part is left out, and the parts read are kept.
+/// that part is left out, and the parts read are kept. Noted once for each,
+/// with the stretch of the recording it held ([`ParseWarning::time`]).
 pub const PART_NOT_READ: &str = "PartNotRead";
 
 /// One part of a recording as it was read: where it starts in the whole,
@@ -731,8 +728,8 @@ pub(crate) struct PartAnswer<'a> {
 /// Read the answers to a recording's parts into one reading: each part's
 /// entries put back at its offset, speech grouped into turns over all of
 /// them, and `extra` elements placed at their times among them. A part
-/// whose answer is no reading, or which got none, is left out and counted
-/// ([`PART_NOT_READ`]); when no part was read, that is the error.
+/// whose answer is no reading, or which got none, is left out and noted with
+/// the time it held ([`PART_NOT_READ`]); when no part was read, that is the error.
 pub(crate) fn place_parts(
     parts: &[PartAnswer<'_>],
     extra: Vec<(u64, u8, u64, Element)>,
@@ -744,7 +741,10 @@ pub(crate) fn place_parts(
     let mut transcriptions = Vec::new();
     let mut last_error = None;
     let mut breaks = Vec::new();
+    let mut unread = Vec::new();
     for p in parts {
+        let (_, lasts) = p.holes.span(0, p.request.duration_ms);
+        let time = TimeSpan::new(p.offset_ms, p.offset_ms.saturating_add(lasts));
         let parsed = match &p.answer {
             Ok(a) => parse(p.request, a, &mut tally, &mut budget),
             Err(e) => Err(MediaError::Model(e.clone())),
@@ -757,11 +757,10 @@ pub(crate) fn place_parts(
                     }
                 }
                 read.push((p.offset_ms, parsed));
-                let (_, lasts) = p.holes.span(0, p.request.duration_ms);
                 transcriptions.push(TranscriptionReading {
                     engine: None,
                     language: None,
-                    time: TimeSpan::new(p.offset_ms, p.offset_ms.saturating_add(lasts)),
+                    time,
                     model: model.map(String::from),
                     prompt: p.request.prompt_name.into(),
                     sent: Sent {
@@ -775,7 +774,10 @@ pub(crate) fn place_parts(
                 });
             }
             Err(e) => {
-                tally.add(PART_NOT_READ);
+                unread.push(ParseWarning {
+                    time: Some(time),
+                    ..ParseWarning::new(0, PART_NOT_READ, 1)
+                });
                 breaks.push(p.offset_ms);
                 last_error = Some(e);
             }
@@ -788,8 +790,9 @@ pub(crate) fn place_parts(
     }
     breaks.sort_unstable();
     let elements = assemble(read, &breaks, extra, &mut tally);
+    unread.extend(warnings(tally));
     let notes = Notes {
-        warnings: warnings(tally),
+        warnings: unread,
         transcriptions,
         ..Notes::default()
     };
@@ -989,7 +992,7 @@ mod tests {
                 ("doco:Paragraph", "Ada Park: Welcome to the demo."),
             ]
         );
-        assert_eq!(r.elements[0].time, Some(TimeSpan::new(0, 30_000)));
+        assert_eq!(r.elements[0].time, Some(Box::new(TimeSpan::new(0, 30_000))));
         assert!(r.elements[0].describes.is_none());
         assert!(r.elements[2].on_screen);
         assert_eq!(
@@ -1108,7 +1111,10 @@ mod tests {
         let texts: Vec<&str> = r.elements.iter().map(|e| e.text.as_str()).collect();
         // At the same instant, what is shown before what is said.
         assert_eq!(texts, ["Agenda", "Speaker 1: hi", "Agenda"]);
-        assert_eq!(r.elements[0].time, Some(TimeSpan::new(1_000, 3_000)));
+        assert_eq!(
+            r.elements[0].time,
+            Some(Box::new(TimeSpan::new(1_000, 3_000)))
+        );
     }
 
     #[test]

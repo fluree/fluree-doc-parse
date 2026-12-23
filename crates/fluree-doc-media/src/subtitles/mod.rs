@@ -89,6 +89,10 @@ pub const PAST_CUE_LIMIT: &str = "PastCueLimit";
 /// The subtitles read were taken with the speech's language not known:
 /// the default track's, which may be a translation.
 pub const SPEECH_LANGUAGE_UNKNOWN: &str = "SpeechLanguageUnknown";
+/// The subtitles read cover less of the recording than
+/// [`PARTIAL_FLOOR_PERMILLE`]: a file beside it, or a track asked for
+/// whatever the rule says. They may hold a part of the speech alone.
+pub const PARTIAL_SUBTITLES: &str = "PartialSubtitles";
 
 /// The code a speech engine knows the language `declared` by: its ISO 639-1
 /// code (`fr` for `fra`, `fre` and `fr-CA`), else the three letters it has;
@@ -200,16 +204,7 @@ impl TextTrack {
 
     /// How long its cues show, together: overlapping cues counted once.
     pub fn covered_ms(&self) -> u64 {
-        let mut spans: Vec<(u64, u64)> = self.cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
-        spans.sort_unstable();
-        let (mut covered, mut until) = (0u64, 0u64);
-        for (start, end) in spans {
-            if end > until {
-                covered += end - start.max(until);
-                until = end;
-            }
-        }
-        covered
+        covered_ms(self.cues.iter().map(|c| (c.start_ms, c.end_ms)))
     }
 
     /// The track as a person would name it: `track 3 (SubRip, eng,
@@ -235,6 +230,64 @@ impl TextTrack {
         }
         format!("track {} ({})", self.id, said.join(", "))
     }
+}
+
+/// How long `spans` last, together: what overlaps counted once.
+fn covered_ms(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let mut spans: Vec<(u64, u64)> = spans.collect();
+    spans.sort_unstable();
+    let (mut covered, mut until) = (0u64, 0u64);
+    for (start, end) in spans {
+        if end > until {
+            covered += end - start.max(until);
+            until = end;
+        }
+    }
+    covered
+}
+
+/// The least a recording's subtitles cover to be taken for its speech.
+fn floor_ms(duration_ms: Option<u64>) -> u64 {
+    duration_ms.map_or(0, |d| {
+        d.saturating_mul(PARTIAL_FLOOR_PERMILLE).div_ceil(1000)
+    })
+}
+
+/// A cue from `start_ms` to `end_ms` held to a recording of `duration_ms`:
+/// its span, cut at the recording's end, and whether it was; `None` where it
+/// starts past it.
+fn held_to(start_ms: u64, end_ms: u64, duration_ms: Option<u64>) -> Option<(u64, u64, bool)> {
+    let end_ms = end_ms.max(start_ms);
+    let Some(d) = duration_ms else {
+        return Some((start_ms, end_ms, false));
+    };
+    let last = d.saturating_add(END_TOLERANCE_MS);
+    if start_ms > last {
+        return None;
+    }
+    let end = end_ms.min(d);
+    Some((start_ms.min(end), end, end_ms > last))
+}
+
+/// What is noted of the subtitles read, a track's or a file's: the cues
+/// `dropped`, by why; the speech's language not known; and how little of
+/// the recording they cover.
+fn noted(
+    s: &Subtitles,
+    dropped: &BTreeMap<&'static str, usize>,
+    covered: u64,
+) -> Vec<ParseWarning> {
+    let mut dropped = dropped.clone();
+    if s.has_audio && s.audio_language.is_none() {
+        dropped.insert(SPEECH_LANGUAGE_UNKNOWN, 1);
+    }
+    if covered < floor_ms(s.duration_ms) {
+        dropped.insert(PARTIAL_SUBTITLES, 1);
+    }
+    dropped
+        .into_iter()
+        .map(|(kind, count)| ParseWarning::new(0, kind, count))
+        .collect()
 }
 
 /// A subtitle track of a kind not read: bitmap subtitles (PGS, VobSub,
@@ -330,21 +383,17 @@ impl Gather {
             track.drop(PAST_CUE_LIMIT);
             return;
         }
-        let mut end_ms = end_ms.max(start_ms);
-        if let Some(d) = self.duration_ms {
-            if start_ms > d.saturating_add(END_TOLERANCE_MS) {
-                track.drop(PAST_DURATION);
-                return;
-            }
-            if end_ms > d.saturating_add(END_TOLERANCE_MS) {
-                track.drop(CLAMPED_TO_DURATION);
-            }
-            end_ms = end_ms.min(d);
+        let Some((start_ms, end_ms, cut)) = held_to(start_ms, end_ms, self.duration_ms) else {
+            track.drop(PAST_DURATION);
+            return;
+        };
+        if cut {
+            track.drop(CLAMPED_TO_DURATION);
         }
         self.cues += 1;
         self.bytes += text.len();
         track.cues.push(Cue {
-            start_ms: start_ms.min(end_ms),
+            start_ms,
             end_ms,
             text,
         });
@@ -462,9 +511,7 @@ pub fn select(s: &Subtitles) -> Selection {
         .map(|(_, c)| *c)
         .max()
         .unwrap_or(0);
-    let floor = s.duration_ms.map_or(0, |d| {
-        d.saturating_mul(PARTIAL_FLOOR_PERMILLE).div_ceil(1000)
-    });
+    let floor = floor_ms(s.duration_ms);
     let share = best.div_ceil(PARTIAL_SHARE);
     let mut verdicts = Vec::with_capacity(s.tracks.len());
     let mut usable = Vec::new();
@@ -587,25 +634,8 @@ pub fn read_track(s: &Subtitles, index: usize) -> Result<Reading, MediaError> {
     })?;
     let elements = turn_elements(turns, PROVENANCE);
     let end = t.cues.iter().map(|c| c.end_ms).max().unwrap_or(0);
-    let mut warnings: Vec<ParseWarning> = t
-        .dropped
-        .iter()
-        .map(|(kind, count)| ParseWarning {
-            page: 0,
-            kind: (*kind).into(),
-            count: *count,
-        })
-        .collect();
-    if s.has_audio && s.audio_language.is_none() {
-        warnings.push(ParseWarning {
-            page: 0,
-            kind: SPEECH_LANGUAGE_UNKNOWN.into(),
-            count: 1,
-        });
-    }
-    warnings.sort_by(|a, b| a.kind.cmp(&b.kind));
     let notes = Notes {
-        warnings,
+        warnings: noted(s, &t.dropped, t.covered_ms()),
         subtitles: vec![SubtitleReading {
             time: TimeSpan::new(0, s.duration_ms.unwrap_or(end)),
             format: t.format.name().into(),
@@ -742,21 +772,51 @@ pub fn sidecar<'a>(
 /// `caption_turns_within`, so that a dash opening a line is another voice
 /// in a file as in a track; the reading's record naming the file `name`
 /// (without its directory) and what its name says of it (`said`,
-/// [`sidecar_name`]), for a recording of `duration_ms`. The turns'
-/// provenance is the file's format (`vtt`, `srt`).
+/// [`sidecar_name`]), for the recording `of` describes (its duration, and
+/// its speech's language). The turns' provenance is the file's format
+/// (`vtt`, `srt`).
+///
+/// The file is taken as its owner put it there, and what tells it may be
+/// the wrong one is noted as a track's is: its cues past the recording's end
+/// dropped or cut at it ([`PAST_DURATION`], [`CLAMPED_TO_DURATION`]), the
+/// speech's language not known ([`SPEECH_LANGUAGE_UNKNOWN`]), and cues that
+/// cover too little of it ([`PARTIAL_SUBTITLES`]). One with no cue within
+/// the recording is refused: it says nothing of it.
 pub fn read_subtitle_file(
     bytes: &[u8],
     name: &str,
     said: Option<&SidecarName>,
-    duration_ms: Option<u64>,
+    of: &Subtitles,
 ) -> Result<Reading, MediaError> {
     if fluree_doc_transcript::Format::sniff(bytes).is_none() {
         return Err(MediaError::Subtitles(format!(
             "{name}: not a WebVTT or SubRip file"
         )));
     }
-    let (format, captions) = fluree_doc_transcript::captions(bytes)
+    let (format, mut captions) = fluree_doc_transcript::captions(bytes)
         .map_err(|e| MediaError::Subtitles(format!("{name}: {e}")))?;
+    let mut dropped = BTreeMap::new();
+    captions.retain_mut(|c| {
+        let held = held_to(c.start_ms, c.end_ms, of.duration_ms);
+        let why = match held {
+            None => PAST_DURATION,
+            Some((start, end, cut)) => {
+                (c.start_ms, c.end_ms) = (start, end);
+                if !cut {
+                    return true;
+                }
+                CLAMPED_TO_DURATION
+            }
+        };
+        *dropped.entry(why).or_default() += 1;
+        held.is_some()
+    });
+    if captions.is_empty() {
+        return Err(MediaError::Subtitles(format!(
+            "{name}: it holds no cue within the recording"
+        )));
+    }
+    let covered = covered_ms(captions.iter().map(|c| (c.start_ms, c.end_ms)));
     let turns = caption_turns_within(&captions, &mut Bounded(0)).map_err(|_| {
         MediaError::Subtitles(format!(
             "{name}: grouping its cues into turns takes more than {} MiB",
@@ -766,8 +826,9 @@ pub fn read_subtitle_file(
     let elements = turn_elements(turns, format.tag());
     let end = captions.iter().map(|c| c.end_ms).max().unwrap_or(0);
     let notes = Notes {
+        warnings: noted(of, &dropped, covered),
         subtitles: vec![SubtitleReading {
-            time: TimeSpan::new(0, duration_ms.unwrap_or(end)),
+            time: TimeSpan::new(0, of.duration_ms.unwrap_or(end)),
             format: match format {
                 fluree_doc_transcript::Format::WebVtt => "WebVTT",
                 fluree_doc_transcript::Format::Srt => "SubRip",

@@ -1,0 +1,2 @@
+# Real messages, read as the bytes they are.
+*.msg -text

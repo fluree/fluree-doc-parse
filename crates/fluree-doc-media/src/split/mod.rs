@@ -704,7 +704,7 @@ impl Split {
             .map(|(i, f)| {
                 let figure = Element {
                     figure: Some(frame_figure(i + 1)),
-                    time: Some(TimeSpan::new(f.time_ms, f.end_ms)),
+                    time: Some(Box::new(TimeSpan::new(f.time_ms, f.end_ms))),
                     ..Element::new("doco:Figure", "", "rust", "frame")
                 };
                 (f.time_ms, 1, f.end_ms, figure)
@@ -857,7 +857,7 @@ pub fn time_frame_readings(elements: &mut [Element]) {
     let mut current: Option<TimeSpan> = None;
     for e in elements.iter_mut() {
         if e.kind == "doco:Figure" && e.time.is_some() {
-            current = e.time;
+            current = e.time.as_deref().copied();
             continue;
         }
         if e.time_span().is_some() {
@@ -865,7 +865,7 @@ pub fn time_frame_readings(elements: &mut [Element]) {
             continue;
         }
         if let Some(span) = current {
-            e.time = Some(span);
+            e.time = Some(Box::new(span));
             if e.kind != DESCRIPTION {
                 e.on_screen = true;
             }

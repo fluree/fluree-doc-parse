@@ -1,8 +1,8 @@
 # Audio and video
 
 ```bash
-fdoc convert talk.mp3 -f md                     # Gemini configured: `fdoc config gemini`
-fdoc convert demo.mp4 -f doco --describe-shots
+fdoc convert talk.mp3 --mode vlm -f md          # Gemini configured: `fdoc config gemini`
+fdoc convert demo.mp4 --mode vlm -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
 fdoc convert lecture.mp4 -f doco --split        # cut at its keyframes, each segment sent whole
 fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames read as pictures
@@ -24,10 +24,13 @@ what it holds, writes the request, and places the answer; it makes no network
 call. What has to be decoded (a video's frames, a sound no model takes, all
 that Whisper hears) is decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
-gemini`](../cli/config.md)), in any mode: there is no other reading of a
-recording to fall back on. Both services are sent the same request, and the
-limits below hold for both. A recording whose [subtitles](#subtitles) say
-what is spoken is read from them instead, with no call.
+gemini`](../cli/config.md)) in [mode](../getting-started/modes.md) `vlm`
+alone: the other modes send nothing, and there is no other reading of a
+recording to fall back on, so they refuse it. `fdoc config gemini` writes
+`mode = "vlm"`, which spares the flag. Both services are sent the same
+request, and the limits below hold for both. A recording whose
+[subtitles](#subtitles) say what is spoken is read from them instead, in any
+mode, with no call.
 
 ## Formats
 
@@ -228,7 +231,11 @@ limit and the longest video sent whole, and each segment is read as a
 recording sent whole is: picture and sound together, by one call. Nothing
 is decoded: the packets are copied and the container written anew around
 them, so a segment needs no decoder of its codec, in this crate or any
-other, and the model sees every frame it would see of the whole. Each
+other, and the model sees every frame it would see of the whole, turned as
+the original says to show it (a phone held upright). Where the video was
+encoded with open groups of pictures (H.264, HEVC, MPEG-2 or MPEG-4), the two
+or three pictures shown just before a cut's keyframe and decoded after it, a
+tenth of a second, are not shown. Each
 segment starts at a keyframe, the sound cut at the same instant, and
 carries its **offset**: the answers are put back on one timeline as parts'
 are (below), the text on the screen and a turn cut at a segment's start
@@ -313,8 +320,8 @@ all the parts, so a turn a part's end cut is **joined** to the next part's
 first when the same speaker goes on within the pause a turn allows. A speaker
 with a number for a name must also speak through the cut, the speech running
 up to it and on from it or the same word heard on both sides. A part
-the model gives no reading of is said on stderr, counted as `PartNotRead`
-in `doc:parseWarnings` and left out; turns are not joined across it, as its
+the model gives no reading of is left out, and said on stderr and in
+`doc:parseWarnings` with the stretch it held (`PartNotRead`, its `time`); turns are not joined across it, as its
 speech is missing. With no part read, the conversion fails. Each part read
 is one `doc:transcriptionReadings` record, timed over its span. Unnamed
 speakers (`Speaker 2`) are each part's own: a model hears one part at a
@@ -380,7 +387,8 @@ fdoc config show          # which one is found, and its version
 ```
 
 Version 5.1 (2022) or later, found at `FDOC_FFMPEG`, else `media.ffmpeg` in
-the [config](../cli/config.md#recordings), else on `PATH`. The licences and
+your own [config](../cli/config.md#recordings), never a folder's, else on
+`PATH`. The licences and
 patents of its codecs are between you and where it came from. It runs as a
 program of its own, with a time limit, a memory cap and no shell, and reads
 one file; it is not a sandbox. [Decoding recordings](../design/ffmpeg.md) says
@@ -445,9 +453,8 @@ default) takes, in this order:
    beside a language: `talk.en.hi.srt`); else, the speech's language not declared, the one
    file named with a language, if there is one only. A file marked
    `forced` (`talk.en.forced.srt`) is never taken. A sidecar is taken as
-   it is, with no coverage test: one put there names itself. In a directory
-   converted whole, no file named for a recording but a forced one is
-   converted alone, those in other languages neither.
+   it is, with no coverage test: one put there names itself. What makes it
+   [doubtful](#doubtful-subtitles) is said.
 3. else a **text track of its container**, chosen by the rule below;
 4. else the model, as without subtitles.
 
@@ -457,6 +464,17 @@ then `caption_turns_within`): a line opening with a dash is another voice,
 and the `NOTE`s before a WebVTT file's first cue, which a track has no
 place for, are not read. The same file converted on its own (`fdoc convert
 talk.srt`) is a transcript, its dashes kept as written and its notes read.
+
+<a id="doubtful-subtitles"></a>**Doubtful subtitles** are read, and noted on
+stderr and in `doc:parseWarnings`, a file as a track:
+
+- `PastDuration`, `ClampedToDuration`: cues that start after the recording
+  ends are dropped, and those that run past it cut. A file with no cue
+  within the recording is another's: it is not read as its subtitles;
+- `PartialSubtitles`: the cues cover less than 2 % of the recording, as an
+  unfinished file's do. `--transcript model` has the model read the speech;
+- `SpeechLanguageUnknown`: the speech's language is not declared, so they may
+  be a translation. `--audio-language` says it.
 
 `--transcript subtitles` takes any track read where the rule takes none
 (the default first, then the most covering) and fails where there is none;
@@ -576,8 +594,10 @@ needed. Where none of its frames can be decoded (no ffmpeg is installed), the
 subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
-it (forced ones aside) is read with the recording, not converted on its
-own, and stderr says so; with `--transcript model` it is converted on its
+it (forced ones aside) is not converted on its own: the recording is read
+from one of them, and those left out, translations mostly, are each named on
+stderr and counted in the summary (`converted 2/2 files, 2 subtitle file(s)
+left out`); with `--transcript model` it is converted on its
 own as a transcript.
 
 ## Cost
@@ -596,20 +616,28 @@ configured.
 
 ## Without a model
 
-A recording whose [subtitles](#subtitles) are read needs no model. There is
-no other deterministic reading of a recording, so the configured model
-is called for it **in any mode**, `deterministic` included, without `--mode
-vlm`: a recording is never read short, only read or refused. Without a
-provider configured, or with `--no-escalate`, it is heard by Whisper where
-its model is set ([below](#whisper-on-this-machine)); else the conversion
-fails and says what to set, unless the model's answer is given with
-`--tier-results DIR` (the file `DIR/<stem>_media.json`, the JSON the model
-answers). A run of
-recordings alone builds on no OCR: `--tier-results` raises it to `vlm`
-without asking for the OCR assets, which a run with any other document still
-needs. Where the assets are set up (`--models`, `FDOC_OCR_MODELS` or
-`ocr.models`), the engine is there for the frames a split keeps, in mode
-`ocr` or `vlm`, and opened only if one is read.
+A recording whose [subtitles](#subtitles) are read needs no model, and is
+read in every mode. There is no other deterministic reading of a recording:
+it is never read short, only read or refused. It is sent to the configured
+model in mode `vlm`, and in no other: `deterministic` (the mode of a run that
+names none) and `ocr` send nothing. In those, without a provider configured,
+or with `--no-escalate`, it is heard by Whisper where its model is set
+([below](#whisper-on-this-machine)); else the conversion fails and says what
+to set, unless the
+model's answer is given with `--tier-results DIR` (the file
+`DIR/<stem>_media.json`, the JSON the model answers). In a folder, each
+recording is refused so, the other files are converted, and the run exits 1.
+
+A run of recordings alone builds on no OCR: neither `--mode vlm` nor
+`--tier-results`, which raises it to `vlm`, asks for the OCR assets. A run
+with any other document in it, a folder or an e-mail, still needs them.
+Where the assets are set up (`--models`, `FDOC_OCR_MODELS` or `ocr.models`),
+the engine is there for the frames a split keeps, in mode `ocr` or `vlm`,
+and opened only if one is read.
+
+A request not answered in ten minutes is given up and not sent again, as the
+service may bill it all the same; one refused before it was read (no
+connection, a rate limit, a 5xx status) is made again, four times in all.
 
 An e-mail's recording attachment is converted with `--parse-attachments`
 by the same rules: one with a subtitle track the rule takes is read from it

@@ -57,8 +57,9 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         shown_unread: false,
         budget,
         around: Vec::new(),
-        left_out: Vec::new(),
+        left_out: Default::default(),
         provenance: "eml",
+        formatted: None,
     })
 }
 
@@ -96,15 +97,19 @@ pub fn message(h: &Headers) -> Message {
         cc: boxes("cc"),
         bcc: boxes("bcc"),
         date: h.get("date").and_then(date::loose),
-        subject: h
-            .get("subject")
-            .map(|s| collapse(&mime::decode_words(s)))
-            .filter(|s| !s.is_empty()),
+        subject: subject(h),
         message_id: h.get("message-id").and_then(|v| ids(v).into_iter().next()),
         in_reply_to: h.get("in-reply-to").map(ids).unwrap_or_default(),
         references: h.get("references").map(ids).unwrap_or_default(),
         quoted: false,
     }
+}
+
+/// The `Subject` field's text, where it holds any.
+pub fn subject(h: &Headers) -> Option<String> {
+    h.get("subject")
+        .map(|s| collapse(&mime::decode_words(s)))
+        .filter(|s| !s.is_empty())
 }
 
 /// Message identifiers without their angle brackets.
@@ -257,10 +262,7 @@ fn walk(h: &Headers, body: &[u8], found: &mut Found, depth: usize, budget: &mut 
     let filename = filename.or_else(|| {
         (kind == "message/rfc822").then(|| {
             let (inner, _) = mime::split(&bytes);
-            let subject = Headers::parse(&mime::header_text(inner))
-                .get("subject")
-                .map(|s| collapse(&mime::decode_words(s)))
-                .filter(|s| !s.is_empty())
+            let subject = subject(&Headers::parse(&mime::header_text(inner)))
                 .unwrap_or_else(|| "message".into());
             format!("{subject}.eml")
         })

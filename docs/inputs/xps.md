@@ -54,11 +54,12 @@ reads it). Both are read the same ways as a PDF's:
    the rest are named in a warning and left unread.
 2. **A reading someone already has**: `--tier-results`, `<stem>_p<N>_full.json`
    for a page.
-3. **The configured model**, in mode `vlm`, sent the picture's bytes as they are (PNG, JPEG
-   or TIFF), for a page OCR did not read, within `escalation.max_crops` and
-   the 512 MiB of images one document sends: a page past either is not
-   sent, is listed unread, and a note says how many. A region is read by
-   OCR only.
+3. **The configured model**, in mode `vlm`, sent the picture as a bare image
+   is, for a page OCR did not read, within `escalation.max_crops` and the
+   512 MiB of images one document sends (a GIF or a BMP counted by the PNG it
+   is sent as): a page past either is not sent, is listed unread, and a note
+   says how many. A picture of no format a model is sent (JPEG XR) is warned
+   of and uses up none of either. A region is read by OCR only.
 
 ### Other pictures: figures
 

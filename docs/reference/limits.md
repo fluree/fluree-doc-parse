@@ -286,7 +286,7 @@ nothing, and never reads the document short:
   notes nobody prints could have read a document short of its pages;
 - the text read in the pictures a document places in its flow (a
   `.docx`'s, an `.xlsx`'s, a `.pptx`'s or a `.ppt`'s, an OpenDocument
-  file's, an EPUB's, an e-mail's, and an XPS document's that no crop of its
+  file's, an EPUB's, a web archive's, an e-mail's, and an XPS document's that no crop of its
   page is cut from), by OCR or a model:
   each picture's reading (its elements, their text, a table's cells and
   the copies DoCO writes of them) is spent from what the document, then
@@ -562,21 +562,82 @@ size and by bounds of its own:
 - an `.eml`'s MIME tree is followed 16 levels deep, each part decoded
   whole from its transfer encoding (base64, quoted-printable) and its
   charset, which takes about the message's size again;
-- a `.msg` is a compound file whose streams are each read whole; a
-  message attached in it, down to 8 levels, is written back as an `.eml`
-  of its own, its body and files in base64 at 76 characters a line, so
-  that it reaches its reader as a forwarded message does: what a message
-  nested 8 levels deep carries is written about twelve times its size
-  into the outermost one, (4/3 × 78/76)^8. The streams may share their
-  bytes in the file: a message whose streams come to more than twice its
-  file is refused. The bytes read are counted, not the size a stream
-  states: one that states more than it holds is left out, and said so;
+- a `.msg` is a compound file whose streams are each read whole; a message
+  attached in it, down to 8 levels, is written back as an `.eml` of its own,
+  its body and files in base64 at 76 characters a line, so that it reaches its
+  reader as a forwarded message does: what a message nested 8 levels deep
+  carries is written about twelve times its size into the outermost one, (4/3
+  × 78/76)^8. The streams may share their bytes in the file: a message whose
+  streams come to more than twice its file is refused. The bytes read are
+  counted, not the size a stream states: one that states more than it holds is
+  left out, and said so. A message's own body is read before the files it
+  carries, the outermost's made into its elements, so that the messages it
+  forwards take what it leaves rather than leave it no room and the message
+  refused. What a message attached whole holds, its header, its body and each
+  of its files, is spent from the message's budget as it is read, at the most
+  it comes to be held at once: in base64 in its own `.eml` and in that of each
+  message it is in, up to the one the outermost carries, whose writing holds
+  it twice. What does not fit is left out before more is read (said in
+  `Email::left_out`): its body, a file, or the message whose header alone does
+  not fit, with all it would hold. A message too large for what is left is so
+  refused before it is read whole, not read and then left out with all it
+  holds. Each block is spent ahead at no less than the allocator may take for
+  it, up to half as much again and 64 bytes, so that the parts of an `.eml`
+  cover it in one block. A larger budget can still keep somewhat fewer
+  messages: what is met first is kept while it fits, so an early file, or a
+  message deeper down, that a smaller budget leaves out takes the room of
+  several that come after. Of trees of alike messages four to eight deep, two
+  forwarded in each, over budgets from 128 KiB up, each a tenth larger than
+  the last, one kept at least 80% as many messages as any smaller one, and as
+  many of their bodies, where they carry no file, and at least 42% where each
+  carries one of 4 KB. An `.eml` is spent at its size while it is written, and
+  stays spent while it is held; one that did not fit even so would leave out
+  the messages attached in it, from the last, then its body, then its files.
+  What a message and those attached in it leave out is said in at most 21
+  notes, the first 20 then how many more, each message attached whole named by
+  the first 100 characters of its subject, so that a file naming thousands of
+  things it does not hold, deep in long subjects, is not said at thousands of
+  times its size;
+- a `winmail.dat` is read in place, each count and length in it held to the
+  bytes left; the files it carries are copied, and a message attached in it
+  is written back as a `.msg`'s is, down to 8 levels. The lists of properties
+  it passes over are said in those 21 notes too, a note made only where it
+  is kept, so a stream that repeats a short list ending in a type of no
+  stated length, millions of times, is held at a few times its size, not at
+  a note per few bytes of it;
+- a body in compressed RTF inflates to at most nine times its size, and its
+  elements are spent from the budget, as an HTML body's are. A message
+  attached whole has its RTF body read into elements for their text alone:
+  they and the text are held to what the budget leaves while they are read,
+  and the elements given back once the text is made, so that only the text
+  stays spent. The text is kept, spent, until its `.eml` is written. It is not
+  bounded by the RTF's size: a value merged down a table (`\clvmgf`,
+  `\clvmrg`) is copied on every row it covers, so a few kilobytes of RTF can
+  make megabytes of text, and the budget is what bounds it;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 
 What this layer takes grows with the message's size, and for a `.msg`
 with how deep the messages in it nest, and the CLI sets no bound on an
 input's size.
+
+A web archive (`.mht`) goes through the same MIME parser. Parts nested in a
+part are followed eight deep, each level looking at the bytes of the one
+above once more. Its pages are read within one budget, the archive's, each
+decoded as its turn comes. A part an address may name is counted as 512 bytes
+of it, and each figure drawing one at its address's text. A part's bytes are
+decoded when it is read as a picture, one at a time, at most 64 MiB of them
+and within what one document may have read of its pictures, as a book's are;
+no other part is decoded. An image's source is made absolute from a directory
+of at most 1 KiB: from a longer one, only sources written whole or from the
+root (`/x.png`) of a host no longer are found. A page's frames and the links
+between them are read from a longer one, each copy of it made counted. The
+address its parts share (`Content-Base`, or the `Content-Location` of what
+holds them) is used where it is at most 1 KiB, each copy of it counted too.
+Each page is parsed once, whether to tell which is the root or to be read; a
+page that others link to is read once, however many do. The pages left unread
+are said as what a message leaves out is: the first 20, each by the first 100
+characters of its address, then how many more.
 
 ## Files an e-mail carries
 
@@ -636,7 +697,7 @@ from a look at its file before it is read:
 |---|---|
 | any | 128 MiB, and 128 bytes for each of its bytes |
 | a zip container (DOCX, XLSX, PPTX, ODF, EPUB) | 48 bytes for each byte its parts say they inflate to, where that is more than by its file |
-| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, and an e-mail's body | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
+| text, Markdown, CSV or TSV, HTML, a subtitle file, an office package's XML, an e-mail's body and a web archive's pages | what its elements and cells cost the output, where that is more: each one costs a fixed amount however short its text |
 | an image | 8 bytes more for each pixel its header states |
 | an e-mail, with `--parse-attachments` | the largest file it carries more, each counted by this table: they are converted one at a time, while the message is held |
 
@@ -866,7 +927,17 @@ longest side a render may take, 32767 pixels`, which no flag raises), and a
 page whose short side comes to less than a pixel at that scale is not
 drawn, and said to be. What a page's content costs to draw, beyond its
 pixels, is not bounded here ([A PDF's content](#a-pdfs-content)).
-Measured: [How the limits were sized](../design/limits.md#renders).
+Measured: [How the limits were sized](../design/limits.md#renders). The
+same bound holds a GIF or a BMP decoded to be sent to a model as a PNG: one
+of more pixels is reduced to fit it, its sides in the same ratio (never so
+far that one pixel sent averages more than 16 million of it), as a page
+is drawn at the scale that fits, and `--verbose` says so in the same words
+(`p0_full sent at 0.8x (8000x8000 px), the most 64000000 pixels allow
+(--max-render-pixels)`); one past what may be decoded at all (128 million
+pixels) is refused from its header. What decoding, reducing and making the
+PNG hold at their peak, up to 24 bytes a pixel of the PNG and 9 of the
+image decoded, is spent from the document's memory before anything is
+decoded, and given back after ([Read by a model](../inputs/images.md#read-by-a-model)).
 
 ## Time
 

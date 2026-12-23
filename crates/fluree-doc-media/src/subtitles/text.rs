@@ -25,7 +25,9 @@ pub(crate) fn tx3g(sample: &[u8]) -> String {
     match text.strip_prefix(&[0xFE, 0xFF]) {
         Some(utf16) => {
             let units = utf16
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_be_bytes([p[0], p[1]]));
             char::decode_utf16(units)
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))

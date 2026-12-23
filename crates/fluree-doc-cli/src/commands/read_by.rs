@@ -18,7 +18,7 @@ use std::path::Path;
 /// What gives a recording's speech.
 pub(super) enum Speech {
     /// Its subtitles, read already.
-    Subtitles(Reading),
+    Subtitles(Box<Reading>),
     Whisper(WhisperSettings),
     /// The model, or the answer it gave.
     Model,
@@ -45,7 +45,7 @@ impl Provider<'_> {
 }
 
 /// Where a model's reading of a recording comes from: its answer read from
-/// a file, or the configured model called, whatever the mode.
+/// a file, or the configured model called, in mode `vlm` alone.
 pub(super) enum Answer<'c> {
     File(&'c Path),
     Call(Provider<'c>),
@@ -78,7 +78,7 @@ impl<'c> ReadBy<'c> {
         let asked = args.on_screen || frames;
         let heard_here = whisper.is_some();
         let speech = match (subtitles()?, whisper) {
-            (Some(said), _) => Speech::Subtitles(said),
+            (Some(said), _) => Speech::Subtitles(Box::new(said)),
             (None, Some(w)) => Speech::Whisper(w),
             (None, None) => Speech::Model,
         };
@@ -150,7 +150,9 @@ impl<'c> ReadBy<'c> {
     }
 }
 
-/// Where a model's reading of a recording comes from, or why none can be had.
+/// Where a model's reading of a recording comes from, or why none can be
+/// had: a model is called in mode `vlm` alone (`TierConfig::escalate`), and
+/// the other modes send nothing.
 fn answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<Answer<'c>, String> {
     if let Some(dir) = cfg.tier_results.as_deref() {
         return Ok(Answer::File(dir));
@@ -165,10 +167,17 @@ fn answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<Answer<'c>, Str
         ));
     }
     match cfg.config.missing() {
-        None => Ok(Answer::Call(Provider(&cfg.config))),
+        None if cfg.escalate => Ok(Answer::Call(Provider(&cfg.config))),
+        // `--mode vlm` comes first: a long reason is cut in its middle where
+        // it is said of an e-mail's attachment.
+        None => Err(format!(
+            "a recording is read only with `--mode vlm`, by the configured multimodal model, and \
+             mode {} sends nothing: give it, {ANSWER}",
+            cfg.mode
+        )),
         Some(why) => Err(format!(
-            "a recording is read by a multimodal model, which hears its speech and sees its \
-             pictures, and none is configured ({why}): run `fdoc config gemini --credentials \
+            "a recording is read with `--mode vlm`, by a multimodal model, and none is \
+             configured ({why}): run `fdoc config gemini --credentials \
              <key.json>` (Vertex AI) or `--api-key-file <file>` (the Gemini API), {ANSWER}"
         )),
     }

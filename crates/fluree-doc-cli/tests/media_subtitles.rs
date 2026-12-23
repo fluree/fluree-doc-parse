@@ -221,7 +221,7 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     assert!(text.contains("\"file\": \"talk.en.srt\""), "{text}");
     // Converting the directory reads it with its recording, not alone.
     let (text, err) = ok(&fdoc(&dir, &["convert", "talks", "-f", "text"]));
-    assert!(err.contains("holds subtitles of"), "{err}");
+    assert!(!err.contains("left out"), "{err}");
     // Read as its track would be: a dash opening a line is another voice,
     // where `fdoc convert talk.en.srt` alone keeps it as written.
     assert_eq!(text.trim(), "Good morning.\n\nMorning.\n\nReady?", "{err}");
@@ -229,6 +229,79 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     std::fs::rename(rec.join("talk.en.srt"), rec.join("talk.en.forced.srt")).unwrap();
     let err = failed(&convert(&dir, &rec.join("talk.webm"), &[]));
     assert!(err.contains("multimodal model"), "{err}");
+}
+
+/// Of the files named for a recording one is read: the others are in no
+/// output, and said so, not taken for read.
+#[test]
+fn the_translations_beside_a_recording_are_said_left_out_and_counted() {
+    let dir = workdir("translations", &[]);
+    let rec = dir.join("talks");
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::copy(fixture("subs.webm"), rec.join("talk.webm")).unwrap();
+    for lang in ["en", "fr", "de"] {
+        std::fs::copy(
+            fixture("subtitles/speech.srt"),
+            rec.join(format!("talk.{lang}.srt")),
+        )
+        .unwrap();
+    }
+    std::fs::write(rec.join("notes.txt"), "Notes.").unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["convert", "talks", "-f", "text", "--out-dir", "out"];
+        args.extend(extra);
+        ok(&fdoc(&dir, &args)).1
+    };
+    let err = run(&["--audio-language", "en"]);
+    assert!(err.contains("talk.en.srt, beside it"), "{err}");
+    let left: Vec<&str> = err.lines().filter(|l| l.contains("is left out")).collect();
+    assert_eq!(left.len(), 2, "{err}");
+    assert!(left[0].contains("talk.de.srt") && left[1].contains("talk.fr.srt"));
+    assert!(
+        err.contains("converted 2/2 files, 2 subtitle file(s) left out"),
+        "{err}"
+    );
+    // One left out is read when it is asked for.
+    let (_, err) = ok(&convert(
+        &dir,
+        &rec.join("talk.webm"),
+        &["--subtitles", rec.join("talk.fr.srt").to_str().unwrap()],
+    ));
+    assert!(err.contains("talk.fr.srt, given"), "{err}");
+    // Every file read, nothing is said to be left out.
+    for lang in ["fr", "de"] {
+        std::fs::remove_file(rec.join(format!("talk.{lang}.srt"))).unwrap();
+    }
+    let err = run(&["--audio-language", "en"]);
+    assert!(
+        err.contains("converted 2/2 files ->") && !err.contains("left out"),
+        "{err}"
+    );
+}
+
+/// A subtitle file is read as it was put there, and what makes it doubtful
+/// is said; one of another recording is not read as this one's.
+#[test]
+fn a_doubtful_subtitle_file_is_said_to_be() {
+    let dir = workdir("doubtful", &[]);
+    // Two minutes and more: a cue of a second is under 2 % of it.
+    std::fs::copy(fixture("sparse-h264.mp4"), dir.join("talk.mp4")).unwrap();
+    let talk = dir.join("talk.mp4");
+    let srt = |text: &str| std::fs::write(dir.join("talk.fr.srt"), text).unwrap();
+    srt("1\n00:00:01,000 --> 00:00:02,000\nBonjour.\n\n\
+         2\n01:40:00,000 --> 01:40:02,000\nAilleurs.\n");
+    let (text, err) = ok(&convert(&dir, &talk, &["-f", "text"]));
+    assert_eq!(text.trim(), "Bonjour.", "{err}");
+    assert!(err.contains("PartialSubtitles (1)"), "{err}");
+    assert!(err.contains("PastDuration (1)"), "{err}");
+    let (doco, _) = ok(&convert(&dir, &talk, &["-q", "-f", "doco"]));
+    assert!(doco.contains("\"kind\": \"PartialSubtitles\""), "{doco}");
+    srt("1\n01:40:00,000 --> 01:40:02,000\nAilleurs.\n");
+    let err = failed(&convert(&dir, &talk, &[]));
+    assert!(
+        err.contains("no cue within the recording; not read as its subtitles"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -277,6 +350,10 @@ fn on_screen_asks_the_model_for_the_picture_alone() {
 /// first second, two voices at its third.
 const SEG_SRT: &str = "1\n00:00:00,300 --> 00:00:01,200\nFirst line.\n\n\
 2\n00:00:02,500 --> 00:00:03,400\n- Second.\n- Third.\n";
+
+/// The same lines, said long enough to be the speech of a video of 100 s.
+const LONG_SRT: &str = "1\n00:00:00,300 --> 00:00:01,200\nFirst line.\n\n\
+2\n00:00:02,500 --> 00:00:06,000\n- Second.\n- Third.\n";
 
 #[test]
 fn on_screen_in_segments_asks_each_for_its_picture_and_keeps_the_subtitles_once() {
@@ -337,7 +414,7 @@ fn split_in_frames_reads_the_frames_alone_with_no_model() {
     if !ffmpeg() {
         return;
     }
-    let frames = ["--split=frames", "-f", "doco"];
+    let frames = ["--split=frames", "--audio-language", "en", "-f", "doco"];
     let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
     assert!(!err.contains("warning"), "{err}");
     assert!(err.contains("frame(s) were not read: the text"), "{err}");
@@ -430,7 +507,7 @@ fn the_text_a_video_shows_is_read_on_this_machine_once_for_the_time_it_is_shown(
     }
     let dir = workdir("on-screen-here", &[]);
     let video = slides(&dir);
-    std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
+    std::fs::write(dir.join("slides.srt"), LONG_SRT).unwrap();
     let read = |extra: &[&str]| {
         let words = dir.join("words");
         let mut args = vec!["--ocr-words", words.to_str().unwrap(), "-f", "doco"];
@@ -489,7 +566,7 @@ fn a_picture_cut_short_ends_where_its_file_does_and_damage_before_it_is_said() {
     let whole = downloadable(&dir);
     let cut = &whole[..whole.len() * 6 / 10];
     let video = dir.join("cut.mp4");
-    std::fs::write(dir.join("cut.srt"), SEG_SRT).unwrap();
+    std::fs::write(dir.join("cut.srt"), LONG_SRT).unwrap();
     std::fs::create_dir_all(dir.join("words")).unwrap();
     for i in 1..120 {
         let read = r#"{"width": 320, "height": 180, "words":
@@ -566,7 +643,7 @@ fn an_ffmpeg_that_fails_or_hangs_partway_is_said_of_a_file_cut_short_too() {
     let slow = std::fs::read(slow).unwrap();
     std::fs::write(dir.join("slow.mp4"), &slow[..slow.len() * 7 / 10]).unwrap();
     for name in ["cut", "slow"] {
-        std::fs::write(dir.join(name).with_extension("srt"), SEG_SRT).unwrap();
+        std::fs::write(dir.join(name).with_extension("srt"), LONG_SRT).unwrap();
     }
     std::fs::create_dir_all(dir.join("words")).unwrap();
     let home = dir.join("home/config.toml");
@@ -918,7 +995,8 @@ fn a_subtitled_recording_attached_to_an_email_is_read_with_no_model() {
     // The model asked for: left out, none being configured.
     let (_, err) = ok(&run("model", &["--transcript", "model"]));
     assert!(
-        err.contains("0 of 1 attached file(s) converted") && err.contains("multimodal model"),
+        err.contains("0 of 1 attached file(s) converted")
+            && err.contains("a recording is read with `--mode vlm`"),
         "{err}"
     );
     // A file --subtitles names is the speech of the input given, not of
@@ -1329,8 +1407,14 @@ fn what_whisper_hears_is_sent_to_no_model_whatever_the_flags() {
     let mail = |saved| ["mail.eml", "--attachments", saved, "--parse-attachments"];
     // Asked of the model, it is sent: the frames among the rest, where the
     // speech is its subtitles'.
-    assert!(asks(&["slides.mp4", "--transcribe", "model"]));
-    assert!(asks(&mail("saved")));
+    assert!(asks(&[
+        "slides.mp4",
+        "--transcribe",
+        "model",
+        "--mode",
+        "vlm"
+    ]));
+    assert!(asks(&[&mail("saved")[..], &["--mode", "vlm"]].concat()));
     std::fs::write(dir.join("slides.srt"), SEG_SRT).unwrap();
     assert!(asks(&["slides.mp4", "--split=frames", "--mode", "vlm"]));
     let whisper = ["--transcribe", "whisper", "--whisper-model", "none.bin"];
@@ -1370,8 +1454,13 @@ fn what_whisper_hears_is_sent_to_no_model_whatever_the_flags() {
             }
         });
     }
-    // Nor of one whose subtitles are its speech and no picture is asked for.
-    for what in [&[][..], &["--on-screen", "--no-escalate"]] {
+    // Nor of one whose subtitles are its speech and no picture is asked for,
+    // or none may be sent: outside mode vlm OCR reads it here.
+    for what in [
+        &["--mode", "vlm"][..],
+        &["--on-screen", "--mode", "ocr"],
+        &["--on-screen", "--no-escalate"],
+    ] {
         let what = [&["slides.mp4"][..], what].concat();
         assert!(!asks(&what), "{what:?}");
     }

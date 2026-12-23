@@ -17,6 +17,10 @@ const CODEC_PRIVATE: u32 = 0x63A2;
 const VIDEO: u32 = 0xE0;
 const PIXEL_WIDTH: u32 = 0xB0;
 const PIXEL_HEIGHT: u32 = 0xBA;
+/// How the picture is projected, its roll in degrees counter-clockwise: what
+/// a video rotated without being encoded again says.
+const PROJECTION: u32 = 0x7670;
+const PROJECTION_POSE_ROLL: u32 = 0x7675;
 const AUDIO: u32 = 0xE1;
 const SAMPLING_FREQUENCY: u32 = 0xB5;
 const CHANNELS: u32 = 0x9F;
@@ -156,6 +160,7 @@ fn track(data: &[u8], t: &El, steps: &mut usize) -> Option<(u64, Stream)> {
         .unwrap_or_default();
     let private = &private[..private.len().min(MAX_CONFIG)];
     if let Some(v) = find(VIDEO) {
+        let mut roll = None;
         for f in children(data, v.start, v.end, steps) {
             match f.id {
                 PIXEL_WIDTH => {
@@ -168,9 +173,17 @@ fn track(data: &[u8], t: &El, steps: &mut usize) -> Option<(u64, Stream)> {
                         .and_then(|h| u32::try_from(h).ok())
                         .unwrap_or(0)
                 }
+                PROJECTION => {
+                    roll = children(data, f.start, f.end, steps)
+                        .iter()
+                        .find(|p| p.id == PROJECTION_POSE_ROLL)
+                        .and_then(|p| float(bytes(data, p)))
+                        .filter(|r| r.is_finite() && *r != 0.0)
+                }
                 _ => {}
             }
         }
+        s.matrix = roll.map(super::mp4_write::rolled);
     }
     let mut bits = 0u16;
     if let Some(a) = find(AUDIO) {
@@ -516,8 +529,10 @@ mod tests {
         let times = |codec, frame_us| {
             let mut s = Stream::new(TrackKind::Audio, codec, String::new());
             (s.rate, s.frame_us) = (32_000, frame_us);
-            let mut out = Demuxed::default();
-            out.audio = Some(s);
+            let mut out = Demuxed {
+                audio: Some(s),
+                ..Demuxed::default()
+            };
             block(
                 &b,
                 0,

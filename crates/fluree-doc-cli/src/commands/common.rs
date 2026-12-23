@@ -387,6 +387,15 @@ pub(crate) fn listed(items: &[String], sep: &str) -> String {
     shown.join(sep)
 }
 
+/// The warning of what a reader left out of `stem`, each note once. The
+/// reader bounds its own notes and what they name, and counts those past
+/// the first 20 in one more: [`listed`], that count would be taken for an
+/// item, and said beside another.
+pub(crate) fn not_read(stem: &str, left_out: &[String]) -> String {
+    let notes = counted(left_out).join(", ");
+    format!("warning: {stem}: not read: {notes}")
+}
+
 /// Each of `items` once, in the order first met, with how many times it is
 /// there where that is more than one.
 pub(crate) fn counted(items: &[String]) -> Vec<String> {
@@ -442,16 +451,30 @@ fn crop_pixels(
     Some((cut(pixels, rect)?, bbox))
 }
 
-/// The files in a directory `convert` reads, in name order.
-pub(crate) fn sources_in(dir: &Path) -> Vec<PathBuf> {
+/// The files in a directory `convert` reads, in name order; why not, where
+/// the directory cannot be read (`cannot read <dir>: <why>`).
+///
+/// An error, not a panic: a panic's message is printed by the panic hook,
+/// and a directory the user did not name (one inside the one given) can
+/// carry a name of any characters.
+pub(crate) fn sources_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_file() && fluree_doc_read::Kind::by_name(p).is_some())
         .collect();
     v.sort();
-    v
+    Ok(v)
+}
+
+/// `path` alone, or the files [`sources_in`] the directory it is; `None`,
+/// the error said on stderr, where that directory cannot be read.
+pub(crate) fn files_of(path: &Path) -> Option<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Some(vec![path.to_path_buf()]);
+    }
+    sources_in(path).map_err(|e| say!("error: {e}")).ok()
 }
 
 /// The records in a directory `convert` reads, in name order: media assets
@@ -460,9 +483,11 @@ pub(crate) fn sources_in(dir: &Path) -> Vec<PathBuf> {
 ///
 /// Kept apart from [`sources_in`], which the other commands share: those
 /// read documents, and a record is one only to `convert`.
-pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
+///
+/// Why not, as [`sources_in`] says it, where the directory cannot be read.
+pub(crate) fn records_in(dir: &Path, planned: bool) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
@@ -471,7 +496,7 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Vec<PathBuf> {
         })
         .collect();
     v.sort();
-    v
+    Ok(v)
 }
 
 /// What the file at `path` is, told as `convert` tells it, by its name and the
@@ -508,10 +533,11 @@ pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
             return false;
         }
         if input.is_dir() {
-            if !records_in(input, true).is_empty() {
-                return false;
+            // A directory that does not list is said by the run itself.
+            match (records_in(input, true), sources_in(input)) {
+                (Ok(records), Ok(sources)) if records.is_empty() => files.extend(sources),
+                _ => return false,
             }
-            files.extend(sources_in(input));
         } else {
             files.push(input.clone());
         }
@@ -683,24 +709,22 @@ impl TierConfig {
         self.escalate = r.call_model;
         if !quiet {
             for note in &r.notes {
-                eprintln!("{note}");
+                say!("{note}");
             }
             // The layout detector's path is gone, and its variables with it:
             // said once, so a pipeline that still sets them learns they do
             // nothing.
             for var in ["FDOC_TITLE_BOXES", "FDOC_INSERT_TABLES"] {
                 if set(var) {
-                    eprintln!(
-                        "note: {var} is no longer read: the layout detector's path was removed"
-                    );
+                    say!("note: {var} is no longer read: the layout detector's path was removed");
                 }
             }
             if r.mode == Mode::Vlm && self.tier_results.is_some() && inputs.provider {
-                eprintln!("note: --tier-results supplies the readings; not calling the model");
+                say!("note: --tier-results supplies the readings; not calling the model");
             }
         }
         if verbose {
-            eprintln!("mode: {} (from {})", r.mode, r.source);
+            say!("mode: {} (from {})", r.mode, r.source);
         }
         Ok(r)
     }
@@ -789,7 +813,7 @@ pub(crate) fn ocr_readings(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                     continue;
                 }
@@ -798,7 +822,7 @@ pub(crate) fn ocr_readings(
                 Ok(r) => out.push((p.index, crop, r)),
                 Err(e) => {
                     if !quiet {
-                        eprintln!("warning: --ocr-words: {name}: {e}");
+                        say!("warning: --ocr-words: {name}: {e}");
                     }
                 }
             }
@@ -820,7 +844,7 @@ pub(crate) fn ocr_readings(
 /// noise at all.
 pub(crate) fn warn_scores_out_of_range(name: &str, n: usize, words: usize, quiet: bool) {
     if n > 0 && !quiet {
-        eprintln!(
+        say!(
             "warning: --ocr-words: {name}: {n} of {words} word score(s) outside 0-1, so no confidence is reported for it, nor, for a region or a picture, is it judged noise by its confidence (`conf` is 0-1)"
         );
     }
@@ -1016,6 +1040,44 @@ impl fluree_doc_pdf::arbiter::TierBackend for Screens<'_> {
             blocks
         })
     }
+}
+
+/// `pixels` laid over white where they are transparent, in place: every
+/// pixel opaque after, its layout kept. Nothing to do for one without
+/// transparency.
+pub(crate) fn over_white(pixels: &mut fluree_doc_vision::Pixels) {
+    if pixels.layout != fluree_doc_vision::Layout::Rgba8 {
+        return;
+    }
+    for p in pixels.data.as_chunks_mut::<4>().0 {
+        let a = u16::from(p[3]);
+        for c in &mut p[..3] {
+            *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
+/// Write an image as an 8-bit PNG in the layout it was decoded in, over
+/// white where it is transparent (as the renderer draws a page). A
+/// transparent screenshot is black ink on nothing: flattened by a reader
+/// that drops the alpha channel, it would be black on black.
+pub(crate) fn write_png(
+    to: impl std::io::Write,
+    pixels: &mut fluree_doc_vision::Pixels,
+) -> Result<(), String> {
+    over_white(pixels);
+    let color = match pixels.layout {
+        fluree_doc_vision::Layout::Luma8 => png::ColorType::Grayscale,
+        fluree_doc_vision::Layout::Rgb8 => png::ColorType::Rgb,
+        fluree_doc_vision::Layout::Rgba8 => png::ColorType::Rgba,
+    };
+    let mut enc = png::Encoder::new(to, pixels.width, pixels.height);
+    enc.set_color(color);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(&pixels.data))
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1299,7 +1361,12 @@ mod tests {
         let (crop, bbox) = crop_pixels(&pixels, &drawn, &region).unwrap();
         assert_eq!((crop.width, crop.height), (3, 1));
         assert_eq!(
-            crop.data.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(),
+            crop.data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect::<Vec<_>>(),
             [1, 2, 3]
         );
         assert_eq!(

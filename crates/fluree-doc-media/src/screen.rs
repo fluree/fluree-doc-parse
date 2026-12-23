@@ -1150,7 +1150,7 @@ pub fn merge_screen_text(elements: Vec<Element>, frames: &[Frame], figures: bool
             frames[s.to].time_ms
         };
         let e = Element {
-            time: Some(TimeSpan::new(start, end)),
+            time: Some(Box::new(TimeSpan::new(start, end))),
             // Of the elements of its own frame, not all of which are kept.
             continues: None,
             resumes: None,
@@ -1188,11 +1188,11 @@ mod tests {
             let time = Some(TimeSpan::new(frames[i].time_ms, frames[i].end_ms));
             out.push(Element {
                 figure: Some(frame_figure(i + 1)),
-                time,
+                time: time.map(Box::new),
                 ..Element::new("doco:Figure", "", "rust", "frame")
             });
             out.extend(texts.iter().map(|t| Element {
-                time,
+                time: time.map(Box::new),
                 on_screen: true,
                 ..Element::new("doco:Paragraph", *t, "ocr", "ocr")
             }));
@@ -2014,7 +2014,7 @@ mod tests {
         }
         let got = merge_screen_text(elements, &f, false);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].time, Some(TimeSpan::new(0, 3000)));
+        assert_eq!(got[0].time_span(), Some(TimeSpan::new(0, 3000)));
     }
 
     #[test]

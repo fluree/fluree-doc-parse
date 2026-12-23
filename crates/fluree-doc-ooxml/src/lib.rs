@@ -108,7 +108,7 @@ pub fn short_name(part: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// How many bytes [`read_media_head`] reads.
-const MEDIA_HEAD_BYTES: u64 = 16;
+const MEDIA_HEAD_BYTES: u64 = 32;
 
 /// What a picture says in words: its alternative text (`descr`), or else its
 /// title, on one line, without the notice Office appends to text it wrote
@@ -758,7 +758,7 @@ mod tests {
         let bytes = package(&[("word/media/image1.gif", &body)]);
         let mut pkg = Package::open(&bytes).unwrap();
         let head = read_media_head(&mut pkg, "word/media/image1.gif").unwrap();
-        assert_eq!(head, body.as_bytes()[..16]);
+        assert_eq!(head, body.as_bytes()[..32]);
         // A part shorter than the head is read whole.
         let bytes = package(&[("word/media/image1.gif", "GIF8")]);
         let mut pkg = Package::open(&bytes).unwrap();

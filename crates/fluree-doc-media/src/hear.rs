@@ -185,11 +185,7 @@ pub fn place_heard(
     let mut warnings = Vec::new();
     let mut warn = |kind: &str, count: usize| {
         if count > 0 {
-            warnings.push(ParseWarning {
-                page: 0,
-                kind: kind.into(),
-                count,
-            });
+            warnings.push(ParseWarning::new(0, kind, count));
         }
     };
     warn(CUT_SHORT, usize::from(decoding.cut_short));

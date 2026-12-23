@@ -3,8 +3,8 @@
 //!
 //! Which of the two reads a recording ([`chosen`]): what `--transcribe`,
 //! `FDOC_TRANSCRIBE` or the config's `transcribe` names; unset, the model
-//! where one is configured and called (or its answer given with
-//! `--tier-results`), else Whisper where its model is set, else neither,
+//! where one is configured and called, in mode `vlm` (or its answer given
+//! with `--tier-results`), else Whisper where its model is set, else neither,
 //! which `convert` refuses saying what to set. Whisper is never chosen in
 //! place of a configured model without being asked: the model hears more
 //! (speakers, the screen), and a deployment that configured it meant it.
@@ -83,8 +83,8 @@ fn chosen_with(
         Some(TranscribeEngine::Model) => return Ok(None),
         Some(TranscribeEngine::Whisper) => {}
         None => {
-            let model_reads =
-                cfg.tier_results.is_some() || (!args.no_escalate && cfg.config.missing().is_none());
+            // As `read_by::answer` finds one.
+            let model_reads = cfg.tier_results.is_some() || cfg.escalate;
             if model_reads || model.is_none() {
                 return Ok(None);
             }
@@ -237,7 +237,7 @@ mod built {
                 beam_size: settings.beam_size.unwrap_or(defaults.beam_size),
             };
             if verbose {
-                eprintln!("Whisper: {} thread(s)", options.threads);
+                say!("Whisper: {} thread(s)", options.threads);
             }
             WhisperEngine::open(&settings.model, &options)
         });
@@ -339,15 +339,15 @@ pub(crate) fn hear(
         fluree_doc_media::hear::hear(data, hearing, &options, engine).map_err(|e| e.to_string())?;
     if !quiet {
         for w in to_say(&reading.notes.warnings, cut_short) {
-            eprintln!("note: {stem}: {w}");
+            say!("note: {stem}: {w}");
         }
         if reading.elements.is_empty() {
-            eprintln!("note: {stem}: Whisper heard no speech");
+            say!("note: {stem}: Whisper heard no speech");
         }
     }
     if verbose {
         let r = &reading.notes.transcriptions[0];
-        eprintln!(
+        say!(
             "{stem}: heard {} with {} ({}), language {}, in {:.1} s",
             fluree_doc_speech::clock(r.sent.duration_ms.unwrap_or(0)),
             engine.name(),
@@ -396,11 +396,7 @@ mod tests {
     fn a_file_that_ends_early_is_said_to_once() {
         use fluree_doc_media::hear as h;
         let noted = |kinds: &[&str]| -> Vec<_> {
-            let of = |k: &&str| fluree_doc_model::ParseWarning {
-                page: 0,
-                kind: k.to_string(),
-                count: 1,
-            };
+            let of = |k: &&str| fluree_doc_model::ParseWarning::new(0, *k, 1);
             kinds.iter().map(of).collect()
         };
         for end in [h::CUT_SHORT, h::SOUND_SHORTER] {
@@ -438,6 +434,11 @@ mod tests {
         let c = cfg(&format!(
             "{PROVIDER}[whisper]\nmodel = \"/m/ggml-base.bin\"\n"
         ));
+        // In mode vlm, which calls it.
+        let c = TierConfig {
+            escalate: true,
+            ..c
+        };
         assert_eq!(chosen_with(&c, &args(&[]), none), Ok(None));
     }
 
@@ -453,14 +454,18 @@ mod tests {
         } else {
             assert!(got.unwrap_err().contains("without the `whisper` feature"));
         }
-        // With a model configured but --no-escalate, Whisper too.
+        // With a model configured but not called, outside mode vlm or with
+        // --no-escalate, Whisper too: nothing is sent.
         let c = cfg(&format!(
             "{PROVIDER}[whisper]\nmodel = \"/m/ggml-base.bin\"\n"
         ));
-        assert_eq!(
-            chosen_with(&c, &args(&["--no-escalate"]), none).is_err(),
-            !cfg!(feature = "whisper")
-        );
+        for extra in [&["--no-escalate"][..], &["--mode", "ocr"], &[]] {
+            let got = chosen_with(&c, &args(extra), none);
+            match cfg!(feature = "whisper") {
+                true => assert!(got.unwrap().is_some(), "{extra:?}"),
+                false => assert!(got.is_err(), "{extra:?}"),
+            }
+        }
         // Neither: the model path, which says what to set.
         assert_eq!(chosen_with(&cfg(""), &args(&[]), none), Ok(None));
     }

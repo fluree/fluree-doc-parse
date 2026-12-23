@@ -4,236 +4,70 @@
 
 - A recording's speech can be heard on the machine by Whisper, with nothing
   sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
-  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature (off
-  by default; it builds whisper.cpp 1.8.3 through `whisper-rs` 0.16, and
-  needs cmake and a C++ compiler). Unset, `--transcribe` keeps the model
-  where one is configured and picks Whisper where none is (or with
-  `--no-escalate`) and `whisper.model` is set; `FDOC_TRANSCRIBE` and
-  `transcribe` in the config set it too. The new crate `fluree-doc-speech`
-  holds the engine interface (`SpeechEngine`: 16 kHz mono samples heard
-  into timed segments), the walk that feeds an engine ten minutes at a time
-  so the decoded sound held does not grow with the recording, and a duration
-  limit (`whisper.max_minutes`, four hours). The sound is decoded by the
-  ffmpeg the user installs, of any container and codec it reads, from the
-  sound track chosen, and the file is not held: 3.3 GiB were heard in 348 MiB.
-  `fdoc` maps a recording past 64 MiB, whatever reads it. The model file is
-  never built in: it is loaded at
-  run time from a path and checked against the SHA-256 the build pins,
-  `tools/whisper-assets/fetch.py` fetching the pinned ggml models (OpenAI's
-  weights, MIT) and the Silero voice activity detector (`whisper.vad`), with
-  their licence. The document is the model's shape, less what only a model
-  gives: turns with their times and no speaker (Whisper does not tell
-  voices apart) and no shots, provenance `asr`,
-  evidence `speech`; `doc:transcriptionReadings` records `engine`, the model
-  file, the language heard and the sound given, and gains `engine` and
-  `language` (unset for a model's reading, whose output does not change).
-  `fluree-doc-media` hears a recording through any engine (`hear::hear`)
-  and places its transcript (`hear::place_heard`).
-  `docs/design/speech-engines.md` measures seven models against the
-  model's reading, in English, French, German and noise, and in a 2 GB,
-  one- or two-CPU limit like a function's. A batch sets aside the
-  memory Whisper may take before it counts documents, as for OCR. Words
-  repeated over and over, or more than can be said in their time, are kept and
-  warned of (`DoubtfulSpeech`), and so is sound past the limit, heard to there
-  (`SoundPastLimit`). Who hears, who reads the picture and whether a model may
-  be called are decided once for a recording, before it is read.
+  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature
+  (off by default; it builds whisper.cpp, and needs cmake and a C++
+  compiler). Unset, `--transcribe` keeps the model where one is configured
+  and called, in mode `vlm`, and picks Whisper elsewhere where
+  `whisper.model` is set; `FDOC_TRANSCRIBE` and `transcribe` in the config
+  set it too. `tools/whisper-assets/fetch.py` fetches the pinned models and
+  the voice activity detector (`whisper.vad`). The language Whisper tells
+  from the opening, and keeps for the whole recording, is said on stderr
+  (`--whisper-language` names it), and picks the subtitles where the container
+  declares none. The output has a model's shape, with no speaker and no
+  shots, provenance `asr`; `doc:transcriptionReadings` gains `engine` and
+  `language`. What was doubtful is noted (`DoubtfulSpeech`), and sound past
+  `whisper.max_minutes` (four hours) is not heard. The library is
+  `fluree-doc-speech` (`SpeechEngine`) and `fluree_doc_media::hear`
+  ([why, and seven models measured](docs/design/speech-engines.md)).
 
-- A video is read entirely on the machine, with no model: beside the speech
-  Whisper hears, or its subtitles, `--on-screen` (or `--split=frames`) has the
-  text it shows read by OCR in the frames ffmpeg decodes, in mode `ocr` or
-  above with the OCR assets. Without either flag it is not read: beside
-  Whisper, stderr and `PictureNotRead` say so. Where nothing can read it,
-  `--on-screen` is an error. Each text is one
-  element, timed from the first frame that shows it to the last, a channel's
-  logo included; unsure readings and one- or two-letter ones are dropped
-  (`fluree_doc_media::merge_screen_text`, `legible`). The frames
-  `--split=frames` keeps for a model's reading are read by the same rules, and
-  one OCR finds no word in is not sent to the model, whatever its pixels look
-  like. One whose text is seen and read by nobody is in `doc:unreadImages`. A
-  number whose marks alone are read otherwise (`12,50`, `12.50`) is one text;
-  `1.5` and `15`, or `by -5%` and `by 5%`, are two.
-- A recording's flag that can do nothing says so: `--split` and
-  `--max-part-seconds` with no model reading it, `--on-screen` on a sound,
-  `--describe-shots` with `--split=frames`. `--split=frames` asks for the
-  picture with subtitles too, where it was ignored without `--on-screen`
-  ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
+- The text a video shows is read on the machine too, beside Whisper or
+  subtitles: `--on-screen` (or `--split=frames`) has OCR read the frames
+  ffmpeg decodes, in mode `ocr` or above, each text one element timed from the
+  first frame that shows it to the last (`fluree_doc_media::merge_screen_text`).
+  Where nothing can read it `--on-screen` is an error, and without the flag
+  `PictureNotRead` says it was not read. A flag that can do nothing for a
+  recording says so ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
 
-- Whisper's small model is pinned in two quantized forms, `small-q8_0` and
-  `small-q5_1`. `small-q8_0` is the one recommended, and what
-  `tools/whisper-assets/fetch.py` fetches unless told otherwise: it kept
-  small's words in 710 MiB of memory against 920
-  ([measured](docs/design/speech-engines.md#small-quantized)).
-
-- With a Whisper model and its voice activity detector named, the language of
-  a recording whose container declares none is told from its first thirty
-  seconds of speech, and the subtitles in that language are read, where the
-  default ones were taken
-  (`fluree_doc_media::hear::language`).
-
-- A recording uploaded through the Files API is deleted on every way out: its
-  state refused or not answered, and `fdoc` interrupted (Ctrl-C, `SIGTERM`),
-  included; one left there is said on stderr in each case, an upload whose
-  answer was lost among them. The key goes with the file to Google's
-  addresses alone, and follows no redirect. Every file is deleted at once
-  when `fdoc` is interrupted, a second Ctrl-C leaves them there, and a signal
-  it was started to ignore (`nohup`) does not interrupt it.
-
-- A recording whose file was cut short, as a download that stopped is, is
-  read for what it holds, and `fdoc` now says so: how long it states and how
-  much is there (`fluree_doc_media::held_ms`).
-
-- `Speaker 1` at the end of one part and `Speaker 1` at the start of the next
-  are one turn only where speech runs through the cut: each part numbers the
-  speakers it hears afresh. Names are joined as before.
-
-- `talk.hi.srt` beside `talk.mp4` is its Hindi subtitles, not a file for the
-  hard of hearing; `talk.en.hi.srt` still is one. Of a Matroska file's
-  tracks, the first 64 are looked at for subtitles.
-
-- The channels of a sound ffmpeg decodes are mixed to one no louder than they
-  were. Stereo AAC or MP3 came out 3 dB louder, past full scale and clipped,
-  which moved the times and words heard in it. In a surround sound the centre,
-  where the speech is, weighs twice a front channel, and those behind less.
-
-- What ffmpeg started and left running when it ended is killed with it, and
-  no longer holds the conversion. It is given no path that names what `fdoc`
-  has open (`/dev/stdin`), nor one whose bytes were rewrapped.
-
-- What is said is timed where it is heard in a recording whose sound starts
-  late, stops for a while, or is trimmed: MP4 edit lists (delays and trims),
-  Matroska's codec delay, an AVI stream's start and a transport or program
-  stream's stamps are followed, in parts and in segments, which keep such a
-  sound beside its picture. It was timed as if it ran on from 0. A recording
-  timed from later than 0 is placed on its own clock, frames included. Of a
-  transport or program stream, frames and sound that ffmpeg decodes are timed
-  from the first of the two, not each from its own start. What an MP4 edit
-  list cuts out in the middle or at the end is neither heard nor shown, and
-  what follows it is timed as played; a list that plays a sound twice or out
-  of order has it decoded by ffmpeg, and one that cuts the pictures in
-  several pieces is not cut into segments.
-  Frames of sound laced in one Matroska block follow each other. A file cut
-  short claims the time it holds, not the time it states; one whose track
-  changes its sample description, or whose transport packets are scrambled,
-  is not cut; tables listing the same bytes over and over are cut short.
-
-- A recording's sound is cut into parts to its end in files where it was
-  not: a FLAC file past 16 MB (refused, its scan stopped there), an MP3 or
-  AAC file holding a tag with its cover art between two pieces joined, or
-  changing rate (the rest was left out, unsaid). So is one that opens in
-  the middle of a frame, as the recording of a broadcast does (refused). A sound in a file that is
-  not cut as it is (FLAC or Speex in Ogg, MP3 in WAV) is decoded by ffmpeg
-  where there is one. An AVI file whose `AVIX` part states a length under
-  four bytes no longer panics.
-
-- A recording is decoded by an ffmpeg the user installs, 5.1 or later, run
-  as a bounded subprocess (`fluree-doc-ffmpeg`); it is never shipped, and
-  what needs no decoding needs none installed. It is found at `FDOC_FFMPEG`,
-  `media.ffmpeg` or on `PATH`. A video's frames are now read of every codec,
-  kept where ffmpeg's scene score passes 0.02, which sees a slide replaced on
-  the same ground. A sound no model takes (AC-3, DTS, WMA, an AIFF-C codec,
-  a Theora video's) is decoded to FLAC and read. What decoded is recorded
-  (`decoder`, `doc:frameReadings`). The features `vp8`, `av1` and `h264` of
-  `fluree-doc-media`, and their decoders, are gone
-  ([why](docs/design/ffmpeg.md)).
-
-- Of a recording's several sound tracks, the one its container marks as the
-  default is read, else the first; `--audio-track N` and `--audio-language
-  LANG` choose, and `-v` lists them. It alone is sent: in segments, in parts,
-  and in a copy of a recording that would go whole. Its language, or the one
-  given, picks the subtitles; where neither is known the default ones are
-  read and `SpeechLanguageUnknown` is counted. The tracks of a transport
-  stream that DVB sends as private data (AC-3, E-AC-3, DTS) are listed.
-
-- A video's sound read apart from its frames is cut into parts of a minute:
-  a model's times drift on a long sound, up to two minutes early at the end
-  of twelve, and put words against the wrong frame.
+- A recording past one inline request is read all the same with `--mode vlm`,
+  in this order: uploaded through the Gemini API's Files API (with an API key
+  only; 2 GB at most, deleted once read, and said on stderr, `--quiet` or
+  not, if it could not be), else cut at its keyframes into videos of their
+  own (`fluree_doc_media::segment`), else its sound cut into parts and its
+  frames read as pictures (`split`, `read_split`). Nothing is decoded but the
+  frames and a sound no model takes: MP4, MOV, 3GP, Matroska, WebM, AVI, FLV
+  and transport streams are written again around their packets, edit lists,
+  delays and the rotation of a video filmed upright kept, and an AIFF of PCM
+  is sent as WAV (`sendable`). The answers go on one timeline; a part with no
+  reading is left out and noted with its time (`PartNotRead`, `time` in
+  `doc:parseWarnings`: `ParseWarning::time`). `fdoc convert` takes
+  `--split[=segments|frames]`, `--no-split`, `--no-upload` and
+  `--max-part-seconds N`. How frames were chosen is in `doc:frameReadings`,
+  what decoded a sound in `decoder`.
 
 - A recording's speech is read from its subtitles where they say what is
-  spoken, with no model call (`fluree_doc_media::subtitles`): text tracks
-  read without decoding (MP4 `tx3g` and `wvtt`; Matroska and WebM SubRip,
-  ASS, SSA and WebVTT, zlib or header-stripped), their language, name and
-  default, forced and hearing-impaired flags with them; a track is taken
-  when in the speech's language, neither forced nor partial (under 2 % of
-  the recording, or a third of the most covering other track), the default
-  where a language is not declared. ASS speakers and WebVTT voices are
-  kept; the cues become turns through the caption grouping of
-  `fluree-doc-transcript`. `fdoc convert` takes `--transcript
-  auto|subtitles|model`, `--subtitles FILE`, and a `.vtt` or `.srt` named
-  for the recording beside it (read with it, not alone, in a directory);
-  `--on-screen` still asks the model for a video's picture alone (prompts
-  `screen-video-v1`, `screen-video-shots-v1`; `Options::with_speech`).
-  The reading is recorded in `doc:subtitleReadings` (`SubtitleReading`,
-  `Notes::subtitles`), its turns of provenance `subtitles`. Bitmap
-  subtitles, CEA-608/708 captions and TTML are not read yet.
+  spoken, in every mode and with no model call
+  (`fluree_doc_media::subtitles`): a `.vtt` or `.srt` named for it beside it,
+  else a text track of its container (MP4 `tx3g` and `wvtt`; Matroska and
+  WebM SubRip, ASS, SSA and WebVTT) in the speech's language, neither forced
+  nor partial. `--transcript auto|subtitles|model` and `--subtitles FILE`
+  choose, and `--on-screen` still asks the model for a video's picture. The
+  reading is recorded in `doc:subtitleReadings`, its turns of provenance
+  `subtitles`; subtitles that may be the wrong ones are noted
+  (`SpeechLanguageUnknown`, `PartialSubtitles`, cues past the recording's end
+  dropped as `PastDuration`). In a folder, the subtitle files no recording is
+  read from are named and counted in the summary. Bitmap subtitles,
+  CEA-608/708 captions and TTML are not read.
 
-- Subtitle tracks are checked on files real muxers write: FFmpeg's
-  fragmented MP4 (`frag_keyframe+empty_moov`), mkvmerge's `S_TEXT/SSA`,
-  `S_TEXT/WEBVTT` (its BlockAdditions, a cue's settings, identifier and
-  comments, not read as words) and zlib, and header stripping (a mkvmerge
-  file rewritten). A SubRip cue stored with CRLF line ends, as mkvmerge
-  stores them, is read with one break per line.
+- Of a recording's several sound tracks one is read and sent: the one its
+  container marks as the default, else the first. `--audio-track N` and
+  `--audio-language LANG` choose, and `-v` lists them.
 
-- Apple's forced-only subtitle track is forced: the track a `forc`
-  reference names (QuickTime File Format's pairing of a regular track with
-  its forced subtitles), or one each of whose cues carries a `frcd`
-  extension. Apple's `elng` and `tagc` are checked on a file written by
-  that specification.
-
-- A recording's subtitle file (`--subtitles`, or a `.srt` or `.vtt` beside
-  it) is read as a text track holding the same cues is, through one
-  grouping (`fluree_doc_transcript::captions`, then
-  `caption_turns_within`): a line opening with a dash is another voice in
-  both, and both give the same turns. The file's reading records its cue
-  count. A transcript converted on its own is read as before.
-
-- `--on-screen` with a video's speech read from its subtitles works in
-  parts too: `--split=frames` cuts no part of its sound (it failed, the
-  sound alone holding nothing asked for) and reads its frames with no
-  model; with no frame decoded, its subtitles are kept and the picture said
-  not read. In segments each is asked for its picture alone, the subtitles'
-  turns placed once among them.
-
-- A recording attached to an e-mail is read from its subtitle track with
-  no model, as one given on its own is: `--parse-attachments` no longer
-  asks for a model before the subtitles are looked at. `--subtitles` is
-  not passed on to the files a message carries.
-
-- A video past one inline request is cut at its keyframes into videos of
-  its own (`fluree_doc_media::segment`), each read whole by one call,
-  picture and sound, with nothing decoded: MP4, MOV and 3GP rewritten as
-  the same container (sample tables rebuilt, B-frame composition offsets
-  and edit lists kept), Matroska and WebM as WebM (VP8, VP9, AV1 with Opus
-  or Vorbis) or MP4 (H.264, HEVC, AV1 with AAC, MP3 or Opus), AVI as MP4
-  (H.264) or AVI, FLV as MP4 (H.264), transport streams as transport
-  streams from a keyframe found by the random-access indicator or the
-  picture header. Program streams, ASF, encrypted tracks and keyframes
-  further apart than a segment holds are refused, saying why
-  (`MediaError::NotSegmented`). The answers go on one timeline as parts'
-  do, and a word both sides of a cut heard is said once.
-  `SplitOptions::with_max_part_ms` bounds parts and segments shorter;
-  `Split::cut` says which way a recording was cut.
-
-- `fdoc convert` reads a recording past one inline request, in order:
-  uploaded through the Gemini API's Files API (API-key mode only; 2 GB at
-  most, deleted once read), else in segments, else its sound in parts and
-  its frames. `--split` now takes a value: `segments` (the default) or
-  `frames` (the previous behaviour); `--max-part-seconds N` and
-  `--no-upload` are new.
-
-- A recording past one inline request is read in parts
-  (`fluree_doc_media::split`, `read_split`; `fdoc convert` on its own past
-  the limit, `--split` for one that fits, `--no-split` to refuse instead):
-  a video's sound is copied out of its container without decoding (AAC as
-  ADTS, Opus and Vorbis as Ogg, MP3 and MP2 as their frames, FLAC, PCM as
-  WAV), cut at frame or page boundaries into parts each under the limit
-  with its offset, each part answered by the model or by
-  `<stem>_media_<k>.json` in `--tier-results`, the answers put back on one
-  timeline and a turn a part's end cut joined to the same speaker's going
-  on; a part with no reading is counted (`PartNotRead`) and left out. A
-  video's frames are kept where its picture changes, at least one a minute
-  and at most one every five seconds, 120 at most, each a `doco:Figure` at
-  its time whose text is read as a placed picture's. An AIFF of
-  uncompressed PCM is rewrapped as WAV and sent as `audio/wav` (`sendable`).
+- What must be decoded, a video's frames and a sound no model takes (AC-3,
+  DTS, WMA), is by an ffmpeg the user installs, 5.1 or later, run as a
+  bounded subprocess (`fluree-doc-ffmpeg`) and never shipped
+  ([why](docs/design/ffmpeg.md)). It is found at `FDOC_FFMPEG`, `media.ffmpeg`
+  or on `PATH`; `media.ffmpeg` is read from the user's own config alone, and
+  a folder's `.fdoc/config.toml` naming one is said not to be followed.
 
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
@@ -278,13 +112,16 @@
   `DescriptionReading`, as one call makes a whole recording's elements and
   names no figure. `Sent` gains `duration_ms`, written `duration_ms` as
   `start_ms` and `end_ms` are, what audio and video are billed by. `fdoc`
-  sends a recording to the configured Gemini model in any mode, as it has no
-  other reading, or reads the answer from `--tier-results`
-  (`<stem>_media.json`), which for a run of recordings alone needs no OCR
-  assets; without either, or with `--no-escalate`, a recording is refused
-  saying what to set, and an e-mail's recording attachment is listed as not
-  converted, with why. A `media` fuzz target reads both halves.
-
+  sends a recording to the configured Gemini model with `--mode vlm` alone,
+  or reads the answer from `--tier-results` (`<stem>_media.json`); a run of
+  recordings alone needs no OCR assets for either. In any other mode, which
+  sends nothing, with no model configured or with `--no-escalate`, a
+  recording is refused saying what to set, and an e-mail's recording
+  attachment is listed as not converted, with why. A `media` fuzz target
+  reads both halves.
+- `fdoc convert` on a folder holding recordings, without `--mode vlm`, exits
+  1: each is refused, saying how to have it read, and the other files are
+  converted. They were skipped, and the run exited 0.
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`
@@ -294,7 +131,7 @@
   `DescriptionReading` in `Notes::descriptions` (model, prompt, what was
   sent, why an answer was dropped; a dropped one is said by
   `Notes::summary`, on stderr and in the Markdown and XHTML comment, as an
-  unread page is). DoCO writes it as a `doc:Description`
+  unread page is, and is not in the graph). DoCO writes it as a `doc:Description`
   node with `doc:describes` to the figure's nodes and `doc:provenance`, and
   the readings as `doc:descriptionReadings`; Markdown as a quote labelled
   `*Description:*`; XHTML as `<p class="doc-description">`. Time is one
@@ -302,14 +139,161 @@
   speech, with `Element::on_screen` for text shown on the screen
   (`doc:onScreen`). A turn's fields are now `turn.span.start_ms` and
   `turn.span.end_ms` (`Turn::new`); its JSON is unchanged, and so is every
-  output of a document without these elements, but a media asset's JSON
-  (below).
+  output of a document without these elements, but a media asset's JSON and
+  XHTML and an escaped `"` (both below).
+- XHTML's `data-speaker` and `data-figure` escape a `"` in the name they
+  hold (`&quot;`), which ended the attribute.
 - A media asset's section titles carry their span as `time`, not as a
   `turn` with no speaker: a turn is speech. In `--format json` a section
   title's `"turn": {"start_ms": …, "end_ms": …}` is now
   `"time": {"start_ms": …, "end_ms": …}`; a consumer that took every
-  element with a `turn` for speech no longer counts the titles. DoCO,
-  Markdown, XHTML and the text are unchanged.
+  element with a `turn` for speech no longer counts the titles. XHTML
+  writes the span on the heading (`data-start-ms`, `data-end-ms`), as on
+  every other element placed in time. DoCO, Markdown and the text are
+  unchanged.
+- An XML file whose name says nothing of it (none, or an extension no reader
+  takes: `.svg`, `.rss`, `.xsd`) that opens with an XML declaration or a
+  first element of XML's (closed at its end: told, in a file past 128 KiB,
+  by its first and last 64 KiB, which are all that is decoded,
+  `fluree_doc_text::is_xml_at_ends`, so that one with no declaration whose
+  prolog or first start tag runs past 64 KiB is not taken for XML), or one
+  typed `application/xml` under such a name, is read as text with its tags
+  (`fluree_doc_read::detect`), in the encoding its declaration names
+  (`fluree_doc_text::decode`, `fluree_doc_model::charset::xml_encoding`) and
+  in UTF-16 by its mark or its first tag; it went to the PDF reader, which
+  refused it as a corrupt PDF. One whose root is `html` is read as a web
+  page, as before. An `.xml` file, XML on standard input and a media asset
+  are records', read as before (`--reading-plan`, `fluree_doc_read::route`),
+  an `.xml` file and a media asset typed `application/xml` or `text/xml`
+  too: an XML media type names no reader
+  (`fluree_doc_read::Kind::by_media_type`), as `.xml` names none, and
+  `application/xhtml+xml` makes a web page of neither, nor of an Office
+  document saved as XML. An Office document saved as XML (Word 2003's, a
+  flat Office package, a flat OpenDocument file) is refused by name, as
+  Excel 2003's is, wherever it is named or given, `.xml`, standard input and
+  an XML or XHTML type among them, each by the instruction in its prolog
+  (not one a comment cites) or the name of its root in the namespace the
+  root declares, whatever its prefix (a `package` or a `document` of another
+  namespace is a record's or text), its start tag read to its end, within
+  64 KiB; a web page Word saved, whose head holds a `<w:WordDocument>` of
+  settings, is read as a page, as before, and neither a stylesheet that
+  writes WordML nor a page that names `progid="Excel.Sheet"` is refused.
+- An XML file read as text keeps its tags throughout
+  (`fluree_doc_text::is_markdown`). Two lines of path patterns
+  (`**/target/**`), taken for bold, or a link in a comment had it read as
+  Markdown, which dropped the tags of some of its blocks and ran their lines
+  together. A path's pattern or a power (`2**3**2`) is no longer taken for
+  bold in any text.
+- Text marked as UTF-8 and then marked as UTF-16 (`EF BB BF FF FE`), or
+  whose first tag past the UTF-8 mark is in UTF-16, is decoded in UTF-16
+  (`fluree_doc_text::decode`), as detection already read it. It was decoded
+  as UTF-8: the UTF-16 mark came out as two replacement characters and every
+  character past ASCII was lost. A second UTF-8 mark is still a character.
+- `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
+  in rich text as, is read as a `.msg` is: its header where it has one, its
+  body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
+  `--parse-attachments` follows it for the files it holds.
+  Its 8-bit strings and its HTML body are decoded as a `.msg`'s are, the
+  code page the stream states (`attOemCodepage`) before those its
+  properties name.
+- A `.msg` whose body is in compressed RTF alone is read from it
+  (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
+  read as having no body.
+- An Outlook message's attachment it names and does not hold, and a body whose
+  RTF does not read, are said in a warning (`Email::left_out`). A
+  `winmail.dat` cut short or damaged is read as far as it goes and says what
+  it does not hold, of a message attached whole in it too. A property of a
+  type whose length the format does not say ends what is read of its list,
+  and the rest of the list is said, not the message refused; in a recipient,
+  every recipient after it is said lost with it. Of a message, with what the
+  messages attached whole in it leave out, the first 20 things are said and
+  the rest counted (`and 980 more`), its own body that does not read first,
+  each message attached whole named by the first 100 characters of its
+  subject.
+- A message attached whole in a `.msg` or a `winmail.dat` is spent from the
+  message's budget as it is read, at what it comes to in the `.eml`s it is
+  written into: its body, a file, or the message itself, that does not fit is
+  left out, said in `Email::left_out`, before more of it is read. A message's
+  own body is read before the files it carries, so what it forwards takes what
+  the body leaves. An RTF body read for its text gives back what its elements
+  spent once the text is made (`fluree_doc_model::budget::Budget::released`),
+  and the text is spent before it is made (`fluree_doc_model::doco::text_len`,
+  the length of `to_text`'s string without making it), then made in a string
+  of that length (`fluree_doc_model::to_text_into`).
+- GIF, BMP and WebP images are read, on their own or placed in a document,
+  as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
+  `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is
+  read, with a warning on stderr; an animated WebP is refused. The configured
+  model is sent a GIF or a BMP as a PNG, of no more pixels than a page is
+  rendered with (`--max-render-pixels`): a larger one is reduced to fit them,
+  as a page is drawn at the scale that fits, and `--verbose` says so. What
+  decoding, reducing and making that PNG hold, up to 24 bytes a pixel, is
+  charged to the document's memory (`--max-memory`) while it is made, and the
+  PNG's size to the 512 MiB of images one document sends. A GIF or BMP logo,
+  listed `UnsupportedFormat` until now, is listed, and counted on stderr, as a
+  PNG one is. `fluree_doc_image::may_decode` tells from its header whether an
+  image may be decoded, `fitted_size` the size it is reduced to for a number
+  of pixels, and `reduced` reduces it (an area average).
+  `fluree_doc_image::is_big_tiff` is gone: `Format::sniff` tells a BigTIFF.
+- MHTML web archives are read (`fluree_doc_email::mhtml`, `fdoc convert
+  page.mht`): the page a browser, Word or Excel saved in one file, by the
+  HTML reader, as its `.html` would be, and a frameset's frames in its
+  place. An archive used to be read as a message; it is told from one by its
+  content, whatever its name (`fluree_doc_read::Kind::Mhtml`), and
+  `fluree_doc_email::Format::sniff` no longer takes one for an `.eml`. Its
+  page is the part `start` names, else the first HTML part no other sets in a
+  frame; one in XHTML is read as XML means it, and one that holds no text is
+  said to on stderr. The pages held that a page read links to are read after it
+  and after a frameset's frames, or in the place of a frame that shows links
+  alone (Excel's sheet tabs, a menu). Each part of a frameset, or of a page
+  with no text, that nothing read shows or opens (a hidden sheet) is named on
+  stderr and in `Reading::left_out`, now a `Vec<String>`. A web page or delimited text named `.mht` is read as what it
+  is. A page, in an archive or not, whose `<meta>` declares
+  `x-user-defined` is read as Windows-1252, as a browser reads it, not as
+  private-use characters.
+- **Output changes (web archives):** an image a page of an `.mht` draws
+  (`<img src>`, an SVG `<image>`) is a `doco:Figure` as an EPUB page's is,
+  its text its `alt`, its id `figure-0-<n>`, `n` counted through the archive
+  past any id a page names itself; its image is listed as media and read as a
+  DOCX picture's is (OCR, `--ocr-words`, `--tier-results`, a model), the text
+  read after the figure, or listed in `doc:unreadImages`. Its source names a
+  part of the archive by `Content-Location` (from the page's `<base>` where
+  it has one, else from where the page was saved) or by `cid:`, and a frame's
+  source and a link to another page are found so too, whichever of the ways
+  to write one address each uses (`%20` or a space, a host's case, `./`, a
+  Windows path). A source naming no part is a figure
+  whose image is not in the file, never fetched or opened. The part is read
+  once however many times it is drawn, its format told from its bytes.
+  `fluree_doc_email::mhtml::Archive` gains `media`, `media_bytes` and
+  `media_head`, and borrows the archive. `fdoc dev render-routed` writes the
+  images as `<stem>_m<n>.png`.
+- What `fdoc` writes to a terminal about a file is printed escaped: each
+  control character (C0, DEL, C1) and each invisible format character that
+  reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
+  U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, the tags
+  U+E0000–U+E007F) reads `\u{1b}`, `\n`, `\0`, `\u{202e}`, as Rust's
+  `char::escape_debug` writes it, and every other character as it is
+  (accents, any script, quotes, a backslash in a Windows path). An EPUB or
+  OpenDocument image path is percent-decoded, so `%1b` in one put an ESC on
+  the terminal. Covered: every line the CLI writes to stderr (warnings,
+  notes, errors, `--verbose` timings, the readers' messages it quotes,
+  clap's errors, which quote the arguments a shell glob filled with file
+  names, and every panic's message), and the reports `triage`, `config`,
+  `render` and `dev` write to stdout (`triage` escapes each column and keeps
+  its tabs; `dev conform --json` escapes with JSON's `\uXXXX`, surrogate
+  pairs for the tags). Not covered: the converted document and `forms`'
+  JSON, written as they are where the user sends them, and the PDF reader's
+  `FDOC_*_DEBUG` trace lines, a developer's switch. The escaping is for
+  reading, not reversible: a name holding the characters `\u{1b}` prints as
+  one holding an ESC. clap's errors are written without colour. A directory
+  that cannot be read is an error, where it was a panic, and the `dev`
+  commands that read a path (`probe`, `gaps`, `leading`, `timings`,
+  `render-pages`, `render-routed`, `weights`, `glyphs`) exit 1 where it
+  cannot be read. A config file whose
+  TOML does not read is said on one line, `path: line L, column C: why`,
+  where the parser's message of several lines quoted the line at fault;
+  `fdoc config set` refusing a value says why, by the key, without a
+  position.
 - **Output changes (XPS):** a picture on an XPS page that no crop of the
   page is cut from (one beside a page's own picture, one a page of text
   holds outside its routed regions, any on a page read as text) is a
@@ -421,7 +405,30 @@
   `.msg` files that made their reader abort or run for seconds are read, or
   refused as too large ([Limits](docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
-  a warning, the rest of the message read.
+  a warning, the rest of the message read. Its 8-bit text is read in the
+  page of the language it states where its declared code page does not
+  read it, the message's strings deciding together, and where it declares
+  none. Its HTML body, where the message names no code page for it, or one
+  unknown, is read in the charset its `<meta>` declares, else in the page
+  its 8-bit strings are found in; where no string past ASCII tells (a
+  message of Unicode strings), in the page it declares for them, or in its
+  language's where that is Windows-1252; it was read as Windows-1252,
+  unless valid UTF-8. Under UTF-16 the same, unless its bytes show UTF-16
+  from their first character, and under US-ASCII, Latin-1 or Windows-1252
+  valid UTF-8 and its `<meta>` come first. Code pages 51949 (EUC-KR) and
+  38598 (Hebrew) are read.
+- An HTML file, and an Outlook message's HTML body, that declares UTF-8 in
+  its `<meta>` and of which UTF-8 reads next to nothing (a page in
+  Windows-1252 saved under a template's `<meta charset="utf-8">`) is read as
+  declaring nothing: an HTML file in Windows-1252, a message's body in the
+  page its strings are found in, where most of its accented letters were
+  U+FFFD; so is one of Windows-1250 whose capitals read as letters of
+  another script (`ÓŁ` as `ӣ`). Only a `<meta>` tag declares a charset, the
+  first that declares one known and fitting: `charset=` in a page's text, or
+  in a description, declares nothing, nor does a tag in a comment.
+  `iso-2022-kr` and the other labels of
+  the `replacement` encoding declare nothing, where they made the page one
+  U+FFFD, and `x-user-defined` is read as Windows-1252.
 - An RTF comment that names no author no longer takes the author of the
   comment before it.
 - An `.xls` workbook's sheets of one name are each read for itself, where
@@ -433,7 +440,8 @@
   takes the document's `&mut Budget` and returns
   `Result<MediaSource, TooLarge>`; `fluree_doc_email::Email` has a new
   public field, `left_out`, and `parse_attachments_of` returns it beside the
-  files, as a pair; `fluree_doc_ooxml::short_name` is new.
+  files, as a pair; `fluree_doc_ooxml::short_name` and
+  `fluree_doc_html::decode_or` are new.
 - XLSX: a number format that asks for more decimals than the 30 Excel's
   Format Cells dialog offers no longer panics the reader, or spells its
   zeros into every cell it styles. Such a format is read at 30 decimals, and

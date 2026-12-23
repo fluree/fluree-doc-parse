@@ -488,9 +488,7 @@ fn lines(chars: &[char], start: usize, m: &mut [Mark]) {
     }
     // A break after the last line would leave a line break at the end.
     if let Some(last) = chars.iter().rposition(|c| !c.is_whitespace()) {
-        for k in last + 1..n {
-            m[k] = Mark::Drop;
-        }
+        m[last + 1..n].fill(Mark::Drop);
     }
 }
 
@@ -528,24 +526,23 @@ fn line_start(
         && (marks.contains(&'|') || prev_line.is_some_and(|(ps, pe)| chars[ps..pe].contains(&'|')));
     let hashes = line.iter().take_while(|c| **c == '#').count();
     let digits = line.iter().take_while(|c| c.is_ascii_digit()).count();
-    let escape_first = if (1..=6).contains(&hashes) && blank_after(hashes) {
-        true
-    } else if rule || underline || delimiter {
-        true
-    } else {
-        match c0 {
-            '>' => true,
-            // A bullet; one can interrupt a paragraph only with text after it.
-            '-' | '+' | '*' => blank_after(1) && (first || content_after(1)),
-            // A fence.
-            '`' | '~' => line.iter().take_while(|c| **c == c0).count() >= 3,
-            // An HTML block.
-            '<' => html_block_at(line, first),
-            // A link reference or footnote definition opens a block only.
-            '[' => first && defines(line),
-            _ => false,
-        }
-    };
+    let escape_first =
+        if ((1..=6).contains(&hashes) && blank_after(hashes)) || rule || underline || delimiter {
+            true
+        } else {
+            match c0 {
+                '>' => true,
+                // A bullet; one can interrupt a paragraph only with text after it.
+                '-' | '+' | '*' => blank_after(1) && (first || content_after(1)),
+                // A fence.
+                '`' | '~' => line.iter().take_while(|c| **c == c0).count() >= 3,
+                // An HTML block.
+                '<' => html_block_at(line, first),
+                // A link reference or footnote definition opens a block only.
+                '[' => first && defines(line),
+                _ => false,
+            }
+        };
     if escape_first {
         escape(m, s);
         // The rest of a rule or a fence of `*`, `_` or `~` would be a run

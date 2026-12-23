@@ -74,7 +74,7 @@ pub(crate) fn extended(b: &[u8]) -> Option<f64> {
         return None;
     }
     let v = mantissa as f64 * 2f64.powi(exp - 16383 - 63);
-    (v.is_finite() && v >= 1.0 && v <= 10_000_000.0).then_some(v)
+    (v.is_finite() && (1.0..=10_000_000.0).contains(&v)).then_some(v)
 }
 
 #[cfg(test)]

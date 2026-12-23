@@ -17,7 +17,7 @@ configure it — not in the sense that you cannot audit it.
 | `vlm` | spliced in from a model tier, or a recording read by a multimodal model |
 | `asr` | a recording's speech heard on the machine by a local speech engine ([Whisper](../inputs/audio-video.md#whisper-on-this-machine)) |
 | `ocr` | assembled by the deterministic engine from [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words) |
-| `markdown` / `html` / `docx` / `pptx` / `xlsx` / `xls` / `xlsb` / `doc` / `ppt` / `odt` / `ods` / `odp` / `rtf` / `csv` / `vtt` / `srt` / `eml` / `msg` | the corresponding reader |
+| `markdown` / `html` / `docx` / `pptx` / `xlsx` / `xls` / `xlsb` / `doc` / `ppt` / `odt` / `ods` / `odp` / `rtf` / `epub` / `mhtml` / `csv` / `vtt` / `srt` / `eml` / `msg` / `tnef` | the corresponding reader |
 | `subtitles` | a recording's speech read from a text track of its container ([Subtitles](../inputs/audio-video.md#subtitles)); its `evidence` is `subtitles` too |
 
 So `provenance` answers "which reader", and for PDF specifically it
