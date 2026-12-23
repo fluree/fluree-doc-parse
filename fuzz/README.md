@@ -7,8 +7,9 @@ panics, aborts, hangs, runs out of memory, or returns more than one
 document's budget allows (`docs/reference/limits.md`).
 
 This directory is a workspace of its own: the main build never compiles it,
-and it needs a nightly toolchain and libFuzzer, which the main build does
-not.
+and it needs libFuzzer, which the main build does not. It builds with the
+stable toolchain; only AddressSanitizer (`-s address`, below) needs a
+nightly.
 
 ## Targets
 
@@ -57,9 +58,8 @@ below.
 ## Running
 
 ```sh
-rustup toolchain install nightly-2026-11-20 --profile minimal
-cargo install cargo-fuzz
-
+cargo install cargo-fuzz   # a prebuilt one (cargo binstall) is a musl build:
+                           # add --target x86_64-unknown-linux-gnu, as CI does
 cd fuzz
 cargo fuzz build -O -a -s none
 cargo fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
@@ -68,8 +68,10 @@ cargo fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
 
 * `-s none` builds without AddressSanitizer: the readers are safe Rust, a
   run is several times faster without it, and it can then run under
-  `ulimit -v`. Build with the default (`-s address`) to look into a crash
-  in a dependency's `unsafe` code.
+  `ulimit -v`. To look into a crash in a dependency's `unsafe` code, run
+  with the default (`-s address`), which needs a nightly:
+  `rustup toolchain install nightly --profile minimal`, then
+  `cargo +nightly fuzz run <target> <file> -O -a`.
 * `-a` keeps debug assertions, so an arithmetic overflow panics rather than
   wrapping silently.
 * `-rss_limit_mb=320`: built for fuzzing (`--cfg fuzzing`), the budget
@@ -91,15 +93,11 @@ cargo fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
 The `fuzz` job of `.github/workflows/ci.yml` builds every target once, as
 above, and runs each for 15 seconds over its seeds, one after the other,
 with the same limits: about five minutes of fuzzing after the build, on
-a dated nightly (`nightly-2026-11-20`), so that a nightly breaking
-cargo-fuzz does not fail the job; it is moved forward by hand, here, in
-`fuzz/rust-toolchain.toml` (which governs any build from `fuzz/`) and in
-the job. Every
-target runs whatever an earlier one found, and the job fails at the end,
-naming the targets that failed, if any did: stopped at the first, a
-failure would hide whether the targets after it still hold. A target list
-that fails, or names none, fails the job: the loop would run nothing and
-pass. It
+the pinned stable toolchain the other jobs use. Every target runs whatever an
+earlier one found, and the job fails at the end, naming the targets that
+failed, if any did: stopped at the first, a failure would hide whether the
+targets after it still hold. A target list that fails, or names none, fails
+the job: the loop would run nothing and pass. It
 is a smoke test, not a campaign: it catches a target that no longer
 builds, or a reader that fails on an input a few mutations from a seed.
 What it finds is kept as the job's `fuzz-artifacts`. The same, locally:

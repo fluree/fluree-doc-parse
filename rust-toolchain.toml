@@ -5,9 +5,9 @@
 # finds) rather than a red CI on an unrelated pull request on release day.
 #
 # This file wins over the `rustup default` that CI's dtolnay/rust-toolchain
-# step performs, so it governs CI too. The fuzz workspace builds on a dated
-# nightly instead: fuzz/rust-toolchain.toml, the nearest file for anything
-# run from fuzz/, names it.
+# step performs, so it governs CI too, and the fuzz workspace: it is the
+# nearest toolchain file for anything run from fuzz/. Only an AddressSanitizer
+# run needs a nightly, named with `cargo +nightly` (fuzz/README.md).
 #
 # It governs the release workflow as well: `dist build` on each of
 # release.yml's four runners calls cargo, so rustup installs this toolchain

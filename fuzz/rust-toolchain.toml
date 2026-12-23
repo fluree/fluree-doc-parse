@@ -1,7 +1,0 @@
-# The fuzz workspace builds on a dated nightly (cargo-fuzz needs one), not
-# the stable the root rust-toolchain.toml pins: rustup takes the nearest
-# file, so this one governs everything run from fuzz/. Moved forward by
-# hand, with the date in fuzz/README.md and the fuzz job of
-# .github/workflows/ci.yml.
-[toolchain]
-channel = "nightly-2026-11-20"
