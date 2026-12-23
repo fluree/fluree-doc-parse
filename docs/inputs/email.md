@@ -1,4 +1,4 @@
-# Email: .eml and .msg
+# Email: .eml, .msg and winmail.dat
 
 ```bash
 fdoc convert reply.eml -f doco
@@ -7,7 +7,8 @@ fdoc convert reply.eml --attachments ./attachments
 ```
 
 An `.eml` is a message as it travels between mail servers (RFC 5322 and
-MIME); every client can save one. A `.msg` is Outlook's own format. Both
+MIME); every client can save one. A `.msg` is Outlook's own format, and
+[`winmail.dat`](#winmaildat) what it sends a message in rich text as. All
 are read into the same elements.
 
 An email is usually a thread. A reply carries the earlier messages in its
@@ -224,11 +225,15 @@ this output. Attachments are described instead:
   others. An inline image read into the body (see
   [Images in the body](#images-in-the-body)) is not one of them: the note
   counts it apart, as read.
-- What an Outlook message holds and `fdoc` cannot read is said too
-  (`warning: …: not read: attachment plan.docx (the message does not hold
-  it)`): an attachment or a recipient whose data is damaged, or a file the
-  message names and keeps elsewhere. It is `Email::left_out` in the
-  library.
+- What an Outlook message (`.msg`, `winmail.dat`) holds and `fdoc` cannot
+  read is said too (`warning: …: not read: attachment plan.docx (the message
+  does not hold it)`): an attachment, a recipient or a part of the message
+  whose data is damaged, a file the message names and keeps elsewhere, or a
+  body whose rich text is damaged, said before anything else. Its header and
+  its other files are read all the same. It is `Email::left_out` in the
+  library. What the messages attached whole in it leave out is said with it,
+  each named by the first 100 characters of its subject (`in Budget.eml:
+  …`); past the first 20 things, the rest are counted (`and 980 more`).
 
 `--attachments DIR` saves each email's files under `DIR/<email name>/`, the
 name without its extension (two inputs of one name in a batch keep theirs,
@@ -325,7 +330,7 @@ gives it one, and nothing where the plain text marks it. A signature's
 icons carry such text (`LinkedIn`, `Logo`), which would otherwise read as
 words of nearly every corporate message: the reader leaves out the
 alternative text of an image under the floor a model is sent (below), its
-size read from its PNG, JPEG, TIFF, GIF or BMP header, and keeps its
+size read from its PNG, JPEG, TIFF, GIF, BMP or WebP header, and keeps its
 figure. An image whose header gives no size keeps its text. In Markdown and
 plain text a figure with no words prints nothing; in the graph, JSON and
 XHTML it still marks where the image is shown. In Rust,
@@ -354,9 +359,9 @@ Content-ID names that part alone. Each part is one image, whatever its file
 name: two pasted images a client called `image.png` alike are read apart. An
 image nothing read is counted on stderr and listed in
 [`doc:unreadImages`](../formats/doco.md#images-nothing-read); one no engine
-decodes, such as a signature's GIF or BMP logo, is told by its first bytes
+decodes, such as a logo kept as EMF or WMF, is told by its first bytes
 whatever is configured, and listed there as `UnsupportedFormat`, but neither
-counted nor warned about, since nearly every signed message carries one.
+counted nor warned about.
 
 With a model configured and no OCR, an image the body shows is sent to it
 as a document's picture is ([the rules](office-and-web.md#docx)): when its
@@ -425,10 +430,176 @@ properties. Its date is then in UTC. Senders inside an Exchange
 organisation are given their SMTP address, not their internal directory
 name.
 
+Messages saved without Unicode, by older versions of Outlook, are decoded
+from the code page they name, or, where they name none (or UTF-16, the page
+of the Unicode strings, or one unknown), from that of the language they
+state, else Windows-1252. A message attached whole that states no language
+takes the page and the language of the one it is attached to, where it names
+no page itself; one that states its language and no page is in that
+language's page, not in a page of another language the one it is attached to
+names: where that one names UTF-8, which any language may be written in, it
+is in UTF-8 or in its language's page as its own strings tell, as below. A
+message sent in UTF-8 or ISO-2022-JP may have kept its text in its
+language's page all the same, so where it states a language the message is
+read as a whole first: its subject, its sender's name, its body, and its
+recipients' and attachments' names. Of those strings its named page does not
+read entire, where it loses more than half of what they hold past ASCII and
+the language's page reads more, the message is in the language's page; in a
+page of two bytes a character (Chinese, Japanese, Korean), half is enough. A
+string the named page reads but for a character cut at its end does not
+count. A cut is two bytes of the character or more, or, in UTF-8, the first
+byte alone of a character of two bytes (`C2` to `DF`) of the script of a
+character before it in the string: one whose first byte is the same or
+beside it (`D0` or `D1` in Cyrillic; `E0`, which starts a character of three
+bytes, is taken beside `DF`), or, in Latin, where both first bytes are of
+`C3` to `C5`, as a Latin or Cyrillic name cut inside its last letter ends
+(`Иван Петро` and the first byte of `в`, `Jan Kova` and that of `ř`). One byte alone that starts a character of three bytes or four
+is as often a letter of the language's page (`Мёд` in Windows-1251, `Zoé` in
+Windows-1252), and is not a cut; nor is one of two bytes with no character
+of UTF-8 of its script before it, as where two letters of a page of one
+byte read as a character of another (`ÚŽASNÉ` in Windows-1250, `ВІД` in
+Windows-1251). Its recipients and attachments go with it.
+
+A string the named page reads entire, or but for a character cut at its
+end, still stays in it where that is not by chance: the named page is not
+one of one byte a character, which reads most bytes, and the string holds a
+character past ASCII where the language's page is one of one byte, past
+U+07FF where it is not, as Chinese, Japanese or Korean in UTF-8 do. Other
+strings take the message's page; in a message found to be in its named
+page, a string is read in the language's where the named page loses as much
+of it as above and the language's reads more. The original internet headers
+are as the message was sent, and long, so a stray byte among them does not
+move them: in a message found to be in the language's page, they stay in
+the named page only where the characters past ASCII it reads, counted as
+above, outnumber the bytes it loses. A damaged character or two are shown
+as U+FFFD, the text around them as written.
+
+What this does not tell apart: a name of Latin, Greek or Cyrillic letters
+in UTF-8 beside text kept in a Chinese, Japanese or Korean page is read in
+that page, as two bytes of its characters often are such a letter of UTF-8;
+a single short string damaged in its middle so that it loses half of what
+it holds past ASCII can have a message in UTF-8 read in a Chinese, Japanese
+or Korean page; a string of a page of one byte in which two letters past
+ASCII read as a character of UTF-8 whose first byte is its last letter or
+one beside it (or both of `C3` to `C5`), that letter the first byte of a
+character of two, is taken for one in UTF-8 cut inside its last letter
+(`NESCAFÉ® FRAPPÉ` in Windows-1252, where `É®` reads `ɮ`, whose first byte
+is that of `É`); a name in UTF-8 cut inside a Cyrillic letter past the
+Russian alphabet (`Қ`, `Ә`, whose first bytes are `D2` and `D3`) after
+letters of it alone is not taken for a cut, as `D3` is also what two
+letters of Windows-1250 read as (`ÓŁ` in `DÓŁ Ń`); and a
+code page that reads a message's every byte (Windows-1252, KOI8-R, or GBK
+reading Cyrillic) is taken as its page whatever its language: a German
+message named Windows-1251 whose subject holds `F6 E4 FC` reads `цдь`, not
+`öäü`. Telling the two apart by the letters of the language would misread
+others: a French sentence under a Russian locale whose only accented letter
+is a word alone (`à`, `è`) would turn Cyrillic, and a short Arabic, Hebrew
+or Greek string under a Latin locale would turn Latin. Where a
+message is in its language's page, a short string of that page that reads
+whole as UTF-8 by chance (`Её` in Windows-1251, which UTF-8 reads as `Ÿ`)
+is still read as UTF-8, and so are internet headers of that page in which
+UTF-8 reads more such characters than it loses bytes. The other way,
+internet headers in UTF-8 whose only letters past ASCII are Latin, Greek or
+Cyrillic, in a message found to be in a Chinese, Japanese or Korean page,
+are read in that page: `From: Zoé Durand` reads `Zo茅 Durand` beside text
+in GBK, `José` reads `Jos챕` beside text in EUC-KR. Their bytes are those of
+short headers of that page that UTF-8 happens to read (`通知` is two
+characters of UTF-8 below U+0800), which are read in that page as they
+should be.
+
+The HTML body is read in the code page the message names for its internet
+form. Where it names none, one unknown, or the system's (0), a byte-order
+mark decides, then UTF-8 where the bytes are valid, then the charset the
+page's `<meta>` declares (as the [HTML reader](office-and-web.md#html)
+reads it), then the page the message's 8-bit strings are found in: that of
+its language where its strings past ASCII were found to be in it; else the
+one it names for them, unless that is UTF-8, which the bytes are not in, or
+a page of seven bits (ISO-2022-JP); else that of its language; else
+Windows-1252. A message whose 8-bit strings are all ASCII, or which has
+only Unicode strings, tells nothing either way: its HTML body is read in
+the page it names for its 8-bit strings, as its strings are, unless that is
+Windows-1252, a default named for a message of any language, and then in
+its language's page.
+
+UTF-16 may be named for the Unicode strings rather than for these bytes:
+they are read in it where they show it, by a byte-order mark or by NULs at
+the odd places of their units (little-endian) or at the even ones
+(big-endian), at least four times as many as at the others and at an eighth
+of the units or more, as markup in UTF-16 has, with a first unit that is an
+ASCII character, as the `<` of markup is; and otherwise as
+where none is named. A body of 8-bit text with a piece of UTF-16 in it (a
+file's name pasted in) starts with two characters of one byte, and is read
+as 8-bit text. NULs that end the bytes, padding or a terminator, count for
+neither, and a byte alone past the last unit is left out. US-ASCII (20127),
+Latin-1 (28591) and Windows-1252 are named for UTF-8 as often as in mail:
+UTF-8 where the bytes are valid, or the charset the page declares, before
+Windows-1252. A page named otherwise is believed.
+
 The body is read from the plain text Outlook stores beside the formatted
 one, or from the HTML when markup was left in the plain text, as with
 `.eml`. A `.msg` whose body exists only as compressed RTF, which is rare, is
-read as having no body; its header and attachments are still read.
+read from it, by [the RTF reader](rtf.md): its paragraphs,
+lists and tables, without the pictures it draws. Rich text marks a quoted
+message by indenting it, which is not read; a header block still opens one.
+
+## winmail.dat
+
+A message sent in Outlook's rich text reaches other mail clients as a plain
+message with one attachment, `winmail.dat` (`application/ms-tnef`), that holds
+the formatted body and the files it carried. Given on its own, it is read as
+the message it is:
+
+- its subject, sender, recipients and date, where it repeats them (most leave
+  them to the message that carries it, and then the output opens on the body);
+- its body, chosen as a `.msg`'s is: in plain text or in HTML where it holds
+  one, else in compressed RTF, as most do;
+- its attachments, listed with their long names and their types. A message
+  attached whole is an `.eml` of its own. Past 8 messages deep, and for an
+  object that is no message (a sheet embedded in the text), the file listed is
+  what the stream holds.
+
+Its 8-bit strings are decoded as a [`.msg`](#outlook-msg)'s are, its HTML body
+too, with one page more to go by: the stream states its own code page
+(`attOemCodepage`), for every 8-bit string it holds. That one comes first,
+before those the message's properties name; where it is unknown, the system's
+(0) or UTF-16, theirs count. Where the page that counts does not read the
+strings, they are in the page of the message's language, as in a `.msg`, the
+message's strings deciding together. A message attached whole has a stream, and
+a code page, of its own.
+
+Inside an `.eml`, it is one of the message's attachments, and
+`--parse-attachments` converts it and follows it for its own, as a forwarded
+message.
+
+A stream cut short is read up to the record it is cut in, and the rest is
+said not to be, except where it ends between two of its records, which
+nothing tells from a whole one. Cut in a record's number or length, it says
+`not read: the end of the message (it is cut short)`. Cut in a record's
+value, it reads as a record whose length is damaged does, a length longer
+than the bytes left, and nothing tells the two apart: it says `not read: the
+rest of the message, from an attribute longer than what follows it (the
+message is cut short, or the attribute's length is damaged)`, which also
+covers the files after it, lost either way. A message attached whole that is
+cut short says so in the message it is attached to (`not read: in Plan.eml:
+…`), as any part of it not read does. One whose record opens with a level
+byte no record has is read up to it, and what follows is said not to be
+(`not read: what follows a damaged attribute`): nothing in it says where the
+next one starts. One whose first record does not read, or whose properties,
+recipients or a file are damaged within a record, is refused
+(`EmailError::Msg`). A property of a type whose length the format does not
+say (a server's entry id, `0x00FB`, or a type it does not define) ends what
+is read of its list, the message's properties, its recipients' or a file's:
+what comes before it is read, and the message's other lists and its files,
+and the rest is said not to be (`not read: the message's properties from one
+of type 0x00FB on (the format does not say how long a value of that type
+is)`, of a file `not read: attachment plan.docx: its properties from one of
+…`). In a recipient it ends the recipients read too, as nothing says where
+the next starts (`not read: a recipient's properties from one of type … on,
+and every recipient after it (…)`). A placeholder (`0x0001`), which holds no
+value, is passed over. Its checksums are not verified, and the last may be
+missing whole; one that ends a byte into it is cut short. Named properties,
+and a picture's preview, are not read. A stream that holds nothing `fdoc`
+reads (a read receipt's, say) is said to.
 
 ## Detection
 
@@ -438,18 +609,22 @@ or with no extension, still reads as one:
 - **.msg**: an OLE compound file with Outlook's message properties at its
   root. Word, Excel and PowerPoint's old binary formats share the container
   and are not mistaken for mail.
+- **winmail.dat**: the four bytes it opens with.
 - **.eml**: header fields from the first line, among them a sender with a
   date, subject or recipient, or a mail route (`Received:`, `Message-ID:`).
+  A web page a browser saved as `.mht` opens the same way, and is read as
+  [the page it is](mhtml.md#detection).
 
 Files named `.eml` or `.msg` are read as email whatever their content, and
-need only one message header to be read. The same content check applies to
-`fdoc convert -` on stdin.
+need only one message header to be read, but for a web archive: one named
+`.eml` is read as [the page it holds](mhtml.md#detection) all the same. The
+same content check applies to `fdoc convert -` on stdin.
 
 ## Errors
 
 A file with no message headers is not an email: `EmailError::NotAnEmail`.
-A compound file that is not an Outlook message, or cannot be read, is
-`EmailError::Msg`. An HTML body that makes more than one document may
-([limits on what one document may make](../reference/limits.md)) is
-`EmailError::TooLarge`. A message with no body is not an error; its header
-and attachments are still read.
+A compound file that is not an Outlook message, or a `.msg` or `winmail.dat`
+that cannot be read, is `EmailError::Msg`. A formatted body that makes more
+than one document may ([limits on what one document may
+make](../reference/limits.md)) is `EmailError::TooLarge`. A message with no
+body is not an error; its header and attachments are still read.

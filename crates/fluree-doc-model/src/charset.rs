@@ -56,6 +56,53 @@ pub fn decode_undeclared(bytes: &[u8]) -> String {
         .into_owned()
 }
 
+/// The UTF-16 a document of markup (XML, a web page) is in where it opens
+/// with a tag written in it, with no byte-order mark: `<?xml` is
+/// `<\0?\0x\0m\0l\0` little-endian and `\0<\0?\0x\0m\0l` big-endian. Text in
+/// an 8-bit encoding holds no NUL.
+pub fn markup_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
+    let ascii = |b: u8| b.is_ascii() && b != 0;
+    match bytes {
+        [b'<', 0, c, 0, ..] if ascii(*c) => Some(encoding_rs::UTF_16LE),
+        [0, b'<', 0, c, ..] if ascii(*c) => Some(encoding_rs::UTF_16BE),
+        _ => None,
+    }
+}
+
+/// The encoding an XML document's declaration names (`<?xml version="1.0"
+/// encoding="ISO-8859-2"?>`), for bytes found not to be UTF-8: so UTF-8, by
+/// whichever of its labels (`utf8` too), is none, nor is UTF-16, which
+/// bytes cannot declare from inside themselves ([`markup_utf16`] tells it).
+/// Labels resolve as browsers resolve them: `iso-8859-1` is Windows-1252.
+/// Those a browser reads as a single U+FFFD (`replacement`, `ISO-2022-KR`,
+/// `HZ-GB-2312`), as nothing to decode by, are none either.
+///
+/// The declaration is taken past whitespace before it, as a file is told to
+/// be XML past it: one that opens with a line end is no less in the
+/// encoding it names.
+pub fn xml_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    let head = &bytes[..bytes.len().min(256)];
+    let head = head.trim_ascii_start();
+    let end = head.windows(2).position(|w| w == b"?>")?;
+    let declaration = head[..end].strip_prefix(b"<?xml")?.to_ascii_lowercase();
+    let at = declaration.windows(8).position(|w| w == b"encoding")? + 8;
+    let label: Vec<u8> = declaration[at..]
+        .iter()
+        .skip_while(|b| matches!(b, b'=' | b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n'))
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+        .copied()
+        .collect();
+    Encoding::for_label(&label).filter(|e| {
+        ![
+            encoding_rs::UTF_8,
+            encoding_rs::UTF_16LE,
+            encoding_rs::UTF_16BE,
+            encoding_rs::REPLACEMENT,
+        ]
+        .contains(e)
+    })
+}
+
 /// The first `len` bytes of `bytes`, or all of them where there are fewer:
 /// less the start of a UTF-8 character the cut splits, where every byte
 /// before it is UTF-8. A head cut from a UTF-8 text is then UTF-8, and read
@@ -323,6 +370,56 @@ mod tests {
         let bytes = encoded(text, enc);
         let shown: String = text.chars().take(60).collect();
         assert_eq!(decode_undeclared(&bytes), text, "{}: {shown}", enc.name());
+    }
+
+    #[test]
+    fn an_xml_declaration_names_the_encoding_but_utf_8_and_utf_16() {
+        let declared = |d: &str| xml_encoding(format!("{d}<r>\u{e9}</r>").as_bytes());
+        for (declaration, enc) in [
+            (
+                "<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>",
+                Some(ISO_8859_2),
+            ),
+            (
+                "<?xml version='1.0' encoding='windows-1250'?>",
+                Some(WINDOWS_1250),
+            ),
+            (
+                "<?xml version=\"1.0\" ENCODING = \"Shift_JIS\" ?>",
+                Some(SHIFT_JIS),
+            ),
+            (
+                "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>",
+                Some(WINDOWS_1252),
+            ),
+            ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", None),
+            ("<?xml version=\"1.0\" encoding=\"utf8\"?>", None),
+            ("<?xml version=\"1.0\" encoding=\"UTF-16\"?>", None),
+            ("<?xml version=\"1.0\" encoding=\"x-unknown\"?>", None),
+            ("<?xml version=\"1.0\"?>", None),
+            ("<r encoding=\"ISO-8859-2\"?>", None),
+            (
+                "\r\n <?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>",
+                Some(ISO_8859_2),
+            ),
+            ("<?xml version=\"1.0\" encoding=\"replacement\"?>", None),
+            ("<?xml version=\"1.0\" encoding=\"ISO-2022-KR\"?>", None),
+            ("<?xml version=\"1.0\" encoding=\"HZ-GB-2312\"?>", None),
+        ] {
+            assert_eq!(declared(declaration), enc, "{declaration}");
+        }
+        let xml = "<?xml version=\"1.0\"?><r/>";
+        let le: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = xml.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(markup_utf16(&le), Some(UTF_16LE));
+        assert_eq!(markup_utf16(&be), Some(UTF_16BE));
+        assert_eq!(markup_utf16(xml.as_bytes()), None);
+        let page: Vec<u8> = "<html/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(markup_utf16(&page), Some(UTF_16LE));
+        assert_eq!(markup_utf16(b"<\0\0\0"), None);
     }
 
     #[test]

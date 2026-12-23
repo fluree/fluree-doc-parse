@@ -366,7 +366,7 @@ reported: a clean document says nothing.
 The same statement for the images a document places in its flow: a picture
 in a DOCX, a picture anchored to an XLSX sheet's cells, a picture on a
 slide (PPTX, `.ppt`, ODP), a picture an OpenDocument text or sheet anchors,
-an image an EPUB's page or an e-mail's body shows, and a picture on an XPS
+an image an EPUB's page, a web archive's page or an e-mail's body shows, and a picture on an XPS
 page that no crop of the page is cut from. Their text is read as a bare
 image's is — by OCR (mode `ocr`, `--ocr-words`), by a model's reading
 supplied (`--tier-results`) or by the configured model (mode `vlm`) — and
@@ -376,7 +376,8 @@ a picture with none.
 
 `figure` joins to the figure's `doc:figure`; `image` is the name its crop
 and its words go by (`<stem>_m1.png`, `<stem>_m1.json`); `part` is where the
-file keeps it: a package part, or for an e-mail the `cid:` URL its body
+file keeps it: a package part, for a web archive the part's
+`Content-Location` (or its `cid:` URL), or for an e-mail the `cid:` URL its body
 names it by, or `attachment <n>` (its place in `doc:attachments`, from 1)
 where no Content-ID names that part alone, never its file name, which two
 images can share. An image several figures draw (a logo
@@ -388,7 +389,7 @@ one of eight:
 |---|---|---|
 | `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` or past the 512 MiB of images one document sends it | yes |
 | `Missing` | the file does not hold it: a link to an outside file, a relationship the file does not define | yes |
-| `UnsupportedFormat` | not a PNG, JPEG or TIFF: a vector drawing kept as EMF or WMF, a GIF | no |
+| `UnsupportedFormat` | not a PNG, JPEG, TIFF, GIF, BMP or WebP: a vector drawing kept as EMF or WMF | no |
 | `PastAllowance` | past what one document may have read: 256 images, 2 GiB of their parts as the file inflates them, and 512 million pixels as their headers state them (an image whose header does not parse is charged a pixel per byte) | yes |
 | `PastMemoryLimit` | read, but what its reading makes (its elements, their text, a table's cells and the copies DoCO writes of them) is past what the document, and the images read before it, left of the memory one document may take (`--max-memory`); the configured model is not sent it ([limits](../reference/limits.md#copies-of-a-tables-cells)) | yes |
 | `Small` | nothing else read it, and the configured model is not sent it: under 400 pixels on its longer side or 48 on its shorter | no |
@@ -411,7 +412,7 @@ as not counted: no engine decodes them (`UnsupportedFormat`, told by the
 image's first bytes whatever is configured, and never warned about), they
 are under the model's floor (`Small`, which `--verbose` names, with mode `ocr`
 to read them) or they are not taken for text (`NotTexty`): nearly every
-signed e-mail carries a logo, a GIF or a small PNG, a vector drawing has no
+signed e-mail carries a small logo, a vector drawing has no
 text to read anyway, and a photograph is what it is as often as not, so
 these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
 
@@ -423,23 +424,21 @@ these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
                                "@value": [
     { "figure": "figure-0-1", "image": "m1", "model": "gemini-2.5-flash",
       "prompt": "describe-image-v1",
-      "sent": { "mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683 } },
-    { "figure": "figure-2-4", "pageIndex": 2, "prompt": "describe-image-v1",
-      "sent": { "mime": "image/png", "bytes": 1204, "width": 640, "height": 480 },
-      "dropped": "empty" } ] } }
+      "sent": { "mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683 } } ] } }
 ```
 
-Present only when a description was asked for: one entry per model reading,
-taken or dropped. `figure`, `image`, `pageIndex` and `time` (`{start_ms,
+Present only when a description was asked for and written: one entry per
+model reading taken. `figure`, `image`, `pageIndex` and `time` (`{start_ms,
 end_ms}`) say what was described, as the description does; `model` is the
 model as the caller that sent the request reports it (the library sends
 nothing itself); `prompt` the name and version of the prompt the library
 supplied; `sent` what it was sent, its media type, its bytes and, for a
-picture, its pixels after any downscaling. `dropped` says why an answer made
-no description (`empty`, `refused`, `invalid`, or `failed`: the call failed,
-or the reader could not be opened): a figure nobody described and one whose
-description failed are told apart here. A dropped one is also said where
-the pages nothing read are, on stderr and in the Markdown and XHTML
+picture, its pixels after any downscaling. A reading whose answer made no
+description (`empty`, `refused`, `invalid`, or `failed`: the call failed, or
+the reader could not be opened) is not in the graph: that a call failed is
+about the run, not the document. `Notes::descriptions` lists it
+with why (`dropped`), which tells a figure nobody described from one whose
+description failed, and it is said where the pages nothing read are, on stderr and in the Markdown and XHTML
 comment, by what it was to describe (the first five, the rest counted):
 
 ```text

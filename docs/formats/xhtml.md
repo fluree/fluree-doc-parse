@@ -115,8 +115,8 @@ lossy in a specific way worth knowing:
 | figure fragment | `<div class="doco-figure-text">` | nothing: fdoc's HTML reader reads each back as one fragment of its drawing |
 | `doco:Table` | `<table>` | sub-header bands; merges survive as `rowspan`/`colspan` |
 | `doco:Figure` | `<figure data-figure="…">` | **that it is an escalation anchor** |
-| `doc:Description` | `<p class="doc-description" data-provenance="vlm" data-describes="…" data-start-ms="…" data-end-ms="…">`, inside the `<figure>` it describes where that figure is open; nothing for one with no words | the figure's other nodes, which DoCO's `doc:describes` names |
-| text a recording shows on the screen | `<p data-start-ms="…" data-end-ms="…" data-on-screen="true">` | nothing |
+| `doc:Description` | `<p class="doc-description" data-provenance="vlm" data-describes="…" data-start-ms="…" data-end-ms="…">`, inside the `<figure>` it describes where that figure is open; nothing for one with no words | the figure's other nodes, which DoCO's `doc:describes` names; and that a model wrote it, where the page is read back: fdoc's HTML reader reads the class as no other, a `doco:Paragraph` |
+| text a recording shows on the screen | `<p data-start-ms="…" data-end-ms="…" data-on-screen="true">`; a heading, a list item and a table carry the same attributes on their own tag | nothing |
 | a still of a video, a figure in time | its fragments' `<div class="doco-figure-text" data-start-ms="…" data-end-ms="…">` | nothing |
 | `doco:Section` | — | containment is implicit in heading order |
 | a deck's `doc:SpeakerNotes` | after the slides in `<section class="speaker-notes">`, each slide's in `<section data-slide="4">` under `<h2>Slide 4: <its title></h2>` | that the slide contains them |

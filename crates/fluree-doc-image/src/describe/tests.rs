@@ -96,7 +96,9 @@ fn an_image_with_transparency_is_sent_as_a_png_and_an_opaque_one_need_not_be() {
     let rgba = |alpha: u8| {
         let data = p
             .data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[1], c[2], alpha])
             .collect();
         Pixels::new(p.width, p.height, Layout::Rgba8, data).unwrap()
@@ -264,7 +266,7 @@ fn an_answer_kept_is_a_description_after_each_figure_and_every_answer_a_reading(
     let described: Vec<(&str, Option<&str>)> = d
         .elements
         .iter()
-        .map(|e| (e.text.as_str(), e.describes.as_deref()))
+        .map(|e| (e.text.as_str(), e.describes.as_deref().map(String::as_str)))
         .collect();
     assert_eq!(
         described,
@@ -390,7 +392,10 @@ fn a_description_read_with_a_pictures_text_stays_a_description_after_it() {
     crate::place_after_figures(&mut els, vec![("figure-0-1".into(), read)]);
     let kinds: Vec<&str> = els.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["doco:Figure", "doco:Paragraph", DESCRIPTION]);
-    assert_eq!(els[2].describes.as_deref(), Some("figure-0-1"));
+    assert_eq!(
+        els[2].describes.as_deref().map(String::as_str),
+        Some("figure-0-1")
+    );
 }
 
 /// Media drawing the parts named, each part's figure `figure-0-<i+1>`.

@@ -52,7 +52,14 @@ fn scan_image(lines: &[&str], scale: f32, quarters: u8) -> Vec<u8> {
             w = c.pixels.width;
             h = c.pixels.height;
             assert_eq!(c.pixels.layout, fluree_doc_vision::Layout::Rgba8);
-            gray = c.pixels.data.chunks_exact(4).map(|p| p[0]).collect();
+            gray = c
+                .pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect();
         },
     );
     for _ in 0..quarters {
@@ -317,7 +324,7 @@ fn an_upright_scan_reads_as_it_stands() {
 fn noisy(mut image: fluree_doc_vision::Pixels, noise: u32) -> fluree_doc_vision::Pixels {
     assert_eq!(image.layout, fluree_doc_vision::Layout::Rgba8);
     let mut seed = 12345u32;
-    for px in image.data.chunks_exact_mut(4) {
+    for px in image.data.as_chunks_mut::<4>().0 {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
         let n = ((seed >> 16) % (2 * noise + 1)) as i32 - noise as i32;
         let v = (i32::from(px[0]) + n).clamp(0, 255) as u8;

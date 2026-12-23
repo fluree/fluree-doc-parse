@@ -13,7 +13,7 @@ building on the one before:
 |---|---|---|---|---|
 | `deterministic` (default) | the document's own text, layout, tables and headings | nothing | 0.923475 | **0.0069** (CPU) |
 | `ocr` | the built-in OCR engine, for text set as pixels | the OCR assets | 0.948890 | 0.356 (CPU) |
-| `vlm` | a model reader, for the pages and regions OCR cannot settle | the OCR assets and a model reader | **0.953445** | 1.086 |
+| `vlm` | a model reader, for the pages and regions OCR cannot settle, and for audio and video | the OCR assets and a model reader | **0.953445** | 1.086 |
 
 In `deterministic` and `ocr`, nothing leaves the machine.
 
@@ -196,8 +196,8 @@ Full documentation is in [`docs/`](docs/README.md) — an mdBook, so
 - `crates/fluree-doc-csv` — CSV and TSV reader
 - `crates/fluree-doc-transcript` — WebVTT and SubRip transcript reader
 - `crates/fluree-doc-vision` — reading pixels: the OCR word format shared by the readers of images
-- `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF) read by OCR as one-page documents
-- `crates/fluree-doc-email` — email reader (`.eml`, `.msg`)
+- `crates/fluree-doc-image` — bare images (PNG, JPEG, TIFF, GIF, BMP, WebP) read by OCR as one-page documents
+- `crates/fluree-doc-email` — email reader (`.eml`, `.msg`, `winmail.dat`), and web archives (`.mht`)
 - `crates/fluree-doc-record` — records: XML, JSON and AXF media assets,
   decoded into fields and tables, read by a reading plan
 - `crates/fluree-doc-pdf` — extraction, layout, routing, arbitration

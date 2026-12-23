@@ -345,6 +345,7 @@ impl Reader {
     pub fn generate(&self, ask: &Ask<'_>) -> Result<Option<String>, String> {
         let url = endpoint(&self.service, &self.model);
         let body = request_body(&self.model, ask);
+        let failed = |e| read_failure(e, ask);
         let v = with_retries(
             || {
                 let (header, value) = self.credential()?;
@@ -360,7 +361,7 @@ impl Reader {
                     .header(header, &value)
                     .content_type("application/json")
                     .send_json(&body)
-                    .map_err(|e| Failure::Request("read", e))?;
+                    .map_err(failed)?;
                 let status = resp.status().as_u16();
                 if !(200..300).contains(&status) {
                     let text = resp
@@ -373,7 +374,7 @@ impl Reader {
                 }
                 resp.body_mut()
                     .read_json::<serde_json::Value>()
-                    .map_err(|e| Failure::Request("read", e))
+                    .map_err(failed)
             },
             std::thread::sleep,
         )
@@ -474,7 +475,7 @@ pub struct Ask<'a> {
     pub schema: Option<&'a serde_json::Value>,
     pub max_output_tokens: u32,
     /// How long the request may take, its response read whole, before it
-    /// is given up and made again.
+    /// is given up.
     pub timeout: std::time::Duration,
     /// The media resolution asked for, where the model takes one
     /// ([`takes_media_resolution`]); `None` for the model's default.
@@ -483,6 +484,10 @@ pub struct Ask<'a> {
     /// ([`takes_minimal_thinking`] for `MINIMAL`); `None` for `LOW`, a
     /// transcription's.
     pub thinking: Option<&'a str>,
+    /// Make the request again when it was sent and not answered in time.
+    /// The service may bill the one given up, so this is for a request
+    /// that costs little.
+    pub resend_late: bool,
 }
 
 impl Ask<'_> {
@@ -511,6 +516,7 @@ impl Default for Ask<'_> {
             timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
             resolution: None,
             thinking: None,
+            resend_late: true,
         }
     }
 }
@@ -628,6 +634,24 @@ enum Failure {
     /// Nothing a retry can fix: a key that cannot sign, a token response
     /// without a token.
     Fatal(String),
+}
+
+/// The failure `e` of the request for `ask`: one a retry cannot help where
+/// the request may have reached the service, was not answered in time, and
+/// is not to be sent twice ([`Ask::resend_late`]). A name that did not
+/// resolve or a connection never made sent nothing, and is tried again.
+fn read_failure(e: ureq::Error, ask: &Ask<'_>) -> Failure {
+    use ureq::Timeout::{Connect, Resolve};
+    match e {
+        ureq::Error::Timeout(t) if !ask.resend_late && !matches!(t, Resolve | Connect) => {
+            Failure::Fatal(format!(
+                "read failed: no answer within {} seconds; not sent again, as the request \
+                 given up may be billed",
+                ask.timeout.as_secs()
+            ))
+        }
+        e => Failure::Request("read", e),
+    }
 }
 
 /// Make a request until it is answered: `attempt` makes it once, and is
@@ -801,6 +825,39 @@ mod tests {
         let image = request_body("gemini-2.5-flash", &Ask::default());
         assert!(image["generationConfig"].get("responseSchema").is_none());
         assert_eq!(image["generationConfig"]["maxOutputTokens"], 8000);
+    }
+
+    #[test]
+    fn a_recording_not_answered_in_time_is_not_sent_again() {
+        let recording = Ask {
+            timeout: std::time::Duration::from_secs(600),
+            resend_late: false,
+            ..Ask::default()
+        };
+        let late = || ureq::Error::Timeout(ureq::Timeout::Global);
+        let (got, calls, waits) = attempted(vec![Err(read_failure(late(), &recording))]);
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains("600 seconds")),
+            "{got:?}"
+        );
+        assert_eq!((calls, waits), (1, vec![]));
+        // What sent nothing, and what the service turned away, are tried
+        // again.
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let (got, calls, _) = attempted(vec![
+            Err(read_failure(
+                ureq::Error::Timeout(ureq::Timeout::Connect),
+                &recording,
+            )),
+            Err(read_failure(ureq::Error::Io(refused), &recording)),
+            Err(Failure::Status("read", 503, String::new())),
+            Ok("heard"),
+        ]);
+        assert_eq!((got, calls), (Ok("heard"), 4));
+        // An image is, late or not: it costs little.
+        let (got, calls, _) =
+            attempted(vec![Err(read_failure(late(), &Ask::default())), Ok("read")]);
+        assert_eq!((got, calls), (Ok("read"), 2));
     }
 
     #[test]

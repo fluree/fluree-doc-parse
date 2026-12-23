@@ -7,8 +7,9 @@ panics, aborts, hangs, runs out of memory, or returns more than one
 document's budget allows (`docs/reference/limits.md`).
 
 This directory is a workspace of its own: the main build never compiles it,
-and it needs a nightly toolchain and libFuzzer, which the main build does
-not.
+and it needs libFuzzer, which the main build does not. It builds with the
+stable toolchain; only AddressSanitizer (`-s address`, below) needs a
+nightly.
 
 ## Targets
 
@@ -22,6 +23,7 @@ not.
 | `odf` | `.odt`, `.ods`, `.odp`, and their pictures | `fluree_doc_odf::parse_package_within`, `read_media` |
 | `rtf` | RTF | `fluree_doc_rtf::parse_with_info` |
 | `epub` | EPUB, and the pictures its pages draw | `fluree_doc_epub::parse`, `read_media` |
+| `mhtml` | MHTML web archive, and the pictures its pages draw | `fluree_doc_email::mhtml::parse`, `media_bytes` |
 | `xps` | XPS and OpenXPS, their pictures, the page analysis, the pictures as figures | `fluree_doc_xps::parse`, `read_image`, `fluree_doc_pdf::document::analyze`, `place_figures` |
 | `docx` | Word, with notes and comments, and its pictures | `fluree_doc_docx::parse_with_media`, `read_media` |
 | `xlsx` | Excel, and its pictures | `fluree_doc_xlsx::parse_with_media`, `read_media` |
@@ -30,9 +32,9 @@ not.
 | `html` | a web page, and an e-mail's HTML body | `fluree_doc_html::decode`, `parse`, `info`, `parse_with_quote_depth` |
 | `markdown` | Markdown, as UTF-8 | `fluree_doc_markdown::parse` |
 | `text` | plain text, decoded as `convert` decodes it, and read as Markdown when its markup says so | `fluree_doc_text::decode`, `is_markdown`, `parse`; `fluree_doc_markdown::parse` |
-| `image` | PNG, JPEG, TIFF: the header, and the image decoded and read by a stand-in OCR engine (no models) | `fluree_doc_image::header`, `elements` |
+| `image` | PNG, JPEG, TIFF, GIF, BMP, WebP: the header, and the image decoded and read by a stand-in OCR engine (no models) | `fluree_doc_image::header`, `elements` |
 | `media` | audio and video: the container sniffed and read (tracks, codecs, duration, which must not count more bytes than given), and the request made for it; or, after an odd first byte, a model's answer to a minute of video placed, each element timed within it and in time order, and rendered | `fluree_doc_media::sniff`, `probe_as`, `request`, `place` |
-| `email` | `.eml` and `.msg`, the files they carry, down through attached messages, each converted by the reader `convert` hands it to, within what the message leaves of the budget (no OCR, no model, four pages at most) | `fluree_doc_email::parse`, `fluree_doc_cli::convert_attachments` |
+| `email` | `.eml`, `.msg` and `winmail.dat`, the files they carry, down through attached messages, each converted by the reader `convert` hands it to, within what the message leaves of the budget (no OCR, no model, four pages at most) | `fluree_doc_email::parse`, `fluree_doc_cli::convert_attachments` |
 | `record` | an XML or JSON record or a media asset (AXF), its groups and tables, and its document by the asset's default plan or a plan reading its first fields, all on one budget of 2 to 30 times the input's size and a kilobyte (the last byte picks; the targets' default for one input in sixteen), about what a record takes to read, then the steps after reading again on a budget holding the record and up to 1.75 times the input's size and a kilobyte more (the first byte picks), so most inputs meet the limit at one step or another; a step refused must leave the budget as it found it, and a record or a set of groups kept must stay spent at its footprint | `fluree_doc_record::sniff`, `read_within`, `groups_within`, `tables_within`, `read_document_within` |
 | `detect` | which reader `convert` sends a file to, by content and name (the first byte picks the name, standard input `-` among them, and whether a reading plan is given), and where it goes from there: the record reader, an XML document's, or its kind's; with no plan, a file of any name that a reader takes (a web page, delimited text, …) must go to that reader, never to the record reader, and one sent to the record reader must be one the PDF reader, given it first, refuses (asked of the PDF reader itself, opened and extracted); on standard input, what opens on an `html` or a `table` element must not go to the record reader, plan or not, and what opens like a record and holds no `<html`, `<table`, doctype or `%PDF-` must go to it, with a plan or where the PDF reader refuses it | `fluree_doc_read::detect`, `refusal`, `route`; `fluree_doc_cli::dispatch` |
 
@@ -58,19 +60,20 @@ below.
 ## Running
 
 ```sh
-rustup toolchain install nightly --profile minimal
-cargo install cargo-fuzz
-
+cargo install cargo-fuzz   # a prebuilt one (cargo binstall) is a musl build:
+                           # add --target x86_64-unknown-linux-gnu, as CI does
 cd fuzz
-cargo +nightly fuzz build -O -a -s none
-cargo +nightly fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
+cargo fuzz build -O -a -s none
+cargo fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
     -rss_limit_mb=320 -timeout=10 -max_len=262144 -max_total_time=600
 ```
 
 * `-s none` builds without AddressSanitizer: the readers are safe Rust, a
   run is several times faster without it, and it can then run under
-  `ulimit -v`. Build with the default (`-s address`) to look into a crash
-  in a dependency's `unsafe` code.
+  `ulimit -v`. To look into a crash in a dependency's `unsafe` code, run
+  with the default (`-s address`), which needs a nightly:
+  `rustup toolchain install nightly --profile minimal`, then
+  `cargo +nightly fuzz run <target> <file> -O -a`.
 * `-a` keeps debug assertions, so an arithmetic overflow panics rather than
   wrapping silently.
 * `-rss_limit_mb=320`: built for fuzzing (`--cfg fuzzing`), the budget
@@ -92,25 +95,23 @@ cargo +nightly fuzz run xls corpus/xls seeds/xls -O -a -s none -- \
 The `fuzz` job of `.github/workflows/ci.yml` builds every target once, as
 above, and runs each for 15 seconds over its seeds, one after the other,
 with the same limits: about five minutes of fuzzing after the build, on
-a dated nightly (`nightly-2026-11-20`), so that a nightly breaking
-cargo-fuzz does not fail the job; it is moved forward by hand. Every
-target runs whatever an earlier one found, and the job fails at the end,
-naming the targets that failed, if any did: stopped at the first, a
-failure would hide whether the targets after it still hold. A target list
-that fails, or names none, fails the job: the loop would run nothing and
-pass. It
+the pinned stable toolchain the other jobs use. Every target runs whatever an
+earlier one found, and the job fails at the end, naming the targets that
+failed, if any did: stopped at the first, a failure would hide whether the
+targets after it still hold. A target list that fails, or names none, fails
+the job: the loop would run nothing and pass. It
 is a smoke test, not a campaign: it catches a target that no longer
 builds, or a reader that fails on an input a few mutations from a seed.
 What it finds is kept as the job's `fuzz-artifacts`. The same, locally:
 
 ```sh
 cd fuzz
-cargo +nightly fuzz build -O -a -s none
-targets=$(cargo +nightly fuzz list) && [ -n "$targets" ] || { echo "no target"; false; }
+cargo fuzz build -O -a -s none
+targets=$(cargo fuzz list) && [ -n "$targets" ] || { echo "no target"; false; }
 failed=""
 for t in $targets; do
   mkdir -p corpus/$t
-  cargo +nightly fuzz run $t corpus/$t seeds/$t -O -a -s none -- \
+  cargo fuzz run $t corpus/$t seeds/$t -O -a -s none -- \
     -rss_limit_mb=320 -timeout=10 -max_len=262144 -max_total_time=15 \
     || failed="$failed $t"
 done
@@ -146,8 +147,8 @@ the local corpus (`--local`), not to the repository.
 
 ## A crash becomes a regression test
 
-1. Minimise it: `cargo +nightly fuzz tmin <target> artifacts/<target>/crash-… -O -a -s none`.
-2. Reproduce it: `cargo +nightly fuzz run <target> <minimised file> -O -a -s none`.
+1. Minimise it: `cargo fuzz tmin <target> artifacts/<target>/crash-… -O -a -s none`.
+2. Reproduce it: `cargo fuzz run <target> <minimised file> -O -a -s none`.
 3. Find the cause, and fix it in the reader.
 4. Add a unit test to the reader's crate that builds the smallest input
    showing the defect in code (a few lines of XML zipped, a record

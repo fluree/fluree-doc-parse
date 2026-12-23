@@ -330,6 +330,37 @@ fn each_formats_picture_is_read_after_its_figure() {
 }
 
 #[test]
+fn a_web_archives_picture_is_read_after_its_figure_and_one_it_lacks_is_listed() {
+    let archive = seed("mhtml/seed.mht");
+    let (hint, options) = (Hint::default(), Options::default());
+    let reading = read(archive.clone(), Kind::Mhtml, &hint, &options).unwrap();
+    let unread: Vec<(&str, &str)> = (reading.notes.unread_images.iter())
+        .map(|u| (u.reason.as_str(), u.part.as_str()))
+        .collect();
+    let part = "https://example.com/x.png";
+    assert_eq!(
+        unread,
+        [
+            ("NotRead", part),
+            ("NotRead", part),
+            ("NotRead", "/gone.png"),
+        ]
+    );
+    let mut images = Reads::default();
+    let reading =
+        fluree_doc_read::read_with(archive, Kind::Mhtml, &hint, &options, &mut images).unwrap();
+    assert_eq!(images.heads.len(), 1);
+    assert!(images.heads[0].starts_with(b"\x89PNG"));
+    let els = &reading.elements;
+    let seen = format!("seen {part}");
+    let after: Vec<usize> = (1..els.len()).filter(|&i| els[i].text == seen).collect();
+    assert_eq!(after.len(), 2, "{els:#?}");
+    assert!(after.iter().all(|&i| els[i - 1].kind == "doco:Figure"));
+    assert_eq!(els[after[0] - 1].text, "Logo");
+    assert_eq!(reading.left_out, ["the pages in its frames"]);
+}
+
+#[test]
 fn a_books_picture_is_read_after_each_figure_and_nothing_outside_it_is() {
     let book = seed("epub/seed.epub");
     let reading = read(
@@ -475,7 +506,8 @@ impl fluree_doc_read::ImagesReader for Describing {
         let described = describe::describe_with(asked.requests, &Describes);
         let mut out = fluree_doc_read::ImagesRead::default();
         out.read.extend(
-            (described.elements.into_iter()).filter_map(|e| Some((e.describes.clone()?, vec![e]))),
+            (described.elements.into_iter())
+                .filter_map(|e| Some((e.describes.as_deref()?.clone(), vec![e]))),
         );
         out.descriptions = described.readings;
         out
@@ -513,8 +545,8 @@ fn a_picture_described_is_described_after_each_figure_drawing_it() {
             ("doco:Paragraph", "That is all."),
         ]
     );
-    assert_eq!(els[2].describes, els[1].figure);
-    assert_eq!(els[5].describes, els[4].figure);
+    assert_eq!(els[2].describes.as_deref(), els[1].figure.as_ref());
+    assert_eq!(els[5].describes.as_deref(), els[4].figure.as_ref());
     // Read once: one reading, of what was sent.
     let r = &reading.notes.descriptions;
     assert_eq!(r.len(), 1);
@@ -592,12 +624,12 @@ fn each_formats_picture_is_described_after_its_figures_as_a_docxs_is() {
                 let figure = &reading.elements[i - 1];
                 assert_eq!(figure.kind, "doco:Figure", "{path}");
                 assert_eq!(
-                    (&d.describes, d.page),
-                    (&figure.figure, figure.page),
+                    (d.describes.as_deref(), d.page),
+                    (figure.figure.as_ref(), figure.page),
                     "{path}"
                 );
                 assert_eq!(d.text, "A photograph of a harbour at dusk.", "{path}");
-                d.describes.clone().unwrap()
+                d.describes.as_deref().unwrap().clone()
             })
             .collect();
         assert_eq!(after, drawing, "{path}");

@@ -62,7 +62,9 @@ fn packet(p: &[u8]) -> Option<(u16, bool, &[u8], Option<u64>)> {
                 | (u64::from(b[3]) << 1)
                 | u64::from(b[4] >> 7);
             let ext = (u64::from(b[4] & 1) << 8) | u64::from(b[5]);
-            pcr = Some(base * 300 + ext);
+            // It counts to 299 between two ticks of the base: past that
+            // the bytes are no clock, and would read past where it wraps.
+            pcr = (ext < 300).then_some(base * 300 + ext);
         }
         at = 5 + len;
     }
@@ -131,7 +133,7 @@ pub(super) fn ts(data: &[u8]) -> Result<Probe, Unreadable> {
         if pid == 0 && start && pmt_pid.is_none() {
             if let Some((0x00, body)) = section(payload) {
                 // The first program that is not the network table.
-                pmt_pid = body.chunks_exact(4).find_map(|e| {
+                pmt_pid = body.as_chunks::<4>().0.iter().find_map(|e| {
                     let program = u16::from_be_bytes([e[0], e[1]]);
                     (program != 0).then(|| (u16::from(e[2] & 0x1F) << 8) | u16::from(e[3]))
                 });
@@ -173,7 +175,7 @@ pub(super) fn ts(data: &[u8]) -> Result<Probe, Unreadable> {
         .filter_map(packet)
         .filter(|(pid, ..)| Some(*pid) == pcr_pid)
         .filter_map(|(.., pcr)| pcr)
-        .last();
+        .next_back();
     // The clock is 33 bits of 90 kHz, times 300: it wraps at 2^33 * 300.
     let duration_ms = match (first_pcr, last_pcr) {
         (Some(a), Some(b)) => {
@@ -340,6 +342,30 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_past_what_it_counts_to_is_none() {
+        // The first clock at the very top of its base with an extension of
+        // 511, the last at zero: read as clocks, their difference is less
+        // than nothing.
+        let pat = psi(0, &[0, 1, 0xE1, 0x00]);
+        let pmt = psi(2, &[0xE1, 0x01, 0xF0, 0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00]);
+        let mut top = ts_packet(0x101, false, Some(((1 << 33) - 1) * 300), &[]);
+        top[10] |= 1;
+        top[11] = 0xFF;
+        let f = [
+            ts_packet(0, true, None, &pat),
+            ts_packet(0x100, true, None, &pmt),
+            top,
+            ts_packet(0x101, false, None, &[]),
+            ts_packet(0x101, false, None, &[]),
+            ts_packet(0x101, false, None, &[]),
+            ts_packet(0x101, false, Some(0), &[]),
+        ]
+        .concat();
+        // One clock left: no span but none.
+        assert_eq!(ts(&f).unwrap().duration_ms.filter(|&d| d > 0), None);
+    }
+
+    #[test]
     fn a_transport_stream_names_its_streams_and_is_timed_by_its_clock() {
         let pat = psi(0, &[0, 1, 0xE1, 0x00]);
         let pmt = psi(
@@ -370,7 +396,7 @@ mod tests {
 
     #[test]
     fn text_opening_with_g_is_no_transport_stream() {
-        let mut text = "G".repeat(1);
+        let mut text = "G".to_string();
         text.push_str(&"lorem ipsum ".repeat(100));
         assert_eq!(sniff(text.as_bytes()), None);
         // A short text with a `G` where a second packet would open, as one

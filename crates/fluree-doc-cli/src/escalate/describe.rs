@@ -24,7 +24,8 @@ pub(crate) fn check(config: &Config) -> Option<String> {
 
 /// Describe the `requests` of the document `stem` with the configured
 /// reader, up to `escalation.concurrency` at once, and settle the answers.
-/// Says on stderr, unless `quiet`, how many are about to be sent, and why
+/// Says on stderr, unless `quiet`, how many are about to be sent (each,
+/// with its size, under `verbose`), and why
 /// answers were dropped ([`dropped_lines`]). A reader that cannot be opened (a key file
 /// that does not parse) drops them all, each `failed` with why, and is said
 /// once: the document is read all the same, as without descriptions.
@@ -39,25 +40,37 @@ pub(crate) fn describe(
         return Described::default();
     }
     if !quiet {
-        eprintln!(
+        say!(
             "note: {stem}: {} picture(s) to describe with {}",
             requests.len(),
             config.model()
         );
+        if verbose {
+            for r in &requests {
+                say!(
+                    "note: {stem}_{}: to describe: {}, {} × {} pixels, {} bytes",
+                    r.image,
+                    r.sent.mime,
+                    r.sent.width,
+                    r.sent.height,
+                    r.sent.bytes.len()
+                );
+            }
+        }
     }
     let opened = super::open_reader(config);
     let described = match opened {
         Ok(reader) => {
             let described = send(requests, &reader, config.escalation.concurrency);
             if verbose {
-                eprintln!("{stem}: descriptions: {}", reader.usage());
+                say!("{stem}: descriptions: {}", reader.usage());
             }
             described
         }
         Err(e) => {
             // Said once, not once for each picture: nothing was sent.
             if !quiet {
-                eprintln!("warning: {stem}: no picture described: {e}");
+                say!("warning: {stem}: no picture described: {e}");
             }
             let answers = requests.iter().map(|_| Err(e.clone())).collect();
             let mut d = describe::settle(requests, answers, Some(config.model().to_string()));
@@ -67,7 +80,7 @@ pub(crate) fn describe(
     };
     if !quiet {
         for line in dropped_lines(stem, &described.dropped, verbose) {
-            eprintln!("{line}");
+            say!("{line}");
         }
     }
     described

@@ -1696,6 +1696,13 @@ pub fn body_is_bold<'a>(glyphs: impl IntoIterator<Item = &'a crate::glyph::Glyph
         .map(|(_, (all, bold))| bold * 2 > all)
 }
 
+/// The blocks bookmarks head, by `(page, block)`, with their bookmark's
+/// level; and the running heads' copies no bookmark took.
+type OutlineClaims = (
+    HashMap<(usize, usize), usize>,
+    std::collections::HashSet<(usize, usize)>,
+);
+
 /// The block each bookmark heads, by page and block index, with the
 /// bookmark's depth. A bookmark heads one place: a running head that
 /// repeats a section's title (`Appendix 1. Supplemental Figures` at the top
@@ -1711,10 +1718,7 @@ pub fn body_is_bold<'a>(glyphs: impl IntoIterator<Item = &'a crate::glyph::Glyph
 fn claim_outline(
     pages: &[Vec<Block>],
     by_title: &HashMap<String, Vec<&OutlineItem>>,
-) -> (
-    HashMap<(usize, usize), usize>,
-    std::collections::HashSet<(usize, usize)>,
-) {
+) -> OutlineClaims {
     let mut pairs = Vec::new();
     for (pi, blocks) in pages.iter().enumerate() {
         for (bi, b) in blocks.iter().enumerate() {

@@ -34,7 +34,9 @@ pub fn rgba_looks_like_text(width: usize, height: usize, rgba: &[u8]) -> bool {
         return false;
     }
     let luma: Vec<u8> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(width * height)
         .map(|c| {
             let a = u32::from(c[3]);
@@ -55,7 +57,9 @@ pub fn pixels_look_like_text(p: &crate::Pixels) -> bool {
         crate::Layout::Rgb8 => {
             let luma: Vec<u8> = p
                 .data
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|c| ((u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3) as u8)
                 .collect();
             looks_like_text(w, h, &luma)

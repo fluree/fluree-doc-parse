@@ -528,12 +528,16 @@ fn lines_in(img: &DynamicImage) -> Option<LineMeasure> {
     let luma: Vec<u8> = match img {
         DynamicImage::ImageLuma8(b) => b.to_vec(),
         DynamicImage::ImageRgb8(b) => b
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| ((u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3) as u8)
             .collect(),
         other => other
             .to_rgba8()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = u32::from(c[3]);
                 let m = (u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3;
@@ -636,7 +640,12 @@ fn shrunk(pixels: Pixels, cap: u32) -> Result<DynamicImage, String> {
             DynamicImage::ImageRgb8(ImageBuffer::from_raw(w, h, pixels.data).ok_or_else(bad)?)
         }
         Layout::Rgba8 => {
-            let opaque = pixels.data.chunks_exact(4).all(|p| p[3] == u8::MAX);
+            let opaque = pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == u8::MAX);
             let rgba = ImageBuffer::from_raw(w, h, pixels.data).ok_or_else(bad)?;
             let img = DynamicImage::ImageRgba8(rgba);
             if opaque {
@@ -895,7 +904,7 @@ pub fn place(elements: &mut Vec<Element>, descriptions: Vec<Element>) {
             let at = d
                 .describes
                 .as_deref()
-                .and_then(|f| last_of.get(f).copied())
+                .and_then(|f| last_of.get(f.as_str()).copied())
                 .unwrap_or_else(|| {
                     last_on
                         .range(..=d.page)

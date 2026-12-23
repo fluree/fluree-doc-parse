@@ -2,7 +2,7 @@
 //! described, read on their own, placed in a DOCX, a PPTX, an OpenDocument
 //! file, an EPUB or an XPS document, drawn in a PDF. No model
 //! is called: the one configured has a key it cannot use, so each picture
-//! sent comes back dropped (`failed`), and the readings say what was sent.
+//! sent comes back dropped (`failed`), and `-v` says what was to be sent.
 
 mod common;
 
@@ -57,23 +57,45 @@ fn run(input: &Path, home: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-/// The `doc:descriptionReadings` of a DoCO graph, and its descriptions.
-fn readings_of(doco: &str) -> (Vec<serde_json::Value>, usize) {
+/// A picture a run was about to send, as `-v` says each on stderr
+/// (`note: photo_p0_full: to describe: image/jpeg, 768 × 576 pixels, …`).
+#[derive(Debug, PartialEq)]
+struct Sent {
+    /// The document's stem and the picture's name.
+    image: String,
+    mime: String,
+    width: u32,
+    height: u32,
+}
+
+fn sent(err: &str) -> Vec<Sent> {
+    err.lines()
+        .filter_map(|l| l.strip_prefix("note: ")?.split_once(": to describe: "))
+        .map(|(image, what)| {
+            let mut parts = what.split(", ");
+            let mime = parts.next().unwrap().to_string();
+            let size = parts.next().unwrap().strip_suffix(" pixels").unwrap();
+            let (w, h) = size.split_once(" × ").unwrap();
+            Sent {
+                image: image.to_string(),
+                mime,
+                width: w.parse().unwrap(),
+                height: h.parse().unwrap(),
+            }
+        })
+        .collect()
+}
+
+/// The descriptions of a DoCO graph, and that it lists no reading of an
+/// answer dropped, which every one here is.
+fn descriptions(doco: &str) -> usize {
     let v: serde_json::Value = serde_json::from_str(doco).unwrap();
     let graph = v["@graph"].as_array().unwrap();
-    let doc = graph
-        .iter()
-        .find(|n| n["@type"] == "foaf:Document")
-        .unwrap();
-    let readings = doc["doc:descriptionReadings"]["@value"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let descriptions = graph
+    assert!(!doco.contains("doc:descriptionReadings\":{"), "{doco}");
+    graph
         .iter()
         .filter(|n| n["@type"] == "doc:Description")
-        .count();
-    (readings, descriptions)
+        .count()
 }
 
 /// An image of `w` × `h` pixels, encoded as `format`: a photograph's
@@ -125,21 +147,22 @@ fn a_photograph_read_on_its_own_is_sent_shrunk_and_one_of_text_is_not() {
     let home = model_home(&dir);
     let photo = dir.join("photo.png");
     std::fs::write(&photo, image(2000, 1500, false, image::ImageFormat::Png)).unwrap();
-    let (code, out, err) = run(&photo, &home, &["-f", "doco", "--describe-images"]);
+    let args = ["-f", "doco", "--describe-images", "-v"];
+    let (code, out, err) = run(&photo, &home, &args);
     assert_eq!(code, 0, "{err}");
-    let (readings, descriptions) = readings_of(&out);
-    assert_eq!(readings.len(), 1, "{out}");
-    let r = &readings[0];
-    assert_eq!(r["image"], "p0_full");
-    assert_eq!(r["prompt"], "describe-image-v1");
-    assert_eq!(r["dropped"], "failed");
-    assert_eq!(r["sent"]["mime"], "image/jpeg");
-    assert_eq!(
-        (r["sent"]["width"].as_u64(), r["sent"]["height"].as_u64()),
-        (Some(768), Some(576))
+    let only = Sent {
+        image: "photo_p0_full".into(),
+        mime: "image/jpeg".into(),
+        width: 768,
+        height: 576,
+    };
+    assert_eq!(sent(&err), [only]);
+    assert!(
+        err.contains("1 description asked of a model was dropped (failed)"),
+        "{err}"
     );
     // The reader could not be opened: no description, said once on stderr.
-    assert_eq!(descriptions, 0);
+    assert_eq!(descriptions(&out), 0);
     assert!(err.contains("1 picture(s) to describe"), "{err}");
     assert!(
         err.contains("warning: photo: no picture described: "),
@@ -147,14 +170,14 @@ fn a_photograph_read_on_its_own_is_sent_shrunk_and_one_of_text_is_not() {
     );
     assert!(!err.contains("photo_p0_full: no description"), "{err}");
     // Without the flag, no reading is asked for.
-    let (_, out, _) = run(&photo, &home, &["-f", "doco"]);
-    assert!(readings_of(&out).0.is_empty());
+    let (_, _, err) = run(&photo, &home, &["-f", "doco", "-v"]);
+    assert!(!err.contains("to describe"), "{err}");
     // A page of text is OCR's.
     let scan = dir.join("scan.png");
     std::fs::write(&scan, image(1700, 2200, true, image::ImageFormat::Png)).unwrap();
-    let (code, out, err) = run(&scan, &home, &["-f", "doco", "--describe-images", "-v"]);
+    let (code, _, err) = run(&scan, &home, &args);
     assert_eq!(code, 0, "{err}");
-    assert!(readings_of(&out).0.is_empty(), "{out}");
+    assert!(sent(&err).is_empty(), "{err}");
     // No OCR read it: its lines of text, as the probe measures them, say so.
     assert!(
         err.contains("not described: its lines of text hold"),
@@ -197,9 +220,9 @@ fn where_ocr_read_a_picture_its_reading_decides_what_is_text() {
     std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.99)).unwrap();
     let ocr = ["--ocr-words", words_dir.to_str().unwrap()];
     let args = [&["-f", "doco", "--describe-images", "-v"][..], &ocr[..]].concat();
-    let (code, out, err) = run(&page, &home, &args);
+    let (code, _, err) = run(&page, &home, &args);
     assert_eq!(code, 0, "{err}");
-    assert!(readings_of(&out).0.is_empty(), "{out}");
+    assert!(sent(&err).is_empty(), "{err}");
     assert!(
         err.contains("not described: its OCR reading holds 20 words over"),
         "{err}"
@@ -207,15 +230,15 @@ fn where_ocr_read_a_picture_its_reading_decides_what_is_text() {
     // The same picture, its words read unsurely (a manuscript, a
     // photograph's grain): described, as it was without OCR.
     std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.7)).unwrap();
-    let (code, out, err) = run(&page, &home, &args);
+    let (code, _, err) = run(&page, &home, &args);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(readings_of(&out).0.len(), 1, "{err}");
+    assert_eq!(sent(&err).len(), 1, "{err}");
     // Without --describe-images, OCR's output is the same whatever the
     // decision would be.
     std::fs::write(words_dir.join("page.json"), words(1200, 1000, 20, 0.99)).unwrap();
-    let plain = [&["-f", "doco"][..], &ocr[..]].concat();
-    let (_, sure, _) = run(&page, &home, &plain);
-    assert!(readings_of(&sure).0.is_empty());
+    let plain = [&["-f", "doco", "-v"][..], &ocr[..]].concat();
+    let (_, sure, err) = run(&page, &home, &plain);
+    assert!(!err.contains("to describe"), "{err}");
     assert!(sure.contains("the quarterly report of the board"), "{sure}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -288,17 +311,18 @@ fn a_documents_pictures_are_sent_once_each_and_its_icons_and_screens_are_not() {
         ]),
     )
     .unwrap();
-    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images"]);
+    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images", "-v"]);
     assert_eq!(code, 0, "{err}");
-    let (readings, descriptions) = readings_of(&out);
     // The photograph alone, once, though it is drawn twice.
-    assert_eq!(readings.len(), 1, "{out}");
-    assert_eq!(readings[0]["image"], "m1");
-    assert_eq!(readings[0]["figure"], "figure-0-1");
-    assert_eq!(readings[0]["sent"]["width"], 768);
-    assert_eq!(descriptions, 0);
+    let sent = sent(&err);
+    assert_eq!(sent.len(), 1, "{err}");
+    assert_eq!((sent[0].image.as_str(), sent[0].width), ("report_m1", 768));
+    assert!(err.contains("not written: figure-0-1."), "{err}");
+    assert_eq!(descriptions(&out), 0);
     // Left out by choice, and quietly: no warning for the icon, the screen
     // or the drawing.
+    let (_, _, err) = run(&input, &home, &["-f", "doco", "--describe-images"]);
+    assert!(err.contains("1 picture(s) to describe"), "{err}");
     assert!(!err.contains("not described"), "{err}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -331,20 +355,17 @@ fn a_pdfs_photograph_is_cut_from_its_page_and_sent() {
     );
     let input = dir.join("report.pdf");
     std::fs::write(&input, pdf).unwrap();
-    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images"]);
+    let (code, out, err) = run(&input, &home, &["-f", "doco", "--describe-images", "-v"]);
     assert_eq!(code, 0, "{err}");
-    let (readings, _) = readings_of(&out);
-    assert_eq!(readings.len(), 1, "{out}\n{err}");
-    let r = &readings[0];
-    assert_eq!(r["image"], "p0_d0");
-    assert_eq!(r["pageIndex"], 0);
+    let sent = sent(&err);
+    assert_eq!(sent.len(), 1, "{out}\n{err}");
+    assert_eq!(sent[0].image, "report_p0_d0");
     // Its description dropped, the figure it would have had is not made,
-    // and nothing names it: the reading and the summary name the picture.
-    assert!(r.get("figure").is_none(), "{r}");
+    // and nothing names it: the summary names the picture.
     assert!(err.contains("image p0_d0"), "{err}");
     assert!(!err.contains("figure-0-image0"), "{err}");
     // Cut at twice its size in points, with the crop's margin, then shrunk.
-    assert_eq!(r["sent"]["width"], 768);
+    assert_eq!(sent[0].width, 768);
     // Its description dropped, the page gains no figure for it.
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let figures = v["@graph"]
@@ -412,17 +433,18 @@ fn each_formats_picture_is_sent_once_and_decided_as_a_docxs_is() {
         let args = ["-f", "doco", "--describe-images", "-v"];
         let (code, out, err) = run(&input, &home, &args);
         assert_eq!(code, 0, "{path}: {err}");
-        let (readings, descriptions) = readings_of(&out);
-        assert_eq!(readings.len(), 1, "{path}: {out}\n{err}");
-        let r = &readings[0];
-        assert_eq!(r["image"], "m1", "{path}");
-        assert!(r["figure"].as_str().unwrap().starts_with("figure-"), "{r}");
-        assert_eq!(r["sent"]["width"], 768, "{path}");
-        assert_eq!(r["dropped"], "failed", "{path}");
-        assert_eq!(descriptions, 0, "{path}");
+        let got = sent(&err);
+        assert_eq!(got.len(), 1, "{path}: {out}\n{err}");
+        assert_eq!(got[0].image, format!("{stem}_m1"), "{path}");
+        assert_eq!(got[0].width, 768, "{path}");
+        assert!(
+            err.contains("dropped (failed), not written: figure-"),
+            "{path}: {err}"
+        );
+        assert_eq!(descriptions(&out), 0, "{path}");
         // Without the flag, nothing is asked for.
-        let (_, out, _) = run(&input, &home, &["-f", "doco"]);
-        assert!(readings_of(&out).0.is_empty(), "{path}");
+        let (_, _, err) = run(&input, &home, &["-f", "doco", "-v"]);
+        assert!(!err.contains("to describe"), "{path}: {err}");
         // OCR read it as a page of text: its reading decides, after it.
         let ocr = dir.join("words");
         std::fs::create_dir_all(&ocr).unwrap();
@@ -432,9 +454,9 @@ fn each_formats_picture_is_sent_once_and_decided_as_a_docxs_is() {
         )
         .unwrap();
         let after = [&args[..], &["--ocr-words", ocr.to_str().unwrap()]].concat();
-        let (code, out, err) = run(&input, &home, &after);
+        let (code, _, err) = run(&input, &home, &after);
         assert_eq!(code, 0, "{path}: {err}");
-        assert!(readings_of(&out).0.is_empty(), "{path}: {out}");
+        assert!(sent(&err).is_empty(), "{path}: {err}");
         assert!(
             err.contains("_m1: not described: its OCR reading holds 18 words over"),
             "{path}: {err}"
@@ -442,9 +464,9 @@ fn each_formats_picture_is_sent_once_and_decided_as_a_docxs_is() {
         // A page of text no OCR read: its lines say so.
         let page = image(1000, 800, true, image::ImageFormat::Png);
         std::fs::write(&input, seed_with(path, part, &page)).unwrap();
-        let (code, out, err) = run(&input, &home, &args);
+        let (code, _, err) = run(&input, &home, &args);
         assert_eq!(code, 0, "{path}: {err}");
-        assert!(readings_of(&out).0.is_empty(), "{path}: {out}");
+        assert!(sent(&err).is_empty(), "{path}: {err}");
         assert!(
             err.contains("_m1: not described: its lines of text hold"),
             "{path}: {err}"

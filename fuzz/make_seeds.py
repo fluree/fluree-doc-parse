@@ -11,7 +11,7 @@ rather than from bytes its first check refuses.
 
 Flat OpenDocument sources are written by hand and converted by LibreOffice
 (`soffice`, or set SOFFICE) to the office formats; XPS, RTF, CSV, e-mail,
-Outlook messages, web pages, Markdown, plain text, an EPUB, and a Word and an Excel file of
+Outlook messages, web pages, Markdown, plain text, an EPUB, web archives, and a Word and an Excel file of
 merged cells are written here directly; Pillow writes the images; pypdf
 adds notes and an embedded file to a PDF. Run from the repository root:
 
@@ -28,6 +28,7 @@ DIR` adds them to the local corpus only.
 from __future__ import annotations
 
 import argparse
+import base64
 import email.message
 import email.policy
 import io
@@ -50,7 +51,8 @@ DETECT_NAMES = [
     "f", "f.pdf", "f.csv", "f.tsv", "f.txt", "f.xls", "f.xlsx", "f.xlsb", "f.doc", "f.docx",
     "f.ppt", "f.pptx", "f.odt", "f.ods", "f.odp", "f.rtf", "f.xps", "f.oxps", "f.eml", "f.msg",
     "f.vtt", "f.srt", "f.html", "f.md", "f.png", "f.jpg", "f.tif", "f.pages", "f.key",
-    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "f.epub", "-",
+    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "f.epub", "f.gif", "f.bmp",
+    "f.webp", "-",
 ]
 
 # The target each extension's files seed.
@@ -59,7 +61,9 @@ TARGET_OF = {
     ".odt": "odf", ".ods": "odf", ".odp": "odf", ".rtf": "rtf", ".xps": "xps", ".oxps": "xps",
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf", ".eml": "email",
     ".msg": "email", ".html": "html", ".htm": "html", ".md": "markdown", ".txt": "text", ".png": "image",
-    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".epub": "epub",
+    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".gif": "image",
+    ".bmp": "image", ".webp": "image", ".epub": "epub",
+    ".mht": "mhtml",
     ".xml": "record", ".json": "record", ".axf": "record",
 }
 
@@ -369,6 +373,48 @@ def epub() -> list[tuple[str, bytes]]:
     return [("seed.epub", zipped(parts, stored_first=True))]
 
 
+def mhtml() -> list[tuple[str, bytes]]:
+    """A page as Chrome saves one, its image drawn twice (by its address and
+    by its id), one it does not hold, and a frame; and a workbook as Excel
+    saves one, a frameset whose sheets are its frames, one drawing a picture
+    beside it whose declared type is not its own."""
+
+    def archive(head: list[str], parts: list[tuple[list[str], str]]) -> bytes:
+        lines = [*head, "MIME-Version: 1.0",
+                 'Content-Type: multipart/related; type="text/html"; boundary="----B"', "", ""]
+        for header, body in parts:
+            lines += ["------B", *header, "", body]
+        return "\r\n".join([*lines, "------B--", ""]).encode()
+
+    page = [
+        (["Content-Type: text/html", "Content-ID: <frame-A@mhtml.blink>",
+          "Content-Transfer-Encoding: quoted-printable", "Content-Location: https://example.com/rates"],
+         "<!DOCTYPE html><html><head><title>Rates</title></head><body><h1>Caf=C3=A9 rates</h1>"
+         '<p>Opens <a href=3D"https://example.com/m=\r\nay">in May</a>.</p><ul><li>One<li>Two</ul>'
+         '<img alt=3D"Logo" src=3D"https://example.com/x.png"><img src=3D"cid:x@mhtml.blink">'
+         '<img src=3D"/gone.png"><iframe src=3D"cid:frame-B@mhtml.blink">'
+         "</iframe></body></html>"),
+        (["Content-Type: image/png", "Content-Transfer-Encoding: base64",
+          "Content-ID: <x@mhtml.blink>", "Content-Location: https://example.com/x.png"], base64.b64encode(png()).decode()),
+        (["Content-Type: text/html", "Content-ID: <frame-B@mhtml.blink>"], "<p>An advertisement</p>"),
+    ]
+    book = [
+        (["Content-Location: file:///C:/A1/Book1.htm", 'Content-Type: text/html; charset="us-ascii"'],
+         '<html><frameset rows="*,39"><frame src="Book1_files/sheet001.htm">'
+         '<frame src="Book1_files/sheet002.htm"></frameset></html>'),
+        (["Content-Location: file:///C:/A1/Book1_files/sheet001.htm", "Content-Type: text/html; charset=windows-1252",
+          "Content-Transfer-Encoding: base64"],
+         base64.b64encode("<table><tr><th>Site<th>Coût<tr><td>Leeds<td>12</table>".encode("cp1252")).decode()),
+        (["Content-Location: file:///C:/A1/Book1_files/sheet002.htm", "Content-Type: text/html"],
+         '<p>Second sheet</p><img src="image001.gif" alt="Chart">'),
+        (["Content-Location: file:///C:/A1/Book1_files/image001.gif", "Content-Type: image/gif",
+          "Content-Transfer-Encoding: base64"], base64.b64encode(png()).decode()),
+    ]
+    blink = ["From: <Saved by Blink>", "Snapshot-Content-Location: https://example.com/rates",
+             "Subject: =?utf-8?Q?Rates?=", "Date: Fri, 17 Jul 2026 18:48:00 -0000"]
+    return [("seed.mht", archive(blink, page)), ("seed_frames.mht", archive([], book))]
+
+
 def rtf() -> list[tuple[str, bytes]]:
     doc = (
         r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\froman Times;}{\f1\fnil\fcharset128 MS Gothic;}}"
@@ -587,7 +633,8 @@ def text() -> list[tuple[str, bytes]]:
 
 def image() -> list[tuple[str, bytes]]:
     """Images: a PNG, a one-bit PNG, a JPEG turned by its EXIF orientation,
-    and a TIFF of two pages."""
+    a TIFF of two pages, a GIF of two frames, a BMP, and a lossy and a lossless
+    WebP, the second with transparency."""
     from PIL import Image
 
     def saved(img: "Image.Image", fmt: str, **kw) -> bytes:
@@ -606,6 +653,10 @@ def image() -> list[tuple[str, bytes]]:
         ("seed_1bit.png", saved(rgb.convert("1"), "PNG")),
         ("seed_rotated.jpg", saved(rgb, "JPEG", quality=50, exif=exif)),
         ("seed_pages.tif", saved(pages[0], "TIFF", save_all=True, append_images=pages[1:])),
+        ("seed_frames.gif", saved(pages[0], "GIF", save_all=True, append_images=pages[1:])),
+        ("seed.bmp", saved(rgb, "BMP")),
+        ("seed.webp", saved(rgb, "WEBP", quality=50)),
+        ("seed_alpha.webp", saved(rgb.convert("RGBA"), "WEBP", lossless=True, exact=True)),
     ]
 
 
@@ -799,6 +850,50 @@ def msg() -> list[tuple[str, bytes]]:
         (f"{a1}/__substg1.0_37010102", png()),
     ]
     return [("seed.msg", cfb(entries))]
+
+
+def winmail() -> list[tuple[str, bytes]]:
+    """A `winmail.dat`: a body in compressed RTF, a recipient, a file and a
+    message attached whole."""
+    def attribute(level: int, number: int, value: bytes) -> bytes:
+        return struct.pack("<BII", level, number, len(value)) + value + struct.pack("<H", sum(value) & 0xFFFF)
+
+    def sized(tag: int, kind: int, value: bytes) -> bytes:
+        pad = b"\0" * (-len(value) % 4)
+        return struct.pack("<HHII", kind, tag, 1, len(value)) + value + pad
+
+    def text(tag: int, s: str) -> bytes:
+        return sized(tag, 0x001F, s.encode("utf-16-le") + b"\0\0")
+
+    def props(*entries: bytes) -> bytes:
+        return struct.pack("<I", len(entries)) + b"".join(entries)
+
+    def stream(*attributes: bytes) -> bytes:
+        return b"\x78\x9f\x3e\x22\x01\x00" + b"".join(attributes)
+
+    # The compressed RTF of "{\\rtf1\\ansi\\ansicpg1252\\pard hello world}",
+    # as the format's specification gives it.
+    rtf = bytes.fromhex(
+        "2d0000002b0000004c5a4675f1c5c7a703000a007263706731323542320af32068656c0900206277"
+        "05b06c647d0a800fa0")
+    inner = stream(attribute(1, 0x00069003, props(text(0x0037, "Kickoff"), text(0x1000, "See you Tuesday."))))
+    message_interface = bytes.fromhex("0703020000000000c000000000000046")
+    opens_file = attribute(2, 0x00069002, b"\0" * 14)
+    return [("seed_winmail.dat", stream(
+        attribute(1, 0x00089006, b"\0\0\1\0"),
+        attribute(1, 0x00069007, struct.pack("<II", 1252, 0)),
+        attribute(1, 0x00018004, b"RE: Budget\0"),
+        attribute(1, 0x00038005, struct.pack("<7H", 2026, 7, 17, 18, 48, 0, 5)),
+        attribute(1, 0x00008000, struct.pack("<4H", 0, 0, 10, 22) + b"Lena Holt\0SMTP:lena@example.com\0"),
+        attribute(1, 0x00069004, struct.pack("<I", 1) + props(
+            text(0x3001, "Kai Moreno"), text(0x39FE, "kai@example.com"), struct.pack("<HHI", 3, 0x0C15, 1))),
+        attribute(1, 0x00069003, props(sized(0x1009, 0x0102, rtf))),
+        opens_file,
+        attribute(2, 0x00018010, b"data.csv\0"),
+        attribute(2, 0x0006800F, b"a,b\n1,2\n"),
+        opens_file,
+        attribute(2, 0x00069005, props(sized(0x3701, 0x000D, message_interface + inner))),
+    ))]
 
 
 def annotated_pdf(base: bytes) -> bytes:
@@ -997,11 +1092,34 @@ MEDIA_ANSWERS = [
 ]
 
 
+def damaged_clock() -> bytes:
+    """A transport stream of seven packets whose first clock reference is at
+    the top of its base with an extension of 511, past the 299 it counts to,
+    and whose last is zero."""
+
+    def packet(pid: int, payload: bytes = b"", clock: bytes | None = None) -> bytes:
+        head = bytes([0x47, 0x40 | pid >> 8, pid & 0xFF, 0x10 if clock is None else 0x30])
+        return (head + (b"" if clock is None else b"\x07\x10" + clock) + payload).ljust(188, b"\xff")
+
+    def table(kind: int, body: bytes) -> bytes:
+        return bytes([0, kind, 0xB0, len(body) + 9, 0, 1, 0xC1, 0, 0]) + body + bytes(4)
+
+    streams = bytes([0xE1, 0x01, 0xF0, 0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00])
+    return b"".join([
+        packet(0, table(0, bytes([0, 1, 0xE1, 0x00]))),
+        packet(0x100, table(2, streams)),
+        packet(0x101, clock=b"\xff" * 6),
+        *[packet(0x101)] * 3,
+        packet(0x101, clock=bytes(6)),
+    ])
+
+
 def media() -> list[tuple[str, bytes]]:
     """The media target's seeds: each committed recording (`fluree-doc-media`'s
     fixtures, made by ffmpeg from synthetic sources) after a 0, read as a
     recording, and model answers after an odd byte, placed."""
     out = [(f.name, b"\0" + f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    out.append(("damaged_clock.ts", b"\0" + damaged_clock()))
     out += [(name, bytes([pick]) + data) for name, pick, data in MEDIA_ANSWERS]
     return out
 
@@ -1026,8 +1144,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         for target, files in office(Path(tmp)).items():
             generated.setdefault(target, []).extend(files)
-    for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("csv", csv()), ("email", eml()),
-                          ("email", msg()), ("docx", docx()), ("xlsx", xlsx()),
+    for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("mhtml", mhtml()), ("csv", csv()), ("email", eml()),
+                          ("email", msg() + winmail()), ("docx", docx()), ("xlsx", xlsx()),
                           ("html", html()), ("markdown", markdown()), ("text", text()),
                           ("record", records()),
                           ("image", image())]:

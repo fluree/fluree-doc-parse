@@ -162,7 +162,9 @@ fn wide(d: &[u8], at: usize) -> Option<(String, usize)> {
     let end = n.checked_mul(2)?.checked_add(at + 4)?;
     let units: Vec<u16> = d
         .get(at + 4..end)?
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| u16::from_le_bytes([p[0], p[1]]))
         .collect();
     Some((String::from_utf16_lossy(&units), end))
