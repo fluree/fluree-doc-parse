@@ -2,6 +2,7 @@
 name = "fluree-doc-pdf"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -22,7 +23,7 @@ unicode-normalization.workspace = true
 flate2 = "1"
 # Finding every `obj` a file holds, for the page tree's measure.
 memchr = "2"
-hayro = { version = "0.7", optional = true }
+hayro = { workspace = true, optional = true }
 png = { version = "0.17", optional = true }
 
 [dev-dependencies]

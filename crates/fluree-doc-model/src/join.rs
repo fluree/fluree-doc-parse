@@ -31,7 +31,7 @@ pub fn closed_join(before: &str, next: &str) -> bool {
     let (Some(mark), Some(prev)) = (tail.next(), tail.next()) else {
         return false;
     };
-    if prev.is_whitespace() || !next.chars().next().is_some_and(|c| !c.is_whitespace()) {
+    if prev.is_whitespace() || next.chars().next().is_none_or(|c| c.is_whitespace()) {
         return false;
     }
     match mark {

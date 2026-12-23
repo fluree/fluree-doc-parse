@@ -645,7 +645,7 @@ impl Probes {
     fn decodes(&self, image: &hayro_interpret::RasterImage<'_>) -> bool {
         let found =
             || (image.stream().dict().obj_id()).is_some_and(|id| self.found.contains_key(&id));
-        !self.off && !(self.plain == Some(true) && found())
+        !(self.off || (self.plain == Some(true) && found()))
     }
 
     /// Whether the image's pixels look like text, decoding it unless the
@@ -1222,6 +1222,9 @@ impl<'a> Collector<'a, '_> {
         let mut bands: Vec<Vec<usize>> = vec![Vec::new(); BANDS];
         for (i, g) in self.glyphs.iter().enumerate() {
             if let (true, Some(b)) = (self.painted[i], g.bbox) {
+                // An inverted box makes this range empty, where a slice of
+                // `bands` over it would panic.
+                #[allow(clippy::needless_range_loop)]
                 for k in band(b.y0)..=band(b.y1) {
                     bands[k].push(i);
                 }
@@ -1231,6 +1234,9 @@ impl<'a> Collector<'a, '_> {
             let (k0, k1) = (band(c.y0), band(c.y1));
             let mut hid = Vec::new();
             let mut torn = false;
+            // `k` is both the band read and the band compared against each
+            // glyph's first band; an inverted cover gives an empty range.
+            #[allow(clippy::needless_range_loop)]
             'bands: for k in k0..=k1 {
                 for &i in &bands[k] {
                     if i >= before {
@@ -2731,7 +2737,9 @@ fn looks_like_text(data: &hayro_interpret::ImageData) -> bool {
             r.width as usize,
             r.height as usize,
             r.data
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|c| ((c[0] as u16 + c[1] as u16 + c[2] as u16) / 3) as u8)
                 .collect(),
         ),
@@ -5121,8 +5129,10 @@ mod budget_tests {
         let read = |work: u64, draws: &[usize], probe: bool| {
             let mut l = Limits::default();
             l.work = work;
-            let mut o = ExtractOptions::default();
-            o.probe_images = probe;
+            let o = ExtractOptions {
+                probe_images: probe,
+                ..Default::default()
+            };
             let pdf = pictures(draws);
             limited_to(l, || extract_bytes_with(pdf, &o)).map(|d| d.pages.len())
         };
@@ -5353,8 +5363,10 @@ mod probe_tests {
             Some(true),
             "stripes read as text structure"
         );
-        let mut options = ExtractOptions::default();
-        options.probe_images = false;
+        let options = ExtractOptions {
+            probe_images: false,
+            ..Default::default()
+        };
         let unprobed = extract_bytes_with(striped_page(), &options).expect("pdf");
         assert_eq!(unprobed.pages[0].images.len(), 1);
         assert_eq!(unprobed.pages[0].images[0].texty, None);
@@ -5367,8 +5379,10 @@ mod probe_tests {
         let small = || striped_page_drawn(20);
         let doc = extract_bytes(small()).expect("pdf");
         assert_eq!(doc.pages[0].images[0].texty, None, "no model reads it");
-        let mut options = ExtractOptions::default();
-        options.probe_small_images = true;
+        let options = ExtractOptions {
+            probe_small_images: true,
+            ..Default::default()
+        };
         let doc = extract_bytes_with(small(), &options).expect("pdf");
         assert_eq!(
             doc.pages[0].images[0].texty,
