@@ -424,22 +424,20 @@ these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
                                "@value": [
     { "figure": "figure-0-1", "image": "m1", "model": "gemini-2.5-flash",
       "prompt": "describe-image-v1",
-      "sent": { "mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683 } },
-    { "figure": "figure-2-4", "pageIndex": 2, "prompt": "describe-image-v1",
-      "sent": { "mime": "image/png", "bytes": 1204, "width": 640, "height": 480 },
-      "dropped": "empty" } ] } }
+      "sent": { "mime": "image/jpeg", "bytes": 48213, "width": 1024, "height": 683 } } ] } }
 ```
 
-Present only when a description was asked for: one entry per model reading,
-taken or dropped. `figure`, `image`, `pageIndex` and `time` (`{start_ms,
+Present only when a description was asked for and written: one entry per
+model reading taken. `figure`, `image`, `pageIndex` and `time` (`{start_ms,
 end_ms}`) say what was described, as the description does; `model` is the
 model as the caller that sent the request reports it (the library sends
 nothing itself); `prompt` the name and version of the prompt the library
 supplied; `sent` what it was sent, its media type, its bytes and, for a
-picture, its pixels after any downscaling. `dropped` says why an answer made
-no description (`empty`, `refused`, `invalid`): a figure nobody described and
-one whose description failed are told apart here. A dropped one is also said
-where the pages nothing read are, on stderr and in the Markdown and XHTML
+picture, its pixels after any downscaling. A reading whose answer made no
+description (`empty`, `refused`, `invalid`) is not in the graph: that a call
+failed is about the run, not the document. `Notes::descriptions` lists it
+with why (`dropped`), which tells a figure nobody described from one whose
+description failed, and it is said where the pages nothing read are, on stderr and in the Markdown and XHTML
 comment, by what it was to describe (the first five, the rest counted):
 
 ```text

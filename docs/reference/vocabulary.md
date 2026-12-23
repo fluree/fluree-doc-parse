@@ -168,7 +168,7 @@ clears the entry, an empty one too, except an OCR reading set aside
 |---|---|---|
 | `doc:describes` | `doc:Description` | every node of the figure it describes, each read before it, as `{"@id": …}` references |
 | `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
-| `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?}, dropped?}]` — the [model readings asked for a description](../formats/doco.md#description-readings), taken or dropped |
+| `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?}}]` — the [model readings that made a description](../formats/doco.md#description-readings) |
 
 **Structure**
 

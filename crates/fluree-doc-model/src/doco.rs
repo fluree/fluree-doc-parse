@@ -2338,12 +2338,17 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
             json!({ "@type": "@json", "@value": opts.ocr_readings }),
         );
     }
-    if !opts.description_readings.is_empty() {
-        // As the OCR readings are: how the descriptions came to be
-        // written, beside the description nodes that hold them.
+    // As the OCR readings are: how the descriptions came to be written,
+    // beside the description nodes that hold them. A reading dropped made
+    // none: that is about the run, which `Notes::summary` says, and would
+    // stay in a graph as if it were about the document.
+    let taken: Vec<_> = (opts.description_readings.iter())
+        .filter(|r| r.dropped.is_none())
+        .collect();
+    if !taken.is_empty() {
         em.at(doc_idx).insert(
             "doc:descriptionReadings".into(),
-            json!({ "@type": "@json", "@value": opts.description_readings }),
+            json!({ "@type": "@json", "@value": taken }),
         );
     }
     if !opts.pages.is_empty() {
@@ -3324,7 +3329,7 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
                 }
                 // Node references written out, as `doc:notesFor` is, so the
                 // context every document carries stays as it was.
-                let described = e.describes.as_ref().and_then(|id| em.figures.get(id));
+                let described = e.describes.as_deref().and_then(|id| em.figures.get(id));
                 if let Some(nodes) = described {
                     let refs: Vec<Value> = nodes.iter().map(|n| json!({ "@id": n })).collect();
                     em.at(d).insert("doc:describes".into(), Value::Array(refs));
@@ -5572,16 +5577,16 @@ mod tests {
         let mut said = el("doco:Paragraph", "Ada Park: Sales rose.", None);
         said.turn = Some(Turn::new(Some("Ada Park".into()), 1_000, 4_000));
         let shown = Element {
-            time: Some(TimeSpan::new(2_000, 6_500)),
+            time: Some(Box::new(TimeSpan::new(2_000, 6_500))),
             on_screen: true,
             ..el("doco:Paragraph", "Q3 RESULTS", None)
         };
         let shot = Element {
-            time: Some(TimeSpan::new(0, 7_000)),
+            time: Some(Box::new(TimeSpan::new(0, 7_000))),
             ..Element::description("A woman at a lectern before a screen.", None, "vlm")
         };
         let flash = Element {
-            time: Some(TimeSpan::new(7_000, 7_000)),
+            time: Some(Box::new(TimeSpan::new(7_000, 7_000))),
             on_screen: true,
             ..el("doco:Paragraph", "www.example.com", None)
         };
@@ -5621,7 +5626,7 @@ mod tests {
     }
 
     #[test]
-    fn the_document_node_lists_its_description_readings() {
+    fn the_document_node_lists_the_description_readings_taken() {
         let reading = crate::element::DescriptionReading {
             figure: Some("figure-0-1".into()),
             image: None,
@@ -5635,20 +5640,36 @@ mod tests {
                 width: Some(640),
                 height: Some(480),
             },
+            dropped: None,
+        };
+        let dropped = crate::element::DescriptionReading {
+            figure: Some("figure-0-2".into()),
             dropped: Some("empty".into()),
+            ..reading.clone()
         };
         let o = DocoOptions {
-            description_readings: vec![reading],
+            description_readings: vec![dropped.clone(), reading],
             ..opts()
         };
         let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
         let doc = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
         assert_eq!(doc["doc:descriptionReadings"]["@type"], "@json");
-        let r = &doc["doc:descriptionReadings"]["@value"][0];
+        let listed = doc["doc:descriptionReadings"]["@value"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let r = &listed[0];
+        assert_eq!(r["figure"], "figure-0-1");
         assert_eq!(r["prompt"], "describe-image-v1");
         assert_eq!(r["pageIndex"], 0);
-        assert_eq!(r["dropped"], "empty");
         assert_eq!(r["sent"]["bytes"], 1_204);
+        // None taken, none listed.
+        let o = DocoOptions {
+            description_readings: vec![dropped],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        assert!(find(v["@graph"].as_array().unwrap(), "foaf:Document")[0]
+            .get("doc:descriptionReadings")
+            .is_none());
         // None asked, none listed.
         let g = graph(&described_figure());
         assert!(find(&g, "foaf:Document")[0]
