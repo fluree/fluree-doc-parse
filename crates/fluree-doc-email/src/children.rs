@@ -7,7 +7,7 @@
 //! message forwarded inside a message is followed, how large a file and
 //! how many bytes in all are handed to a reader, how many files. The
 //! reading itself is the caller's ([`parse_attachments`] takes it as a
-//! function), so this crate still compiles no other reader.
+//! function), so this crate compiles no reader but those of a message's body.
 
 use crate::{AttachedFile, Email, Format};
 use fluree_doc_model::Attachment;
@@ -78,11 +78,11 @@ pub type ReadAttachment<'r, T> = dyn FnMut(&AttachedFile, usize) -> Option<Resul
 /// found, each once by its SHA-256.
 ///
 /// `read` is given each file and its depth, and returns `None` where it has
-/// no reader for it. An attached message (`.eml`, `.msg`) is given to
-/// `read` like any file, and its own attachments are then followed here,
-/// taken from it without making its body into elements again (an HTML body
-/// is read for the images it shows, within the message's budget); one that
-/// does not read as a message is not followed.
+/// no reader for it. An attached message (`.eml`, `.msg`, `winmail.dat`) is
+/// given to `read` like any file, and its own attachments are then followed
+/// here, taken from it without making its body into elements again (an HTML
+/// body is read for the images it shows, within the message's budget); one
+/// that does not read as a message is not followed.
 pub fn parse_attachments<T>(
     email: &Email,
     limits: &AttachmentLimits,
@@ -91,7 +91,7 @@ pub fn parse_attachments<T>(
     walk(email.attachments.clone(), limits, read)
 }
 
-/// [`parse_attachments`] for a message not parsed, `.eml` or `.msg`, by
+/// [`parse_attachments`] for a message not parsed, whatever its format, by
 /// its bytes: its files are taken from it as an attached message's are,
 /// without making its body into elements. What a caller reads to know what
 /// a message carries before converting it (how large each file is, of

@@ -49,6 +49,7 @@
 //! more.
 
 use crate::eml;
+use crate::mapi::{noted, LeftOut};
 use crate::mime::{self, Headers, Params};
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_model::{DocumentInfo, Element, Media, MediaSource};
@@ -65,7 +66,8 @@ pub struct Archive<'a> {
     /// What the archive holds and this reader leaves out, named: the pages
     /// in a page's frames; or, of a frameset or a page with no text, each
     /// page that none of those read shows or opens, and each other part that
-    /// a frame shows.
+    /// a frame shows, the first 20 and how many more, as of a message
+    /// ([`crate::Email::left_out`]).
     pub left_out: Vec<String>,
     /// The images its pages draw, each a figure among `elements`, with
     /// where its image is.
@@ -413,7 +415,9 @@ fn show(
         let unread = pages.iter().zip(seen).filter(|(_, seen)| !seen);
         let unread = unread.map(|(page, _)| &page.part);
         let others = others.into_iter().map(|at| &images.parts[at]);
-        return Ok(unread.chain(others).map(Part::named).collect());
+        let mut left_out = LeftOut::default();
+        (unread.chain(others)).for_each(|part| left_out.push_with(|| part.named()));
+        return Ok(left_out.into_vec());
     }
     if others.is_empty() && framed.into_iter().all(|i| seen[i]) {
         return Ok(Vec::new());
@@ -498,8 +502,8 @@ impl<'a> Part<'a> {
     /// What a page left out is said to be.
     fn named(&self) -> String {
         match (&self.location, &self.id) {
-            (Some(address), _) => format!("page {address}"),
-            (None, Some(id)) => format!("page cid:{id}"),
+            (Some(address), _) => format!("page {}", noted(address)),
+            (None, Some(id)) => format!("page cid:{}", noted(id)),
             (None, None) => "page with no address".to_string(),
         }
     }
@@ -1852,6 +1856,25 @@ mod tests {
         let outer = ("outer", "<p>Outer</p><iframe src='/'></iframe>");
         let read = site_of(frameset, &[("home", "<p>Home text</p>"), outer]);
         assert_eq!(texts(&read), ["Outer"]);
+    }
+
+    #[test]
+    fn the_pages_left_unread_are_named_to_a_bound_and_counted() {
+        use crate::mapi::MAX_NOTES;
+        let long = "é".repeat(200);
+        let names: Vec<String> = (0..MAX_NOTES + 5).map(|i| format!("{i}{long}")).collect();
+        let hidden = names.iter().map(|n| (n.as_str(), "<p>Hidden</p>"));
+        let read = |n: usize| {
+            let home = [("home", "<p>Home</p>")].into_iter();
+            let pages: Vec<(&str, &str)> = home.chain(hidden.clone()).take(n + 1).collect();
+            site_of("<frameset><frame src=home></frameset>", &pages).left_out
+        };
+        assert_eq!(read(MAX_NOTES).len(), MAX_NOTES);
+        let said = read(names.len());
+        assert_eq!(said.len(), MAX_NOTES + 1);
+        assert_eq!(said[MAX_NOTES], "and 5 more");
+        assert!(said[0].starts_with("page http://x/0é") && said[0].ends_with("é…"));
+        assert_eq!(said[0].chars().count(), "page ".len() + 101);
     }
 
     #[test]

@@ -852,6 +852,50 @@ def msg() -> list[tuple[str, bytes]]:
     return [("seed.msg", cfb(entries))]
 
 
+def winmail() -> list[tuple[str, bytes]]:
+    """A `winmail.dat`: a body in compressed RTF, a recipient, a file and a
+    message attached whole."""
+    def attribute(level: int, number: int, value: bytes) -> bytes:
+        return struct.pack("<BII", level, number, len(value)) + value + struct.pack("<H", sum(value) & 0xFFFF)
+
+    def sized(tag: int, kind: int, value: bytes) -> bytes:
+        pad = b"\0" * (-len(value) % 4)
+        return struct.pack("<HHII", kind, tag, 1, len(value)) + value + pad
+
+    def text(tag: int, s: str) -> bytes:
+        return sized(tag, 0x001F, s.encode("utf-16-le") + b"\0\0")
+
+    def props(*entries: bytes) -> bytes:
+        return struct.pack("<I", len(entries)) + b"".join(entries)
+
+    def stream(*attributes: bytes) -> bytes:
+        return b"\x78\x9f\x3e\x22\x01\x00" + b"".join(attributes)
+
+    # The compressed RTF of "{\\rtf1\\ansi\\ansicpg1252\\pard hello world}",
+    # as the format's specification gives it.
+    rtf = bytes.fromhex(
+        "2d0000002b0000004c5a4675f1c5c7a703000a007263706731323542320af32068656c0900206277"
+        "05b06c647d0a800fa0")
+    inner = stream(attribute(1, 0x00069003, props(text(0x0037, "Kickoff"), text(0x1000, "See you Tuesday."))))
+    message_interface = bytes.fromhex("0703020000000000c000000000000046")
+    opens_file = attribute(2, 0x00069002, b"\0" * 14)
+    return [("seed_winmail.dat", stream(
+        attribute(1, 0x00089006, b"\0\0\1\0"),
+        attribute(1, 0x00069007, struct.pack("<II", 1252, 0)),
+        attribute(1, 0x00018004, b"RE: Budget\0"),
+        attribute(1, 0x00038005, struct.pack("<7H", 2026, 7, 17, 18, 48, 0, 5)),
+        attribute(1, 0x00008000, struct.pack("<4H", 0, 0, 10, 22) + b"Lena Holt\0SMTP:lena@example.com\0"),
+        attribute(1, 0x00069004, struct.pack("<I", 1) + props(
+            text(0x3001, "Kai Moreno"), text(0x39FE, "kai@example.com"), struct.pack("<HHI", 3, 0x0C15, 1))),
+        attribute(1, 0x00069003, props(sized(0x1009, 0x0102, rtf))),
+        opens_file,
+        attribute(2, 0x00018010, b"data.csv\0"),
+        attribute(2, 0x0006800F, b"a,b\n1,2\n"),
+        opens_file,
+        attribute(2, 0x00069005, props(sized(0x3701, 0x000D, message_interface + inner))),
+    ))]
+
+
 def annotated_pdf(base: bytes) -> bytes:
     """`base` with a note, a free-text note and a file embedded."""
     from pypdf import PdfReader, PdfWriter
@@ -1051,7 +1095,7 @@ def main() -> None:
         for target, files in office(Path(tmp)).items():
             generated.setdefault(target, []).extend(files)
     for target, files in [("xps", xps()), ("rtf", rtf()), ("epub", epub()), ("mhtml", mhtml()), ("csv", csv()), ("email", eml()),
-                          ("email", msg()), ("docx", docx()), ("xlsx", xlsx()),
+                          ("email", msg() + winmail()), ("docx", docx()), ("xlsx", xlsx()),
                           ("html", html()), ("markdown", markdown()), ("text", text()),
                           ("record", records()),
                           ("image", image())]:

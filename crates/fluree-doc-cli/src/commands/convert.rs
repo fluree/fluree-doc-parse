@@ -1000,8 +1000,7 @@ fn read_source(
     // pages of a saved web page no frame shows) is said, rather than lost
     // without a word.
     if !read.left_out.is_empty() && !quiet {
-        let left_out = common::listed(&common::counted(&read.left_out), ", ");
-        say!("warning: {}: not read: {left_out}", src.stem);
+        say!("{}", common::not_read(src.stem, &read.left_out));
     }
     // A transcript with no cues converts to nothing, and says so, because
     // that output is otherwise indistinguishable from a file that was not
@@ -1278,8 +1277,7 @@ fn convert_email(
     let stem = src.stem;
     let mut email = fluree_doc_email::parse(data).map_err(|e| common::refused(&e))?;
     if !email.left_out.is_empty() && !quiet {
-        let left_out = common::listed(&common::counted(&email.left_out), ", ");
-        say!("warning: {stem}: not read: {left_out}");
+        say!("{}", common::not_read(stem, &email.left_out));
     }
     // The images the body shows: a pasted screenshot's text follows its
     // figure, read as a DOCX picture's is, within what the message left of

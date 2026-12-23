@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `winmail.dat` (TNEF, `application/ms-tnef`), what Outlook sends a message
+  in rich text as, is read as a `.msg` is: its header where it has one, its
+  body and its attachments (`fluree_doc_email::Format::Tnef`). In an e-mail,
+  `--parse-attachments` follows it for the files it holds.
+  Its 8-bit strings and its HTML body are decoded as a `.msg`'s are, the
+  code page the stream states (`attOemCodepage`) before those its
+  properties name.
+- A `.msg` whose body is in compressed RTF alone is read from it
+  (`fluree_doc_email::Body::Rtf`, `fluree_doc_rtf::parse_within`); it was
+  read as having no body.
+- An Outlook message's attachment it names and does not hold, and a body whose
+  RTF does not read, are said in a warning (`Email::left_out`). A
+  `winmail.dat` cut short or damaged is read as far as it goes and says what
+  it does not hold, of a message attached whole in it too. A property of a
+  type whose length the format does not say ends what is read of its list,
+  and the rest of the list is said, not the message refused; in a recipient,
+  every recipient after it is said lost with it. Of a message, with what the
+  messages attached whole in it leave out, the first 20 things are said and
+  the rest counted (`and 980 more`), its own body that does not read first,
+  each message attached whole named by the first 100 characters of its
+  subject.
+- A message attached whole in a `.msg` or a `winmail.dat` whose body is in
+  RTF alone gives back what its elements spent once their text is taken
+  (`fluree_doc_model::budget::Budget::released`), so that many such messages
+  do not leave the outer body refused.
 - GIF, BMP and WebP images are read, on their own or placed in a document,
   as PNG, JPEG and TIFF are and under the same limits (`fluree_doc_image`,
   `fluree_doc_pdf::image::Format`). Of an animated GIF the first frame is

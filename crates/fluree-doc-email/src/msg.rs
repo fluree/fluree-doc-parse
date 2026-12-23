@@ -7,22 +7,20 @@
 //! whom, when, and in reply to what. One it sent or drafted has none, and
 //! is read from the properties instead.
 
-use crate::mime::Headers;
-use crate::{address, date, eml, markup, AttachedFile, Body, EmailError, Read};
+use crate::mapi::{
+    Of, Pages, Properties, ATTACH_DATA, ATTACH_NAMES, DISPLAY_NAME, OBJECT, STRING8, UNICODE,
+    VOTERS,
+};
+use crate::{EmailError, Read};
 use cfb::CompoundFile;
-use encoding_rs::{DecoderResult, Encoding};
-use fluree_doc_model::budget::{Budget, Meter, TooLarge};
-use fluree_doc_model::{Mailbox, Message};
+use fluree_doc_model::budget::{Meter, TooLarge};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
 use std::rc::Rc;
 
 const MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-
-/// An embedded message nests a whole message inside an attachment; a bound
-/// on how deep that goes keeps a hostile file finite.
-const MAX_DEPTH: usize = 8;
 
 /// A message's file, and what reading it counts.
 struct File<'a> {
@@ -35,16 +33,14 @@ struct File<'a> {
     read: Meter,
     /// That bound, once passed: no stream is read after it.
     over: Option<TooLarge>,
-    /// Whether a stream did not read since this was last asked.
+    /// Whether a stream did not read since this was last asked
+    /// ([`Properties::take_damaged`]).
     damaged: bool,
-    /// [`Email::left_out`](crate::Email::left_out), those of the messages
-    /// attached whole among them.
-    left_out: Vec<String>,
 }
 
 impl File<'_> {
     /// A stream's bytes: `None` where there is no such stream, and where it
-    /// does not read, which is then said ([`File::leave_out`]).
+    /// does not read, which is then said ([`Properties::take_damaged`]).
     fn stream(&mut self, path: &str) -> Option<Vec<u8>> {
         if self.over.is_some() || !self.cf.is_stream(path) {
             return None;
@@ -62,13 +58,6 @@ impl File<'_> {
         }
         self.damaged |= read.is_err();
         read.ok().map(|_| out)
-    }
-
-    /// Say `what` is left out, where `lost` or a stream of it did not read.
-    fn leave_out(&mut self, lost: bool, what: impl FnOnce() -> String) {
-        if std::mem::take(&mut self.damaged) || lost {
-            self.left_out.push(what());
-        }
     }
 }
 
@@ -92,10 +81,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
     if !cf.is_stream("/__properties_version1.0") {
         return Err(EmailError::Msg("no message properties".into()));
     }
-    // One budget for the message and those embedded in it, spent by each
-    // HTML body read to choose the text, then by the body.
-    let mut budget = Budget::default();
-    let mut file = File {
+    let file = RefCell::new(File {
         cf,
         read: Meter::new(
             2 * bytes.len() as u64,
@@ -103,117 +89,35 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         ),
         over: None,
         damaged: false,
-        left_out: Vec::new(),
-    };
-    let m = message(&mut file, "", 32, 0, &mut budget, Of::File);
-    if let Some(e) = file.over {
-        return Err(EmailError::TooLarge(e));
+    });
+    let read = Read::of(&Store::message(&file, String::new(), 32, Of::File), "msg");
+    match file.into_inner().over {
+        Some(e) => Err(EmailError::TooLarge(e)),
+        None => Ok(read),
     }
-    Ok(Read {
-        own: m.own,
-        header: m.header,
-        body: m.body,
-        attachments: m.attachments,
-        set_aside: Vec::new(),
-        shown: Vec::new(),
-        shown_unread: false,
-        budget,
-        around: Vec::new(),
-        left_out: file.left_out,
-        provenance: "msg",
-    })
-}
-
-struct Msg {
-    own: Message,
-    header: String,
-    body: Body,
-    attachments: Vec<AttachedFile>,
-}
-
-// Property identifiers, from [MS-OXPROPS].
-const SUBJECT: u16 = 0x0037;
-const SENT_REPRESENTING_NAME: u16 = 0x0042;
-const TRANSPORT_HEADERS: u16 = 0x007D;
-const SENDER_ADDR_TYPE: u16 = 0x0C1E;
-const SENDER_EMAIL: u16 = 0x0C1F;
-const SENDER_NAME: u16 = 0x0C1A;
-const RECIPIENT_TYPE: u16 = 0x0C15;
-const DISPLAY_BCC: u16 = 0x0E02;
-const DISPLAY_CC: u16 = 0x0E03;
-const DISPLAY_TO: u16 = 0x0E04;
-const BODY: u16 = 0x1000;
-const HTML: u16 = 0x1013;
-const INTERNET_MESSAGE_ID: u16 = 0x1035;
-const INTERNET_REFERENCES: u16 = 0x1039;
-const IN_REPLY_TO: u16 = 0x1042;
-const DISPLAY_NAME: u16 = 0x3001;
-const ADDR_TYPE: u16 = 0x3002;
-const EMAIL_ADDRESS: u16 = 0x3003;
-const ATTACH_DATA: u16 = 0x3701;
-const ATTACH_FILENAME: u16 = 0x3704;
-const ATTACH_METHOD: u16 = 0x3705;
-const ATTACH_LONG_FILENAME: u16 = 0x3707;
-const ATTACH_MIME_TAG: u16 = 0x370E;
-const ATTACH_CONTENT_ID: u16 = 0x3712;
-const SMTP_ADDRESS: u16 = 0x39FE;
-const SENDER_SMTP: u16 = 0x5D01;
-const SENT_REPRESENTING_SMTP: u16 = 0x5D02;
-const CLIENT_SUBMIT_TIME: u16 = 0x0039;
-const DELIVERY_TIME: u16 = 0x0E06;
-const CREATION_TIME: u16 = 0x3007;
-const INTERNET_CPID: u16 = 0x3FDE;
-const MESSAGE_CODEPAGE: u16 = 0x3FFD;
-const MESSAGE_LOCALE: u16 = 0x3FF1;
-const ATTACHMENT_HIDDEN: u16 = 0x7FFE;
-/// An attachment's names, the first that reads standing for it.
-const ATTACH_NAMES: [u16; 3] = [ATTACH_LONG_FILENAME, ATTACH_FILENAME, DISPLAY_NAME];
-/// `ATTACH_METHOD` for a message attached whole.
-const ATTACH_EMBEDDED_MSG: u32 = 5;
-
-/// Where a storage stands, which it takes its code pages from where it
-/// states none.
-#[derive(Clone, Copy)]
-enum Of<'p> {
-    /// The file's own message.
-    File,
-    /// A message attached whole to this one's message: its 8-bit strings are
-    /// found to be in its language's page apart.
-    Attached(&'p Store<'p>),
-    /// A recipient or an attachment of this message: its strings go with
-    /// the message's.
-    Part(&'p Store<'p>),
 }
 
 /// A storage's streams and fixed-size properties, read on demand.
-struct Store<'s> {
-    dir: &'s str,
+struct Store<'c, 'a> {
+    file: &'c RefCell<File<'a>>,
+    dir: String,
     /// Fixed-size properties by id: the 8 value bytes.
     fixed: HashMap<u16, [u8; 8]>,
-    /// The code page declared for the 8-bit strings, else the one of the
-    /// message or the storage it stands in ([`Of`]).
-    declared: Option<&'static Encoding>,
-    /// For 8-bit strings, which predate Unicode in the format: the one
-    /// declared, else that of the language, else Windows-1252.
-    codepage: &'static Encoding,
-    /// For the 8-bit strings [`Self::codepage`] does not read: that of the
-    /// message's language, where it or the storage it stands in states one.
-    locale: Option<&'static Encoding>,
-    /// Whether the message's 8-bit strings together are in [`Self::locale`]:
-    /// a name of two characters does not tell, the body or the names beside
-    /// it do.
-    all_in_locale: bool,
-    /// The 8-bit strings read to find that out, by stream: the message's,
-    /// its recipients' and its attachments'.
+    pages: Pages,
+    /// The 8-bit strings read to find the message's page ([`Pages::vote`]),
+    /// by stream: the message's, its recipients' and its attachments'.
     read: Rc<HashMap<String, Vec<u8>>>,
 }
 
-impl<'s> Store<'s> {
+impl<'c, 'a> Store<'c, 'a> {
     /// `header_len` is the property stream's header: 32 bytes at the root,
     /// 24 in an embedded message, 8 for a recipient or an attachment.
-    fn open(file: &mut File, dir: &'s str, header_len: usize, of: Of) -> Self {
+    fn open(file: &'c RefCell<File<'a>>, dir: String, header_len: usize, of: Of) -> Self {
         let mut fixed = HashMap::new();
-        if let Some(b) = file.stream(&format!("{dir}/__properties_version1.0")) {
+        let properties = file
+            .borrow_mut()
+            .stream(&format!("{dir}/__properties_version1.0"));
+        if let Some(b) = properties {
             for rec in b.get(header_len..).unwrap_or(&[]).as_chunks::<16>().0 {
                 let tag = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
                 let mut value = [0u8; 8];
@@ -221,156 +125,61 @@ impl<'s> Store<'s> {
                 fixed.insert((tag >> 16) as u16, value);
             }
         }
-        let long = |v: &[u8; 8]| u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-        let (around, part) = match of {
-            Of::File => (None, None),
-            Of::Attached(s) => (Some(s), None),
-            Of::Part(s) => (Some(s), Some(s)),
-        };
-        let own_locale = fixed
-            .get(&MESSAGE_LOCALE)
-            .and_then(|v| locale_encoding(long(v)));
-        // UTF-16 is the page of the Unicode strings, not of the 8-bit ones;
-        // a page unknown, or the system's (0), is none declared. A message
-        // attached whole that states its language and no page is in its
-        // language's, not in a page of another language its message
-        // declares; UTF-8, which any language's text may be in, it takes,
-        // its strings then telling which of the two they are in.
-        let declared = [MESSAGE_CODEPAGE, INTERNET_CPID]
-            .iter()
-            .filter_map(|id| fixed.get(id).and_then(|v| encoding(long(v))))
-            .find(|&page| page != encoding_rs::UTF_16LE && page != encoding_rs::UTF_16BE)
-            .or_else(|| match of {
-                Of::Attached(_) if own_locale.is_some() => around
-                    .and_then(|s| s.declared)
-                    .filter(|&page| page == encoding_rs::UTF_8),
-                _ => around.and_then(|s| s.declared),
-            });
-        let locale = own_locale.or(around.and_then(|s| s.locale));
-        let mut store = Store {
+        let pages = Pages::stated(&fixed, None, of);
+        Store {
+            file,
             dir,
             fixed,
-            declared,
-            codepage: declared.or(locale).unwrap_or(encoding_rs::WINDOWS_1252),
-            locale,
-            all_in_locale: part.is_some_and(|p| p.all_in_locale),
-            read: part.map(|p| Rc::clone(&p.read)).unwrap_or_default(),
-        };
-        if let (None, Some(page)) = (part, store.locale) {
-            let mut read = HashMap::new();
+            pages,
+            read: Rc::default(),
+        }
+    }
+
+    /// The message in this storage, its 8-bit strings read to find their
+    /// page: each once, kept for where its text is needed.
+    fn message(file: &'c RefCell<File<'a>>, dir: String, header_len: usize, of: Of) -> Self {
+        let mut store = Store::open(file, dir, header_len, of);
+        if store.pages.undecided() {
             // One that does not read is said where its text is needed.
-            let damaged = file.damaged;
-            for path in store.voters(file) {
-                if let Some(b) = file.stream(&path) {
-                    read.insert(path, b);
-                }
+            let damaged = file.borrow().damaged;
+            let mut read = HashMap::new();
+            for path in store.voters() {
+                let bytes = file.borrow_mut().stream(&path);
+                read.extend(bytes.map(|b| (path, b)));
             }
-            file.damaged = damaged;
-            let texts: Vec<&[u8]> = read.values().map(Vec::as_slice).collect();
-            store.all_in_locale = kept_in(page, store.codepage, &texts);
+            file.borrow_mut().damaged = damaged;
+            let strings: Vec<&[u8]> = read.values().map(Vec::as_slice).collect();
+            store.pages.vote(&strings);
             store.read = Rc::new(read);
         }
         store
     }
 
-    /// The 8-bit streams of the strings that tell a message's page: its
-    /// subject, its sender's name and its body, and the names of its
-    /// recipients and attachments, each where it has no UTF-16 stream.
-    fn voters(&self, file: &File) -> Vec<String> {
+    /// The 8-bit streams of the strings that tell a message's page
+    /// ([`VOTERS`]), each where it has no UTF-16 stream.
+    fn voters(&self) -> Vec<String> {
+        let recipients = self.storages("__recip_version1.0_");
+        let attachments = self.storages("__attach_version1.0_");
+        let file = self.file.borrow();
         let eight_bit = |dir: &str, id: u16| {
-            let path = |ty| stream_path(dir, id, ty);
-            (!file.cf.is_stream(path("001F")))
-                .then(|| path("001E"))
+            (!file.cf.is_stream(stream_path(dir, id, UNICODE)))
+                .then(|| stream_path(dir, id, STRING8))
                 .filter(|p| file.cf.is_stream(p))
         };
-        let mut out: Vec<String> = [SUBJECT, SENDER_NAME, BODY]
-            .iter()
-            .filter_map(|&id| eight_bit(self.dir, id))
-            .collect();
-        for dir in self.children(file, "__recip_version1.0_") {
-            out.extend(eight_bit(&dir, DISPLAY_NAME));
-        }
-        for dir in self.children(file, "__attach_version1.0_") {
-            out.extend(ATTACH_NAMES.iter().filter_map(|&id| eight_bit(&dir, id)));
-        }
-        out
+        let own = VOTERS.iter().filter_map(|&id| eight_bit(&self.dir, id));
+        let to = (recipients.iter()).filter_map(|dir| eight_bit(dir, DISPLAY_NAME));
+        let files = (attachments.iter())
+            .flat_map(|dir| ATTACH_NAMES.iter().filter_map(|&id| eight_bit(dir, id)));
+        own.chain(to).chain(files).collect()
     }
 
-    /// The page the message's 8-bit strings were found in, for text that
-    /// tells none itself and is not UTF-8: its language's, where its strings
-    /// past ASCII were found to be in it; else the one it declares, where
-    /// that reads bytes past ASCII other than UTF-8 does (not UTF-8, which
-    /// the text is not in, nor a page of seven bits); else its language's,
-    /// where it states one; else Windows-1252. With no 8-bit string past
-    /// ASCII, as in a message of Unicode strings, nothing was found either
-    /// way, and the page declared stands, as the strings' does, unless it is
-    /// Windows-1252, a default stated for a message of any language: its
-    /// language's is then taken.
-    fn eight_bit_page(&self) -> &'static Encoding {
-        let told = self.read.values().any(|b| !b.is_ascii());
-        let declared = self
-            .declared
-            .filter(|&page| page != encoding_rs::UTF_8 && page.is_ascii_compatible());
-        match (self.locale, declared) {
-            (Some(locale), _) if self.all_in_locale => locale,
-            (_, Some(page)) if told || page != encoding_rs::WINDOWS_1252 => page,
-            (locale, _) => locale.unwrap_or(encoding_rs::WINDOWS_1252),
-        }
-    }
-
-    /// The stream of the property `id` in the format's type `ty`.
-    fn path(&self, id: u16, ty: &str) -> String {
-        stream_path(self.dir, id, ty)
-    }
-
-    /// A string property, from its UTF-16 stream or its 8-bit one.
-    fn string(&self, file: &mut File, id: u16) -> Option<String> {
-        let s = match file.stream(&self.path(id, "001F")) {
-            Some(b) => utf16le(&b),
-            None => {
-                let path = self.path(id, "001E");
-                let b = match self.read.get(&path) {
-                    Some(b) => Cow::Borrowed(b),
-                    None => Cow::Owned(file.stream(&path)?),
-                };
-                // The message decides those its declared page does not tell.
-                // The internet headers are as the message was sent, and are
-                // long: a stray byte among them does not move them.
-                let page = self
-                    .locale
-                    .filter(|&page| match (self.all_in_locale, id) {
-                        (true, TRANSPORT_HEADERS) => !told_past_loss(page, self.codepage, &b),
-                        (true, _) => !told(page, self.codepage, &b),
-                        (false, _) => kept_in(page, self.codepage, &[&b]),
-                    })
-                    .unwrap_or(self.codepage);
-                page.decode_without_bom_handling(&b).0.into_owned()
-            }
-        };
-        let s = s.trim_end_matches('\0').trim();
-        (!s.is_empty()).then(|| s.to_string())
-    }
-
-    fn binary(&self, file: &mut File, id: u16) -> Option<Vec<u8>> {
-        file.stream(&self.path(id, "0102"))
-    }
-
-    fn long(&self, id: u16) -> Option<u32> {
-        self.fixed
-            .get(&id)
-            .map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-    }
-
-    fn time(&self, id: u16) -> Option<String> {
-        self.fixed
-            .get(&id)
-            .and_then(|v| date::filetime(u64::from_le_bytes(*v)))
-    }
-
-    /// The storages directly under this one whose names start `prefix`.
-    fn children(&self, file: &File, prefix: &str) -> Vec<String> {
-        let dir = if self.dir.is_empty() { "/" } else { self.dir };
-        let mut out: Vec<String> = file
+    /// The storages directly under this one whose names start `prefix`, a
+    /// recipient's or an attachment's each.
+    fn storages(&self, prefix: &str) -> Vec<String> {
+        let dir = if self.dir.is_empty() { "/" } else { &self.dir };
+        let mut out: Vec<String> = self
+            .file
+            .borrow()
             .cf
             .read_storage(dir)
             .map(|entries| {
@@ -383,705 +192,70 @@ impl<'s> Store<'s> {
         out.sort();
         out
     }
-}
 
-/// The stream of the property `id` in the storage `dir`, in the format's
-/// type `ty`.
-fn stream_path(dir: &str, id: u16, ty: &str) -> String {
-    format!("{dir}/__substg1.0_{id:04X}{ty}")
-}
-
-/// Whether `texts` are in `locale`, the code page of their message's
-/// language, and not in `declared`, the one the message names: that may be
-/// the one it was sent in (UTF-8, ISO-2022-JP), where Outlook kept the
-/// strings in the language's own.
-///
-/// Of the texts `declared` does not read whole, it does not read half of
-/// what they hold past ASCII, and `locale` reads more of it. In a page of
-/// two bytes a character, half is enough: by chance, two bytes of a Chinese
-/// or Korean character often are a character of UTF-8. A text `declared`
-/// reads but for a character cut at its end does not tell, and stays in
-/// it; one with a damaged character stays in it too, where it is not half
-/// lost in a page of two bytes: Windows-1252 reads any bytes, as other
-/// text.
-fn kept_in(locale: &'static Encoding, declared: &'static Encoding, texts: &[&[u8]]) -> bool {
-    let (mut lost, mut past_ascii, mut left) = (0, 0, 0);
-    for b in texts {
-        let n = unread(declared, b);
-        // One read whole, or but for its end, does not tell, as [`told`]
-        // says (and one read whole has no loss to count).
-        if n > 0 && !cut_short(declared, b) {
-            lost += n;
-            past_ascii += b.iter().filter(|c| !c.is_ascii()).count();
-            left += unread(locale, b);
-        }
-    }
-    let enough = match locale.is_single_byte() {
-        true => 2 * lost > past_ascii,
-        false => 2 * lost >= past_ascii,
-    };
-    enough && left < lost
-}
-
-/// Whether `declared` tells the text `b` is in it, beside a message whose
-/// other strings are in `locale`: it reads the whole of it, or all but a
-/// character cut at its end, and not by chance. A page of one byte a
-/// character reads most texts whole, so its doing so says nothing. Text of
-/// one is seldom UTF-8 or of any page of more, where the characters past
-/// ASCII it reads tell; that of a Chinese, Japanese or Korean page often
-/// is, in part, in characters below U+0800, which are two bytes of UTF-8,
-/// seldom in those past. Text all ASCII reads alike in both; that of
-/// ISO-2022-JP holding Japanese is told.
-fn told(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> bool {
-    !declared.is_single_byte() && cut_short(declared, b) && telling(locale, declared, b) > 0
-}
-
-/// Whether `declared` tells the long text `b` is in it, past a byte or two
-/// it does not read: the characters that tell, as [`told`] counts them,
-/// outnumber the bytes lost.
-///
-/// Beside text in a Chinese, Japanese or Korean page, only characters past
-/// U+07FF tell, so headers in UTF-8 whose only letters past ASCII are Latin
-/// or Cyrillic do not stay in it: `From: Zoé Durand` is read `Zo茅 Durand`
-/// in a message found to be in GBK, `José` reads `Jos챕` in one in EUC-KR.
-/// Their bytes are those of short headers of that page that UTF-8 happens
-/// to read (`通知` is two characters of UTF-8 below U+0800), which are read
-/// in the page as they should be; nothing in the bytes tells the two apart.
-fn told_past_loss(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> bool {
-    !declared.is_single_byte() && telling(locale, declared, b) > unread(declared, b)
-}
-
-/// How many of the characters `declared` reads in `b` tell it is in
-/// `declared` beside text in `locale`: past ASCII, or past U+07FF where
-/// `locale` is of two bytes a character.
-fn telling(locale: &'static Encoding, declared: &'static Encoding, b: &[u8]) -> usize {
-    let past = match locale.is_single_byte() {
-        true => '\u{80}',
-        false => '\u{800}',
-    };
-    declared
-        .decode_without_bom_handling(b)
-        .0
-        .chars()
-        .filter(|&c| c >= past && c != char::REPLACEMENT_CHARACTER)
-        .count()
-}
-
-/// Whether `page` reads all of `b`, or all but a character cut at its end,
-/// as a text cut short does, and some character past ASCII before them.
-/// A character cut after two of its bytes or more is a cut in any page.
-///
-/// A text of a page of one byte a character often ends in a letter that
-/// starts a character of UTF-8 (`Zoé`, `Мёд`), the rest all ASCII or read:
-/// one byte alone is no cut, but in UTF-8 where it starts a character of
-/// two bytes (`C2` to `DF`) of the script of one before it: one whose first
-/// byte is the same or beside it (`D0` or `D1` in Cyrillic), or in Latin,
-/// where both are of `C3` to `C5`, as a Latin or Cyrillic name cut inside
-/// its last letter ends (`Zoé Lef` and the first byte of `è`, `Jan Kova`
-/// and that of `ř`). Cyrillic letters past `D1` are of another block: a
-/// Kazakh name cut inside `Қ` (`D2`) after letters of `D0` alone is no cut,
-/// as `D3` starts the character two letters of Windows-1250 read as
-/// (`ÓŁ`). Two letters of a page of one byte
-/// often read as a character of UTF-8, but seldom as one that starts as the
-/// last letter, or beside it: `ÚŽASNÉ` in Windows-1250 (`ÚŽ` reads `ڎ`,
-/// then `É`, `C9`), `ВІД` in Windows-1251, are no cut. Where they do, the
-/// text is taken for one cut: `NESCAFÉ® FRAPPÉ` in Windows-1252, whose
-/// `É®` reads `ɮ`, `C9 AE`, and which ends in `É`, `C9`.
-fn cut_short(page: &'static Encoding, b: &[u8]) -> bool {
-    let mut decoder = page.new_decoder_without_bom_handling();
-    let mut text = [0u8; 1024];
-    let (mut at, mut past_ascii) = (0, false);
-    loop {
-        let (result, read, written) =
-            decoder.decode_to_utf8_without_replacement(&b[at..], &mut text, false);
-        at += read;
-        past_ascii |= !text[..written].is_ascii();
-        match result {
-            DecoderResult::InputEmpty => break,
-            DecoderResult::OutputFull => {}
-            DecoderResult::Malformed(..) => return false,
-        }
-    }
-    // The bytes of a character it holds back, which only the end tells.
-    let held = match decoder.decode_to_utf8_without_replacement(&[], &mut text, true) {
-        (DecoderResult::Malformed(bad, _), _, _) => usize::from(bad),
-        _ => 0,
-    };
-    // Where one byte is held it starts a character (C0 and C1 start none),
-    // of two bytes below E0. Every byte before it was read, so one of them
-    // of its script starts a character of UTF-8: the same byte or one beside
-    // it, or any of C3 to C5 where it is one of them, Latin letters (`á` and
-    // `ř` of `Kovář`). E0, beside DF, starts one of three bytes, and is
-    // taken as well.
-    let latin = |c: u8| (0xC3..=0xC5).contains(&c);
-    let two_byte_lead = page == encoding_rs::UTF_8
-        && match b.split_last() {
-            Some((&last @ ..=0xDF, before)) => before
-                .iter()
-                .any(|&c| c.abs_diff(last) <= 1 || latin(c) && latin(last)),
-            _ => false,
-        };
-    past_ascii && (held != 1 || two_byte_lead)
-}
-
-/// How many of the bytes of `b` past ASCII `page` does not read.
-fn unread(page: &'static Encoding, b: &[u8]) -> usize {
-    let mut decoder = page.new_decoder_without_bom_handling();
-    let mut text = [0u8; 1024];
-    let (mut at, mut unread) = (0, 0);
-    loop {
-        let (result, read, _) =
-            decoder.decode_to_utf8_without_replacement(&b[at..], &mut text, true);
-        at += read;
-        match result {
-            DecoderResult::InputEmpty => return unread,
-            DecoderResult::OutputFull => {}
-            // Bytes not read, then bytes read past them.
-            DecoderResult::Malformed(bad, past) => {
-                let end = at - usize::from(past);
-                let bad = &b[end - usize::from(bad)..end];
-                unread += bad.iter().filter(|c| !c.is_ascii()).count();
-            }
-        }
-    }
-}
-
-fn utf16le(b: &[u8]) -> String {
-    let units: Vec<u16> = b
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
-/// A Windows code page's encoding, for the ones mail is written in; `None`
-/// for one unknown, and for 0, which stands for the system's.
-fn encoding(cp: u32) -> Option<&'static Encoding> {
-    use encoding_rs::*;
-    Some(match cp {
-        65001 | 20127 => UTF_8,
-        1200 => UTF_16LE,
-        1201 => UTF_16BE,
-        866 => IBM866,
-        1252 | 28591 => WINDOWS_1252,
-        874 => WINDOWS_874,
-        932 => SHIFT_JIS,
-        936 => GBK,
-        949 | 51949 => EUC_KR,
-        950 => BIG5,
-        1250 => WINDOWS_1250,
-        1251 => WINDOWS_1251,
-        1253 => WINDOWS_1253,
-        1254 | 28599 => WINDOWS_1254,
-        1255 => WINDOWS_1255,
-        1256 => WINDOWS_1256,
-        1257 => WINDOWS_1257,
-        1258 => WINDOWS_1258,
-        20866 => KOI8_R,
-        21866 => KOI8_U,
-        28592 => ISO_8859_2,
-        28593 => ISO_8859_3,
-        28594 => ISO_8859_4,
-        28595 => ISO_8859_5,
-        28596 => ISO_8859_6,
-        28597 => ISO_8859_7,
-        28598 => ISO_8859_8,
-        38598 => ISO_8859_8_I,
-        28603 => ISO_8859_13,
-        28605 => ISO_8859_15,
-        50220..=50222 => ISO_2022_JP,
-        51932 => EUC_JP,
-        54936 => GB18030,
-        _ => return None,
-    })
-}
-
-/// The code page Windows gives a locale's 8-bit text, by its language and
-/// script; `None` for a locale of no language (neutral, the user's or the
-/// system's default), for a language Windows gives none (Hindi, Georgian,
-/// Armenian), and for a locale this table does not list: those of fewer
-/// speakers, such as Hawaiian or Inuktitut in Latin script, are left out.
-fn locale_encoding(lcid: u32) -> Option<&'static Encoding> {
-    let cp = match (lcid & 0x3FF, lcid & 0xFFFF) {
-        // The invariant locale's.
-        (_, 0x007F) => 1252,
-        // Chinese: simplified in China and Singapore, else traditional.
-        (0x04, 0x0804 | 0x1004 | 0x0004 | 0x7804) => 936,
-        (0x04, _) => 950,
-        (0x11, _) => 932,
-        (0x12, _) => 949,
-        (0x1E, _) => 874,
-        (0x2A, _) => 1258,
-        // Serbian and Bosnian in Cyrillic script share their language's
-        // number with Croatian.
-        (0x1A, 0x0C1A | 0x1C1A | 0x201A | 0x281A | 0x301A | 0x641A | 0x6C1A) => 1251,
-        // Azerbaijani, Uzbek and Mongolian in Cyrillic script.
-        (_, 0x082C | 0x742C | 0x0843 | 0x7843 | 0x0050 | 0x7850) => 1251,
-        // Punjabi and Sindhi in Arabic script; Central Kurdish.
-        (_, 0x0846 | 0x7C46 | 0x0859 | 0x7C59) | (0x92, _) => 1256,
-        // Czech, Hungarian, Polish, Romanian, Croatian, Slovak, Albanian,
-        // Slovenian, Turkmen.
-        (0x05 | 0x0E | 0x15 | 0x18 | 0x1A | 0x1B | 0x1C | 0x24 | 0x42, _) => 1250,
-        // Bulgarian, Russian, Ukrainian, Belarusian, Tajik, Macedonian,
-        // Kazakh, Kyrgyz, Tatar, Bashkir, Yakut, Mongolian in Cyrillic.
-        (0x02 | 0x19 | 0x22 | 0x23 | 0x28 | 0x2F | 0x3F | 0x40 | 0x44 | 0x6D | 0x85, _)
-        | (_, 0x0450) => 1251,
-        (0x08, _) => 1253,
-        // Turkish; Azerbaijani and Uzbek in Latin script.
-        (0x1F | 0x2C | 0x43, _) => 1254,
-        (0x0D, _) => 1255,
-        // Arabic, Urdu, Persian, Uyghur, Dari.
-        (0x01 | 0x20 | 0x29 | 0x80 | 0x8C, _) => 1256,
-        // Estonian, Latvian, Lithuanian.
-        (0x25..=0x27, _) => 1257,
-        // Catalan, Danish, German, English, Spanish, Finnish, French,
-        // Icelandic, Italian, Dutch, Norwegian, Portuguese, Romansh,
-        // Swedish, Indonesian.
-        (0x03 | 0x06 | 0x07 | 0x09..=0x0C | 0x0F | 0x10 | 0x13 | 0x14 | 0x16 | 0x17, _)
-        | (0x1D | 0x21, _)
-        // Basque, Sorbian, Tswana, Xhosa, Zulu, Afrikaans, Faroese, Sami,
-        // Irish, Malay, Swahili, Welsh, Galician, Frisian, Filipino.
-        | (0x2D | 0x2E | 0x32 | 0x34..=0x36 | 0x38 | 0x3B | 0x3C | 0x3E | 0x41, _)
-        | (0x52 | 0x56 | 0x62 | 0x64, _)
-        // Hausa, Yoruba, Quechua, Sotho, Luxembourgish, Greenlandic, Igbo,
-        // Mapudungun, Mohawk, Breton, Occitan, Corsican, Alsatian, K'iche',
-        // Kinyarwanda, Wolof, Scottish Gaelic.
-        | (0x68 | 0x6A..=0x6C | 0x6E..=0x70 | 0x7A | 0x7C | 0x7E, _)
-        | (0x82..=0x84 | 0x86..=0x88 | 0x91, _) => 1252,
-        _ => return None,
-    };
-    encoding(cp)
-}
-
-fn message(
-    file: &mut File,
-    dir: &str,
-    header_len: usize,
-    depth: usize,
-    budget: &mut Budget,
-    of: Of,
-) -> Msg {
-    let props = Store::open(file, dir, header_len, of);
-    let transport = props
-        .string(file, TRANSPORT_HEADERS)
-        .map(|t| Headers::parse(&t));
-    let mut own = transport
-        .as_ref()
-        .filter(|h| h.len() > 0)
-        .map(eml::message)
-        .unwrap_or_default();
-
-    if own.subject.is_none() {
-        own.subject = props.string(file, SUBJECT);
-    }
-    if own.from.is_empty() {
-        let name = props
-            .string(file, SENDER_NAME)
-            .or_else(|| props.string(file, SENT_REPRESENTING_NAME));
-        let address = sender_address(file, &props);
-        if name.is_some() || address.is_some() {
-            own.from = vec![Mailbox { name, address }];
-        }
-    }
-    if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
-        recipients(file, &props, &mut own);
-    }
-    if own.date.is_none() {
-        own.date = [CLIENT_SUBMIT_TIME, DELIVERY_TIME, CREATION_TIME]
-            .iter()
-            .find_map(|&id| props.time(id));
-    }
-    if own.message_id.is_none() {
-        own.message_id = props
-            .string(file, INTERNET_MESSAGE_ID)
-            .map(|s| s.trim_matches(['<', '>']).to_string());
-    }
-    for (id, slot) in [
-        (IN_REPLY_TO, &mut own.in_reply_to),
-        (INTERNET_REFERENCES, &mut own.references),
-    ] {
-        if slot.is_empty() {
-            if let Some(v) = props.string(file, id) {
-                *slot = v
-                    .split_whitespace()
-                    .map(|s| s.trim_matches(['<', '>']).to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-            }
-        }
-    }
-
-    let raw_date = transport
-        .as_ref()
-        .and_then(|h| h.get("date"))
-        .map(str::to_string);
-    let shown = raw_date.or_else(|| own.date.as_deref().and_then(date::to_rfc5322));
-    let header = crate::header_text(&own, shown.as_deref());
-
-    // The plain text, unless a sender's converter left markup in it.
-    let body = match (
-        props.string(file, BODY).map(|b| b.replace("\r\n", "\n")),
-        html(file, &props),
-    ) {
-        (Some(p), Some(h)) if markup::unrendered(&p, &h, budget) => Body::Html(h),
-        (Some(p), _) => Body::Plain(p),
-        (None, Some(h)) => Body::Html(h),
-        (None, None) => Body::None,
-    };
-    file.leave_out(false, || {
-        let of = own.subject.as_deref().unwrap_or("with no subject");
-        format!("part of message {of}")
-    });
-    let attachments = attachments(file, &props, depth, budget);
-    Msg {
-        own,
-        header,
-        body,
-        attachments,
-    }
-}
-
-/// The sender's internet address. Exchange addresses a sender inside the
-/// organisation by directory path (`/O=EXCHANGELABS/OU=…`), which is not an
-/// address anyone can write to; the SMTP property holds the one that is.
-fn sender_address(file: &mut File, props: &Store) -> Option<String> {
-    props
-        .string(file, SENDER_SMTP)
-        .or_else(|| props.string(file, SENT_REPRESENTING_SMTP))
-        .or_else(|| {
-            let smtp = props
-                .string(file, SENDER_ADDR_TYPE)
-                .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
-            smtp.then(|| props.string(file, SENDER_EMAIL)).flatten()
+    /// [`Self::storages`], opened, their strings read as the message's are.
+    fn children(&self, prefix: &str) -> impl Iterator<Item = Self> {
+        let (file, pages, read) = (self.file, self.pages, Rc::clone(&self.read));
+        self.storages(prefix).into_iter().map(move |dir| Store {
+            read: Rc::clone(&read),
+            ..Store::open(file, dir, 8, Of::Part(&pages))
         })
-}
-
-fn recipients(file: &mut File, props: &Store, own: &mut Message) {
-    // What the message's own streams lost is told apart from a recipient's.
-    let damaged = std::mem::take(&mut file.damaged);
-    for dir in props.children(file, "__recip_version1.0_") {
-        let r = Store::open(file, &dir, 8, Of::Part(props));
-        let name = r.string(file, DISPLAY_NAME);
-        let address = r.string(file, SMTP_ADDRESS).or_else(|| {
-            let smtp = r
-                .string(file, ADDR_TYPE)
-                .is_some_and(|t| t.eq_ignore_ascii_case("SMTP"));
-            smtp.then(|| r.string(file, EMAIL_ADDRESS)).flatten()
-        });
-        let none = name.is_none() && address.is_none();
-        file.leave_out(none, || match &name {
-            Some(n) => format!("part of recipient {n}"),
-            None => "a recipient with no name or SMTP address that reads".into(),
-        });
-        if none {
-            continue;
-        }
-        let mailbox = Mailbox { name, address };
-        match r.long(RECIPIENT_TYPE) {
-            Some(2) => own.cc.push(mailbox),
-            Some(3) => own.bcc.push(mailbox),
-            _ => own.to.push(mailbox),
-        }
-    }
-    file.damaged = damaged;
-    // A message without recipient storages still lists their names.
-    if own.to.is_empty() && own.cc.is_empty() && own.bcc.is_empty() {
-        for (id, slot) in [
-            (DISPLAY_TO, &mut own.to),
-            (DISPLAY_CC, &mut own.cc),
-            (DISPLAY_BCC, &mut own.bcc),
-        ] {
-            if let Some(v) = props.string(file, id) {
-                *slot = address::loose(&v);
-            }
-        }
     }
 }
 
-/// The HTML body, in the code page the message declares for its internet
-/// form.
-fn html(file: &mut File, props: &Store) -> Option<String> {
-    if let Some(b) = props.binary(file, HTML) {
-        let cpid = props.long(INTERNET_CPID);
-        // US-ASCII, Latin-1 and Windows-1252 are stated as often for UTF-8,
-        // as in mail (`mime::decode_charset`): UTF-8 where the bytes are, or
-        // the charset the page declares, else Windows-1252, which all three
-        // are read as. Other pages are believed.
-        let weak =
-            cpid == Some(20127) || cpid.and_then(encoding) == Some(encoding_rs::WINDOWS_1252);
-        let text = match cpid {
-            // UTF-16 is the page of the Unicode strings, and may be stated
-            // for those and not for these bytes, which then are read as in
-            // a page of none, unless they show it: a byte-order mark, or
-            // NULs beside many of their bytes, those of ASCII characters.
-            Some(1200 | 1201) => match unmarked_utf16(&b) {
-                Some((page, units)) => page.decode_without_bom_handling(units).0.into_owned(),
-                None => fluree_doc_html::decode_or(&b, props.eight_bit_page()),
-            },
-            _ if weak => fluree_doc_html::decode_or(&b, encoding_rs::WINDOWS_1252),
-            // One unknown, or the system's (0), is none: a byte-order mark
-            // tells, else UTF-8 where the bytes are valid, else the charset
-            // the page declares, else the page the message's 8-bit strings
-            // are found in.
-            _ => match cpid.and_then(encoding) {
-                Some(page) => page.decode(&b).0.into_owned(),
-                None => fluree_doc_html::decode_or(&b, props.eight_bit_page()),
-            },
-        };
-        return Some(text).filter(|t| !t.trim().is_empty());
-    }
-    props.string(file, HTML)
+/// The stream of the property `id` in the storage `dir`, stored as a `ty`.
+fn stream_path(dir: &str, id: u16, ty: u16) -> String {
+    format!("{dir}/__substg1.0_{id:04X}{ty:04X}")
 }
 
-/// The UTF-16 that bytes with no byte-order mark show they are in, and the
-/// bytes of its units: NULs at odd places (little-endian, the high bytes of
-/// ASCII characters) or at even ones (big-endian), at least four times as
-/// many as at the others and at an eighth of the units or more, as markup
-/// in UTF-16 has beside Chinese, Japanese or Korean text, whose units hold
-/// few, and a first unit that is an ASCII character, as the `<` of markup
-/// is (`<\0` little-endian, `\0<` big-endian): 8-bit text
-/// with a piece of UTF-16 in it, such as a file's name, starts with two
-/// characters of one byte. NULs that end the bytes, padding or a
-/// terminator, are left out but for the high byte of the last unit, and so
-/// is a byte alone past it.
-fn unmarked_utf16(b: &[u8]) -> Option<(&'static Encoding, &[u8])> {
-    if Encoding::for_bom(b).is_some() {
-        return None;
-    }
-    let text = b.len() - b.iter().rev().take_while(|&&c| c == 0).count();
-    let units = &b[..(text + 1).min(b.len()) & !1];
-    let n = units.len() / 2;
-    let nuls = |from: usize| {
-        units
-            .iter()
-            .skip(from)
-            .step_by(2)
-            .filter(|&&c| c == 0)
-            .count()
-    };
-    // Whether the first unit, in this order of its bytes, is an ASCII
-    // character.
-    let starts_ascii = |unit: fn([u8; 2]) -> u16| {
-        units
-            .first_chunk::<2>()
-            .is_some_and(|&u| (1..0x80).contains(&unit(u)))
-    };
-    let (odd, even) = (nuls(1), nuls(0));
-    // No units at all show nothing: they have no first unit.
-    let shows = |one: usize, other: usize| one >= 4 * other && 8 * one >= n;
-    if shows(odd, even) && starts_ascii(u16::from_le_bytes) {
-        Some((encoding_rs::UTF_16LE, units))
-    } else if shows(even, odd) && starts_ascii(u16::from_be_bytes) {
-        Some((encoding_rs::UTF_16BE, units))
-    } else {
-        None
-    }
-}
-
-fn attachments(
-    file: &mut File,
-    props: &Store,
-    depth: usize,
-    budget: &mut Budget,
-) -> Vec<AttachedFile> {
-    let mut out = Vec::new();
-    for dir in props.children(file, "__attach_version1.0_") {
-        let a = Store::open(file, &dir, 8, Of::Part(props));
-        let filename = ATTACH_NAMES
-            .iter()
-            .find_map(|&id| a.string(file, id))
-            .and_then(|n| crate::base_name(&n));
-        let label = format!(
-            "attachment {}",
-            filename.as_deref().unwrap_or("with no name")
-        );
-        let embedded = format!("{dir}/__substg1.0_{ATTACH_DATA:04X}000D");
-        if a.long(ATTACH_METHOD) == Some(ATTACH_EMBEDDED_MSG) || file.cf.is_storage(&embedded) {
-            let held = file.cf.is_storage(&embedded);
-            let lost = depth >= MAX_DEPTH || !held;
-            file.leave_out(lost, || match (lost, held) {
-                (true, true) => format!("{label} (messages attached more than {MAX_DEPTH} deep)"),
-                (true, false) => format!("{label} (the message does not hold it)"),
-                _ => format!("part of {label}"),
-            });
-            if lost {
-                continue;
-            }
-            // A message attached whole comes back as an `.eml` of its own,
-            // so it reaches its reader as any forwarded message does.
-            let inner = message(file, &embedded, 24, depth + 1, budget, Of::Attached(props));
-            let bytes = write_eml(&inner);
-            let stem = inner
-                .own
-                .subject
-                .clone()
-                .or_else(|| {
-                    filename
-                        .as_deref()
-                        .map(|f| f.trim_end_matches(".msg").to_string())
-                })
-                .unwrap_or_else(|| "message".into());
-            out.push(AttachedFile::new(
-                Some(format!("{stem}.eml")),
-                "message/rfc822".into(),
-                false,
-                bytes,
-            ));
-            continue;
+impl Properties for Store<'_, '_> {
+    fn sized(&self, id: u16, ty: u16) -> Option<Cow<'_, [u8]>> {
+        let path = stream_path(&self.dir, id, ty);
+        if let Some(b) = self.read.get(&path) {
+            return Some(Cow::Borrowed(b));
         }
-        let name_damaged = std::mem::take(&mut file.damaged);
-        let data = a.binary(file, ATTACH_DATA);
-        let damaged = file.damaged;
-        file.damaged |= name_damaged;
-        let Some(bytes) = data else {
-            file.leave_out(true, || match damaged {
-                true => format!("{label} (it does not read)"),
-                false => format!("{label} (the message does not hold it)"),
-            });
-            continue;
-        };
-        let content_type = a
-            .string(file, ATTACH_MIME_TAG)
-            .map(|t| t.to_ascii_lowercase())
-            .unwrap_or_else(|| guess_type(filename.as_deref()).to_string());
-        let hidden = a.fixed.get(&ATTACHMENT_HIDDEN).is_some_and(|v| v[0] != 0);
-        let content_id = a.string(file, ATTACH_CONTENT_ID);
-        file.leave_out(false, || format!("part of {label}"));
-        let inline = hidden || (content_type.starts_with("image/") && content_id.is_some());
-        out.push(
-            AttachedFile::new(filename, content_type, inline, bytes)
-                .with_content_id(content_id.as_deref()),
-        );
+        self.file.borrow_mut().stream(&path).map(Cow::Owned)
     }
-    out
-}
 
-/// A type for an attachment that does not declare one, by its extension.
-fn guess_type(filename: Option<&str>) -> &'static str {
-    let ext = filename
-        .and_then(|f| f.rsplit_once('.'))
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "pdf" => "application/pdf",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "doc" => "application/msword",
-        "xls" => "application/vnd.ms-excel",
-        "ppt" => "application/vnd.ms-powerpoint",
-        "txt" => "text/plain",
-        "csv" => "text/csv",
-        "htm" | "html" => "text/html",
-        "md" => "text/markdown",
-        "vtt" => "text/vtt",
-        "srt" => "application/x-subrip",
-        "eml" => "message/rfc822",
-        "msg" => "application/vnd.ms-outlook",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "tif" | "tiff" => "image/tiff",
-        "zip" => "application/zip",
-        "ics" => "text/calendar",
-        _ => "application/octet-stream",
+    fn fixed(&self, id: u16) -> Option<[u8; 8]> {
+        self.fixed.get(&id).copied()
     }
-}
 
-/// An embedded message as RFC 5322 bytes: its header, its body, and its own
-/// attachments base64-encoded in a `multipart/mixed`.
-fn write_eml(m: &Msg) -> Vec<u8> {
-    let list = |b: &[Mailbox]| {
-        b.iter()
-            .map(Mailbox::display)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut out = String::new();
-    for (name, boxes) in [("From", &m.own.from), ("To", &m.own.to), ("Cc", &m.own.cc)] {
-        if !boxes.is_empty() {
-            out.push_str(&format!("{name}: {}\r\n", list(boxes)));
-        }
+    fn pages(&self) -> &Pages {
+        &self.pages
     }
-    if let Some(d) = m.own.date.as_deref().and_then(date::to_rfc5322) {
-        out.push_str(&format!("Date: {d}\r\n"));
-    }
-    if let Some(s) = &m.own.subject {
-        out.push_str(&format!("Subject: {s}\r\n"));
-    }
-    if let Some(id) = &m.own.message_id {
-        out.push_str(&format!("Message-ID: <{id}>\r\n"));
-    }
-    out.push_str("MIME-Version: 1.0\r\n");
-    let (kind, text) = match &m.body {
-        Body::Plain(t) => ("text/plain", t.as_str()),
-        Body::Html(h) => ("text/html", h.as_str()),
-        Body::None => ("text/plain", ""),
-    };
-    let body_part = format!(
-        "Content-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-        base64_lines(text.as_bytes())
-    );
-    if m.attachments.is_empty() {
-        out.push_str(&body_part);
-        return out.into_bytes();
-    }
-    let boundary = "=_fluree-doc-email-embedded";
-    out.push_str(&format!(
-        "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n{body_part}"
-    ));
-    for a in &m.attachments {
-        let name = a
-            .info
-            .filename
-            .as_deref()
-            .unwrap_or("attachment")
-            .replace('"', "'");
-        // The id its body shows it by, so the message written keeps its
-        // images where they are drawn. A line break would end the header.
-        let cid = a
-            .content_id
-            .as_deref()
-            .filter(|id| !id.contains(['\r', '\n']))
-            .map(|id| format!("Content-ID: <{id}>\r\n"))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "--{boundary}\r\nContent-Type: {}\r\n{cid}Content-Disposition: {}; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-            a.info.content_type,
-            if a.info.inline { "inline" } else { "attachment" },
-            base64_lines(&a.bytes)
-        ));
-    }
-    out.push_str(&format!("--{boundary}--\r\n"));
-    out.into_bytes()
-}
 
-fn base64_lines(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len() * 4 / 3 + bytes.len() / 57 * 2 + 4);
-    for (i, chunk) in bytes.chunks(3).enumerate() {
-        if i > 0 && i % 19 == 0 {
-            out.push_str("\r\n");
-        }
-        let n =
-            chunk.iter().fold(0u32, |acc, &b| acc << 8 | u32::from(b)) << (8 * (3 - chunk.len()));
-        for k in 0..4 {
-            if k <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * k) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
+    fn recipients(&self) -> impl Iterator<Item = Self> {
+        self.children("__recip_version1.0_")
     }
-    out
+
+    fn attachments(&self) -> impl Iterator<Item = Self> {
+        self.children("__attach_version1.0_")
+    }
+
+    fn embedded(&self) -> Option<Self> {
+        let dir = stream_path(&self.dir, ATTACH_DATA, OBJECT);
+        let is_storage = self.file.borrow().cf.is_storage(&dir);
+        is_storage.then(|| Store::message(self.file, dir, 24, Of::Attached(&self.pages)))
+    }
+
+    fn take_damaged(&self) -> bool {
+        std::mem::take(&mut self.file.borrow_mut().damaged)
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::mapi::*;
+    use crate::mime::Headers;
+    use encoding_rs::Encoding;
+    use fluree_doc_model::Mailbox;
     use std::io::Write as _;
+
+    /// `PidTagAttachMethod`, and its value for a message attached whole.
+    const ATTACH_METHOD: u16 = 0x3705;
+    const ATTACH_EMBEDDED_MSG: u32 = 5;
 
     /// A property stream entry: tag (type | id << 16), flags, 8 value bytes.
     fn prop(id: u16, ty: u16, value: u64) -> Vec<u8> {
@@ -1203,6 +377,95 @@ pub(crate) mod tests {
         cf.into_inner().into_inner()
     }
 
+    /// What `streams` hold, read from a `.msg` of them, and the same read
+    /// from a `winmail.dat` of their properties.
+    fn in_both(streams: &[(&str, Vec<u8>)]) -> Result<crate::Email, EmailError> {
+        let msg = crate::parse(&holding(streams))?;
+        let tnef = crate::parse(&crate::tnef::tests::of_msg(streams, None))?;
+        let said = |email: &crate::Email| {
+            let elements: Vec<(String, String)> = (email.elements.iter())
+                .map(|e| (e.kind.clone(), e.text.clone()))
+                .collect();
+            let files: Vec<(Option<String>, Vec<u8>)> = (email.attachments.iter())
+                .map(|a| (a.info.filename.clone(), a.bytes.clone()))
+                .collect();
+            (elements, files, email.left_out.clone())
+        };
+        assert_eq!(said(&msg), said(&tnef));
+        Ok(msg)
+    }
+
+    #[test]
+    fn real_messages_read_alike_from_a_winmail_dat_of_their_properties() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/msg");
+        let mut read = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "msg") {
+                continue;
+            }
+            let mut cf = cfb::open(&path).unwrap();
+            let paths: Vec<_> = (cf.walk().filter(|e| e.is_stream()))
+                .map(|e| e.path().to_path_buf())
+                .collect();
+            let streams: Vec<(String, Vec<u8>)> = (paths.iter())
+                .map(|p| {
+                    let mut bytes = Vec::new();
+                    cf.open_stream(p).unwrap().read_to_end(&mut bytes).unwrap();
+                    (p.to_str().unwrap().to_string(), bytes)
+                })
+                .collect();
+            let streams: Vec<(&str, Vec<u8>)> = (streams.iter())
+                .map(|(p, b)| (p.as_str(), b.clone()))
+                .collect();
+            assert!(in_both(&streams).is_ok(), "{}", path.display());
+            read += 1;
+        }
+        assert!(read >= 8, "{read}");
+    }
+
+    #[test]
+    fn a_message_attached_past_the_depth_followed_is_said_and_opened_once() {
+        // `depth` messages, each attached to the one before; the last holds
+        // two, the second's properties at the place of the first's: read
+        // once each, they are no more than twice the file.
+        let held = |depth: usize, size: usize| {
+            let at = |i: usize| format!("/__attach_version1.0_#{i:08X}/__substg1.0_3701000D");
+            let inner = at(0).repeat(depth);
+            let sizes = [size, 5_000];
+            let mut streams = vec![("/__properties_version1.0".to_string(), vec![0u8; 32])];
+            for i in 1..=depth {
+                let dir = at(0).repeat(i);
+                streams.push((format!("{dir}/__substg1.0_0037001F"), unicode("Within")));
+            }
+            for (i, size) in sizes.into_iter().enumerate() {
+                let file = format!("{inner}/__attach_version1.0_#{i:08X}");
+                let name = unicode(&format!("last{i}"));
+                streams.push((format!("{file}/__substg1.0_3707001F"), name));
+                let properties = format!("{inner}{}/__properties_version1.0", at(i));
+                streams.push((properties, vec![0u8; size]));
+            }
+            let streams: Vec<(&str, Vec<u8>)> = (streams.iter())
+                .map(|(p, b)| (p.as_str(), b.clone()))
+                .collect();
+            let mut bytes = holding(&streams);
+            let large = places(&bytes, size as u64)[0];
+            let large = bytes[large..large + 12].to_vec();
+            for at in places(&bytes, 5_000) {
+                bytes[at..at + 12].copy_from_slice(&large);
+            }
+            crate::parse(&bytes)
+        };
+        let past = held(MAX_DEPTH, 400_000).unwrap();
+        let within = "in Within.eml: ".repeat(MAX_DEPTH);
+        let said = ["last0", "last1"].map(|name| {
+            format!("{within}attachment {name} (messages attached more than {MAX_DEPTH} deep)")
+        });
+        assert_eq!(past.left_out, said);
+        // One less, and they are followed.
+        assert!(held(MAX_DEPTH - 1, 400_000).unwrap().left_out.is_empty());
+    }
+
     /// A message's property stream: the code page it was sent in and its
     /// language, where it states one.
     fn pages(cpid: u64, locale: Option<u64>) -> Vec<u8> {
@@ -1297,10 +560,10 @@ pub(crate) mod tests {
             (b"caf\xe9".to_vec(), 65001, None, "caf\u{fffd}".into()),
             (b"caf\xe9".to_vec(), 65001, Some(0), "caf\u{fffd}".into()),
         ] {
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", pages(cpid, locale)),
                 ("/__substg1.0_0037001E", subject),
-            ]))
+            ])
             .unwrap();
             assert_eq!(
                 email.elements[0].text,
@@ -1308,78 +571,6 @@ pub(crate) mod tests {
                 "{cpid} {locale:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_bytes_not_read_are_those_of_the_damaged_character_alone() {
-        // A GB18030 sequence broken by its third byte, read past and put
-        // back: the é after it is not among those lost.
-        let damaged = b"\x81\x30!\xa8\xa6 end";
-        assert_eq!(unread(encoding_rs::GB18030, damaged), 1);
-        assert_eq!(unread(encoding_rs::UTF_8, "été".as_bytes()), 0);
-    }
-
-    #[test]
-    fn one_byte_alone_is_a_cut_where_it_starts_a_character_of_two_bytes_of_utf8() {
-        use encoding_rs::{GBK, UTF_8, WINDOWS_1251};
-        let inside = |text: &str| text.as_bytes()[..text.len() - 1].to_vec();
-        assert!(cut_short(UTF_8, &inside("Иван Петров")));
-        assert!(cut_short(UTF_8, &inside("Zoé Lefè")));
-        assert!(cut_short(UTF_8, &inside("Jan Kovář")));
-        assert!(cut_short(UTF_8, &inside("报告")));
-        // A letter of a page of one byte that starts one of three bytes.
-        assert!(!cut_short(UTF_8, &WINDOWS_1251.encode("Мёд").0));
-        assert!(!cut_short(UTF_8, &WINDOWS_1251.encode("Пёс").0));
-        assert!(!cut_short(UTF_8, &GBK.encode("涓办").0));
-        assert!(!cut_short(
-            UTF_8,
-            &encoding_rs::WINDOWS_1252.encode("Zoé").0
-        ));
-        // One that starts one of two bytes, where two letters before it
-        // read as a character of UTF-8 of another script.
-        for (page, text) in [
-            (encoding_rs::WINDOWS_1250, "ÚŽASNÉ"),
-            (WINDOWS_1251, "ВІД"),
-            (WINDOWS_1251, "ДІМ"),
-            (encoding_rs::WINDOWS_1250, "DÓŁ Ń"),
-            (encoding_rs::WINDOWS_1253, "ΚΊ Σ"),
-        ] {
-            let b = page.encode(text).0;
-            assert!((0xC2..=0xDF).contains(&b[b.len() - 1]), "{text}");
-            assert!(!cut_short(UTF_8, &b), "{text}");
-        }
-        // Where the two read as one of the same script, it is taken for a
-        // cut: what nothing tells apart.
-        assert!(cut_short(
-            UTF_8,
-            &encoding_rs::WINDOWS_1252.encode("NESCAFÉ® FRAPPÉ").0
-        ));
-        // The script of one before it is that of its first byte or of one
-        // beside it, from C2 to DF, or in Latin any of C3 to C5; beside DF,
-        // E0 is taken as well.
-        let ending = |text: &str, last: u8| [text.as_bytes(), &[last]].concat();
-        assert!(cut_short(UTF_8, &ending("ёсть ", 0xD0)));
-        assert!(cut_short(UTF_8, &ending("Zoé ", 0xC2)));
-        assert!(cut_short(UTF_8, &ending("Zoé ", 0xC5)));
-        assert!(cut_short(UTF_8, &ending("ř ", 0xC3)));
-        assert!(cut_short(UTF_8, &ending("\u{7c0} ", 0xDF)));
-        assert!(cut_short(UTF_8, &ending("\u{800} ", 0xDF)));
-        assert!(!cut_short(UTF_8, &ending("ёсть ", 0xCF)));
-        assert!(!cut_short(UTF_8, &ending("Zoé ", 0xC1)));
-        assert!(!cut_short(UTF_8, &ending("© ", 0xC1)));
-        assert!(!cut_short(UTF_8, &ending("© ", 0xC4)));
-        assert!(!cut_short(UTF_8, &ending("ƀ ", 0xC3)));
-        assert!(!cut_short(UTF_8, &ending("\u{7c0} ", 0xE0)));
-        // Cyrillic past D1 is another block: what is not told apart from
-        // `DÓŁ Ń`, whose `ÓŁ` reads as a character of D3.
-        assert!(!cut_short(UTF_8, &inside("Иван Қ")));
-        // Nor where no character past ASCII is before it.
-        assert!(!cut_short(UTF_8, b"Zoe \xc3"));
-        // In a page of two bytes a character, a byte alone is no cut, even
-        // one that would start a character of two bytes of UTF-8.
-        let gbk = GBK.encode("王伟").0;
-        assert_eq!(gbk[gbk.len() - 2], 0xCE);
-        assert!(!cut_short(GBK, &gbk[..gbk.len() - 1]));
     }
 
     #[test]
@@ -1411,7 +602,7 @@ pub(crate) mod tests {
             ),
         ] {
             let bytes = |text: &str| page.encode(text).0.into_owned();
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", pages(65001, Some(locale))),
                 ("/__substg1.0_0037001E", bytes(subject)),
                 ("/__substg1.0_0C1A001E", bytes(name)),
@@ -1420,7 +611,7 @@ pub(crate) mod tests {
                     "/__recip_version1.0_#00000000/__substg1.0_3001001E",
                     bytes(name),
                 ),
-            ]))
+            ])
             .unwrap();
             let head = email.elements[0].message.as_deref().unwrap();
             assert_eq!(head.subject.as_deref(), Some(subject));
@@ -1450,7 +641,7 @@ pub(crate) mod tests {
             "/__attach_version1.0_#00000000/__substg1.0_37010102",
             b"x".to_vec(),
         ));
-        crate::parse(&holding(&streams)).unwrap()
+        in_both(&streams).unwrap()
     }
 
     /// Subject, sender, body, recipient and attachment, as read.
@@ -1677,12 +868,12 @@ pub(crate) mod tests {
             let stray = [&b"X-Note: caf\xe9\r\n"[..], b"\r\n"].concat();
             let kept = headers.encode(read).0.into_owned();
             for raw_bytes in [kept.clone(), [&kept[..kept.len() - 2], &stray].concat()] {
-                let email = crate::parse(&holding(&[
+                let email = in_both(&[
                     ("/__properties_version1.0", pages(cpid, Some(lcid))),
                     ("/__substg1.0_007D001E", raw_bytes),
                     ("/__substg1.0_0037001E", page.encode(body).0.into_owned()),
                     ("/__substg1.0_1000001E", page.encode(body).0.into_owned()),
-                ]))
+                ])
                 .unwrap();
                 let head = email.elements[0].message.as_deref().unwrap();
                 let raw = Headers::parse(read);
@@ -1822,7 +1013,7 @@ pub(crate) mod tests {
             .iter()
             .map(|(p, b)| (p.as_str(), b.clone()))
             .collect();
-        let email = crate::parse(&holding(&streams)).unwrap();
+        let email = in_both(&streams).unwrap();
         crate::parse(&email.attachments[0].bytes).unwrap()
     }
 
@@ -1854,11 +1045,11 @@ pub(crate) mod tests {
             // Kept in the language's page, as the strings beside them, or
             // in the page declared, which they read in.
             for kept in [page, UTF_8] {
-                let email = crate::parse(&holding(&[
+                let email = in_both(&[
                     ("/__properties_version1.0", pages(65001, Some(lcid))),
                     ("/__substg1.0_007D001E", kept.encode(headers).0.into_owned()),
                     ("/__substg1.0_1000001E", page.encode(body).0.into_owned()),
-                ]))
+                ])
                 .unwrap();
                 let head = email.elements[0].message.as_deref().unwrap();
                 let raw = Headers::parse(headers);
@@ -1873,11 +1064,11 @@ pub(crate) mod tests {
         // A page of one byte a character that reads them says nothing. The
         // body is of letters Windows-1253 does not read.
         let russian = |text: &str| WINDOWS_1251.encode(text).0.into_owned();
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(1253, Some(0x0419))),
             ("/__substg1.0_007D001E", russian("Subject: Отчёт\r\n\r\n")),
             ("/__substg1.0_1000001E", russian("Тя Т")),
-        ]))
+        ])
         .unwrap();
         let head = email.elements[0].message.as_deref().unwrap();
         assert_eq!(head.subject.as_deref(), Some("Отчёт"));
@@ -2075,12 +1266,12 @@ pub(crate) mod tests {
             (WINDOWS_1250, 0, 0x0415, polish),
         ] {
             let bytes = |text: &str| page.encode(text).0.into_owned();
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", pages(cpid, Some(lcid))),
                 ("/__substg1.0_0037001E", bytes(subject)),
                 ("/__substg1.0_0C1A001E", bytes(name)),
                 ("/__substg1.0_1000001E", bytes(body)),
-            ]))
+            ])
             .unwrap();
             let head = email.elements[0].message.as_deref().unwrap();
             assert_eq!(head.subject.as_deref(), Some(subject), "{cpid} {lcid:04X}");
@@ -2198,18 +1389,18 @@ pub(crate) mod tests {
             (51949, None, EUC_KR, "회의"),
             (38598, None, ISO_8859_8_I, "שלום"),
         ] {
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", pages(cpid, lcid)),
                 ("/__substg1.0_0037001E", page.encode(text).0.into_owned()),
-            ]))
+            ])
             .unwrap();
             assert_eq!(email.elements[0].text, format!("Subject: {text}"), "{cpid}");
         }
         // Hebrew, in ISO-8859-8 and not Windows-1255, where A4 is `₪`.
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(38598, None)),
             ("/__substg1.0_0037001E", b"\xf9\xec\xe5\xed \xa4".to_vec()),
-        ]))
+        ])
         .unwrap();
         assert_eq!(email.elements[0].text, "Subject: שלום ¤");
     }
@@ -2263,10 +1454,10 @@ pub(crate) mod tests {
             (51949, None, html(EUC_KR, "<p>회의</p>"), "회의"),
             (38598, None, html(ISO_8859_8, "<p>שלום</p>"), "שלום"),
         ] {
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", pages(cpid, lcid)),
                 ("/__substg1.0_10130102", bytes),
-            ]))
+            ])
             .unwrap();
             assert_eq!(email.elements[0].text, read, "{cpid} {lcid:?}");
         }
@@ -2282,7 +1473,7 @@ pub(crate) mod tests {
         if !subject.is_empty() {
             streams.push(("/__substg1.0_0037001E", subject.to_vec()));
         }
-        let email = crate::parse(&holding(&streams)).unwrap();
+        let email = in_both(&streams).unwrap();
         email.elements.last().unwrap().text.clone()
     }
 
@@ -2437,7 +1628,7 @@ pub(crate) mod tests {
                 ),
                 ("/__substg1.0_10130102", body),
             ];
-            let email = crate::parse(&holding(&streams)).unwrap();
+            let email = in_both(&streams).unwrap();
             email.elements.last().unwrap().text.clone()
         };
         let read = unicode(
@@ -2555,13 +1746,13 @@ pub(crate) mod tests {
         // Its long name is blank, its short one in Chinese's page.
         let gbk = |text: &str| encoding_rs::GBK.encode(text).0.into_owned();
         let at = "/__attach_version1.0_#00000000";
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(65001, Some(0x0804))),
             ("/__substg1.0_0037001E", gbk("通知")),
             (&format!("{at}/__substg1.0_3707001E"), b"  ".to_vec()),
             (&format!("{at}/__substg1.0_3704001E"), gbk("合同.txt")),
             (&format!("{at}/__substg1.0_37010102"), b"x".to_vec()),
-        ]))
+        ])
         .unwrap();
         let head = email.elements[0].message.as_deref().unwrap();
         assert_eq!(head.subject.as_deref(), Some("通知"));
@@ -2572,10 +1763,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_strings_that_tell_the_page_are_read_once_whosever_they_are() {
+        let name = |text: &str| encoding_rs::GBK.encode(text).0.into_owned();
+        let bytes = holding(&[
+            ("/__properties_version1.0", pages(65001, Some(0x0804))),
+            ("/__substg1.0_0037001E", name("通知")),
+            (
+                "/__recip_version1.0_#00000000/__substg1.0_3001001E",
+                name("王伟"),
+            ),
+            (
+                "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                name("合同.txt"),
+            ),
+        ]);
+        let file = RefCell::new(File {
+            cf: CompoundFile::open(Cursor::new(&bytes[..])).unwrap(),
+            read: Meter::new(u64::MAX, "bytes"),
+            over: None,
+            damaged: false,
+        });
+        let message = Store::message(&file, String::new(), 32, Of::File);
+        // Past this, what is read from the file is read again.
+        file.borrow_mut().over = Meter::new(0, "bytes").spend(1).err();
+        assert_eq!(message.string(SUBJECT).as_deref(), Some("通知"));
+        let to: Vec<_> = message
+            .recipients()
+            .map(|r| r.string(DISPLAY_NAME))
+            .collect();
+        assert_eq!(to, [Some("王伟".to_string())]);
+        let files: Vec<_> = message.attachments().map(|a| a.string(0x3707)).collect();
+        assert_eq!(files, [Some("合同.txt".to_string())]);
+    }
+
+    #[test]
     fn a_string_its_unicode_stream_holds_takes_no_part_in_finding_the_page() {
         // An 8-bit copy beside it, in Chinese's page, is not what the
         // message reads: the name stays in the page declared.
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(65001, Some(0x0804))),
             ("/__substg1.0_0037001F", unicode("会议")),
             (
@@ -2589,7 +1814,7 @@ pub(crate) mod tests {
                 "/__recip_version1.0_#00000000/__substg1.0_3001001E",
                 "José".as_bytes().to_vec(),
             ),
-        ]))
+        ])
         .unwrap();
         let head = email.elements[0].message.as_deref().unwrap();
         assert_eq!(head.subject.as_deref(), Some("会议"));
@@ -2600,7 +1825,7 @@ pub(crate) mod tests {
     fn a_page_of_one_byte_a_character_that_reads_a_string_whole_does_not_tell() {
         // ISO-8859-8 reads Russian's small letters in Windows-1251 as Hebrew,
         // and none of its capitals.
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(28598, Some(0x0419))),
             (
                 "/__substg1.0_0037001E",
@@ -2613,7 +1838,7 @@ pub(crate) mod tests {
                     .0
                     .into_owned(),
             ),
-        ]))
+        ])
         .unwrap();
         let head = email.elements[0].message.as_deref().unwrap();
         assert_eq!(head.subject.as_deref(), Some("привет"));
@@ -2648,10 +1873,10 @@ pub(crate) mod tests {
                 16 => [vec![0u8; 32], props].concat(),
                 _ => props,
             };
-            let email = crate::parse(&holding(&[
+            let email = in_both(&[
                 ("/__properties_version1.0", props),
                 ("/__substg1.0_0037001E", subject),
-            ]))
+            ])
             .unwrap();
             assert_eq!(email.elements[0].text, format!("Subject: {read}"));
         }
@@ -2681,63 +1906,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_language_is_read_in_the_page_windows_gives_it() {
-        for (page, lcids) in [
-            ("GBK", &[0x0804, 0x1004, 0x0004][..]),
-            ("Big5", &[0x0404, 0x0C04, 0x1404]),
-            ("Shift_JIS", &[0x0411]),
-            ("EUC-KR", &[0x0412]),
-            ("windows-874", &[0x041E]),
-            (
-                "windows-1250",
-                &[0x0405, 0x040E, 0x0415, 0x041A, 0x081A, 0x0424, 0x0442],
-            ),
-            (
-                "windows-1251",
-                &[0x0402, 0x0419, 0x0422, 0x043F, 0x0440, 0x0444, 0x0450],
-            ),
-            (
-                "windows-1251",
-                &[
-                    0x082C, 0x742C, 0x0843, 0x7843, 0x0C1A, 0x6C1A, 0x641A, 0x0050, 0x7850,
-                ],
-            ),
-            (
-                "windows-1252",
-                &[
-                    0x0407, 0x0409, 0x040C, 0x080C, 0x0413, 0x0816, 0x0436, 0x007F,
-                ],
-            ),
-            ("windows-1253", &[0x0408]),
-            ("windows-1254", &[0x041F, 0x042C, 0x0443]),
-            ("windows-1255", &[0x040D]),
-            (
-                "windows-1256",
-                &[
-                    0x0401, 0x0420, 0x0429, 0x0480, 0x048C, 0x0846, 0x0859, 0x0492,
-                ],
-            ),
-            ("windows-1257", &[0x0425, 0x0426, 0x0427]),
-            ("windows-1258", &[0x042A]),
-        ] {
-            for &lcid in lcids {
-                assert_eq!(
-                    locale_encoding(lcid).map(Encoding::name),
-                    Some(page),
-                    "{lcid:04X}"
-                );
-            }
-        }
-        // Neutral, the user's, the system's; Hindi, Georgian, Armenian, and
-        // Mongolian in its own script.
-        for lcid in [0, 0x0400, 0x0800, 0x0439, 0x0437, 0x042B, 0x0850] {
-            assert_eq!(locale_encoding(lcid), None, "{lcid:04X}");
-        }
-    }
-
-    #[test]
     fn a_recipient_and_an_attachment_are_in_their_messages_language() {
-        let email = crate::parse(&holding(&[
+        let email = in_both(&[
             ("/__properties_version1.0", pages(65001, Some(1031))),
             ("/__substg1.0_0037001F", unicode("Files")),
             (
@@ -2752,7 +1922,7 @@ pub(crate) mod tests {
                 "/__attach_version1.0_#00000000/__substg1.0_37010102",
                 b"text".to_vec(),
             ),
-        ]))
+        ])
         .unwrap();
         let head = email.elements[0].message.as_deref().unwrap();
         assert_eq!(head.to[0].name.as_deref(), Some("Jürgen"));
@@ -3076,11 +2246,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn base64_encodes_in_lines() {
-        assert_eq!(base64_lines(b"Hello"), "SGVsbG8=");
-        assert_eq!(
-            crate::mime::base64(base64_lines(&[7u8; 200]).as_bytes()),
-            vec![7u8; 200]
-        );
+    fn a_body_not_read_is_said_before_any_number_of_recipients() {
+        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+        put(&mut cf, "/__substg1.0_0037001F", &unicode("Plan"));
+        put(&mut cf, "/__substg1.0_10090102", b"no compressed RTF");
+        for i in 0..30 {
+            cf.create_storage(format!("/__recip_version1.0_#{i:08X}"))
+                .unwrap();
+        }
+        cf.flush().unwrap();
+        let said = crate::parse(&cf.into_inner().into_inner())
+            .unwrap()
+            .left_out;
+        assert_eq!(said.len(), 21);
+        assert_eq!(said[0], "the body (its compressed RTF does not read)");
+        assert!(said[1].starts_with("a recipient with no name"), "{said:?}");
+        assert_eq!(said[20], "and 11 more");
+    }
+
+    #[test]
+    fn a_body_outlook_keeps_in_rich_text_only_is_read() {
+        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        put(&mut cf, "/__properties_version1.0", &[0u8; 32]);
+        put(&mut cf, "/__substg1.0_0037001F", &unicode("Subj"));
+        let rtf = b"{\\rtf1 The budget is agreed.\\par\\trowd\\cellx1\\cellx2\\intbl Item\\cell Cost\\cell\\row}";
+        let stored = [&[0; 8][..], b"MELA", &[0; 4], rtf].concat();
+        put(&mut cf, "/__substg1.0_10090102", &stored);
+        cf.flush().unwrap();
+        let email = crate::parse(&cf.into_inner().into_inner()).unwrap();
+        assert_eq!(email.elements[1].text, "The budget is agreed.");
+        assert_eq!(email.elements[1].provenance, "msg");
+        let cells = email.elements[2].cells.as_ref().unwrap();
+        assert_eq!(cells[0], ["Item", "Cost"]);
     }
 }

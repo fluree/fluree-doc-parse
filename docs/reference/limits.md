@@ -570,7 +570,28 @@ size and by bounds of its own:
   into the outermost one, (4/3 × 78/76)^8. The streams may share their
   bytes in the file: a message whose streams come to more than twice its
   file is refused. The bytes read are counted, not the size a stream
-  states: one that states more than it holds is left out, and said so;
+  states: one that states more than it holds is left out, and said so.
+  What a message and those attached in it leave out is said in at most 21
+  notes, the first 20 then how many more, each message attached whole named
+  by the first 100 characters of its subject, so that a file naming
+  thousands of things it does not hold, deep in long subjects, is not said
+  at thousands of times its size;
+- a `winmail.dat` is read in place, each count and length in it held to the
+  bytes left; the files it carries are copied, and a message attached in it
+  is written back as a `.msg`'s is, down to 8 levels. The lists of properties
+  it passes over are said in those 21 notes too, a note made only where it
+  is kept, so a stream that repeats a short list ending in a type of no
+  stated length, millions of times, is held at a few times its size, not at
+  a note per few bytes of it;
+- a body in compressed RTF inflates to at most nine times its size, and its
+  elements are spent from the budget, as an HTML body's are. A message
+  attached whole has its RTF body read into elements for their text alone:
+  they are held to what the budget leaves while they are read, and given
+  back once their text is taken, so that many such messages do not leave
+  the outer body refused. The text, written into the `.eml`, is kept as an
+  attachment's bytes are, outside the budget; it is not bounded by the
+  RTF's size either, as a value merged down a table (`\clvmgf`, `\clvmrg`)
+  is copied on every row it covers;
 - a plain-text body is read into its elements, its text, at its part's
   size, with no budget.
 
@@ -592,8 +613,9 @@ between them are read from a longer one, each copy of it made counted. The
 address its parts share (`Content-Base`, or the `Content-Location` of what
 holds them) is used where it is at most 1 KiB, each copy of it counted too.
 Each page is parsed once, whether to tell which is the root or to be read; a
-page that others link to is read once, however many do. `fdoc` names
-the first 20 of the pages left unread and counts the others.
+page that others link to is read once, however many do. The pages left unread
+are said as what a message leaves out is: the first 20, each by the first 100
+characters of its address, then how many more.
 
 ## Files an e-mail carries
 

@@ -22,7 +22,7 @@ fluree-doc-cli          the fdoc binary
       ├── fluree-doc-rtf       RTF reader
       ├── fluree-doc-csv       CSV and TSV reader
       ├── fluree-doc-transcript  WebVTT and SubRip reader
-      ├── fluree-doc-email     .eml, .msg and web archive reader (uses the HTML reader)
+      ├── fluree-doc-email     .eml, .msg, winmail.dat and web archive reader (uses the HTML and RTF readers)
       └── fluree-doc-record    XML, JSON and AXF records (uses the transcript reader)
                 │
                 └── fluree-doc-model   element model + emitters (source-agnostic)
@@ -34,13 +34,23 @@ and read through the page layout by their own crates. A record is told
 there too (`fluree_doc_read::route`), and read by `fluree-doc-record` with
 the caller's reading plan.
 
-Every reader depends on `fluree-doc-model`, and on no other reader but
-four: the email reader reads HTML bodies and web archives with the HTML
-reader, the EPUB reader its pages, the `.xls` reader lays its sheets out with
-the XLSX reader, and the record reader groups a track's captions into turns
-with the transcript reader, so that a turn is the same thing from a caption
-file and from a media asset. The three Office
-readers share `fluree-doc-ooxml`, the package layer under all three formats.
+Every reader depends on `fluree-doc-model`, and some on another reader for
+what they hold:
+
+- the HTML reader reads the email reader's HTML bodies and web archives,
+  the EPUB reader's pages and the HTML inside Markdown;
+- the RTF reader reads an Outlook message's RTF body;
+- the transcript reader groups a media asset's captions into turns for
+  the record reader, so that a turn is the same thing from a caption file
+  and from a media asset;
+- the XLSX reader lays out the sheets of the `.xls` and OpenDocument
+  readers, and formats a PowerPoint chart's numbers;
+- the PDF engine lays out an XPS document's pages and an image's, and the
+  Markdown reader reads a model's reading of a PDF page, which is Markdown.
+
+The three Office readers share `fluree-doc-ooxml`, the package layer under
+all three formats, and so do the XPS, EPUB, `.xls` and OpenDocument readers
+for their ZIP or XML.
 That is the point of the split: **a Markdown or DOCX consumer never compiles
 a PDF engine.** Only the DOCX and XLSX readers' `ocr` feature, which reads
 their pictures with an engine, brings in `fluree-doc-image`, and with it the
@@ -66,7 +76,7 @@ PDF layout.
 | `fluree-doc-rtf` | `parse_with_info(&[u8]) -> Result<(Vec<Element>, DocumentInfo), RtfError>`: paragraphs, headings by outline level or style, lists, tables, notes, comments, header and footer; `is_rtf` |
 | `fluree-doc-csv` | `parse(&[u8]) -> Result<Vec<Element>, CsvError>`: one table under its header row, the delimiter sniffed; `parse_with` names it; `decode`, `sniff` |
 | `fluree-doc-transcript` | `parse(&[u8]) -> Result<Vec<Element>, TranscriptError>`, WebVTT or SubRip; `Format::sniff`; `caption_turns(&[Caption]) -> Vec<(Turn, String)>`, for captions handed over by a container, and `caption_turns_within(&[Caption], &mut dyn Meter) -> Result<_, Refused>`, the same asking a caller's `Meter` before every block it allocates |
-| `fluree-doc-email` | `parse(&[u8]) -> Result<Email, EmailError>`, `.eml` or `.msg`: elements, document info, attachments, `media` (the images its body shows, drawn as figures), `media_bytes` and `media_attachment`, `left_out` (what an Outlook message holds that does not read); `Format::sniff`; `parse_attachments`, the attachments down through attached messages, within `AttachmentLimits`, read by a reader the caller supplies; `parse_attachments_of`, the same from a message's bytes, its body not made into elements, with what it left out; `mhtml::parse`, a web archive (`.mht`), the page a browser saved as a message, read as a page, `Archive::media` the images its pages draw, each a figure, by the part of the archive its source names, `media_bytes`/`media_head` their bytes; `mhtml::is_mhtml` |
+| `fluree-doc-email` | `parse(&[u8]) -> Result<Email, EmailError>`, `.eml`, `.msg` or `winmail.dat`: elements, document info, attachments, `media` (the images its body shows, drawn as figures), `media_bytes` and `media_attachment`, `left_out` (what an Outlook message holds that does not read); `Format::sniff`; `parse_attachments`, the attachments down through attached messages, within `AttachmentLimits`, read by a reader the caller supplies; `parse_attachments_of`, the same from a message's bytes, its body not made into elements, with what it left out; `mhtml::parse`, a web archive (`.mht`), the page a browser saved as a message, read as a page, `Archive::media` the images its pages draw, each a figure, by the part of the archive its source names, `media_bytes`/`media_head` their bytes; `mhtml::is_mhtml` |
 | `fluree-doc-xps` | `parse(&[u8]) -> Result<Xps, XpsError>`: the pages as the PDF engine's `Document` (glyphs, image placements), the pictures each places (`page_image`, `read_image`, each with its alternative text), core properties; `place_figures`, pictures as figures among a page's elements with their `Media`; `reading_on_page`, an engine's words on the page; `is_xps` |
 | `fluree-doc-record` | `sniff(&[u8]) -> Option<Sniffed>` (a record's `Syntax`, or a document `Vocabulary`), read up to the root; `root_name(&[u8]) -> Option<String>`, an XML file's root as written, read alike; `read_within(&[u8], &mut Budget) -> Result<Record, RecordError>`, spending the document's budget block by block, and `read(&[u8])` (within `Budget::default()`), XML, JSON or AXF (`xml`, `json`, `axf` modules); `groups`, `tables` and `root_table`: the record as a root table, a table per repeating group, a table per track, each uniquely named; `read_document(&Record, &ReadingPlan) -> Converted`: elements, title and dates, warnings; `read_document_within`, `groups_within` and `tables_within`, the same on the budget the record was read with; `record_footprint` and `groups_footprint`, what a record and a set of groups stay spent at; `default_plan` (AXF); `Match`, a kind of record; `is_null`, what a plan reads as absent; `decode_strict`, a file's text in its encoding; `values::{moment, typed}`, export dates and XSD literals |
 | `fluree-doc-pdf` | extraction, the layout pipeline, the router, the arbiter |

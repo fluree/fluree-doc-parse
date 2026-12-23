@@ -312,6 +312,18 @@ pub fn filetime(ticks: u64) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z"))
 }
 
+/// A UTC date and time of day as a Windows FILETIME, as [`filetime`] reads
+/// one.
+pub fn to_filetime((y, mon, d): (u32, u32, u32), (h, m, s): (u32, u32, u32)) -> Option<u64> {
+    let valid = (1601..=2999).contains(&y) && (1..=12).contains(&mon) && (1..=31).contains(&d);
+    if !valid || h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    let days = days_from_civil(y.into(), mon, d);
+    let secs = days * 86_400 + i64::from(h * 3600 + m * 60 + s) + 11_644_473_600;
+    u64::try_from(secs).ok()?.checked_mul(10_000_000)
+}
+
 /// Days since 1970-01-01 as a civil date.
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -388,5 +400,9 @@ mod tests {
             filetime(134_287_876_800_000_000).as_deref(),
             Some("2026-07-17T18:48:00Z")
         );
+        let ticks = to_filetime((2026, 7, 17), (18, 48, 0)).unwrap();
+        assert_eq!(filetime(ticks).as_deref(), Some("2026-07-17T18:48:00Z"));
+        assert_eq!(to_filetime((2026, 13, 1), (0, 0, 0)), None);
+        assert_eq!(to_filetime((2026, 1, 1), (24, 0, 0)), None);
     }
 }
