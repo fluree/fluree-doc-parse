@@ -799,8 +799,7 @@ fn read_subtitle<'a>(elements: &mut [Element], block: &impl Fn(&Element) -> Opti
         return;
     };
     let s = t + 1;
-    let (Some(title), Some(sub)) = (block(&elements[t]), elements.get(s).and_then(|e| block(e)))
-    else {
+    let (Some(title), Some(sub)) = (block(&elements[t]), elements.get(s).and_then(block)) else {
         return;
     };
     let e = &elements[s];
@@ -976,7 +975,7 @@ fn running_over_parts(elements: &[Element]) -> Vec<bool> {
         // form's `1 a Form 8949 …` box by box), prints its own copy of the
         // block, and the head is the copy's. Only a header repeated whole
         // opens the rest of the table.
-        fn words(t: &String) -> Vec<&str> {
+        fn words(t: &str) -> Vec<&str> {
             t.split_whitespace().collect()
         }
         let opens_alike = match (a.cells.as_deref(), b.cells.as_deref()) {
@@ -996,7 +995,7 @@ fn running_over_parts(elements: &[Element]) -> Vec<bool> {
                         && x[..n]
                             .iter()
                             .zip(&y[..n])
-                            .all(|(p, q)| p.iter().map(words).eq(q.iter().map(words)))
+                            .all(|(p, q)| p.iter().map(|t| words(t)).eq(q.iter().map(|t| words(t))))
                 });
         // A part with a header of its own that is not that one again (a
         // title band set into the first page's grid, read out as text over
@@ -3709,7 +3708,7 @@ fn label_tables_beside(elements: &mut Vec<Element>) {
     };
     let few_words = |t: &str| {
         let n = t.split_whitespace().count();
-        n >= 1 && n <= MAX_FIELD_LABEL_WORDS
+        (1..=MAX_FIELD_LABEL_WORDS).contains(&n)
     };
     let mut labelled: Vec<(usize, usize)> = Vec::new();
     for ti in 0..elements.len() {
@@ -4558,7 +4557,7 @@ fn picture_table(glyphs: &[Glyph], rules: &[crate::rule::Rule], page: usize) -> 
         g.trim_to_content(glyphs);
     }
     grids.retain(|g| g.rows() >= 2 && g.cols() >= 2);
-    let judged = grids.iter().map(|g| {
+    let mut judged = grids.iter().map(|g| {
         let inside = |b: &crate::geom::BBox| {
             let (x, y) = ((b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5);
             x >= g.bbox.x0 && x <= g.bbox.x1 && y >= g.bbox.y0 && y <= g.bbox.y1
@@ -4695,7 +4694,7 @@ fn picture_table(glyphs: &[Glyph], rules: &[crate::rule::Rule], page: usize) -> 
             && across >= PICTURE_TABLE_SPAN
             && down >= PICTURE_TABLE_SPAN
     });
-    judged.fold(false, |a, b| a || b)
+    judged.any(|b| b)
 }
 
 /// The blocks a picture's text reads into, assembled on their own: a
@@ -5082,6 +5081,11 @@ fn find_figures(
     page_figures
 }
 
+/// A page's figures before their captions are assigned: the figures, the
+/// candidates each took (by index into the candidates), and the page's
+/// candidate blocks (by index into its blocks).
+type StagedFigures = (Vec<figure::Figure>, Vec<Vec<usize>>, Vec<usize>);
+
 /// Give each figure caption, `Figure 3.` or `Fig. 2`, to the figure it
 /// names: the nearest figure on the side the document sets its captions,
 /// above or below, as the captions that stand by one figure alone show it.
@@ -5091,14 +5095,14 @@ fn find_figures(
 /// figure takes it. A caption with no figure across from it within reach
 /// stays where it is: its chart was not found. The lines a caption runs on
 /// into go with it.
-fn assign_captions(
-    blocks_per_page: &[Vec<Block>],
-    staged: &mut [(Vec<figure::Figure>, Vec<Vec<usize>>, Vec<usize>)],
-) {
+fn assign_captions(blocks_per_page: &[Vec<Block>], staged: &mut [StagedFigures]) {
     use figure::CaptionSide;
+    /// A caption, by index into its page's candidates, with its side of and
+    /// gap to each figure.
+    type CaptionReach = (usize, Vec<(usize, CaptionSide, f64)>);
     // Each page's captions, by index into its candidates, with where they
     // stand to each figure.
-    let mut found: Vec<Vec<(usize, Vec<(usize, CaptionSide, f64)>)>> = Vec::new();
+    let mut found: Vec<Vec<CaptionReach>> = Vec::new();
     let (mut above, mut below) = (0usize, 0usize);
     for (pi, (figures, taken, candidates)) in staged.iter().enumerate() {
         let blocks = &blocks_per_page[pi];
@@ -5194,23 +5198,20 @@ fn assign_captions(
                     None => break,
                 }
             }
-            match pick {
-                Some(fi) => {
-                    for (gi, t) in taken.iter_mut().enumerate() {
-                        if gi != fi {
-                            t.retain(|x| !unit.contains(x));
-                        }
+            // No figure across from it within reach: where it stands, a
+            // chart's title whose chart was not found, it stays.
+            if let Some(fi) = pick {
+                for (gi, t) in taken.iter_mut().enumerate() {
+                    if gi != fi {
+                        t.retain(|x| !unit.contains(x));
                     }
-                    for &u in &unit {
-                        if !taken[fi].contains(&u) {
-                            taken[fi].push(u);
-                        }
-                    }
-                    taken[fi].sort_unstable();
                 }
-                // No figure across from it within reach: where it stands,
-                // a chart's title whose chart was not found, it stays.
-                None => {}
+                for &u in &unit {
+                    if !taken[fi].contains(&u) {
+                        taken[fi].push(u);
+                    }
+                }
+                taken[fi].sort_unstable();
             }
         }
     }
@@ -5605,9 +5606,7 @@ fn side_of(
     let used: Vec<usize> = (0..cut.rows())
         .filter(|&r| (0..cols).any(|c| !texts[r * cols + c].trim().is_empty()))
         .collect();
-    let Some(&first) = used.first() else {
-        return None;
-    };
+    let &first = used.first()?;
     let mut ys = vec![cut.ys[first]];
     ys.extend(used.iter().map(|&r| cut.ys[r + 1]));
     cut.ys = ys;
@@ -6501,9 +6500,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 let stacks = table::stack_columns(&p.rules, &p.fills);
                 let unbroken = table::unbroken_stacks(&p.rules);
                 let mut withheld: Vec<usize> = Vec::new();
-                for i in crate::textgrid::unruled_grids(&grids, &p.rules, &p.fills, &lines) {
+                for i in crate::textgrid::unruled_grids(&grids, &p.rules, &p.fills, lines) {
                     let beside =
-                        crate::textgrid::ruled_beside_prose(&grids[i], &p.rules, &p.fills, &lines);
+                        crate::textgrid::ruled_beside_prose(&grids[i], &p.rules, &p.fills, lines);
                     // The stacks of row lines ruled alike within the seed:
                     // the places their lines break, their columns' edges as
                     // drawn.
@@ -6524,9 +6523,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                 && region.y1 <= b.y1 + 1.0
                         });
                         let mut got = if in_stack {
-                            crate::textgrid::read_ruled_stack(&lines, &p.rules, region, p.index)
+                            crate::textgrid::read_ruled_stack(lines, &p.rules, region, p.index)
                         } else {
-                            crate::textgrid::read(&lines, &p.rules, region, p.index)
+                            crate::textgrid::read(lines, &p.rules, region, p.index)
                         };
                         // Where alignment was preferred, a seed whose last
                         // region holds the header alone (a top rule and the
@@ -6543,7 +6542,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                 y1: p.height,
                                 ..region
                             };
-                            got = crate::textgrid::read(&lines, &p.rules, below, p.index);
+                            got = crate::textgrid::read(lines, &p.rules, below, p.index);
                             if debug {
                                 eprintln!(
                                     "TEXTGRID p{} seed read on below {:?} -> {:?}",
@@ -6619,12 +6618,12 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                         .iter()
                         .any(|g| overlap_area(&g.bbox, &region) >= 0.5 * area)
                         || !stands_beside(&region)
-                        || !crate::textgrid::bands_hold_text(&lines, region, ys)
+                        || !crate::textgrid::bands_hold_text(lines, region, ys)
                     {
                         continue;
                     }
                     let mut got =
-                        crate::textgrid::read_ruled_stack(&lines, &p.rules, region, p.index);
+                        crate::textgrid::read_ruled_stack(lines, &p.rules, region, p.index);
                     let slack = 0.05 * (region.x1 - region.x0);
                     got.retain(|g| {
                         g.bbox.x0 >= region.x0 - slack && g.bbox.x1 <= region.x1 + slack
@@ -6683,7 +6682,7 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                 };
                 // Where alignment was preferred, only the seed is read again:
                 // alignment reads the runs of figures there.
-                for region in crate::textgrid::figure_runs(&lines, &p.rules, &taken)
+                for region in crate::textgrid::figure_runs(lines, &p.rules, &taken)
                     .into_iter()
                     .filter(|_| !aligned_preferred)
                 {
@@ -7206,32 +7205,33 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // Then a row stacking its values one a line is parted into rows
         // (`Grid::split_stacked_rows`), the spanning rows numbered on past
         // the rows added over them.
-        let (spanning_rows, stacked_bands): (Vec<Vec<usize>>, Vec<Vec<(f64, f64)>>) =
-            timed(&mut timings.tables, || {
-                grids
-                    .iter_mut()
-                    .map(|g| {
-                        let spanning = g.split_by_alignment(&p.glyphs);
-                        let before = g.ys.clone();
-                        let added = g.split_stacked_rows(&p.glyphs);
-                        let bands = added
-                            .iter()
-                            .map(|&(r, _)| (before[r], before[r + 1]))
-                            .collect();
-                        let spanning = spanning
-                            .into_iter()
-                            .map(|r| {
-                                r + added
-                                    .iter()
-                                    .filter(|&&(at, _)| at < r)
-                                    .map(|&(_, n)| n)
-                                    .sum::<usize>()
-                            })
-                            .collect();
-                        (spanning, bands)
-                    })
-                    .unzip()
-            });
+        /// Each grid's spanning rows, and the bands of the rows it parted.
+        type RowSplits = (Vec<Vec<usize>>, Vec<Vec<(f64, f64)>>);
+        let (spanning_rows, stacked_bands): RowSplits = timed(&mut timings.tables, || {
+            grids
+                .iter_mut()
+                .map(|g| {
+                    let spanning = g.split_by_alignment(&p.glyphs);
+                    let before = g.ys.clone();
+                    let added = g.split_stacked_rows(&p.glyphs);
+                    let bands = added
+                        .iter()
+                        .map(|&(r, _)| (before[r], before[r + 1]))
+                        .collect();
+                    let spanning = spanning
+                        .into_iter()
+                        .map(|r| {
+                            r + added
+                                .iter()
+                                .filter(|&&(at, _)| at < r)
+                                .map(|&(_, n)| n)
+                                .sum::<usize>()
+                        })
+                        .collect();
+                    (spanning, bands)
+                })
+                .unzip()
+        });
 
         // A line of dot leaders alone, inside a table's box, is the gutter
         // between a label the table reads and its value, left between their
@@ -8492,7 +8492,6 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
             // Its text is read whole into the first cell, since the cut
             // would otherwise deal its words out by which side they fell.
             let cols = g.cols();
-            let mut rows = rows;
             for r in layout.spanning_rows[gi]
                 .iter()
                 .filter_map(|&r| r.checked_sub(shift))
@@ -8801,6 +8800,9 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
                                     }
                                 };
                                 let mut apart: Vec<usize> = Vec::new();
+                                // `i` is the row: it indexes `rows`, the
+                                // region read and the flat cell index alike.
+                                #[allow(clippy::needless_range_loop)]
                                 for i in r..r_end {
                                     // One value in the span, a badge beside it
                                     // folded in: the span holds it whole, set
@@ -9177,8 +9179,8 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         v.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
         v
     };
-    link_continued_paragraphs(&mut elements, &part_lines, &compounds);
-    link_continued_notes(&mut elements, &part_lines);
+    link_continued_paragraphs(&mut elements, part_lines, &compounds);
+    link_continued_notes(&mut elements, part_lines);
 
     // Everything above worked in each page's reading frame. The output's
     // boxes are in the display frame — the one a page render has — so a

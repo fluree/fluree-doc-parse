@@ -1700,15 +1700,10 @@ fn continues(prev: &Line, next: &Line, leading: f64, edge: &Edge, hang: bool) ->
     // From where the line above's text starts: past a drop cap, whose
     // lines under it line up with its text.
     let indent = (next.bbox.x0 - prev.text_x0.unwrap_or(prev.bbox.x0)).abs() / fs;
-    if indent > INDENT_TOLERANCE
-        && !prev_full
-        && !(hang && hangs_under(prev, next, fs, edge))
-        && !display_aligned(prev, next, fs, edge)
-    {
-        return false;
-    }
-
-    true
+    !(indent > INDENT_TOLERANCE
+        && !(prev_full
+            || (hang && hangs_under(prev, next, fs, edge))
+            || display_aligned(prev, next, fs, edge)))
 }
 
 /// Most reference marks a note opens with: `****` is the fourth note.

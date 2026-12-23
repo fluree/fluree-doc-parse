@@ -581,7 +581,7 @@ fn utf16(data: &[u8]) -> Option<(bool, usize)> {
 /// UTF-16 `bytes` as text, an odd last byte left out and a unit a pair
 /// lacks its other half of replaced, as a window cut through one leaves it.
 fn utf16_text(bytes: &[u8], little: bool) -> String {
-    let units = bytes.chunks_exact(2).map(|u| {
+    let units = bytes.as_chunks::<2>().0.iter().map(|u| {
         let u = [u[0], u[1]];
         if little {
             u16::from_le_bytes(u)

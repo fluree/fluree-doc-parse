@@ -2605,7 +2605,7 @@ mod tests {
         let mut buf = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf).expect("a frame");
         let px = &buf[..info.buffer_size()];
-        let dark = px.chunks_exact(4).filter(|p| p[0] < 128).count();
+        let dark = px.as_chunks::<4>().0.iter().filter(|p| p[0] < 128).count();
         dark as f64 / (px.len() / 4) as f64
     }
 

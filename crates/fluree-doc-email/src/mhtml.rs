@@ -2924,7 +2924,7 @@ mod tests {
         );
         let sheets = (parts.iter().enumerate()).map(|(i, l)| page(&at(l), &format!("<p>{i}</p>")));
         let sheets: Vec<_> = sheets.collect();
-        let first = [&[root.clone()], &sheets[..]].concat();
+        let first = [std::slice::from_ref(&root), &sheets[..]].concat();
         let last = [&sheets[..], &[root]].concat();
         let read = |parts: &[(String, String)]| {
             let bytes = archive_of(parts);
@@ -2940,7 +2940,7 @@ mod tests {
         let drawn = parse(&bytes).unwrap().media;
         let place = |m: &Media| {
             let written = |l: &&str| m.source == held(&l.replace("\r\n", ""));
-            let at = parts.iter().position(|l| written(&l));
+            let at = parts.iter().position(written);
             at.map_or("none".to_string(), |i| i.to_string())
         };
         [read(&first), read(&last), drawn.iter().map(place).collect()]
@@ -2956,7 +2956,7 @@ mod tests {
             "=?utf-8?Q?https://e.com/?=\r\n =?utf-8?B?Y2Fmw6kuaHRt?=",
         ] {
             let root =
-                format!("<meta charset=utf-8><frameset><frame src='caf\u{e9}.htm'></frameset>");
+                "<meta charset=utf-8><frameset><frame src='caf\u{e9}.htm'></frameset>".to_string();
             let read = opened_from(archive_of(&[
                 page(&format!("Content-Location: {at}"), &root),
                 page(&format!("Content-Location: {part}"), "<p>Framed</p>"),
