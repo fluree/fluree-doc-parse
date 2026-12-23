@@ -353,6 +353,16 @@ warning: report: ImageDecodeFailure on page 4: an image could not be decoded; wh
 Over the PDFs in this repository's test and evaluation fixtures, none is
 reported: a clean document says nothing.
 
+Of a recording, the kinds are what a model's answer or its
+[subtitles](../inputs/audio-video.md#doubtful-subtitles) held that does not
+hold, `pageIndex` 0. A part no reading came of is noted once, with the stretch
+it held:
+
+```json
+{ "pageIndex": 0, "kind": "PartNotRead", "count": 1,
+  "time": { "start_ms": 120000, "end_ms": 180000 } }
+```
+
 ## Images nothing read
 
 ```json

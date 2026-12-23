@@ -333,11 +333,7 @@ pub fn parse_warnings(doc: &Document) -> Vec<fluree_doc_model::ParseWarning> {
         for &kind in &p.warnings {
             match out[start..].iter_mut().find(|w| w.kind == kind) {
                 Some(w) => w.count += 1,
-                None => out.push(fluree_doc_model::ParseWarning {
-                    page: p.index,
-                    kind: kind.into(),
-                    count: 1,
-                }),
+                None => out.push(fluree_doc_model::ParseWarning::new(p.index, kind, 1)),
             }
         }
     }

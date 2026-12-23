@@ -226,7 +226,11 @@ limit and the longest video sent whole, and each segment is read as a
 recording sent whole is: picture and sound together, by one call. Nothing
 is decoded: the packets are copied and the container written anew around
 them, so a segment needs no decoder of its codec, in this crate or any
-other, and the model sees every frame it would see of the whole. Each
+other, and the model sees every frame it would see of the whole, turned as
+the original says to show it (a phone held upright). Where the video was
+encoded with open groups of pictures (H.264, HEVC, MPEG-2 or MPEG-4), the two
+or three pictures shown just before a cut's keyframe and decoded after it, a
+tenth of a second, are not shown. Each
 segment starts at a keyframe, the sound cut at the same instant, and
 carries its **offset**: the answers are put back on one timeline as parts'
 are (below), the text on the screen and a turn cut at a segment's start
@@ -308,8 +312,8 @@ all the parts, so a turn a part's end cut is **joined** to the next part's
 first when the same speaker goes on within the pause a turn allows. A speaker
 with a number for a name must also speak through the cut, the speech running
 up to it and on from it or the same word heard on both sides. A part
-the model gives no reading of is said on stderr, counted as `PartNotRead`
-in `doc:parseWarnings` and left out; turns are not joined across it, as its
+the model gives no reading of is left out, and said on stderr and in
+`doc:parseWarnings` with the stretch it held (`PartNotRead`, its `time`); turns are not joined across it, as its
 speech is missing. With no part read, the conversion fails. Each part read
 is one `doc:transcriptionReadings` record, timed over its span. Unnamed
 speakers (`Speaker 2`) are each part's own: a model hears one part at a
@@ -364,7 +368,8 @@ fdoc config show          # which one is found, and its version
 ```
 
 Version 5.1 (2022) or later, found at `FDOC_FFMPEG`, else `media.ffmpeg` in
-the [config](../cli/config.md#recordings), else on `PATH`. The licences and
+your own [config](../cli/config.md#recordings), never a folder's, else on
+`PATH`. The licences and
 patents of its codecs are between you and where it came from. It runs as a
 program of its own, with a time limit, a memory cap and no shell, and reads
 one file; it is not a sandbox. [Decoding recordings](../design/ffmpeg.md) says
@@ -429,9 +434,8 @@ default) takes, in this order:
    beside a language: `talk.en.hi.srt`); else, the speech's language not declared, the one
    file named with a language, if there is one only. A file marked
    `forced` (`talk.en.forced.srt`) is never taken. A sidecar is taken as
-   it is, with no coverage test: one put there names itself. In a directory
-   converted whole, no file named for a recording but a forced one is
-   converted alone, those in other languages neither.
+   it is, with no coverage test: one put there names itself. What makes it
+   [doubtful](#doubtful-subtitles) is said.
 3. else a **text track of its container**, chosen by the rule below;
 4. else the model, as without subtitles.
 
@@ -441,6 +445,17 @@ then `caption_turns_within`): a line opening with a dash is another voice,
 and the `NOTE`s before a WebVTT file's first cue, which a track has no
 place for, are not read. The same file converted on its own (`fdoc convert
 talk.srt`) is a transcript, its dashes kept as written and its notes read.
+
+<a id="doubtful-subtitles"></a>**Doubtful subtitles** are read, and noted on
+stderr and in `doc:parseWarnings`, a file as a track:
+
+- `PastDuration`, `ClampedToDuration`: cues that start after the recording
+  ends are dropped, and those that run past it cut. A file with no cue
+  within the recording is another's: it is not read as its subtitles;
+- `PartialSubtitles`: the cues cover less than 2 % of the recording, as an
+  unfinished file's do. `--transcript model` has the model read the speech;
+- `SpeechLanguageUnknown`: the speech's language is not declared, so they may
+  be a translation. `--audio-language` says it.
 
 `--transcript subtitles` takes any track read where the rule takes none
 (the default first, then the most covering) and fails where there is none;
@@ -553,8 +568,10 @@ of its frames can be decoded (no ffmpeg is installed), the
 subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
-it (forced ones aside) is read with the recording, not converted on its
-own, and stderr says so; with `--transcript model` it is converted on its
+it (forced ones aside) is not converted on its own: the recording is read
+from one of them, and those left out, translations mostly, are each named on
+stderr and counted in the summary (`converted 2/2 files, 2 subtitle file(s)
+left out`); with `--transcript model` it is converted on its
 own as a transcript.
 
 ## Cost

@@ -39,6 +39,9 @@ pub(crate) struct Track<'a> {
     pub(crate) delay: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// How its picture is turned to be shown ([`super::demux::Stream::matrix`]);
+    /// as it is stored where `None`.
+    pub(crate) matrix: Option<[u8; 36]>,
 }
 
 /// The most bytes one chunk of samples holds, and the longest it lasts: a
@@ -71,6 +74,29 @@ fn in_movie(ticks: u64, scale: u32) -> u64 {
 
 const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
+/// The matrix that shows a picture rolled `degrees` counter-clockwise, as
+/// FFmpeg writes it: turned, not moved.
+pub(crate) fn rolled(degrees: f64) -> [u8; 36] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let fixed = |v: f64| (v * 65_536.0).round() as i32 as u32;
+    let m = [
+        fixed(cos),
+        fixed(-sin),
+        0,
+        fixed(sin),
+        fixed(cos),
+        0,
+        0,
+        0,
+        MATRIX[8],
+    ];
+    let mut out = [0; 36];
+    for (to, v) in out.chunks_mut(4).zip(m) {
+        to.copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
 fn mvhd(duration: u64, next_id: u32) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend([0u8; 16]); // creation, modification (64-bit)
@@ -100,7 +126,10 @@ fn tkhd(id: u32, duration: u64, t: &Track<'_>) -> Vec<u8> {
     };
     b.extend(volume.to_be_bytes());
     b.extend([0u8; 2]);
-    MATRIX.iter().for_each(|m| b.extend(m.to_be_bytes()));
+    match &t.matrix {
+        Some(m) => b.extend(m),
+        None => MATRIX.iter().for_each(|m| b.extend(m.to_be_bytes())),
+    }
     b.extend((t.width.min(0xFFFF) << 16).to_be_bytes());
     b.extend((t.height.min(0xFFFF) << 16).to_be_bytes());
     // Enabled, in the movie, in the preview.
@@ -513,6 +542,7 @@ mod tests {
             delay: 0,
             width: 0,
             height: 0,
+            matrix: None,
         };
         assert_eq!(durations(&t), vec![10, 0, 15, 10]);
     }

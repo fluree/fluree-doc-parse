@@ -799,6 +799,22 @@ pub struct ParseWarning {
     /// it.
     pub kind: String,
     pub count: usize,
+    /// The stretch of a recording it is about, where it is about one: a part
+    /// no reading came of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeSpan>,
+}
+
+impl ParseWarning {
+    /// `kind`, `count` times, on `page` (0 for what has no pages).
+    pub fn new(page: usize, kind: impl Into<String>, count: usize) -> Self {
+        ParseWarning {
+            page,
+            kind: kind.into(),
+            count,
+            time: None,
+        }
+    }
 }
 
 /// A box as `doc:bbox` writes it, so one parser reads both.

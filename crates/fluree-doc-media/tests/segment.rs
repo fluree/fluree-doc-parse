@@ -263,3 +263,48 @@ fn a_transport_stream_s_map_names_the_sound_kept_alone() {
     });
     assert_eq!(crc, 0);
 }
+
+/// The matrix of the video track's header in an ISO base media file, read
+/// byte by byte: past the 40 bytes before it, or the 52 of version 1.
+fn picture_matrix(bytes: &[u8]) -> [u32; 9] {
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"tkhd")
+        .find_map(|(i, _)| {
+            let body = &bytes[i + 4..];
+            let at = if body[0] == 1 { 52 } else { 40 };
+            let word = |k: usize| u32::from_be_bytes(body[at + 4 * k..][..4].try_into().unwrap());
+            // A sound's is 0 wide.
+            (word(9) > 0).then(|| std::array::from_fn(word))
+        })
+        .expect("a video track")
+}
+
+/// A phone held upright stores its picture lying on its side and says so in
+/// the track's matrix: each segment says it too, and a copy with one sound
+/// track, or the model is sent the picture on its side.
+#[test]
+fn a_video_filmed_upright_is_turned_the_same_in_each_segment() {
+    let upright = [0, 0xFFFF_0000, 0, 0x1_0000, 0, 0, 0, 0, 0x4000_0000];
+    let level = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
+    for (name, matrix) in [
+        ("rotated.mp4", upright),
+        ("rotated.mov", upright),
+        ("rotated.mkv", upright),
+        ("seg.mp4", level),
+        ("seg-h264.mkv", level),
+    ] {
+        let data = fixture(name);
+        if !name.ends_with(".mkv") {
+            assert_eq!(picture_matrix(&data), matrix, "{name}");
+        }
+        let s = segment(&data, &short()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(s.parts.len() >= 3, "{name}");
+        for p in &s.parts {
+            assert_eq!(picture_matrix(&p.bytes), matrix, "{name}: {p:?}");
+        }
+        let (whole, _) = one_sound_track(&data, &SplitOptions::default()).unwrap();
+        assert_eq!(picture_matrix(&whole), matrix, "{name}: whole");
+    }
+}

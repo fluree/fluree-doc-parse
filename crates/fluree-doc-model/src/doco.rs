@@ -5207,11 +5207,7 @@ mod tests {
         use crate::element::ParseWarning;
         let els = vec![el("doco:Paragraph", "Review memo", None)];
         let o = DocoOptions {
-            warnings: vec![ParseWarning {
-                page: 2,
-                kind: "ImageDecodeFailure".into(),
-                count: 3,
-            }],
+            warnings: vec![ParseWarning::new(2, "ImageDecodeFailure", 3)],
             ..opts()
         };
         let v: Value = serde_json::from_str(&doco(&els, &o)).unwrap();

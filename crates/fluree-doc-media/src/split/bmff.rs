@@ -72,6 +72,7 @@ pub(crate) fn demux(data: &[u8], audio: Option<u64>) -> Result<Demuxed, NotDemux
         stream.duration_us =
             (duration > 0 && duration != u64::MAX && scale > 0).then(|| us(duration, scale));
         stream.timescale = u32::try_from(scale).unwrap_or(0);
+        stream.matrix = child(&parts, b"tkhd").and_then(|b| matrix(b.body));
         edit(&parts, movie_scale, scale, &mut stream, &mut steps);
         samples(data, &tables(&stbl), scale, &mut stream);
         if let Some(id) = id {
@@ -310,6 +311,13 @@ pub(crate) fn timed(body: &[u8]) -> Option<(u64, u64)> {
             },
         ))
     }
+}
+
+/// The matrix of a track header (`tkhd`) that turns its picture to be shown,
+/// past its times, ID, duration, layer and volume.
+fn matrix(tkhd: &[u8]) -> Option<[u8; 36]> {
+    let at = if *tkhd.first()? == 1 { 52 } else { 40 };
+    tkhd.get(at..at + 36)?.try_into().ok()
 }
 
 /// The first sample entry of a track's `stsd`: its codec and configuration.

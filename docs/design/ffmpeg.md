@@ -55,8 +55,10 @@ and the one that ran is recorded with the reading (`decoder`).
 
 ## How it runs
 
-It is found at `FDOC_FFMPEG`, else `media.ffmpeg` in the config, else on
-`PATH`, where a relative entry is not followed. `ffprobe` is not used: the
+It is found at `FDOC_FFMPEG`, else `media.ffmpeg` in the user's own config,
+else on `PATH`, where a relative entry is not followed. A `.fdoc/config.toml`
+may come with a folder someone else made, so the program it names is not run,
+and `fdoc` says so. `ffprobe` is not used: the
 containers are probed here.
 
 A recording is untrusted, so each run is bounded:

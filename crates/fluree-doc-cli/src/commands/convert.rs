@@ -85,6 +85,19 @@ thread_local! {
     /// Whether a document converted on this thread was read short
     /// ([`READ_SHORT`]), set as it is said on stderr.
     static SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The subtitle files beside the recordings converted on this thread
+    /// that their speech was read from.
+    static SUBTITLES: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What converting a document came to, beside its output.
+#[derive(Default)]
+struct Seen {
+    /// It, or one it carries, was read short.
+    short: bool,
+    /// The subtitle files beside it that were read with it.
+    subtitles: Vec<PathBuf>,
 }
 
 /// Mark the document converted on this thread as read short.
@@ -92,12 +105,17 @@ fn mark_short() {
     SHORT.with(|s| s.set(true));
 }
 
-/// `convert` run on this thread, and whether the document it converted,
-/// with any it carries, was read short.
-fn watching_short<R>(convert: impl FnOnce() -> R) -> (R, bool) {
+/// `convert` run on this thread, and what it came to for the document it
+/// converted, with any it carries.
+fn watching<R>(convert: impl FnOnce() -> R) -> (R, Seen) {
     SHORT.with(|s| s.set(false));
+    SUBTITLES.with(|s| s.take());
     let r = convert();
-    (r, SHORT.with(|s| s.replace(false)))
+    let seen = Seen {
+        short: SHORT.with(|s| s.replace(false)),
+        subtitles: SUBTITLES.with(|s| s.take()),
+    };
+    (r, seen)
 }
 
 /// `status`, the exit status of writing a converted document, or
@@ -218,6 +236,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let stdin_input = args.inputs.len() == 1 && args.inputs[0] == Path::new("-");
     let plan_file = args.reading_plan.as_deref().and_then(FileIdentity::of);
     let not_the_plan = |p: &PathBuf| plan_file.is_none() || FileIdentity::of(p) != plan_file;
+    let mut paired = Vec::new();
     let files: Vec<PathBuf> = if stdin_input {
         Vec::new()
     } else {
@@ -238,7 +257,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                 };
                 found.sort();
                 if args.transcript != TranscriptFrom::Model {
-                    found = without_paired_subtitles(found, quiet);
+                    found = without_paired_subtitles(found, &mut paired);
                 }
                 v.extend(found);
             } else {
@@ -258,7 +277,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         // Named as nothing: read by what its content is, through the one
         // dispatch every input takes (`input_kind`), so a format told by
         // its content is read from stdin as from a file.
-        let (converted, short) = watching_short(|| {
+        let (converted, seen) = watching(|| {
             convert_source(
                 Path::new("-"),
                 data,
@@ -271,7 +290,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
             )
         });
         return match converted {
-            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), seen.short),
             Err(e) => {
                 say!("error: stdin: {e}");
                 1
@@ -350,7 +369,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     if files.len() == 1 && args.out_dir.is_none() {
         let f = &files[0];
         let t0 = std::time::Instant::now();
-        let (r, short) = watching_short(|| {
+        let (r, seen) = watching(|| {
             convert_path(
                 f,
                 common::stem_of(f),
@@ -364,8 +383,9 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         if verbose {
             say!("{}: {:.1}ms", f.display(), t0.elapsed().as_secs_f64() * 1e3);
         }
+        left_out(&paired, &seen.subtitles, quiet);
         return match r {
-            Ok(out) => short_status(write_out(&out, args.output.as_deref()), short),
+            Ok(out) => short_status(write_out(&out, args.output.as_deref()), seen.short),
             Err(e) => {
                 say!("error: {}: {e}", f.display());
                 1
@@ -409,6 +429,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     let cursor = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
     let shorts = AtomicUsize::new(0);
+    let subtitles_read = std::sync::Mutex::new(Vec::new());
     // Each document admitted by its own size: a large input waits for room
     // rather than lowering `-j` for the whole batch.
     let admission = Admission::new(free.map(|f| f.saturating_sub(ocr)));
@@ -431,9 +452,13 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                     let content = super::content::content_of(f, &look);
                     let _room = admission.admit(job_need(sizes[i], &content));
                     let t0 = std::time::Instant::now();
-                    let (converted, short) = watching_short(|| {
+                    let (converted, seen) = watching(|| {
                         convert_path(f, &slots[i], cfg, args, plan, pages.as_deref(), quiet)
                     });
+                    subtitles_read
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(seen.subtitles);
                     match converted {
                         Ok(out) => {
                             let dst = &out_dir.join(format!("{}.{}", slots[i], ext(args.format)));
@@ -442,7 +467,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
                                 failures.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
-                            if short {
+                            if seen.short {
                                 shorts.fetch_add(1, Ordering::Relaxed);
                             }
                             if verbose {
@@ -460,12 +485,18 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     });
     let failed = failures.load(Ordering::Relaxed);
     let short = shorts.load(Ordering::Relaxed);
+    let subtitles_read = subtitles_read
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let unread = left_out(&paired, &subtitles_read, quiet);
     if !quiet {
-        let of_them = if short > 0 {
-            format!(" ({short} read short)")
-        } else {
-            String::new()
-        };
+        let mut of_them = String::new();
+        if short > 0 {
+            of_them += &format!(" ({short} read short)");
+        }
+        if unread > 0 {
+            of_them += &format!(", {unread} subtitle file(s) left out");
+        }
         say!(
             "converted {}/{} files{of_them} -> {}",
             files.len() - failed,
@@ -879,9 +910,9 @@ fn address_space(limits: &str) -> Option<u64> {
 /// `found`, the files of a directory, without the subtitle files named for
 /// a recording among them (`fluree_doc_media::subtitles::sidecar_name`,
 /// forced ones aside): they are its subtitles, of which it is read by those
-/// in the language spoken, and no documents of their own. Each is said on
-/// stderr.
-fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
+/// in the language spoken, and no documents of their own. Each goes to
+/// `paired`, to be said if it is read with none ([`left_out`]).
+fn without_paired_subtitles(found: Vec<PathBuf>, paired_files: &mut Vec<Paired>) -> Vec<PathBuf> {
     use fluree_doc_media::subtitles::sidecar_name;
     let recordings: Vec<&Path> = found
         .iter()
@@ -901,21 +932,40 @@ fn without_paired_subtitles(found: Vec<PathBuf>, quiet: bool) -> Vec<PathBuf> {
             continue;
         }
         match paired(p) {
-            Some(r) => {
-                if !quiet {
-                    say!(
-                        "note: {} holds subtitles of {}, read with it where they are its \
-                         speech, and is not converted alone (--transcript model converts it \
-                         alone)",
-                        p.display(),
-                        r.display()
-                    );
-                }
-            }
+            Some(r) => paired_files.push(Paired {
+                file: p.clone(),
+                recording: r.to_path_buf(),
+            }),
             None => kept.push(p.clone()),
         }
     }
     kept
+}
+
+/// A subtitle file of a directory, and the recording it is named for.
+struct Paired {
+    file: PathBuf,
+    recording: PathBuf,
+}
+
+/// How many of the `paired` subtitle files are in no output: a recording is
+/// read by one of its own at most (`read`), and its translations are left
+/// out, each said on stderr with what reads it.
+fn left_out(paired: &[Paired], read: &[PathBuf], quiet: bool) -> usize {
+    let mut unread = 0;
+    for p in paired.iter().filter(|p| !read.contains(&p.file)) {
+        unread += 1;
+        if !quiet {
+            say!(
+                "note: {} is left out: it holds subtitles of {}, whose speech is not read from \
+                 it (convert the recording alone with --subtitles FILE to read it so, or give \
+                 the file itself as an input)",
+                p.file.display(),
+                p.recording.display()
+            );
+        }
+    }
+    unread
 }
 
 /// The first flag given that names a single document.
@@ -1253,7 +1303,7 @@ fn convert_media(
     // Its speech from its subtitles where they hold it: read with no call,
     // the model asked only for a video's picture, where that is asked for.
     let sound = sound(&probe, stem, args, cfg.verbose, quiet)?;
-    let subtitles = subtitled(data, &probe, &sound, src, args, cfg.verbose, quiet)?;
+    let subtitles = subtitled(data, &sound, src, args, cfg.verbose, quiet)?;
     let subtitles = subtitles.as_ref();
     if let Some(said) = subtitles {
         let picture = probe.has_video() && (args.on_screen || args.describe_shots);
@@ -1430,7 +1480,7 @@ fn heard(
     };
     if !quiet {
         for w in &notes.warnings {
-            say!("warning: {}: {}", src.stem, media_warning(&w.kind, w.count));
+            say!("warning: {}: {}", src.stem, media_warning(w));
         }
     }
     render(elements, src, args, Vec::new(), &notes)
@@ -1444,7 +1494,6 @@ fn heard(
 /// `subtitles::select_any`). `None` where the model reads its speech.
 fn subtitled(
     data: &[u8],
-    probe: &fluree_doc_media::Probe,
     sound: &Sound,
     src: &Source,
     args: &ConvertArgs,
@@ -1461,7 +1510,8 @@ fn subtitled(
         }
         return Ok(None);
     }
-    let duration = probe.duration_ms;
+    let mut found = subs::subtitles(data);
+    found.audio_language = sound.language.clone();
     let said = |how: &str| {
         if !quiet {
             say!("note: {stem}: its speech is read from {how}, not transcribed by a model");
@@ -1474,13 +1524,11 @@ fn subtitled(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let named = subs::sidecar_name(stem, &name);
-        let reading = subs::read_subtitle_file(&bytes, &name, named.as_ref(), duration)
+        let reading = subs::read_subtitle_file(&bytes, &name, named.as_ref(), &found)
             .map_err(|e| e.to_string())?;
         said(&format!("{name}, given with --subtitles"));
         return Ok(Some(reading));
     }
-    let mut found = subs::subtitles(data);
-    found.audio_language = sound.language.clone();
     if let Some(dir) = src.path.and_then(Path::parent) {
         let dir = if dir.as_os_str().is_empty() {
             Path::new(".")
@@ -1496,15 +1544,17 @@ fn subtitled(
             })
             .unwrap_or_default();
         if let Some((name, named)) = subs::sidecar(stem, &files, found.audio_language.as_deref()) {
-            let read = std::fs::read(dir.join(name))
+            let file = dir.join(name);
+            let read = std::fs::read(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|b| {
-                    subs::read_subtitle_file(&b, name, Some(&named), duration)
+                    subs::read_subtitle_file(&b, name, Some(&named), &found)
                         .map_err(|e| e.to_string())
                 });
             match read {
                 Ok(reading) => {
                     said(&format!("{name}, beside it"));
+                    SUBTITLES.with(|s| s.borrow_mut().push(file));
                     return Ok(Some(reading));
                 }
                 Err(e) if !quiet => say!("warning: {stem}: {e}; not read as its subtitles"),
@@ -1646,7 +1696,9 @@ fn convert_uploaded(
                 );
             }
             let (answer, undeleted) = reader.answer_uploaded(data, &request);
-            if let (Some(why), false) = (undeleted, quiet) {
+            // Said with --quiet too: it is no progress, but where a
+            // recording someone may want nowhere else still is.
+            if let Some(why) = undeleted {
                 say!(
                     "warning: {stem}: the file uploaded could not be deleted ({why}); the \
                      provider deletes it after 48 hours"
@@ -1742,6 +1794,9 @@ fn convert_split(
         media_answer(cfg, args)?;
     }
     let ffmpeg = cfg.config.media.ffmpeg();
+    if let Some(why) = cfg.config.media.not_taken().filter(|_| !quiet) {
+        say!("note: {why}");
+    }
     let decoder = fluree_doc_media::Decoder {
         ffmpeg: ffmpeg.as_ref(),
         path: r.file,
@@ -1845,9 +1900,14 @@ fn convert_parts(
         }
     }
     if !quiet {
-        for (k, a) in answers.iter().enumerate() {
+        for (k, (a, part)) in answers.iter().zip(&split.parts).enumerate() {
             if let Err(e) = a {
-                say!("warning: {stem}: {what} {} was not read: {e}", k + 1);
+                say!(
+                    "warning: {stem}: {what} {}, {} from {}, was not read: {e}",
+                    k + 1,
+                    media_clock(part.duration_ms),
+                    media_clock(part.offset_ms)
+                );
             }
         }
     }
@@ -1947,12 +2007,17 @@ fn media_clock(ms: u64) -> String {
 }
 
 /// What a kind of note on a model's answer means, `count` times.
-fn media_warning(kind: &str, count: usize) -> String {
+fn media_warning(w: &fluree_doc_model::ParseWarning) -> String {
     use fluree_doc_media as m;
+    let (kind, count) = (w.kind.as_str(), w.count);
     let what = match kind {
         m::subtitles::SPEECH_LANGUAGE_UNKNOWN => {
-            "the speech's language is not declared, so its subtitles are the default track's, \
-             which may be a translation: --audio-language LANG says it"
+            "the speech's language is not declared, so its subtitles may be a translation: \
+             --audio-language LANG says it"
+        }
+        m::subtitles::PARTIAL_SUBTITLES => {
+            "its subtitles cover less than 2 % of it, so they may hold only part of its speech: \
+             --transcript model has the model read it"
         }
         m::INVALID_ENTRY => "malformed entries of the model's answer, dropped",
         m::INVALID_TIME => "entries whose time does not parse, dropped",
@@ -1968,7 +2033,14 @@ fn media_warning(kind: &str, count: usize) -> String {
         m::PART_NOT_READ => "parts of the recording the model gave no reading of, left out",
         _ => "entries noted",
     };
-    format!("{kind} ({count}): {what}")
+    match w.time {
+        Some(t) => format!(
+            "{kind} ({count}, from {} to {}): {what}",
+            media_clock(t.start_ms),
+            media_clock(t.end_ms)
+        ),
+        None => format!("{kind} ({count}): {what}"),
+    }
 }
 
 /// What tells a file from any other whatever path names it, for the
@@ -5770,11 +5842,7 @@ mod tests {
 
     #[test]
     fn parser_warnings_read_as_one_line_a_kind() {
-        let w = |page, kind: &str| fluree_doc_model::ParseWarning {
-            page,
-            kind: kind.into(),
-            count: 1,
-        };
+        let w = |page, kind: &str| fluree_doc_model::ParseWarning::new(page, kind, 1);
         let lines = parse_warning_lines(&[
             w(2, "ImageDecodeFailure"),
             w(0, "UnsupportedFont"),

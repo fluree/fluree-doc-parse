@@ -650,13 +650,15 @@ fn the_parts_answers_are_put_back_on_one_timeline_and_a_cut_turn_is_joined() {
             ("Bo".into(), at(3) + 100, at(3) + 400, "Bo: Done.".into()),
         ]
     );
-    let not_read = r
+    // Which stretch nobody read is said, not only that one was not.
+    let not_read: Vec<_> = r
         .notes
         .warnings
         .iter()
-        .find(|w| w.kind == PART_NOT_READ)
-        .map(|w| w.count);
-    assert_eq!(not_read, Some(1));
+        .filter(|w| w.kind == PART_NOT_READ)
+        .map(|w| (w.count, w.time))
+        .collect();
+    assert_eq!(not_read, vec![(1, Some(TimeSpan::new(at(2), at(3))))]);
     assert_eq!(r.notes.transcriptions.len(), 3);
     // With no part read, the reading fails.
     let none = vec![Err("down".to_string()); 4];

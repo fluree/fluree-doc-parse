@@ -550,11 +550,80 @@ fn the_subtitle_file_beside_a_recording_is_the_one_its_speech_is_in() {
     );
 }
 
+/// A recording of `ms`, its speech declared English.
+fn lasting(ms: u64) -> Subtitles {
+    Subtitles {
+        has_audio: true,
+        audio_language: Some("eng".into()),
+        duration_ms: Some(ms),
+        ..Subtitles::default()
+    }
+}
+
+/// A file is taken as it was put there, and said to be doubtful where a
+/// track holding its cues would be turned down or cut.
+#[test]
+fn a_subtitle_file_is_held_to_its_recording_and_what_is_doubtful_noted() {
+    let srt = |cues: &[(&str, &str)]| {
+        let mut out = String::new();
+        for (i, (span, text)) in cues.iter().enumerate() {
+            out += &format!("{}\n{span}\n{text}\n\n", i + 1);
+        }
+        out.into_bytes()
+    };
+    let read = |cues: &[(&str, &str)], of: &Subtitles| {
+        let r = read_subtitle_file(&srt(cues), "talk.srt", None, of).unwrap();
+        let warned: Vec<(String, usize)> = r
+            .notes
+            .warnings
+            .iter()
+            .map(|w| (w.kind.clone(), w.count))
+            .collect();
+        let last = r.elements.last().unwrap().time_span().unwrap();
+        (r.elements.len(), last.end_ms, warned)
+    };
+    let of = lasting(600_000);
+    let full = ("00:00:01,000 --> 00:09:00,000", "It is all here.");
+    assert_eq!(read(&[full], &of), (1, 540_000, vec![]));
+    // One cue of two seconds in ten minutes.
+    let one = [("00:00:01,000 --> 00:00:03,000", "Hello.")];
+    let partial = (PARTIAL_SUBTITLES.to_string(), 1);
+    assert_eq!(read(&one, &of), (1, 3_000, vec![partial]));
+    // A cue as if from another film, and one running past the end.
+    let past = [
+        full,
+        ("00:09:30,000 --> 00:12:00,000", "- The end."),
+        ("01:40:00,000 --> 01:40:02,000", "- Elsewhere."),
+    ];
+    assert_eq!(
+        read(&past, &of),
+        (
+            2,
+            600_000,
+            vec![
+                (CLAMPED_TO_DURATION.to_string(), 1),
+                (PAST_DURATION.to_string(), 1)
+            ]
+        )
+    );
+    // None of its cues within the recording: no subtitles of it.
+    let elsewhere = srt(&past[2..]);
+    let e = read_subtitle_file(&elsewhere, "talk.srt", None, &of).unwrap_err();
+    assert!(e.to_string().contains("no cue within the recording"), "{e}");
+    // The speech's language not declared, as of a track.
+    let unknown = Subtitles {
+        audio_language: None,
+        ..of
+    };
+    let warned = vec![(SPEECH_LANGUAGE_UNKNOWN.to_string(), 1)];
+    assert_eq!(read(&[full], &unknown), (1, 540_000, warned));
+}
+
 #[test]
 fn a_subtitle_file_is_read_as_a_transcript_and_named_in_the_reading() {
     let vtt = fixture("subtitles/speech.vtt");
     let said = sidecar_name("talk", "talk.en.vtt");
-    let r = read_subtitle_file(&vtt, "talk.en.vtt", said.as_ref(), Some(2000)).unwrap();
+    let r = read_subtitle_file(&vtt, "talk.en.vtt", said.as_ref(), &lasting(2000)).unwrap();
     assert_eq!(r.elements.len(), 2);
     assert_eq!(r.elements[0].text, "Ada Park: Good morning.");
     // Read by the transcript reader, its provenance its own.
@@ -574,7 +643,7 @@ fn a_subtitle_file_is_read_as_a_transcript_and_named_in_the_reading() {
     // A file and a track of the same cues give the same turns: a dash
     // opening a line is another voice in both.
     let srt = fixture("subtitles/speech.srt");
-    let from_file = read_subtitle_file(&srt, "talk.srt", None, Some(2000)).unwrap();
+    let from_file = read_subtitle_file(&srt, "talk.srt", None, &lasting(2000)).unwrap();
     let s = subtitles(&fixture("subs.mkv"));
     let from_track = read_track(&s, 0).unwrap();
     let said = |r: &Reading| {
@@ -587,7 +656,7 @@ fn a_subtitle_file_is_read_as_a_transcript_and_named_in_the_reading() {
     assert_eq!(said(&from_file).len(), 3);
     assert_eq!(from_file.elements[1].provenance, "srt");
     assert!(matches!(
-        read_subtitle_file(b"not subtitles", "x.srt", None, None),
+        read_subtitle_file(b"not subtitles", "x.srt", None, &Subtitles::default()),
         Err(MediaError::Subtitles(_))
     ));
 }

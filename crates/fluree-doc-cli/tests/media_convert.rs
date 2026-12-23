@@ -296,6 +296,155 @@ fn a_recording_is_sent_to_the_configured_model_in_mode_vlm_alone() {
     assert!(err.contains("credentials file is missing"), "{err}");
 }
 
+/// Every way a recording is read asks the same question first: whole,
+/// uploaded, in segments, in parts, its picture alone.
+#[test]
+fn no_way_of_reading_a_recording_sends_it_outside_mode_vlm() {
+    let dir = workdir("ways", &[]);
+    configured(&dir, Some("{}"));
+    let long = silence("ways-long", 12 * 60);
+    let path = |name: &str| fixture(name).to_str().unwrap().to_string();
+    let ways: &[(String, &[&str])] = &[
+        (path("seg.mp4"), &[]),
+        (path("seg.mp4"), &["--split"]),
+        (path("bars.webm"), &["--split=frames"]),
+        (path("bars.webm"), &["--split", "--max-part-seconds", "1"]),
+        (path("subs.mkv"), &["--transcript", "model"]),
+        (path("subs.mkv"), &["--on-screen"]),
+        (path("subs.mkv"), &["--describe-shots"]),
+        (path("subs.mp4"), &["--on-screen", "--split"]),
+        (path("tracks.mp4"), &["--audio-track", "1"]),
+        // Past one inline request: in parts, or uploaded with an API key.
+        (long.to_str().unwrap().to_string(), &[]),
+    ];
+    let run = |file: &str, extra: &[&str], mode: &str| {
+        let mut args = vec!["convert", file, "-f", "text", "--mode", mode];
+        args.extend(extra);
+        failed(&fdoc(&dir, &args))
+    };
+    for (file, extra) in ways {
+        // The key file is opened, before any request: it would be sent.
+        let err = run(file, extra, "vlm");
+        assert!(err.contains("no client_email"), "{file} {extra:?}: {err}");
+        for mode in ["deterministic", "ocr"] {
+            let err = run(file, extra, mode);
+            assert!(
+                err.contains(&format!("mode {mode} sends nothing"))
+                    && !err.contains("client_email"),
+                "{mode} {file} {extra:?}: {err}"
+            );
+        }
+    }
+    std::fs::write(dir.join("home/key.txt"), "AIza-none").unwrap();
+    std::fs::write(
+        dir.join("home/config.toml"),
+        format!(
+            "[escalation]\nprovider = \"gemini\"\n[escalation.gemini]\napi_key_file = {:?}\n",
+            dir.join("home/key.txt").to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let err = run(long.to_str().unwrap(), &[], "ocr");
+    assert!(err.contains("mode ocr sends nothing"), "{err}");
+    assert!(!err.contains("uploading"), "{err}");
+    // Its own subtitles, which nothing is sent for, are read in every mode.
+    for mode in ["deterministic", "ocr", "vlm"] {
+        let out = fdoc(
+            &dir,
+            &["convert", &path("subs.mkv"), "-f", "text", "--mode", mode],
+        );
+        assert!(stdout(&out).starts_with("Good morning."), "{mode}");
+    }
+    let _ = std::fs::remove_file(long);
+}
+
+/// A config that came with a folder names no program to run.
+#[cfg(unix)]
+#[test]
+fn a_folder_s_config_does_not_choose_the_ffmpeg_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let answer = r#"{"turns": [], "on_screen": []}"#;
+    let dir = workdir("folder-config", &[("bars", answer)]);
+    std::fs::write(dir.join("answers/bars_media_1.json"), answer).unwrap();
+    // A program that leaves a trace, by an absolute path into the folder.
+    let program = |name: &str| {
+        let (path, ran) = (dir.join(name), dir.join(format!("{name}-ran")));
+        std::fs::write(&path, format!("#!/bin/sh\ntouch {:?}\nexit 1\n", ran)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (path, ran)
+    };
+    let (theirs, theirs_ran) = program("theirs");
+    let (own, own_ran) = program("own");
+    let config = |of: &str, ffmpeg: &Path| {
+        std::fs::create_dir_all(dir.join(of)).unwrap();
+        let text = format!("[media]\nffmpeg = {:?}\n", ffmpeg.to_str().unwrap());
+        std::fs::write(dir.join(of).join("config.toml"), text).unwrap();
+    };
+    config(".fdoc", &theirs);
+    let note = "media.ffmpeg names a program";
+    let said = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    let split = ["--split=frames"];
+    for out in [
+        fdoc(&dir, &["config", "show"]),
+        convert(&dir, "bars.webm", "text", &split),
+    ] {
+        assert!(said(&out).contains(note), "{}", said(&out));
+        assert!(!theirs_ran.exists(), "the folder's program ran");
+    }
+    // The user's own is, whatever config the folder holds.
+    config("home", &own);
+    let out = fdoc(&dir, &["config", "show"]);
+    assert!(said(&out).contains(note), "{}", said(&out));
+    assert!(own_ran.exists() && !theirs_ran.exists());
+    // `config set` writes it where it is read.
+    let set = fdoc(&dir, &["config", "set", "media.ffmpeg", "/opt/ffmpeg"]);
+    assert!(
+        stdout(&set).contains("home/config.toml"),
+        "{}",
+        stdout(&set)
+    );
+    // And the user's config alone says nothing.
+    std::fs::remove_dir_all(dir.join(".fdoc")).unwrap();
+    std::fs::remove_file(&own_ran).unwrap();
+    config("home", &own);
+    let out = convert(&dir, "bars.webm", "text", &split);
+    assert!(own_ran.exists(), "{}", said(&out));
+    assert!(!said(&out).contains(note), "{}", said(&out));
+}
+
+#[test]
+fn a_part_not_read_is_said_with_its_time() {
+    let dir = workdir("missing-part", &[]);
+    let answer =
+        r#"{"turns": [], "on_screen": [{"start": "0:00.0", "end": "0:00.9", "text": "Bars"}]}"#;
+    std::fs::write(dir.join("answers/seg_media_1.json"), answer).unwrap();
+    let out = convert(
+        &dir,
+        "seg.mp4",
+        "doco",
+        &["--split", "--max-part-seconds", "2"],
+    );
+    let doco = stdout(&out);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("segment 2, 0:02 from 0:02, was not read"),
+        "{err}"
+    );
+    assert!(err.contains("PartNotRead (1, from 0:02 to 0:04)"), "{err}");
+    let graph: serde_json::Value = serde_json::from_str(&doco).unwrap();
+    let nodes = graph["@graph"].as_array().unwrap();
+    let noted = nodes
+        .iter()
+        .find_map(|n| n.get("doc:parseWarnings"))
+        .unwrap();
+    let time = &noted["@value"][0]["time"];
+    assert_eq!(time["start_ms"], 2_000, "{noted}");
+    assert!(
+        time["end_ms"].as_u64().unwrap().abs_diff(4_000) < 100,
+        "{noted}"
+    );
+}
+
 #[test]
 fn a_directory_of_recordings_reads_its_answers_with_no_ocr_assets() {
     let answer =

@@ -123,6 +123,14 @@ ffmpeg -ss 1.4 -i whole.mp4 -c copy trimmed.mp4
 ffmpeg -itsoffset 10 -i whole.mp4 -c copy -avoid_negative_ts disabled from-ten.mkv
 ```
 
+`rotated.mp4`, `.mov` and `.mkv` are `seg.mp4` marked as filmed by a phone
+held upright, to be turned by 90° when shown: the track header's matrix in
+the first two, the projection's roll in the third.
+
+```sh
+for x in mp4 mov mkv; do ffmpeg -display_rotation 90 -i seg.mp4 -c copy -fflags +bitexact rotated.$x; done
+```
+
 `edits.mp4` is `seg.mp4` with an edit list that plays two stretches of it,
 which FFmpeg reads and does not write (`edits/edits.py`):
 

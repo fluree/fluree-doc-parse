@@ -198,7 +198,7 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     assert!(text.contains("\"file\": \"talk.en.srt\""), "{text}");
     // Converting the directory reads it with its recording, not alone.
     let (text, err) = ok(&fdoc(&dir, &["convert", "talks", "-f", "text"]));
-    assert!(err.contains("holds subtitles of"), "{err}");
+    assert!(!err.contains("left out"), "{err}");
     // Read as its track would be: a dash opening a line is another voice,
     // where `fdoc convert talk.en.srt` alone keeps it as written.
     assert_eq!(text.trim(), "Good morning.\n\nMorning.\n\nReady?", "{err}");
@@ -206,6 +206,79 @@ fn a_subtitle_file_given_or_beside_the_recording_is_read() {
     std::fs::rename(rec.join("talk.en.srt"), rec.join("talk.en.forced.srt")).unwrap();
     let err = failed(&convert(&dir, &rec.join("talk.webm"), &[]));
     assert!(err.contains("multimodal model"), "{err}");
+}
+
+/// Of the files named for a recording one is read: the others are in no
+/// output, and said so, not taken for read.
+#[test]
+fn the_translations_beside_a_recording_are_said_left_out_and_counted() {
+    let dir = workdir("translations", &[]);
+    let rec = dir.join("talks");
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::copy(fixture("subs.webm"), rec.join("talk.webm")).unwrap();
+    for lang in ["en", "fr", "de"] {
+        std::fs::copy(
+            fixture("subtitles/speech.srt"),
+            rec.join(format!("talk.{lang}.srt")),
+        )
+        .unwrap();
+    }
+    std::fs::write(rec.join("notes.txt"), "Notes.").unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["convert", "talks", "-f", "text", "--out-dir", "out"];
+        args.extend(extra);
+        ok(&fdoc(&dir, &args)).1
+    };
+    let err = run(&["--audio-language", "en"]);
+    assert!(err.contains("talk.en.srt, beside it"), "{err}");
+    let left: Vec<&str> = err.lines().filter(|l| l.contains("is left out")).collect();
+    assert_eq!(left.len(), 2, "{err}");
+    assert!(left[0].contains("talk.de.srt") && left[1].contains("talk.fr.srt"));
+    assert!(
+        err.contains("converted 2/2 files, 2 subtitle file(s) left out"),
+        "{err}"
+    );
+    // One left out is read when it is asked for.
+    let (_, err) = ok(&convert(
+        &dir,
+        &rec.join("talk.webm"),
+        &["--subtitles", rec.join("talk.fr.srt").to_str().unwrap()],
+    ));
+    assert!(err.contains("talk.fr.srt, given"), "{err}");
+    // Every file read, nothing is said to be left out.
+    for lang in ["fr", "de"] {
+        std::fs::remove_file(rec.join(format!("talk.{lang}.srt"))).unwrap();
+    }
+    let err = run(&["--audio-language", "en"]);
+    assert!(
+        err.contains("converted 2/2 files ->") && !err.contains("left out"),
+        "{err}"
+    );
+}
+
+/// A subtitle file is read as it was put there, and what makes it doubtful
+/// is said; one of another recording is not read as this one's.
+#[test]
+fn a_doubtful_subtitle_file_is_said_to_be() {
+    let dir = workdir("doubtful", &[]);
+    // Two minutes and more: a cue of a second is under 2 % of it.
+    std::fs::copy(fixture("sparse-h264.mp4"), dir.join("talk.mp4")).unwrap();
+    let talk = dir.join("talk.mp4");
+    let srt = |text: &str| std::fs::write(dir.join("talk.fr.srt"), text).unwrap();
+    srt("1\n00:00:01,000 --> 00:00:02,000\nBonjour.\n\n\
+         2\n01:40:00,000 --> 01:40:02,000\nAilleurs.\n");
+    let (text, err) = ok(&convert(&dir, &talk, &["-f", "text"]));
+    assert_eq!(text.trim(), "Bonjour.", "{err}");
+    assert!(err.contains("PartialSubtitles (1)"), "{err}");
+    assert!(err.contains("PastDuration (1)"), "{err}");
+    let (doco, _) = ok(&convert(&dir, &talk, &["-q", "-f", "doco"]));
+    assert!(doco.contains("\"kind\": \"PartialSubtitles\""), "{doco}");
+    srt("1\n01:40:00,000 --> 01:40:02,000\nAilleurs.\n");
+    let err = failed(&convert(&dir, &talk, &[]));
+    assert!(
+        err.contains("no cue within the recording; not read as its subtitles"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -321,7 +394,14 @@ fn on_screen_by_frames_reads_the_frames_alone_with_no_model() {
     if !ffmpeg() {
         return;
     }
-    let frames = ["--on-screen", "--split=frames", "-f", "doco"];
+    let frames = [
+        "--on-screen",
+        "--split=frames",
+        "--audio-language",
+        "en",
+        "-f",
+        "doco",
+    ];
     let (doco, err) = ok(&convert(&dir, &dir.join("bars.webm"), &frames));
     assert!(!err.contains("warning"), "{err}");
     assert!(err.contains("its sound is not sent"), "{err}");

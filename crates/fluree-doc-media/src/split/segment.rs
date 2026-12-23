@@ -512,6 +512,7 @@ fn write(
                 delay: 0,
                 width: v.width,
                 height: v.height,
+                matrix: v.matrix,
             };
             let mut tracks = vec![video];
             if let (Some(a), Some(aentry)) = (a, aentry.as_deref()) {
@@ -553,6 +554,7 @@ fn write(
                     delay: late,
                     width: 0,
                     height: 0,
+                    matrix: None,
                 });
             }
             let out = match target {

@@ -188,7 +188,7 @@ ffmpeg_max_memory = 2048
 
 | key | means |
 |---|---|
-| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs: name one you trust |
+| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs, so it is read from your own config alone (2 and 3 [above](#where-the-config-lives)): a project's `.fdoc/config.toml` may have come with the folder, and one it names is not run, with a note saying so. `fdoc config set media.ffmpeg` writes it to your own |
 | `ffmpeg_timeout_seconds` | the longest one run is waited for (default 3600) |
 | `ffmpeg_max_memory` | the memory one run may take, in MiB (default 2048): enforced by the system on Linux and Windows, looked at ten times a second on macOS |
 
