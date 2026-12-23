@@ -158,8 +158,8 @@ at once may take (`memory`, 8 GiB by default, counted at
 (`notices`; nobody by default). `OarEngine::memory_held` says what the passes
 being read hold now.
 
-A bare image (PNG, JPEG, TIFF) is one call, decoded upright and laid out as a
-scanned page:
+A bare image (PNG, JPEG, TIFF, GIF, BMP, WebP) is one call, decoded upright
+and laid out as a scanned page:
 
 ```rust
 let read = fluree_doc_image::elements(&bytes, &engine)?;

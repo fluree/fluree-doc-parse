@@ -14,16 +14,20 @@
 //! way, one image at a time.
 //!
 //! Only the first page of a multi-page TIFF is read; [`Decoded::more_pages`]
-//! says whether there were more, and [`header`] how many.
+//! says whether there were more, and [`header`] how many. Of an animated
+//! GIF, the first frame is read: the others are moments of one picture, not
+//! pages, and are not counted.
 //!
 //! Some TIFF codings are not read: CCITT Group 3 fax (Group 4 is), YCbCr and
-//! CIELab colour. Such a file is refused with the decoder's error.
+//! CIELab colour. Such a file is refused with the decoder's error. So is an
+//! animated WebP ([`is_animated_webp`]).
 
 use fluree_doc_model::budget::{Budget, TooLarge};
+use fluree_doc_pdf::image::Format;
 use fluree_doc_pdf::ocr::{self, Crop, Injected};
 use fluree_doc_pdf::Document;
 use fluree_doc_vision::{Layout, OcrEngine, Pixels};
-use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageReader};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
 /// An image decoded upright.
@@ -66,15 +70,20 @@ pub struct Header {
 /// What [`decode`] holds at once, under this cap and [`MAX_DECODED_BYTES`]:
 /// the image as stored (at most 512 MiB), its eight-bit copy where it is
 /// stored deeper, and a second copy while a quarter turn by its EXIF
-/// orientation is made. The worst case is an 8-bit RGBA image at the cap
-/// turned a quarter: about 1 GB (985 MiB measured). Unturned, or grey, it
-/// is half that or less. An OCR engine reading it adds an RGB copy (384 MB
+/// orientation is made. An 8-bit RGBA image at the cap turned a quarter
+/// takes about 1 GB (985 MiB measured); unturned, or grey, half that or
+/// less. The worst case is a GIF at the cap whose frame does not span its
+/// screen's width: the frame is read into RGBA of its own beside the
+/// screen's, its indices beside both, nine bytes a pixel, about 1.15 GB
+/// (9.0 bytes a pixel measured at 64 million). An OCR engine reading it adds an RGB copy (384 MB
 /// at the cap) once the turn is done, and its own working memory.
 pub const MAX_PIXELS: u64 = fluree_doc_model::budget::scaled(128_000_000);
 
 /// The most bytes the decoder may produce, in the image's own colour type:
 /// an 8-bit image keeps all of [`MAX_PIXELS`], one stored wider gets fewer
-/// pixels (64 Mi for 16-bit RGBA). Scaled as it is.
+/// pixels (64 Mi for 16-bit RGBA). A WebP is counted with what its decoder
+/// holds beside it ([`held_to_decode`]): 76 million pixels, 67 with
+/// transparency. Scaled as it is.
 const MAX_DECODED_BYTES: u64 = fluree_doc_model::budget::scaled(512 << 20);
 
 /// The longest side an image may have to be decoded, in pixels: what bounds
@@ -91,48 +100,102 @@ const PNG_CHUNK_BUDGET: u64 = 16 << 20;
 
 /// The decoder for `bytes` and its format; with `capped`, refused beyond
 /// [`MAX_PIXELS`], for a caller about to decode.
-fn decoder(
-    bytes: &[u8],
-    capped: bool,
-) -> Result<(impl ImageDecoder + '_, Option<image::ImageFormat>), String> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    // A BigTIFF, whose signature the format guess does not know; the TIFF
-    // decoder reads it.
-    if is_big_tiff(bytes) {
-        reader.set_format(image::ImageFormat::Tiff);
+fn decoder(bytes: &[u8], capped: bool) -> Result<(impl ImageDecoder + '_, Format), String> {
+    // The formats read are those [`Format`] names. The `image` crate a build
+    // links may decode more (an OCR engine's dependencies turn on all of
+    // them), and each is one more decoder to trust with untrusted bytes.
+    let Some(format) = Format::sniff(bytes) else {
+        return Err("not a PNG, JPEG, TIFF, GIF, BMP or WebP image".into());
+    };
+    if is_animated_webp(bytes) {
+        return Err("an animated WebP image: only a still one is read".into());
     }
-    let format = reader.format();
-    // The formats this crate reads. The `image` crate a build links may
-    // decode more (an OCR engine's dependencies turn on all of them), and
-    // each is one more decoder to trust with untrusted bytes.
-    use image::ImageFormat::{Jpeg, Png, Tiff};
-    if !matches!(format, Some(Png | Jpeg | Tiff)) {
-        return Err(match format {
-            Some(f) => format!("a {f:?} image: only PNG, JPEG and TIFF are read"),
-            None => "not an image: only PNG, JPEG and TIFF are read".into(),
-        });
-    }
+    let mut reader = ImageReader::with_format(
+        Cursor::new(bytes),
+        match format {
+            Format::Png => ImageFormat::Png,
+            Format::Jpeg => ImageFormat::Jpeg,
+            Format::Tiff => ImageFormat::Tiff,
+            Format::Gif => ImageFormat::Gif,
+            Format::Bmp => ImageFormat::Bmp,
+            Format::WebP => ImageFormat::WebP,
+        },
+    );
     // One number, two budgets: the TIFF and JPEG decoders bound their
     // buffers by it, while the PNG decoder bounds its chunks by it, inflated
     // as the header is read, before anything here can look at the size.
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(match format {
-        Some(Png) => PNG_CHUNK_BUDGET,
+        Format::Png => PNG_CHUNK_BUDGET,
         _ => MAX_DECODED_BYTES,
     });
-    reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
+    let held = decoder.total_bytes();
+    match format {
+        // A frame is decoded apart from the screen it is laid on. One of
+        // more pixels than the screen, which is all a caller is told of, is
+        // refused.
+        Format::Gif => {
+            limits.max_alloc = Some(held);
+            decoder.set_limits(limits).map_err(|e| e.to_string())?;
+        }
+        Format::WebP if lossy_webp_size(bytes).is_some_and(|size| size != (w, h)) => {
+            return Err("the WebP image is not of the size its header states".into());
+        }
+        _ => {}
+    }
+    let held = held_to_decode(format, (w, h), held);
     if capped {
-        decodable(w, h, decoder.total_bytes())?;
+        decodable(w, h, held)?;
     }
     Ok((decoder, format))
 }
 
-/// Whether an image of `w` × `h` pixels, `bytes` once decoded in its own
-/// colour type, may be decoded: within [`MAX_PIXELS`], [`MAX_SIDE`] and
+/// The bytes held at once to decode an image of `w` × `h` pixels in
+/// `format`, `output` of them the image decoded. A WebP's decoder works in
+/// a buffer of its own beside it, of four bytes a pixel at most: an opaque
+/// lossless image is decoded as RGBA and copied out as RGB (seven bytes a
+/// pixel held in all), a lossy one's colour planes and its transparency
+/// take less. The other decoders write into the image itself.
+fn held_to_decode(format: Format, (w, h): (u32, u32), output: u64) -> u64 {
+    match format {
+        Format::WebP => output.saturating_add(u64::from(w) * u64::from(h) * 4),
+        _ => output,
+    }
+}
+
+/// Whether a WebP says it is animated (the flag of its extended header).
+/// None is read: the decoder trusts the size of an animation's frame, and
+/// panics on one that lies about it.
+fn is_animated_webp(b: &[u8]) -> bool {
+    b.get(8..16) == Some(b"WEBPVP8X") && b.get(20).is_some_and(|flags| flags & 2 != 0)
+}
+
+/// The size a lossy WebP's own frame states, which the decoder compares to
+/// the file's only once it has decoded it: a few hundred bytes can state
+/// one pixel for a frame of 268 million.
+fn lossy_webp_size(b: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 12usize;
+    loop {
+        let body = at.checked_add(8)?;
+        let head = b.get(at..body)?;
+        if head.starts_with(b"VP8 ") {
+            let side = |at| {
+                Some(u32::from(u16::from_le_bytes(
+                    b.get(at..at + 2)?.try_into().ok()?,
+                )))
+            };
+            return Some((side(body + 6)? & 0x3FFF, side(body + 8)? & 0x3FFF));
+        }
+        let size = u32::from_le_bytes(head[4..].try_into().ok()?) as usize;
+        at = body.checked_add(size)?.checked_add(size & 1)?;
+    }
+}
+
+/// Whether an image of `w` × `h` pixels, `bytes` held to decode it in its
+/// own colour type, may be decoded: within [`MAX_PIXELS`], [`MAX_SIDE`] and
 /// [`MAX_DECODED_BYTES`].
 fn decodable(w: u32, h: u32, bytes: u64) -> Result<(), String> {
     if w.max(h) > MAX_SIDE {
@@ -155,7 +218,8 @@ fn decodable(w: u32, h: u32, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Decode a PNG, JPEG or TIFF, turned upright by its EXIF orientation.
+/// Decode an image of a format [`Format`] names, turned upright by its EXIF
+/// orientation.
 /// Refused, before anything is allocated, beyond [`MAX_PIXELS`].
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     let (decoder, format) = decoder(bytes, true)?;
@@ -168,6 +232,9 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     // Eight bits a channel before it is turned, so a quarter turn copies the
     // smaller image.
     let mut img = eight_bit(DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?);
+    if format == Format::Bmp {
+        img = opaque_if_unset(img);
+    }
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
@@ -179,14 +246,27 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
         other => (Layout::Rgba8, other.into_rgba8().into_raw()),
     };
     let pixels = Pixels::new(w, h, layout, data).ok_or("the image is empty")?;
-    let more_pages = format == Some(image::ImageFormat::Tiff) && tiff_pages(bytes) > 1;
-    let truncated = format == Some(image::ImageFormat::Jpeg) && !jpeg_is_whole(bytes);
+    let more_pages = format == Format::Tiff && tiff_pages(bytes) > 1;
+    let truncated = format == Format::Jpeg && !jpeg_is_whole(bytes);
     Ok(Decoded {
         pixels,
         bitonal,
         more_pages,
         truncated,
     })
+}
+
+/// A bitmap whose alpha is zero throughout as the opaque picture it is: many
+/// writers fill a 32-bit bitmap's fourth byte with nothing, and a header
+/// that names an alpha mask over it would have the picture all transparent,
+/// a blank page. Browsers show it opaque.
+fn opaque_if_unset(img: DynamicImage) -> DynamicImage {
+    match img {
+        DynamicImage::ImageRgba8(rgba) if rgba.pixels().all(|p| p.0[3] == 0) => {
+            DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).into_rgb8())
+        }
+        other => other,
+    }
 }
 
 /// `img` in the layout it holds, eight bits a channel: grey stays one byte a
@@ -215,7 +295,7 @@ pub fn header(bytes: &[u8]) -> Result<Header, String> {
         Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => (h, w),
         _ => (w, h),
     };
-    let pages = if format == Some(image::ImageFormat::Tiff) {
+    let pages = if format == Format::Tiff {
         tiff_pages(bytes).max(1)
     } else {
         1
@@ -233,16 +313,95 @@ pub fn upright_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     header(bytes).map(|h| (h.width, h.height))
 }
 
+/// Whether [`decode`] would take `bytes` on: refused, as it refuses them,
+/// beyond [`MAX_PIXELS`], [`MAX_SIDE`] or the bytes a decode may produce,
+/// from the header alone. For a caller that charges a decode before it
+/// makes it, so an image no decode may hold is refused for what it is, not
+/// for the memory charged for it.
+pub fn may_decode(bytes: &[u8]) -> Result<(), String> {
+    decoder(bytes, true).map(|_| ())
+}
+
+/// The most pixels of an image that one pixel of it [`reduced`] may cover.
+/// `image`'s box filter sums them in 32 bits, up to 255 each, so past some
+/// 16.8 million a sum overflows: a white image reduced to one pixel came
+/// out nearly black (in a build with overflow checks, it panics).
+const MOST_COVERED: u64 = 16_000_000;
+
+/// The most pixels of `from` (one side of an image) that one of the `to`
+/// it is reduced to covers, as [`reduced`] reduces it: the box's side
+/// rounded up, and one more for the rounding of its edges in floats.
+fn covered(from: u32, to: u32) -> u64 {
+    u64::from(from.div_ceil(to.max(1))) + 1
+}
+
+/// The size an image of `w` × `h` pixels is reduced to so it holds no
+/// more than `most` pixels, its sides in the same ratio, rounded down, a
+/// pixel at least each: `(w, h)` where it already does. A side that would
+/// come to less than a pixel is one, and the other takes what `most` leaves
+/// it. However few `most` is, no pixel of the size given covers more than
+/// [`reduced`] can average (some 16 million of the image): past that, it
+/// is given more pixels than `most`.
+pub fn fitted_size(w: u32, h: u32, most: u64) -> (u32, u32) {
+    let pixels = u64::from(w) * u64::from(h);
+    let mut most = most.max(1);
+    loop {
+        if pixels <= most {
+            return (w, h);
+        }
+        let (fw, fh) = fitted_within(w, h, most);
+        if covered(w, fw) * covered(h, fh) <= MOST_COVERED {
+            return (fw, fh);
+        }
+        most = most.saturating_mul(2);
+    }
+}
+
+/// [`fitted_size`] for `w` × `h` pixels, more than `most`, `most` one at
+/// least, whatever each pixel covers.
+fn fitted_within(w: u32, h: u32, most: u64) -> (u32, u32) {
+    let pixels = u64::from(w) * u64::from(h);
+    let ratio = (most as f64 / pixels as f64).sqrt();
+    let side = |n: u32| ((f64::from(n) * ratio).floor() as u32).clamp(1, n);
+    let (mut fw, mut fh) = (side(w), side(h));
+    // Within a pixel of the ratio, float rounding can still overshoot; and
+    // a side held to one pixel leaves the other all of `most`.
+    let cap = |n: u32, other: u32| n.min(u32::try_from(most / u64::from(other)).unwrap_or(n));
+    fw = cap(fw, fh).max(1);
+    fh = cap(fh, fw).max(1);
+    (fw, fh)
+}
+
+/// `pixels` reduced to `width` × `height`, each pixel the average of the
+/// area of the image it covers (`image`'s `thumbnail`): a box filter, fair
+/// to text when the image is shrunk, as nearest-neighbour is not. Holds
+/// nothing but what it gives beside `pixels`. Averaged as stored, so an
+/// image with transparency is best laid over its background first. `None`
+/// where `pixels` does not hold the pixels its size and layout say, or
+/// where a pixel of `width` × `height` would cover more of them than can
+/// be averaged ([`fitted_size`] gives none such).
+pub fn reduced(pixels: &Pixels, width: u32, height: u32) -> Option<Pixels> {
+    use image::{ImageBuffer, Luma, Pixel, Rgb, Rgba};
+    if covered(pixels.width, width) * covered(pixels.height, height) > MOST_COVERED {
+        return None;
+    }
+    fn fit<P: Pixel<Subpixel = u8> + 'static>(p: &Pixels, w: u32, h: u32) -> Option<Vec<u8>> {
+        let view = ImageBuffer::<P, &[u8]>::from_raw(p.width, p.height, &p.data[..])?;
+        Some(image::imageops::thumbnail(&view, w, h).into_raw())
+    }
+    let data = match pixels.layout {
+        Layout::Luma8 => fit::<Luma<u8>>(pixels, width, height),
+        Layout::Rgb8 => fit::<Rgb<u8>>(pixels, width, height),
+        Layout::Rgba8 => fit::<Rgba<u8>>(pixels, width, height),
+    }?;
+    Pixels::new(width, height, pixels.layout, data)
+}
+
 /// One bit per pixel as stored. A PNG decoder states a one-bit image's
 /// colour as the eight bits it expands it to; its header says what is
 /// stored.
 fn is_bitonal(decoder: &impl ImageDecoder, bytes: &[u8]) -> bool {
     decoder.original_color_type() == ExtendedColorType::L1 || png_is_one_bit(bytes)
-}
-
-/// A BigTIFF's signature: version 43 where a classic TIFF has 42.
-pub fn is_big_tiff(b: &[u8]) -> bool {
-    b.starts_with(b"II+\0") || b.starts_with(b"MM\0+")
 }
 
 /// Whether a JPEG reaches its end-of-image marker, walked to from its first
@@ -621,8 +780,8 @@ pub struct PlacedRead {
     pub read: Vec<(String, Vec<fluree_doc_model::Element>)>,
     /// The images not read, as `doc:unreadImages` lists them, once for each
     /// figure drawing them, with why: `Missing` (not in the file),
-    /// `UnsupportedFormat` (not a PNG, JPEG or TIFF: a drawing kept as EMF or
-    /// WMF, a GIF), `PastAllowance` (past what one document may have read,
+    /// `UnsupportedFormat` (no [`Format`]: a drawing kept as EMF or WMF),
+    /// `PastAllowance` (past what one document may have read,
     /// [`fluree_doc_model::Allowance::DOCUMENT`]), `PastMemoryLimit` (what its
     /// reading makes past what is left of the document's budget,
     /// [`ImageElements::past_budget`]), `Failed` (its bytes or its
@@ -682,18 +841,17 @@ pub fn read_placed(
         }
         fn pixels(&mut self, image: &[u8]) -> Result<u64, String> {
             // A part emptied or cut short failed; it is no drawing.
-            if image.len() < fluree_doc_pdf::image::Format::SNIFFED {
+            if image.len() < Format::SNIFFED {
                 return Err(format!(
                     "its part holds {} byte(s), too few for an image",
                     image.len()
                 ));
             }
-            // A drawing kept as EMF or WMF, or a GIF, is no image OCR
-            // decodes.
+            // A drawing kept as EMF or WMF is no image OCR decodes.
             header(image)
                 .map(|h| u64::from(h.width) * u64::from(h.height))
                 .inspect_err(|_| {
-                    if fluree_doc_pdf::image::Format::sniff(image).is_none() {
+                    if Format::sniff(image).is_none() {
                         self.unsupported.insert(self.current.clone());
                     }
                 })
@@ -872,6 +1030,61 @@ pub fn place_after_figures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_fitted_to_the_pixels_given_in_its_own_ratio() {
+        // Within them, as it is.
+        assert_eq!(fitted_size(20, 10, 200), (20, 10));
+        // Past them, both sides by the same ratio, rounded down.
+        assert_eq!(fitted_size(400, 100, 200), (28, 7));
+        assert_eq!(fitted_size(12_000, 9_000, 64_000_000), (9_237, 6_928));
+        // A side that would be under a pixel is one; the other takes the rest.
+        assert_eq!(fitted_size(65_535, 1, 200), (200, 1));
+        assert_eq!(fitted_size(1, 65_535, 200), (1, 200));
+        for (w, h, most) in [(65_535, 65_535, 64_000_000), (3, 3, 1), (7, 5, 0)] {
+            let (fw, fh) = fitted_size(w, h, most);
+            assert!(
+                u64::from(fw) * u64::from(fh) <= most.max(1),
+                "{w} {h} {most}"
+            );
+            assert!(fw >= 1 && fh >= 1);
+        }
+    }
+
+    #[test]
+    fn no_pixel_of_an_image_reduced_covers_more_than_can_be_averaged() {
+        // 4,200 × 4,200 white pixels, 17.6 million: summed into one pixel,
+        // past what 32 bits hold.
+        let side = 4_200;
+        let white =
+            Pixels::new(side, side, Layout::Luma8, vec![255; (side * side) as usize]).unwrap();
+        // Asked for one pixel, it is given more, none covering more than
+        // can be averaged; and reduced to them, white stays white.
+        let (fw, fh) = fitted_size(side, side, 1);
+        assert!((fw, fh) > (1, 1), "{fw} × {fh}");
+        assert!(covered(side, fw) * covered(side, fh) <= MOST_COVERED);
+        let small = reduced(&white, fw, fh).unwrap();
+        assert!(small.data.iter().all(|&v| v == 255));
+        // Asked to cover them all with one pixel, `reduced` declines.
+        assert!(reduced(&white, 1, 1).is_none());
+        // Where one pixel can cover them all, `most` is kept to.
+        assert_eq!(fitted_size(3_000, 3_000, 1), (1, 1));
+    }
+
+    #[test]
+    fn an_image_reduced_averages_the_area_each_pixel_covers() {
+        // Two dark columns and two light ones, halved: one of each.
+        let grey = Pixels::new(4, 2, Layout::Luma8, vec![0, 0, 200, 200, 0, 0, 200, 200]).unwrap();
+        let half = reduced(&grey, 2, 1).unwrap();
+        assert_eq!((half.width, half.height, half.data), (2, 1, vec![0, 200]));
+        // Alternating columns, halved: their average.
+        let rgb = Pixels::new(2, 1, Layout::Rgb8, vec![0, 0, 0, 200, 100, 50]).unwrap();
+        assert_eq!(reduced(&rgb, 1, 1).unwrap().data, vec![100, 50, 25]);
+        // Pixels that do not hold their size are not reduced.
+        let mut short = grey.clone();
+        short.data.pop();
+        assert!(reduced(&short, 2, 1).is_none());
+    }
     use fluree_doc_vision::{Coords, OcrWord, WordReading};
 
     /// A PNG of `w` × `h` grey pixels.
@@ -1006,9 +1219,10 @@ mod tests {
 
     #[test]
     fn a_part_too_short_for_any_format_failed() {
-        // Emptied, or cut short within PNG's signature: failed, as the CLI
-        // lists it; a part long enough to tell holds another format.
-        let mut parts = [&b""[..], b"\x89PNG", b"\x01\x00\x00\x00 EMF record"].into_iter();
+        // Emptied, or cut short within the bytes a format is told by: failed,
+        // as the CLI lists it; a part long enough to tell holds another
+        // format.
+        let mut parts = [&b""[..], b"\x89PNG", b"\x01\x00\x00\x00 an EMF record"].into_iter();
         let media = (1..=3)
             .map(|n| fluree_doc_model::Media {
                 figure: format!("figure-0-{n}"),
@@ -1746,7 +1960,6 @@ mod tests {
     #[test]
     fn a_bigtiff_is_read() {
         let t = bigtiff(3);
-        assert!(is_big_tiff(&t));
         let d = decode(&t).unwrap();
         assert_eq!((d.pixels.width, d.pixels.height), (40, 20));
         assert!(d.more_pages);
@@ -1796,15 +2009,264 @@ mod tests {
         assert!(decodable(8192, 8192, 8192 * 8192 * 8).is_ok());
     }
 
+    /// [`png`]'s picture, stored as `format`.
+    fn stored_as(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::load_from_memory(&png(w, h))
+            .unwrap()
+            .write_to(&mut Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
     #[test]
-    fn only_png_jpeg_and_tiff_are_read() {
-        // A bitmap and a GIF, whatever decoders the build links.
-        let bmp = [b"BM".as_slice(), &[0u8; 60]].concat();
-        let gif = [b"GIF89a".as_slice(), &[0u8; 30]].concat();
-        for bytes in [bmp, gif] {
+    fn a_gif_a_bmp_and_a_webp_read_as_a_png_does() {
+        use image::ImageFormat::{Bmp, Gif, WebP};
+        let shown = decode(&png(600, 400)).unwrap().pixels.to_rgb();
+        for format in [Gif, Bmp, WebP] {
+            let bytes = stored_as(format, 600, 400);
+            assert_eq!(upright_size(&bytes), Ok((600, 400)), "{format:?}");
+            let image = decode(&bytes).unwrap();
+            assert!(!image.more_pages && !image.truncated && !image.bitonal);
+            assert_eq!(image.pixels.to_rgb(), shown, "{format:?}");
+            assert!(!elements(&bytes, &TwoLines).unwrap().elements.is_empty());
+        }
+    }
+
+    /// A 32-bit bitmap of `width` by `height`, its header a V5 one that
+    /// names an alpha mask, each pixel `bgra`.
+    fn bitmap_v5(width: u32, height: u32, bgra: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| bgra(x, y))
+            .collect();
+        let mut header = Vec::new();
+        header.extend(124u32.to_le_bytes());
+        header.extend(width.to_le_bytes());
+        header.extend(height.to_le_bytes());
+        header.extend([1, 0, 32, 0]);
+        header.extend(3u32.to_le_bytes()); // BI_BITFIELDS
+        header.extend((pixels.len() as u32).to_le_bytes());
+        header.extend([0; 16]);
+        for mask in [0xFF_0000u32, 0xFF00, 0xFF, 0xFF00_0000] {
+            header.extend(mask.to_le_bytes());
+        }
+        header.extend(b"BGRs");
+        header.resize(124, 0);
+        let mut bmp = b"BM".to_vec();
+        bmp.extend((14 + 124 + pixels.len() as u32).to_le_bytes());
+        bmp.extend([0; 4]);
+        bmp.extend((14u32 + 124).to_le_bytes());
+        bmp.extend(header);
+        bmp.extend(pixels);
+        bmp
+    }
+
+    #[test]
+    fn a_bitmap_whose_alpha_is_unset_is_read_opaque() {
+        // Black bars on white, the fourth byte of each pixel left zero.
+        let bar = |x: u32, _| {
+            if (10..30).contains(&x) {
+                [0, 0, 0, 0]
+            } else {
+                [255, 255, 255, 0]
+            }
+        };
+        let image = decode(&bitmap_v5(60, 40, bar)).unwrap();
+        assert_eq!(image.pixels.layout, Layout::Rgb8);
+        let rgb = image.pixels.to_rgb();
+        assert_eq!(&rgb[..3], [255, 255, 255]);
+        assert_eq!(&rgb[3 * 15..3 * 16], [0, 0, 0]);
+        // Alpha set anywhere is the picture's own, and kept.
+        let some = |x: u32, y: u32| {
+            if (x, y) == (0, 0) {
+                [0, 0, 0, 255]
+            } else {
+                bar(x, y)
+            }
+        };
+        assert_eq!(
+            decode(&bitmap_v5(60, 40, some)).unwrap().pixels.layout,
+            Layout::Rgba8
+        );
+    }
+
+    #[test]
+    fn an_image_cut_short_is_refused_or_read_never_a_panic() {
+        use image::ImageFormat::{Bmp, Gif, WebP};
+        for format in [Gif, Bmp, WebP] {
+            let bytes = stored_as(format, 48, 32);
+            for end in 0..bytes.len() {
+                let _ = header(&bytes[..end]);
+                let _ = decode(&bytes[..end]);
+            }
+            assert!(decode(&bytes[..bytes.len() / 2]).is_err(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn other_formats_are_not_read() {
+        // Whatever decoders the build links: a QOI, an icon, a drawing.
+        for bytes in [
+            &b"qoif\0\0\0\x01\0\0\0\x01\x03\0\0\0\0\0\0\0"[..],
+            &[
+                0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0,
+            ],
+            b"not an image, but words",
+        ] {
+            let e = decode(bytes).unwrap_err();
+            assert!(e.contains("not a PNG, JPEG, TIFF, GIF, BMP or WebP"), "{e}");
+            assert!(upright_size(bytes).is_err());
+        }
+    }
+
+    /// A GIF of a `screen` holding frames each of a size and of one colour
+    /// of the palette (black, white, red).
+    fn gif(screen: (u16, u16), frames: &[((u16, u16), u8)]) -> Vec<u8> {
+        let mut out = b"GIF89a".to_vec();
+        out.extend(screen.0.to_le_bytes());
+        out.extend(screen.1.to_le_bytes());
+        // A palette of four colours, then no background and no ratio.
+        out.extend([0x81, 0, 0]);
+        out.extend([0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0]);
+        for &((w, h), colour) in frames {
+            out.extend([0x2C, 0, 0, 0, 0]);
+            out.extend(w.to_le_bytes());
+            out.extend(h.to_le_bytes());
+            // Codes of three bits, the table cleared before each pixel so
+            // that they never grow.
+            out.extend([0, 2]);
+            let mut codes = Vec::new();
+            for _ in 0..usize::from(w) * usize::from(h) {
+                codes.extend([4, colour]);
+            }
+            codes.push(5);
+            let mut packed = Vec::new();
+            let (mut bits, mut n) = (0u32, 0);
+            for c in codes {
+                bits |= u32::from(c) << n;
+                n += 3;
+                while n >= 8 {
+                    packed.push(bits as u8);
+                    bits >>= 8;
+                    n -= 8;
+                }
+            }
+            packed.push(bits as u8);
+            for block in packed.chunks(255) {
+                out.push(block.len() as u8);
+                out.extend(block);
+            }
+            out.push(0);
+        }
+        out.push(0x3B);
+        out
+    }
+
+    #[test]
+    fn the_first_frame_of_an_animated_gif_is_read() {
+        let bytes = gif((4, 3), &[((4, 3), 2), ((4, 3), 0)]);
+        assert_eq!(header(&bytes).unwrap().pages, 1, "frames are not pages");
+        let image = decode(&bytes).unwrap();
+        assert!(!image.more_pages);
+        assert_eq!(image.pixels.to_rgb(), [255, 0, 0].repeat(12));
+    }
+
+    #[test]
+    fn a_gif_frame_larger_than_its_screen_is_refused() {
+        // Only the screen's size is stated to a caller, who charges the
+        // image by it.
+        let frame = gif((2, 2), &[((8, 8), 1)]);
+        assert_eq!(upright_size(&frame), Ok((2, 2)));
+        assert!(decode(&frame).is_err());
+        // One that covers part of it leaves the rest see-through: paper.
+        let part = decode(&gif((4, 1), &[((2, 1), 0)])).unwrap();
+        assert_eq!(part.pixels.to_rgb(), [[0; 6], [255; 6]].concat());
+    }
+
+    /// A WebP of one `chunk`, after an extended header stating `flags` and
+    /// a canvas `w` × `h`.
+    fn webp(flags: u8, (w, h): (u32, u32), chunk: &[u8]) -> Vec<u8> {
+        let mut x = b"WEBPVP8X".to_vec();
+        x.extend(10u32.to_le_bytes());
+        x.extend([flags, 0, 0, 0]);
+        x.extend(&(w - 1).to_le_bytes()[..3]);
+        x.extend(&(h - 1).to_le_bytes()[..3]);
+        x.extend(chunk);
+        let mut out = b"RIFF".to_vec();
+        out.extend((x.len() as u32).to_le_bytes());
+        out.extend(x);
+        out
+    }
+
+    #[test]
+    fn a_webp_frame_not_of_its_canvas_size_is_refused_before_it_is_decoded() {
+        // A lossy frame stating 16,383 × 16,383 pixels on a canvas of one.
+        let mut vp8 = b"VP8 ".to_vec();
+        vp8.extend(10u32.to_le_bytes());
+        vp8.extend([0x10, 0, 0, 0x9D, 0x01, 0x2A, 0xFF, 0x3F, 0xFF, 0x3F]);
+        let e = decode(&webp(0, (1, 1), &vp8)).unwrap_err();
+        assert!(e.contains("not of the size its header states"), "{e}");
+        // After a chunk of an odd length, padded to an even one.
+        let after = [b"ICCP\x01\0\0\0\0\0".as_slice(), &vp8].concat();
+        let e = decode(&webp(0, (1, 1), &after)).unwrap_err();
+        assert!(e.contains("not of the size its header states"), "{e}");
+    }
+
+    #[test]
+    fn an_animated_webp_is_refused() {
+        let e = decode(&webp(2, (8, 8), b"ANIM\x06\0\0\0\0\0\0\0\0\0")).unwrap_err();
+        assert!(e.contains("animated WebP"), "{e}");
+    }
+
+    #[test]
+    fn a_webp_is_charged_what_its_decoder_holds_beside_the_image() {
+        // An opaque lossless WebP is decoded as RGBA beside its RGB output:
+        // seven bytes a pixel. With transparency, eight.
+        let (w, h) = (1_000, 1_000);
+        let px = u64::from(w) * u64::from(h);
+        assert_eq!(held_to_decode(Format::WebP, (w, h), 3 * px), 7 * px);
+        assert_eq!(held_to_decode(Format::WebP, (w, h), 4 * px), 8 * px);
+        assert_eq!(held_to_decode(Format::Png, (w, h), 3 * px), 3 * px);
+        // An opaque one just past the bytes at seven a pixel, within them at
+        // six, is refused.
+        let side = 9_000u32;
+        let px = u64::from(side) * u64::from(side);
+        assert!(6 * px <= MAX_DECODED_BYTES && 7 * px > MAX_DECODED_BYTES);
+        let e = decodable(
+            side,
+            side,
+            held_to_decode(Format::WebP, (side, side), 3 * px),
+        );
+        assert!(e.is_err_and(|e| e.contains("too large to decode")));
+    }
+
+    #[test]
+    fn a_small_file_stating_a_huge_image_is_refused() {
+        // A GIF, a BMP and a WebP of a few bytes: within the longest side,
+        // past the pixels, or the bytes, that may be decoded.
+        let mut bmp = b"BM".to_vec();
+        bmp.extend([0; 8]);
+        bmp.extend(54u32.to_le_bytes());
+        bmp.extend(40u32.to_le_bytes());
+        bmp.extend(40_000i32.to_le_bytes());
+        bmp.extend(40_000i32.to_le_bytes());
+        bmp.extend([1, 0, 24, 0]);
+        bmp.extend([0; 24]);
+        // Lossless, 10,000 × 10,000 pixels.
+        let mut vp8l = b"VP8L".to_vec();
+        vp8l.extend(6u32.to_le_bytes());
+        vp8l.push(0x2F);
+        vp8l.extend((9_999u32 | 9_999 << 14).to_le_bytes());
+        vp8l.push(0);
+        for (bytes, why) in [
+            (gif((40_000, 40_000), &[((1, 1), 0)]), "more than the"),
+            (bmp, "more than the"),
+            (webp(0, (10_000, 10_000), &vp8l), "too large to decode"),
+        ] {
+            assert!(header(&bytes).is_ok());
             let e = decode(&bytes).unwrap_err();
-            assert!(e.contains("only PNG, JPEG and TIFF"), "{e}");
-            assert!(upright_size(&bytes).is_err());
+            assert!(e.contains(why), "{e}");
         }
     }
 

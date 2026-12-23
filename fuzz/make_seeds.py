@@ -51,7 +51,8 @@ DETECT_NAMES = [
     "f", "f.pdf", "f.csv", "f.tsv", "f.txt", "f.xls", "f.xlsx", "f.xlsb", "f.doc", "f.docx",
     "f.ppt", "f.pptx", "f.odt", "f.ods", "f.odp", "f.rtf", "f.xps", "f.oxps", "f.eml", "f.msg",
     "f.vtt", "f.srt", "f.html", "f.md", "f.png", "f.jpg", "f.tif", "f.pages", "f.key",
-    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "f.epub", "-",
+    "f.numbers", "f.mht", "f.PDF", "f.xml", "f.json", "f.axf", "f.epub", "f.gif", "f.bmp",
+    "f.webp", "-",
 ]
 
 # The target each extension's files seed.
@@ -60,7 +61,8 @@ TARGET_OF = {
     ".odt": "odf", ".ods": "odf", ".odp": "odf", ".rtf": "rtf", ".xps": "xps", ".oxps": "xps",
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf", ".eml": "email",
     ".msg": "email", ".html": "html", ".htm": "html", ".md": "markdown", ".txt": "text", ".png": "image",
-    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".epub": "epub",
+    ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".gif": "image",
+    ".bmp": "image", ".webp": "image", ".epub": "epub",
     ".mht": "mhtml",
     ".xml": "record", ".json": "record", ".axf": "record",
 }
@@ -631,7 +633,8 @@ def text() -> list[tuple[str, bytes]]:
 
 def image() -> list[tuple[str, bytes]]:
     """Images: a PNG, a one-bit PNG, a JPEG turned by its EXIF orientation,
-    and a TIFF of two pages."""
+    a TIFF of two pages, a GIF of two frames, a BMP, and a lossy and a lossless
+    WebP, the second with transparency."""
     from PIL import Image
 
     def saved(img: "Image.Image", fmt: str, **kw) -> bytes:
@@ -650,6 +653,10 @@ def image() -> list[tuple[str, bytes]]:
         ("seed_1bit.png", saved(rgb.convert("1"), "PNG")),
         ("seed_rotated.jpg", saved(rgb, "JPEG", quality=50, exif=exif)),
         ("seed_pages.tif", saved(pages[0], "TIFF", save_all=True, append_images=pages[1:])),
+        ("seed_frames.gif", saved(pages[0], "GIF", save_all=True, append_images=pages[1:])),
+        ("seed.bmp", saved(rgb, "BMP")),
+        ("seed.webp", saved(rgb, "WEBP", quality=50)),
+        ("seed_alpha.webp", saved(rgb.convert("RGBA"), "WEBP", lossless=True, exact=True)),
     ]
 
 

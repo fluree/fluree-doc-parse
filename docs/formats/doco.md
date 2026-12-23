@@ -389,7 +389,7 @@ one of eight:
 |---|---|---|
 | `NotRead` | nothing was asked to read it, no reading of it was supplied, or the configured model was not sent it, past `escalation.max_crops` or past the 512 MiB of images one document sends it | yes |
 | `Missing` | the file does not hold it: a link to an outside file, a relationship the file does not define | yes |
-| `UnsupportedFormat` | not a PNG, JPEG or TIFF: a vector drawing kept as EMF or WMF, a GIF | no |
+| `UnsupportedFormat` | not a PNG, JPEG, TIFF, GIF, BMP or WebP: a vector drawing kept as EMF or WMF | no |
 | `PastAllowance` | past what one document may have read: 256 images, 2 GiB of their parts as the file inflates them, and 512 million pixels as their headers state them (an image whose header does not parse is charged a pixel per byte) | yes |
 | `PastMemoryLimit` | read, but what its reading makes (its elements, their text, a table's cells and the copies DoCO writes of them) is past what the document, and the images read before it, left of the memory one document may take (`--max-memory`); the configured model is not sent it ([limits](../reference/limits.md#copies-of-a-tables-cells)) | yes |
 | `Small` | nothing else read it, and the configured model is not sent it: under 400 pixels on its longer side or 48 on its shorter | no |
@@ -412,7 +412,7 @@ as not counted: no engine decodes them (`UnsupportedFormat`, told by the
 image's first bytes whatever is configured, and never warned about), they
 are under the model's floor (`Small`, which `--verbose` names, with mode `ocr`
 to read them) or they are not taken for text (`NotTexty`): nearly every
-signed e-mail carries a logo, a GIF or a small PNG, a vector drawing has no
+signed e-mail carries a small logo, a vector drawing has no
 text to read anyway, and a photograph is what it is as often as not, so
 these are listed here only, as a PDF's `Small` and `NotTexty` regions are.
 

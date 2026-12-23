@@ -5,13 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "A bare image (PNG, JPEG, TIFF) read as a one-page document: decoded upright, its words read by an OCR engine, laid out like a scanned page"
+description = "A bare image (PNG, JPEG, TIFF, GIF, BMP, WebP) read as a one-page document: decoded upright, its words read by an OCR engine, laid out like a scanned page"
 
 [dependencies]
 fluree-doc-model.workspace = true
 fluree-doc-pdf = { path = "../fluree-doc-pdf" }
 fluree-doc-vision.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "gif", "bmp", "webp"] }
 
 [dev-dependencies]
 png = "0.17"

@@ -1736,7 +1736,7 @@ fn media_crops(
                 fluree_doc_pdf::escalate::CropReason::EmbeddedImage
             };
             let name = format!("{}_{}.png", self.stem, picture.tag());
-            write_png(&self.outdir.join(&name), &mut decoded.pixels)?;
+            write_png_file(&self.outdir.join(&name), &mut decoded.pixels)?;
             Ok(serde_json::json!({
                 "doc": self.stem, "kind": "media", "png": name,
                 "figure": picture.uses[0].figure, "figures": picture.figures(),
@@ -1778,32 +1778,10 @@ fn media_crops(
     Ok(reads.read.into_iter().map(|(_, rec)| rec).collect())
 }
 
-/// Write an image as an 8-bit PNG in the layout it was decoded in, over
-/// white where it is transparent (as the renderer draws a page). A
-/// transparent screenshot is black ink on nothing: flattened by a reader
-/// that drops the alpha channel, it would be black on black.
-fn write_png(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result<(), String> {
-    let color = match pixels.layout {
-        fluree_doc_vision::Layout::Luma8 => png::ColorType::Grayscale,
-        fluree_doc_vision::Layout::Rgb8 => png::ColorType::Rgb,
-        fluree_doc_vision::Layout::Rgba8 => {
-            for p in pixels.data.as_chunks_mut::<4>().0 {
-                let a = u16::from(p[3]);
-                for c in &mut p[..3] {
-                    *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
-                }
-                p[3] = 255;
-            }
-            png::ColorType::Rgba
-        }
-    };
+/// Write an image as a PNG file ([`crate::commands::common::write_png`]).
+fn write_png_file(path: &Path, pixels: &mut fluree_doc_vision::Pixels) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), pixels.width, pixels.height);
-    enc.set_color(color);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()
-        .and_then(|mut w| w.write_image_data(&pixels.data))
-        .map_err(|e| e.to_string())
+    crate::commands::common::write_png(std::io::BufWriter::new(file), pixels)
 }
 
 /// An XPS document's crops (`common::xps_crops`): each page that is only a
@@ -1825,7 +1803,7 @@ fn xps_crops(bytes: &[u8], stem: &str, outdir: &Path) -> Result<Vec<serde_json::
             return;
         }
         let name = format!("{stem}_p{}_{}.png", c.page, c.crop.tag());
-        written = write_png(&outdir.join(&name), &mut c.pixels);
+        written = write_png_file(&outdir.join(&name), &mut c.pixels);
         let b = c.bbox;
         let kind = match c.crop {
             fluree_doc_pdf::ocr::Crop::Page => "page",
@@ -1878,7 +1856,7 @@ fn image_crop(bytes: &[u8], stem: &str, outdir: &Path) -> Result<serde_json::Val
         say!("warning: {stem}: the file ends before its image does; part of it may be blank");
     }
     let name = format!("{stem}_p0_full.png");
-    write_png(&outdir.join(&name), &mut image.pixels)?;
+    write_png_file(&outdir.join(&name), &mut image.pixels)?;
     Ok(serde_json::json!({
         "doc": stem, "page": 0, "kind": "page", "png": name,
         "reason": reason.as_str(), "scale": 1.0,

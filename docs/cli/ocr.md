@@ -53,8 +53,9 @@ whose words a document takes, by their `reason`: `scanned`, `near_blank`,
 `broken_text`, `region`, `small_region`, `embedded_image` (a DOCX's or an
 XLSX's picture, an e-mail's inline image), `small_image` (one under a model's floor) and `untexty_image` (one the pixel probe does not take for text). A page asked for on a doubt about its
 structure already has its text, and a table crop asks about structure; both are
-left for a model. Given image files (PNG, JPEG, TIFF), it reads them all,
-decoded upright by their EXIF orientation; of a multi-page TIFF, the first page.
+left for a model. Given image files (PNG, JPEG, TIFF, GIF, BMP, WebP), it reads
+them all, decoded upright by their EXIF orientation; of a multi-page TIFF, the
+first page, and of an animated GIF, the first frame.
 
 ## How an image is sized
 
