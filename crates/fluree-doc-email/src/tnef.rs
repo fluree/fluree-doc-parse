@@ -9,7 +9,7 @@
 //! did before it held those, and a writer gives either.
 
 use crate::mapi::{self, *};
-use crate::{date, Body, EmailError, Read};
+use crate::{date, Body, EmailError, Read, Reading};
 use encoding_rs::Encoding;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -41,10 +41,10 @@ pub fn is_tnef(bytes: &[u8]) -> bool {
     bytes.starts_with(&SIGNATURE)
 }
 
-pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
+pub fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
     let m = Object::message(bytes, Of::File)
         .ok_or_else(|| EmailError::Msg("it is cut short or damaged".into()))?;
-    let mut read = Read::of(&m, "tnef");
+    let mut read = Read::of(&m, "tnef", reading);
     if read.header.is_empty()
         && read.body == Body::None
         && read.attachments.is_empty()
@@ -1462,8 +1462,277 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn messages_attached_with_text_merged_down_are_held_to_the_budget() {
+        // A value merged down a table is copied on every row it covers:
+        // 3.8 KB of RTF make 36 KB of text, and an `.eml` of 50 KB.
+        let value = "Quarterly figures ".repeat(20);
+        let rows = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(100);
+        let body = rtf(&format!(
+            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {rows}}}"
+        ));
+        let forwarded = |n: usize| {
+            let inner = stream(&[attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    text(SUBJECT, &format!("Report {n}")),
+                    sized(RTF_COMPRESSED, BINARY, &body),
+                ]),
+            )]);
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            [
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]
+            .concat()
+        };
+        let mut attributes = vec![attribute(1, ATT_BODY, b"Outer.")];
+        attributes.extend((0..30).map(forwarded));
+        let bytes = stream(&attributes);
+        const BUDGET: usize = 1 << 20;
+        let email = fluree_doc_model::budget::within(BUDGET as u64, || parse(&bytes)).unwrap();
+        // Thirty would hold 1.5 MB.
+        let kept: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
+        assert!(kept <= BUDGET, "{kept} bytes kept");
+        assert_eq!(email.attachments.len(), 30);
+        assert_eq!(email.elements.last().unwrap().text, "Outer.");
+        // Those read are read whole, each row its copy of the value; those
+        // past the budget lose their body, and say so.
+        let figures = |a: &crate::AttachedFile| -> usize {
+            let inner = parse(&a.bytes).unwrap();
+            inner
+                .elements
+                .iter()
+                .map(|e| e.text.matches("Quarterly figures").count())
+                .sum()
+        };
+        let read: Vec<usize> = email.attachments.iter().map(figures).collect();
+        assert!(read.iter().all(|&n| n == 0 || n == 20 * 101), "{read:?}");
+        let unread = read.iter().filter(|&&n| n == 0).count();
+        assert!((1..30).contains(&unread), "{read:?}");
+        // The first said, the rest counted.
+        let said = unread.min(mapi::MAX_NOTES);
+        let mut notes = email.left_out.clone();
+        if unread > said {
+            assert_eq!(notes.pop(), Some(format!("and {} more", unread - said)));
+        }
+        assert_eq!(notes.len(), said, "{notes:?}");
+        for said in &notes {
+            assert!(
+                said.starts_with("in Report ") && said.contains(".eml: the body ("),
+                "{said}"
+            );
+        }
+    }
+
+    /// A message whose RTF body holds a value merged down a table of `rows`
+    /// rows below it, 36 KB of text from 3.8 KB of RTF at 100, forwarding
+    /// `fanout` messages of its kind, each `depth - 1` deep in turn; each
+    /// named by its place, `L0.1.2`.
+    fn forwarding(depth: usize, fanout: usize, rows: usize, name: &str) -> Vec<u8> {
+        let value = "Quarterly figures ".repeat(20);
+        let merged = "\\trowd\\clvmrg\\cellx1000 \\cell\\row ".repeat(rows);
+        let body = rtf(&format!(
+            "{{\\rtf1\\trowd\\clvmgf\\cellx1000 {value}\\cell\\row {merged}}}"
+        ));
+        let mut attributes = vec![attribute(
+            1,
+            ATT_MESSAGE_PROPS,
+            &list(&[text(SUBJECT, name), sized(RTF_COMPRESSED, BINARY, &body)]),
+        )];
+        for k in 0..if depth > 0 { fanout } else { 0 } {
+            let inner = forwarding(depth - 1, fanout, rows, &format!("{name}.{k}"));
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        stream(&attributes)
+    }
+
+    /// Of `email` and the messages attached in it, at any depth: how many
+    /// are kept, and how many of those with their body read. Files are not
+    /// counted.
+    fn kept(email: &crate::Email) -> (usize, usize) {
+        let read = email
+            .elements
+            .iter()
+            .any(|e| e.text.contains("Quarterly figures"));
+        let mut kept = (1, usize::from(read));
+        let messages = |a: &&crate::AttachedFile| a.info.content_type == "message/rfc822";
+        for a in email.attachments.iter().filter(messages) {
+            let (messages, bodies) = self::kept(&crate::parse(&a.bytes).unwrap());
+            kept = (kept.0 + messages, kept.1 + bodies);
+        }
+        kept
+    }
+
+    #[test]
+    fn a_message_forwarding_in_rich_text_is_not_refused_for_what_it_forwards() {
+        // Five messages forwarded each in the one before, all in rich text,
+        // the outer one too. Each `.eml` stays spent while it is held.
+        let bytes = forwarding(5, 1, 100, "L0");
+        // The outer body takes 958 KB of this: made first, it leaves the
+        // others no room to read theirs, and they are kept without it. Read
+        // after them, as it was, it found none, and the message was refused.
+        let email = fluree_doc_model::budget::within(1 << 20, || parse(&bytes)).unwrap();
+        assert_eq!(kept(&email), (6, 1));
+        assert_eq!(email.left_out.len(), 5, "{:?}", email.left_out);
+        assert!(email.left_out[0].starts_with("in L0.0.eml: the body ("));
+        // Room for the six bodies and the `.eml`s: all read.
+        let email = fluree_doc_model::budget::within(3 << 20, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        assert_eq!(kept(&email), (6, 6));
+    }
+
+    /// A message of a short plain body, with a file of `file` bytes unless
+    /// none, forwarding two of its kind, each `depth - 1` deep in turn, each
+    /// named by its place as [`forwarding`]'s are.
+    fn alike(depth: usize, file: usize, name: &str) -> Vec<u8> {
+        let body = format!("Quarterly figures {}", "x".repeat(182));
+        let mut attributes = vec![attribute(
+            1,
+            ATT_MESSAGE_PROPS,
+            &list(&[text(SUBJECT, name), text(mapi::BODY, &body)]),
+        )];
+        for k in 0..if depth > 0 { 2 } else { 0 } {
+            let inner = alike(depth - 1, file, &format!("{name}.{k}"));
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        if file > 0 {
+            let properties = list(&[text(ATTACH_LONG_FILENAME, "scan.bin")]);
+            attributes.push(opens_file());
+            attributes.push(attribute(2, ATT_ATTACH_DATA, &vec![7u8; file]));
+            attributes.push(attribute(2, ATT_ATTACHMENT_PROPS, &properties));
+        }
+        stream(&attributes)
+    }
+
+    /// What a message attached whole holds is kept as it is met while it
+    /// fits, and none is read whole and then left out with all it holds. So
+    /// a larger budget can keep fewer messages only by what it keeps in
+    /// their place, an early file or a message deeper down, each held in the
+    /// `.eml` of every message above it. Of a tree whose messages are alike
+    /// it keeps at least three quarters as many, and as many of their
+    /// bodies, as any smaller one where they carry no file, and two fifths
+    /// where each carries one: the least measured, four to eight deep over
+    /// budgets a tenth apart, were 80.6% and 42.9%. Of any tree it is not so: a
+    /// message forwarding one with a file of 300 KB, then 40 each with a
+    /// body of 19 KB, keeps 21 of their bodies under 704 KiB, the file left
+    /// out, and 9 under 720 KiB, the file kept.
+    #[test]
+    fn a_larger_budget_keeps_no_far_fewer_messages_nor_bodies_of_a_tree_of_alike_messages() {
+        for (tree, bytes, messages, (least, of)) in [
+            ("rich, 5 deep", forwarding(5, 2, 20, "L0"), 63, (3, 4)),
+            ("plain, 6 deep", alike(6, 0, "L0"), 127, (3, 4)),
+            ("plain, 8 deep", alike(8, 0, "L0"), 511, (3, 4)),
+            ("files, 6 deep", alike(6, 4_096, "L0"), 127, (2, 5)),
+            ("files, 8 deep", alike(8, 4_096, "L0"), 511, (2, 5)),
+        ] {
+            let mut most = (0, 0);
+            for kib in [256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144] {
+                let at = format!("{tree}, {kib} KiB");
+                let budget = kib << 10;
+                let email = fluree_doc_model::budget::within(budget, || parse(&bytes)).unwrap();
+                let held: usize = email.attachments.iter().map(|a| a.bytes.len()).sum();
+                assert!(held as u64 <= budget, "{at}: {held} bytes held");
+                let left_out = &email.left_out;
+                let late = left_out.iter().find(|n| n.contains("left out: with it"));
+                assert_eq!(late, None, "{at}: read, then left out");
+                let now = kept(&email);
+                assert!(
+                    of * now.0 >= least * most.0 && of * now.1 >= least * most.1,
+                    "{at}: {now:?} after {most:?}"
+                );
+                // What is not kept is said.
+                let whole = now == (messages, messages);
+                assert!(whole || !left_out.is_empty(), "{at}: {now:?}");
+                most = (most.0.max(now.0), most.1.max(now.1));
+                if left_out.is_empty() {
+                    break;
+                }
+            }
+            // Room for all but the largest, of 5 MB in the files it holds.
+            if tree != "files, 8 deep" {
+                assert_eq!(most, (messages, messages), "{tree}");
+            }
+        }
+    }
+
+    #[test]
+    fn messages_forwarded_side_by_side_are_each_held_at_their_size_once_written() {
+        // Ten of 100 KB of text, each an `.eml` of 137 KB that grows no
+        // more: held at what was spent ahead for it, the last would find no
+        // room.
+        let forwarded = |n: usize| {
+            let inner = stream(&[attribute(
+                1,
+                ATT_MESSAGE_PROPS,
+                &list(&[
+                    text(SUBJECT, &format!("Report {n}")),
+                    text(mapi::BODY, &"x".repeat(100_000)),
+                ]),
+            )]);
+            let object = [&IID_MESSAGE[..], &inner].concat();
+            let properties = list(&[sized(ATTACH_DATA, OBJECT, &object)]);
+            [
+                opens_file(),
+                attribute(2, ATT_ATTACHMENT_PROPS, &properties),
+            ]
+            .concat()
+        };
+        let bytes = stream(&(0..10).map(forwarded).collect::<Vec<_>>());
+        let email = fluree_doc_model::budget::within(1_600_000, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        assert_eq!(email.attachments.len(), 10);
+    }
+
+    #[test]
+    fn a_file_a_forwarded_message_carries_is_spent_as_its_eml_holds_it() {
+        let inner = stream(&[
+            attribute(1, ATT_MESSAGE_PROPS, &list(&[text(SUBJECT, "Scan")])),
+            opens_file(),
+            attribute(2, ATT_ATTACH_DATA, &vec![7u8; 600_000]),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[text(ATTACH_LONG_FILENAME, "scan.tif")]),
+            ),
+        ]);
+        let object = [&IID_MESSAGE[..], &inner].concat();
+        let bytes = stream(&[
+            attribute(1, ATT_BODY, b"Forwarded."),
+            opens_file(),
+            attribute(
+                2,
+                ATT_ATTACHMENT_PROPS,
+                &list(&[sized(ATTACH_DATA, OBJECT, &object)]),
+            ),
+        ]);
+        // In base64 in its message's `.eml`, then held with it while the
+        // file is too: 1.4 MB.
+        let email = fluree_doc_model::budget::within(1 << 20, || parse(&bytes)).unwrap();
+        let forwarded = parse(&email.attachments[0].bytes).unwrap();
+        assert!(forwarded.attachments.is_empty());
+        assert_eq!(email.left_out.len(), 1, "{:?}", email.left_out);
+        assert!(
+            email.left_out[0].starts_with("in Scan.eml: attachment scan.tif (its .eml would hold"),
+            "{}",
+            email.left_out[0]
+        );
+        let email = fluree_doc_model::budget::within(2 << 20, || parse(&bytes)).unwrap();
+        assert!(email.left_out.is_empty(), "{:?}", email.left_out);
+        let forwarded = parse(&email.attachments[0].bytes).unwrap();
+        assert_eq!(forwarded.attachments[0].bytes.len(), 600_000);
+    }
+
     fn parse_tnef(bytes: &[u8]) -> Result<crate::Email, EmailError> {
-        crate::assemble(read(bytes)?)
+        crate::assemble(read(bytes, Reading::Elements)?)
     }
 
     #[test]

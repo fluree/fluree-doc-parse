@@ -11,7 +11,7 @@ use crate::mapi::{
     Of, Pages, Properties, ATTACH_DATA, ATTACH_NAMES, DISPLAY_NAME, OBJECT, STRING8, UNICODE,
     VOTERS,
 };
-use crate::{EmailError, Read};
+use crate::{EmailError, Read, Reading};
 use cfb::CompoundFile;
 use fluree_doc_model::budget::{Meter, TooLarge};
 use std::borrow::Cow;
@@ -76,7 +76,7 @@ pub fn is_msg(bytes: &[u8]) -> bool {
         })
 }
 
-pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
+pub fn read(bytes: &[u8], reading: Reading) -> Result<Read, EmailError> {
     let cf = CompoundFile::open(Cursor::new(bytes)).map_err(|e| EmailError::Msg(e.to_string()))?;
     if !cf.is_stream("/__properties_version1.0") {
         return Err(EmailError::Msg("no message properties".into()));
@@ -90,7 +90,9 @@ pub fn read(bytes: &[u8]) -> Result<Read, EmailError> {
         over: None,
         damaged: false,
     });
-    let read = Read::of(&Store::message(&file, String::new(), 32, Of::File), "msg");
+    let message = Store::message(&file, String::new(), 32, Of::File);
+    let read = Read::of(&message, "msg", reading);
+    drop(message);
     match file.into_inner().over {
         Some(e) => Err(EmailError::TooLarge(e)),
         None => Ok(read),
@@ -2263,6 +2265,192 @@ pub(crate) mod tests {
         assert_eq!(said[0], "the body (its compressed RTF does not read)");
         assert!(said[1].starts_with("a recipient with no name"), "{said:?}");
         assert_eq!(said[20], "and 11 more");
+    }
+
+    /// Where a message attached whole is, in the message it is attached to.
+    const WITHIN: &str = "/__attach_version1.0_#00000000/__substg1.0_3701000D";
+
+    /// A message with the body `body`, of 30 recipients that do not read,
+    /// in the storage `dir`.
+    fn of_lost_recipients(dir: &str, body: (&str, Vec<u8>)) -> Vec<(String, Vec<u8>)> {
+        let mut streams = vec![
+            (format!("{dir}/__substg1.0_0037001F"), unicode("Plan")),
+            (format!("{dir}/{}", body.0), body.1),
+        ];
+        for i in 0..30 {
+            let recipient = format!("{dir}/__recip_version1.0_#{i:08X}");
+            streams.push((format!("{recipient}/__properties_version1.0"), vec![0; 8]));
+        }
+        streams
+    }
+
+    #[test]
+    fn a_body_made_after_the_recipients_are_read_is_said_before_them() {
+        // Stored as it is, and no RTF: it inflates, and its reader refuses
+        // it, once the recipients have been said to be lost.
+        let rtf = [&[0; 8][..], b"MELA", &[0; 4], b"no RTF"].concat();
+        let root = || ("/__properties_version1.0".to_string(), vec![0u8; 32]);
+        for (dir, of) in [("", ""), (WITHIN, "in Plan.eml: ")] {
+            let mut streams = vec![root()];
+            streams.extend(of_lost_recipients(
+                dir,
+                ("__substg1.0_10090102", rtf.clone()),
+            ));
+            let streams: Vec<(&str, Vec<u8>)> = (streams.iter())
+                .map(|(p, b)| (p.as_str(), b.clone()))
+                .collect();
+            let said = in_both(&streams).unwrap().left_out;
+            assert_eq!(said.len(), 21, "{said:?}");
+            assert!(said[0].starts_with(&format!("{of}the body (")), "{said:?}");
+            assert!(said[1].starts_with(&format!("{of}a recipient")), "{said:?}");
+            assert_eq!(said[20], "and 11 more");
+        }
+        // Nor does a body too large for what is left come after them.
+        let mut streams = vec![root()];
+        let body = ("__substg1.0_1000001F", unicode(&"x".repeat(400_000)));
+        streams.extend(of_lost_recipients(WITHIN, body));
+        let streams: Vec<(&str, Vec<u8>)> = (streams.iter())
+            .map(|(p, b)| (p.as_str(), b.clone()))
+            .collect();
+        let email = fluree_doc_model::budget::within(512 << 10, || in_both(&streams)).unwrap();
+        let said = email.left_out;
+        let body = "in Plan.eml: the body (its .eml would hold";
+        assert!(said[0].starts_with(body), "{said:?}");
+        assert_eq!(said[20], "and 11 more");
+    }
+
+    #[test]
+    fn an_attachment_left_out_is_said_once_whatever_else_of_it_does_not_read() {
+        // In a message attached whole: a file whose name does not read. The
+        // `n` bytes of its data fit the budget, or do not.
+        let file = format!("{WITHIN}/__attach_version1.0_#00000000");
+        let carrying = |n: usize| {
+            let mut bytes = holding(&[
+                ("/__properties_version1.0", vec![0u8; 32]),
+                (&format!("{WITHIN}/__substg1.0_0037001F"), unicode("Within")),
+                (&format!("{file}/__substg1.0_3707001E"), vec![b'n'; 6_000]),
+                (&format!("{file}/__substg1.0_37010102"), vec![b'x'; n]),
+            ]);
+            let at = places(&bytes, 6_000)[0];
+            bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+            let read = || crate::parse(&bytes).unwrap();
+            fluree_doc_model::budget::within(512 << 10, read).left_out
+        };
+        let named = "in Within.eml: ";
+        assert_eq!(
+            carrying(10),
+            [format!("{named}part of attachment with no name")]
+        );
+        let said = carrying(400_000);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let left = format!("{named}attachment with no name (its .eml would hold");
+        assert!(said[0].starts_with(&left), "{said:?}");
+
+        // The message attached whole itself, its name not read: its subject
+        // of `n` characters fits, or does not.
+        let attached = |n: usize| {
+            let mut bytes = holding(&[
+                ("/__properties_version1.0", vec![0u8; 32]),
+                (
+                    "/__attach_version1.0_#00000000/__substg1.0_3707001E",
+                    vec![b'n'; 6_000],
+                ),
+                (
+                    &format!("{WITHIN}/__substg1.0_0037001F"),
+                    unicode(&"s".repeat(n)),
+                ),
+            ]);
+            let at = places(&bytes, 6_000)[0];
+            bytes[at..at + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+            let read = || crate::parse(&bytes).unwrap();
+            fluree_doc_model::budget::within(512 << 10, read)
+        };
+        let email = attached(4);
+        assert_eq!(email.attachments.len(), 1);
+        assert_eq!(email.left_out, ["part of attachment with no name"]);
+        let email = attached(600_000);
+        assert!(email.attachments.is_empty());
+        assert_eq!(email.left_out.len(), 1, "{:?}", email.left_out);
+        let left = "attachment with no name (its .eml would hold";
+        assert!(email.left_out[0].starts_with(left), "{:?}", email.left_out);
+    }
+
+    #[test]
+    fn the_nuls_that_end_a_rich_text_body_are_no_text_wherever_it_is() {
+        let rtf = [&[0; 8][..], b"MELA", &[0; 4], b"{\\rtf1 Approved.}\0\0\0"].concat();
+        let email = in_both(&[
+            ("/__properties_version1.0", vec![0u8; 32]),
+            ("/__substg1.0_0037001F", unicode("Outer")),
+            ("/__substg1.0_10090102", rtf.clone()),
+            (&format!("{WITHIN}/__substg1.0_0037001F"), unicode("Within")),
+            (&format!("{WITHIN}/__substg1.0_10090102"), rtf),
+        ])
+        .unwrap();
+        let within = crate::parse(&email.attachments[0].bytes).unwrap();
+        for (read, subject) in [(&email, "Outer"), (&within, "Within")] {
+            let texts: Vec<&str> = read.elements.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(texts, [&format!("Subject: {subject}"), "Approved."]);
+        }
+    }
+
+    #[test]
+    fn a_message_refused_for_its_body_says_which_body() {
+        let html = "<p>Quarterly figures</p>".repeat(5_000).into_bytes();
+        let rich = format!("{{\\rtf1 {}}}", "Quarterly figures\\par ".repeat(5_000));
+        let rich = [&[0; 8][..], b"MELA", &[0; 4], rich.as_bytes()].concat();
+        for (stream, body, named) in [
+            ("/__substg1.0_10130102", html, "its HTML body, "),
+            ("/__substg1.0_10090102", rich, "its rich text body, "),
+        ] {
+            let streams = [("/__properties_version1.0", vec![0u8; 32]), (stream, body)];
+            let tnef = crate::tnef::tests::of_msg(&streams, None);
+            for bytes in [holding(&streams), tnef] {
+                let read = || crate::parse(&bytes);
+                let refused = fluree_doc_model::budget::within(256 << 10, read);
+                let why = refused.map(|e| e.elements.len()).unwrap_err().to_string();
+                assert!(
+                    why.starts_with(&format!("email too large: {named}")),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_of_messages_attached_whole_is_left_out_alike_in_both_formats() {
+        // Two attached in each, five deep, their text and names in 8 bits
+        // of the page of their language: what the strings read to find it
+        // take, read once, is not spent twice in a `.msg`.
+        let text = |s: &str| encoding_rs::GBK.encode(s).0.into_owned();
+        let mut streams = vec![(
+            "/__properties_version1.0".to_string(),
+            pages(65001, Some(0x0804)),
+        )];
+        let mut level = vec![String::new()];
+        for depth in 0..=5 {
+            let mut next = Vec::new();
+            for dir in &level {
+                let body = text(&"报告已批准。".repeat(200));
+                streams.push((format!("{dir}/__substg1.0_0037001E"), text("通知")));
+                streams.push((format!("{dir}/__substg1.0_1000001E"), body));
+                for i in 0..if depth < 5 { 2 } else { 0 } {
+                    let file = format!("{dir}/__attach_version1.0_#{i:08X}");
+                    next.push(format!("{file}/__substg1.0_3701000D"));
+                }
+            }
+            level = next;
+        }
+        let streams: Vec<(&str, Vec<u8>)> = (streams.iter())
+            .map(|(p, b)| (p.as_str(), b.clone()))
+            .collect();
+        for kib in [128, 256, 512, 1024, 4096] {
+            let read = || in_both(&streams).unwrap();
+            let email = fluree_doc_model::budget::within(kib << 10, read);
+            assert_eq!(email.left_out.is_empty(), kib == 4096, "{kib} KiB");
+            let late = (email.left_out.iter()).find(|n| n.contains("left out: with it"));
+            assert_eq!(late, None, "{kib} KiB");
+            assert!(email.elements[1].text.starts_with("报告已批准。"));
+        }
     }
 
     #[test]
