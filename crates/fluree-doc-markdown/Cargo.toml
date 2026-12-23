@@ -2,6 +2,7 @@
 name = "fluree-doc-markdown"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Markdown to Fluree document elements (DoCO-typed)"
