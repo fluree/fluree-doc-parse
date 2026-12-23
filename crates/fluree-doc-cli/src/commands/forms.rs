@@ -8,6 +8,10 @@
 use std::io::Write as _;
 use std::path::Path;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the command's document, written as it is, not a message about it"
+)]
 pub fn run(pdf: &Path) -> i32 {
     let data = match std::fs::read(pdf) {
         Ok(d) => d,

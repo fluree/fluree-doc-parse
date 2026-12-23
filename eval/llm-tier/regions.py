@@ -20,8 +20,9 @@ def shown(name):
     def escaped(c):
         o = ord(c)
         return (unicodedata.category(c) == "Cc"
-                or o in (0x061C, 0x180E, 0x2028, 0x2029, 0xFEFF)
-                or 0x200B <= o <= 0x200F or 0x202A <= o <= 0x202E
+                or o in (0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2028, 0x2029,
+                         0xFEFF)
+                or 0x202A <= o <= 0x202E
                 or 0x2060 <= o <= 0x2064 or 0x2066 <= o <= 0x206F
                 or 0xFFF9 <= o <= 0xFFFB or 0xE0000 <= o <= 0xE007F)
     named = {"\t": "\\t", "\r": "\\r", "\n": "\\n", "\0": "\\0"}

@@ -4,7 +4,7 @@
 
 - What `fdoc` writes to a terminal about a file is printed escaped: each
   control character (C0, DEL, C1) and each invisible format character that
-  reorders or hides text (U+061C, U+180E, U+200B–U+200F, U+2028–U+202E,
+  reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
   U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, the tags
   U+E0000–U+E007F) reads `\u{1b}`, `\n`, `\0`, `\u{202e}`, as Rust's
   `char::escape_debug` writes it, and every other character as it is

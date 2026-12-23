@@ -2970,6 +2970,10 @@ impl Rendered {
     /// `/dev/fd/1`) is written to as standard output: opening it again
     /// would, on Linux, start the file it is redirected to over from the
     /// start, and lose what `>>` appends to.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the command's document, written as it is, not a message about it"
+    )]
     fn write_file(&self, path: &Path) -> std::io::Result<()> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if names_stdout(path) {
@@ -4137,6 +4141,10 @@ fn slots(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the command's document, written as it is, not a message about it"
+)]
 fn write_out(out: &Rendered, dst: Option<&Path>) -> i32 {
     let (written, to) = match dst {
         Some(p) => (out.write_file(p), p.display().to_string()),

@@ -4,6 +4,10 @@
 //! mounted as a subcommand of a larger Fluree CLI: embed [`cli::Commands`]
 //! (or the whole [`cli::Cli`]) and dispatch through [`commands::run`].
 
+// Only `term` writes to a terminal, so that every line is escaped; the
+// crate's `clippy.toml` refuses `stdout` and `stderr` to the rest.
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
 // First, so its `say!` and `show!` are in scope in every module after it.
 #[macro_use]
 mod term;

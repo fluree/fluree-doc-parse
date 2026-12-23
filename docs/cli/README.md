@@ -42,10 +42,11 @@ line quotes what a file names (its own name, a part's, an image's source,
 a sheet's or an attachment's name, a reader's error), and a file can put a
 control character in any of them, which a terminal would act on. So each
 control character (C0, DEL, C1) and each invisible format character that
-reorders or hides text (U+061C, U+180E, U+200B–U+200F, U+2028–U+202E,
+reorders or hides text (U+061C, U+180E, U+200B, U+200E, U+200F, U+2028–U+202E,
 U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, U+E0000–U+E007F) is
 printed escaped as Rust writes it: `\u{1b}`, `\n`, `\t`, `\0`,
-`\u{202e}`. Every other character is printed as it is, so
+`\u{202e}`. Every other character is printed as it is, the zero-width
+joiner and non-joiner some scripts spell with included, so
 `C:\Docs\Été 年度.pdf` reads as it is named, and a backslash is not
 doubled.
 
