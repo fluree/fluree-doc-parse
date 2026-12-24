@@ -1,0 +1,14 @@
+#!/bin/sh
+# Ends well, and leaves another program that holds its standard error and
+# goes on saying when frames are.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+(
+    exec >/dev/null
+    while :; do
+        echo "frame:1 pts:1 pts_time:1" >&2
+        echo "lavfi.scene_score=0.5" >&2
+        sleep 0.1
+    done
+) &
+echo "child $!" >&2
+printf "\000\000\000\077"

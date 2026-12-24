@@ -152,7 +152,15 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
             Some(Some(sum.unwrap_or(0).checked_add(d)?))
         })
         .flatten();
-    let tracks: Vec<Track> = streams.into_iter().filter_map(|s| s.track).collect();
+    // The links of a chained file play one after the other, as one
+    // recording: its tracks are those of the first that names any, not
+    // tracks to choose among.
+    let first = streams.iter().find(|s| s.track.is_some()).map(|s| s.link);
+    let tracks: Vec<Track> = streams
+        .into_iter()
+        .filter(|s| Some(s.link) == first)
+        .filter_map(|s| s.track)
+        .collect();
     if tracks.is_empty() {
         return Err(Unreadable::new(
             "none of its streams is audio or video this reader names",

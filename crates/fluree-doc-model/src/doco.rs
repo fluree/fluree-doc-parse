@@ -111,6 +111,15 @@ pub struct DocoOptions {
     /// model heard it, with which prompt, from what it was sent and how long
     /// it lasts.
     pub transcription_readings: Vec<crate::element::TranscriptionReading>,
+    /// A recording's speech read from its subtitles
+    /// ([`crate::Notes::subtitles`]). Emitted on the document node as
+    /// `doc:subtitleReadings`: which track or file the turns came from, its
+    /// language and how its container flags it; no model, no prompt.
+    pub subtitle_readings: Vec<crate::element::SubtitleReading>,
+    /// How a video's frames were chosen ([`crate::Notes::frames`]). Emitted
+    /// on the document node as `doc:frameReadings`: what decoded them, the
+    /// rule, and how many were kept.
+    pub frame_readings: Vec<crate::element::FrameReading>,
     /// Page sizes, in PDF user units, for sources that have pages.
     ///
     /// Emitted on the document node as `doc:pages`. A `doc:bbox` cannot be
@@ -2362,6 +2371,22 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
         em.at(doc_idx).insert(
             "doc:transcriptionReadings".into(),
             json!({ "@type": "@json", "@value": opts.transcription_readings }),
+        );
+    }
+    if !opts.subtitle_readings.is_empty() {
+        // As the transcription readings are: where the recording's turns
+        // came from, when no model heard them.
+        em.at(doc_idx).insert(
+            "doc:subtitleReadings".into(),
+            json!({ "@type": "@json", "@value": opts.subtitle_readings }),
+        );
+    }
+    if !opts.frame_readings.is_empty() {
+        // As the transcription readings are: where the frames, figures of
+        // the recording, came from.
+        em.at(doc_idx).insert(
+            "doc:frameReadings".into(),
+            json!({ "@type": "@json", "@value": opts.frame_readings }),
         );
     }
     if !opts.pages.is_empty() {
@@ -5182,11 +5207,7 @@ mod tests {
         use crate::element::ParseWarning;
         let els = vec![el("doco:Paragraph", "Review memo", None)];
         let o = DocoOptions {
-            warnings: vec![ParseWarning {
-                page: 2,
-                kind: "ImageDecodeFailure".into(),
-                count: 3,
-            }],
+            warnings: vec![ParseWarning::new(2, "ImageDecodeFailure", 3)],
             ..opts()
         };
         let v: Value = serde_json::from_str(&doco(&els, &o)).unwrap();
@@ -5696,8 +5717,10 @@ mod tests {
     fn the_document_node_lists_its_transcription_readings_with_their_duration() {
         let reading = crate::element::TranscriptionReading {
             time: crate::element::TimeSpan::new(0, 90_000),
+            engine: None,
             model: Some("a-model".into()),
             prompt: "transcribe-audio-v1".into(),
+            language: None,
             sent: crate::element::Sent {
                 mime: "audio/mp3".into(),
                 bytes: 360_000,
@@ -5705,6 +5728,7 @@ mod tests {
                 height: None,
                 duration_ms: Some(90_000),
             },
+            decoder: None,
         };
         let o = DocoOptions {
             transcription_readings: vec![reading],
@@ -5721,7 +5745,69 @@ mod tests {
         );
         assert_eq!(r["sent"]["duration_ms"], 90_000);
         assert!(r["sent"].get("width").is_none());
-        assert!(doc.get("doc:descriptionReadings").is_none());
+        assert!(r.get("decoder").is_none());
+        for absent in ["description", "subtitle", "frame"] {
+            assert!(doc.get(format!("doc:{absent}Readings")).is_none());
+        }
+    }
+
+    #[test]
+    fn the_document_node_says_how_its_frames_were_chosen() {
+        let reading = crate::element::FrameReading {
+            time: crate::element::TimeSpan::new(0, 90_000),
+            decoder: "ffmpeg 8.0.1".into(),
+            threshold: 0.02,
+            min_gap_ms: 5_000,
+            max_gap_ms: 60_000,
+            frames: 7,
+        };
+        let o = DocoOptions {
+            frame_readings: vec![reading],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        let doc = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
+        assert_eq!(
+            doc["doc:frameReadings"],
+            json!({"@type": "@json", "@value": [{
+                "time": {"start_ms": 0, "end_ms": 90_000}, "decoder": "ffmpeg 8.0.1",
+                "threshold": 0.02, "minGapMs": 5_000, "maxGapMs": 60_000, "frames": 7,
+            }]})
+        );
+    }
+
+    #[test]
+    fn the_document_node_lists_its_subtitle_readings_with_no_model() {
+        let reading = crate::element::SubtitleReading {
+            time: crate::element::TimeSpan::new(0, 90_000),
+            format: "SubRip".into(),
+            track: Some(3),
+            file: None,
+            language: Some("eng".into()),
+            name: Some("English".into()),
+            cues: Some(26),
+            default: false,
+            forced: false,
+            hearing_impaired: true,
+        };
+        let o = DocoOptions {
+            subtitle_readings: vec![reading],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        let doc = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
+        assert_eq!(doc["doc:subtitleReadings"]["@type"], "@json");
+        let r = &doc["doc:subtitleReadings"]["@value"][0];
+        assert_eq!(
+            (&r["format"], &r["track"], &r["language"], &r["cues"]),
+            (&json!("SubRip"), &json!(3), &json!("eng"), &json!(26))
+        );
+        assert_eq!(r["hearingImpaired"], true);
+        // No model, no prompt; flags not set are not written.
+        for absent in ["model", "prompt", "file", "default", "forced"] {
+            assert!(r.get(absent).is_none(), "{absent}");
+        }
+        assert!(doc.get("doc:transcriptionReadings").is_none());
     }
 
     #[test]

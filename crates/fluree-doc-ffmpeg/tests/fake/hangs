@@ -1,0 +1,4 @@
+#!/bin/sh
+# Gives nothing and does not end.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+exec sleep 600

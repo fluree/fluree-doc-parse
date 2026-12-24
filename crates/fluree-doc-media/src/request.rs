@@ -85,6 +85,12 @@ pub struct Options {
     pub max_video_duration_ms: u64,
     /// The largest request sent ([`MAX_REQUEST_BYTES`]).
     pub max_request_bytes: u64,
+    /// Ask for the speech. On by default; off where the speech is read
+    /// from the recording's subtitles ([`crate::subtitles`]) and the model
+    /// is asked for a video's picture alone: the text on its screen, and
+    /// its shots where asked. A recording with no picture then has nothing
+    /// to ask for, and is not sent.
+    pub speech: bool,
 }
 
 impl Default for Options {
@@ -94,6 +100,7 @@ impl Default for Options {
             max_duration_ms: DEFAULT_MAX_DURATION_MS,
             max_video_duration_ms: DEFAULT_MAX_VIDEO_DURATION_MS,
             max_request_bytes: MAX_REQUEST_BYTES,
+            speech: true,
         }
     }
 }
@@ -130,6 +137,11 @@ impl Options {
             ..self
         }
     }
+
+    /// The same, the speech asked for or not ([`Options::speech`]).
+    pub fn with_speech(self, speech: bool) -> Self {
+        Options { speech, ..self }
+    }
 }
 
 /// One request: what the caller sends, the recording's bytes as they are,
@@ -157,6 +169,8 @@ pub struct Request {
     pub estimated_input_tokens: u64,
     /// The recording's duration, as its container states it.
     pub duration_ms: u64,
+    /// The speech is asked for ([`Options::speech`]).
+    pub speech: bool,
     /// Text on the screen is asked for (a video).
     pub on_screen: bool,
     /// Shot descriptions are asked for.
@@ -168,8 +182,9 @@ pub struct Request {
 /// `m4a`, `mpeg`, `mpga`, `mp4`, `ogg`, `pcm`, `wav`, `webm`; video
 /// `x-flv`, `quicktime`, `mpeg`, `mpegs`, `mpg`, `mp4`, `webm`, `wmv`,
 /// `3gpp`, and, in its request reference, `avi`. The Gemini API lists
-/// `aac`, `aiff` and `opus` besides, which Vertex does not: AIFF is refused,
-/// as no type of Vertex's names it. A container listed only as video is
+/// `aac`, `aiff` and `opus` besides, which Vertex does not: AIFF is refused
+/// here, as no type of Vertex's names it; [`crate::sendable`] rewraps an
+/// AIFF of PCM as WAV first. A container listed only as video is
 /// declared as video when it holds sound alone.
 pub fn mime(probe: &Probe) -> Result<&'static str, String> {
     let video = probe.has_video();
@@ -177,7 +192,8 @@ pub fn mime(probe: &Probe) -> Result<&'static str, String> {
         Container::Wav => "audio/wav",
         Container::Aiff => {
             return Err(
-                "Vertex AI lists no media type for AIFF; convert it to WAV or FLAC, which it takes"
+                "Vertex AI lists no media type for AIFF; rewrap it as WAV first \
+                 (`fluree_doc_media::sendable` does, for PCM)"
                     .into(),
             )
         }
@@ -247,14 +263,17 @@ fn span_schema(text: &str, what: &str) -> serde_json::Value {
 }
 
 /// The schema of the answer: the lists asked for, each required.
-pub(crate) fn schema(on_screen: bool, shots: bool) -> serde_json::Value {
-    let mut turn = span_schema("text", "the words said, verbatim");
-    turn["items"]["properties"]["speaker"] = serde_json::json!({ "type": "STRING" });
-    turn["items"]["required"] = serde_json::json!(["speaker", "start", "end", "text"]);
-    turn["items"]["propertyOrdering"] = serde_json::json!(["speaker", "start", "end", "text"]);
+pub(crate) fn schema(speech: bool, on_screen: bool, shots: bool) -> serde_json::Value {
     let mut properties = serde_json::Map::new();
-    let mut order = vec!["turns"];
-    properties.insert("turns".into(), turn);
+    let mut order = Vec::new();
+    if speech {
+        let mut turn = span_schema("text", "the words said, verbatim");
+        turn["items"]["properties"]["speaker"] = serde_json::json!({ "type": "STRING" });
+        turn["items"]["required"] = serde_json::json!(["speaker", "start", "end", "text"]);
+        turn["items"]["propertyOrdering"] = serde_json::json!(["speaker", "start", "end", "text"]);
+        properties.insert("turns".into(), turn);
+        order.push("turns");
+    }
     if on_screen {
         properties.insert(
             "on_screen".into(),
@@ -312,17 +331,37 @@ pub fn request(probe: &Probe, options: &Options) -> Result<Request, MediaError> 
         });
     }
     let shots = on_screen && options.describe_shots;
-    let (prompt_name, what) = match (on_screen, shots) {
-        (false, _) => ("transcribe-audio-v1", "recording"),
-        (true, false) => ("transcribe-video-v1", "video"),
-        (true, true) => ("transcribe-video-shots-v1", "video"),
+    let speech = options.speech;
+    if !speech && !on_screen {
+        return Err(MediaError::NotSendable {
+            container: probe.container,
+            why: "a recording with no picture holds nothing to read but its speech, and its \
+                  speech is not asked for"
+                .into(),
+        });
+    }
+    let (prompt_name, what) = match (speech, on_screen, shots) {
+        (true, false, _) => ("transcribe-audio-v1", "recording"),
+        (true, true, false) => ("transcribe-video-v1", "video"),
+        (true, true, true) => ("transcribe-video-shots-v1", "video"),
+        (false, _, false) => ("screen-video-v1", "video"),
+        (false, _, true) => ("screen-video-shots-v1", "video"),
     };
-    let mut prompt = format!(
-        "Transcribe this {what}, which lasts {}. Answer in JSON only, as the schema says. \
-         Every start and end is a time from the beginning of the {what}, as {TIME}, no \
-         later than its end.\n\n{SPEECH}",
-        clock(duration_ms)
-    );
+    let mut prompt = if speech {
+        format!(
+            "Transcribe this {what}, which lasts {}. Answer in JSON only, as the schema says. \
+             Every start and end is a time from the beginning of the {what}, as {TIME}, no \
+             later than its end.\n\n{SPEECH}",
+            clock(duration_ms)
+        )
+    } else {
+        format!(
+            "Read what this video shows, which lasts {}; its speech is not asked for. Answer \
+             in JSON only, as the schema says. Every start and end is a time from the \
+             beginning of the video, as {TIME}, no later than its end.",
+            clock(duration_ms)
+        )
+    };
     if on_screen {
         prompt.push_str("\n\n");
         prompt.push_str(ON_SCREEN);
@@ -331,7 +370,7 @@ pub fn request(probe: &Probe, options: &Options) -> Result<Request, MediaError> 
         prompt.push_str("\n\n");
         prompt.push_str(SHOTS);
     }
-    let schema = schema(on_screen, shots);
+    let schema = schema(speech, on_screen, shots);
     let request_bytes = base64_len(probe.bytes)
         + prompt.len() as u64
         + serde_json::to_string(&schema).map_or(0, |s| s.len() as u64)
@@ -356,6 +395,7 @@ pub fn request(probe: &Probe, options: &Options) -> Result<Request, MediaError> 
         request_bytes,
         estimated_input_tokens: duration_ms.div_ceil(1000) * rate,
         duration_ms,
+        speech,
         on_screen,
         shots,
     })
@@ -417,6 +457,35 @@ mod tests {
         )
         .unwrap();
         assert!(!audio.shots);
+    }
+
+    #[test]
+    fn the_picture_alone_is_asked_for_where_the_speech_is_read_elsewhere() {
+        let p = probe(Container::Mp4, true, 10, 1000);
+        let r = request(&p, &Options::default().with_speech(false)).unwrap();
+        assert_eq!((r.prompt_name, r.speech), ("screen-video-v1", false));
+        assert_eq!(r.schema["required"], serde_json::json!(["on_screen"]));
+        assert!(!r.prompt.contains("turns:"));
+        let r = request(
+            &p,
+            &Options::default()
+                .with_speech(false)
+                .with_describe_shots(true),
+        )
+        .unwrap();
+        assert_eq!(r.prompt_name, "screen-video-shots-v1");
+        assert_eq!(
+            r.schema["required"],
+            serde_json::json!(["on_screen", "shots"])
+        );
+        // Sound alone, its speech not asked: nothing to ask.
+        assert!(matches!(
+            request(
+                &probe(Container::Mp4, false, 10, 1000),
+                &Options::default().with_speech(false)
+            ),
+            Err(MediaError::NotSendable { .. })
+        ));
     }
 
     #[test]
@@ -542,8 +611,14 @@ mod tests {
 
     #[test]
     fn every_schema_asked_is_within_what_vertex_takes() {
-        for (on_screen, shots) in [(false, false), (true, false), (true, true)] {
-            within_the_documented_subset(&schema(on_screen, shots));
+        for (speech, on_screen, shots) in [
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            within_the_documented_subset(&schema(speech, on_screen, shots));
         }
     }
 

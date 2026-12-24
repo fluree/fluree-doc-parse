@@ -177,6 +177,58 @@ max_small_regions_per_page = 0
 engine does not turn OCR on; the mode does (`mode = "ocr"`). Unlike the model reader, OCR runs on the
 machine and calls nothing outside it.
 
+## Whisper
+
+```toml
+transcribe = "whisper"          # or "model"; unset: the model in mode "vlm",
+                                # else Whisper where its model is set
+
+[whisper]
+model = "/opt/fluree/assets/whisper/ggml-small-q8_0.bin"
+vad = "/opt/fluree/assets/whisper/ggml-silero-v6.2.0.bin"
+language = "auto"
+threads = 4
+beam_size = 5
+max_minutes = 240
+```
+
+| key | means |
+|---|---|
+| `transcribe` | what hears a recording's speech, `model` or `whisper` (top level, not in `[whisper]`). Unset: the model in mode `vlm` where a provider is configured, else Whisper where `whisper.model` is set. `--transcribe` and `FDOC_TRANSCRIBE` override it |
+| `model` | the ggml model file, as `tools/whisper-assets/fetch.py` fetches it, checked against the hash the build pins. `--whisper-model` and `FDOC_WHISPER_MODEL` override it |
+| `vad` | the Silero voice activity detector (`fetch.py --vad`): only what holds speech is heard. `FDOC_WHISPER_VAD` overrides it |
+| `language` | an ISO 639-1 code, or `auto` (the default). `--audio-language` and `--whisper-language` override it |
+| `threads` | whisper.cpp's threads, 1 to 64 (default half the cores, at most 4, and 2 where a batch reads other files than recordings beside it); more [nearly stop on a busy machine](../design/speech-engines.md#threads) |
+| `beam_size` | beams searched, 1 (greedy) to 8 (default 5) |
+| `max_minutes` | the longest recording heard (default 240): refused where it states more, heard to there where it does not |
+
+Whisper runs on the machine and calls nothing outside it, like OCR. Its
+sound is decoded by the ffmpeg of [`[media]`](#recordings). With `model` and
+`vad` set, it also tells the [language of a
+recording](../inputs/audio-video.md#the-language-of-the-speech) that declares
+none, to choose its subtitles, whatever transcribes it. A
+build without the `whisper` feature refuses `--transcribe whisper`, and a
+config that would choose Whisper, saying so. See [Audio and
+video](../inputs/audio-video.md#whisper-on-this-machine).
+
+## Recordings
+
+```toml
+[media]
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+ffmpeg_timeout_seconds = 3600
+ffmpeg_max_memory = 2048
+```
+
+| key | means |
+|---|---|
+| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs, so it is read from your own config alone (2 and 3 [above](#where-the-config-lives)): a project's `.fdoc/config.toml` may have come with the folder, and one it names is not run, with a note saying so. `fdoc config set media.ffmpeg` writes it to your own |
+| `ffmpeg_timeout_seconds` | the longest one run is waited for (default 3600) |
+| `ffmpeg_max_memory` | the memory one run may take, in MiB (default 2048): enforced by the system on Linux and Windows, looked at ten times a second on macOS |
+
+It decodes a video's frames, and a sound no model takes; a recording that
+needs neither runs none. `fdoc config show` says which is found.
+
 ## Pages that read across their panels
 
 A page laid out as panels side by side under a full-width heading has columns

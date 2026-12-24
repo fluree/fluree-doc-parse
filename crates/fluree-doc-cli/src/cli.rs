@@ -70,6 +70,16 @@ pub enum OcrEngineName {
     OarOcr,
 }
 
+/// What hears a recording's speech.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscribeEngine {
+    /// The configured multimodal model: speech with its speakers, a
+    /// video's text on the screen and its shots
+    Model,
+    /// Whisper, on this machine: speech only, no speaker, nothing sent
+    Whisper,
+}
+
 #[derive(Subcommand, Debug)]
 // `Convert` carries every flag and is much the largest variant. Boxing it
 // would change a public type (`cli` is part of the library), and an outside
@@ -218,6 +228,27 @@ pub enum Format {
     /// held to the element model; the violations as JSON
     #[value(hide = true)]
     Conform,
+}
+
+/// How `--split` cuts a recording.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitHow {
+    /// A video cut at its keyframes into segments, each sent whole
+    Segments,
+    /// The sound cut into parts, a video's frames read as pictures
+    Frames,
+}
+
+/// Where `--transcript` takes a recording's speech from.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranscriptFrom {
+    /// Its subtitles where they say what is spoken, else the model
+    #[default]
+    Auto,
+    /// Its subtitles, whatever they are; an error where there are none
+    Subtitles,
+    /// The model, whatever subtitles it has
+    Model,
 }
 
 /// How `--format md` writes a link.
@@ -435,6 +466,143 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub describe_shots: bool,
 
+    /// What hears a recording's speech: `model` (the configured model) or
+    /// `whisper` (Whisper, on this machine) [env: FDOC_TRANSCRIBE]
+    ///
+    /// Unset, the model hears it where one is configured and called, with
+    /// --mode vlm, and Whisper elsewhere where a Whisper model is set.
+    /// Whisper sends nothing anywhere, names no speaker and describes no
+    /// shot; --on-screen has the text a video shows read beside it by OCR.
+    /// Needs a build with the `whisper` feature. Overrides `transcribe` in the config.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub transcribe: Option<TranscribeEngine>,
+
+    /// The Whisper model: a ggml file this build pins, as
+    /// tools/whisper-assets/fetch.py fetches it (`ggml-small-q8_0.bin`)
+    /// [env: FDOC_WHISPER_MODEL]
+    ///
+    /// Checked against its SHA-256 before it is loaded. Overrides
+    /// `whisper.model` in the config.
+    #[arg(long, value_name = "FILE")]
+    pub whisper_model: Option<PathBuf>,
+
+    /// The language Whisper hears, an ISO 639-1 code (`en`, `fr`), or
+    /// `auto` to detect it (the default) [env: FDOC_WHISPER_LANGUAGE]
+    ///
+    /// Detected from the opening and kept to the end, and said on stderr: an
+    /// opening in another language has the rest heard in that one.
+    #[arg(long, value_name = "CODE")]
+    pub whisper_language: Option<String>,
+
+    /// Where a recording's speech is taken from: `auto` (its subtitles
+    /// where they say what is spoken, else the model), `subtitles`, or
+    /// `model`
+    ///
+    /// `auto` reads a subtitle file given with --subtitles, else a `.vtt`
+    /// or `.srt` named for the recording beside it (`talk.vtt`,
+    /// `talk.en.srt`), else a text track of its container (MP4 `tx3g` or
+    /// `wvtt`; Matroska or WebM SubRip, ASS, SSA or WebVTT) in the
+    /// language of its sound, neither forced nor partial; else the model
+    /// is called, as without subtitles. Subtitles read make no model
+    /// call, unless the picture is asked of it too (--on-screen,
+    /// --describe-shots). `model` has the speech heard whatever subtitles
+    /// there are, by what --transcribe names. `-v` names the track chosen and says why each
+    /// other was not.
+    #[arg(long, value_enum, default_value_t = TranscriptFrom::Auto, value_name = "FROM")]
+    pub transcript: TranscriptFrom,
+
+    /// The subtitle file (WebVTT or SubRip) a recording's speech is read
+    /// from, in place of a transcription (single input only)
+    #[arg(long, value_name = "FILE")]
+    pub subtitles: Option<PathBuf>,
+
+    /// With a video's speech read from its subtitles or heard by Whisper,
+    /// read the text on its screen too: beside subtitles by the model, its
+    /// speech not asked, else by OCR on this machine
+    ///
+    /// Without it (or --split=frames) only the speech is read, and the text
+    /// the video shows is not. Nothing to read it (no OCR set up, and no
+    /// model where one may be asked) is an error. Beside subtitles,
+    /// --describe-shots asks the model for the picture too.
+    #[arg(long)]
+    pub on_screen: bool,
+
+    /// Read a recording's sound track in this language (`fr`, `fra`,
+    /// `en-GB`), and its subtitles in the same one
+    ///
+    /// Of several sound tracks, the one its container declares in the
+    /// language is read, the one it flags as the default first; a recording
+    /// that declares others and not this one is refused, its tracks listed.
+    /// The one track of a recording, or the one --audio-track names, is
+    /// read whatever it declares, its speech taken to be in LANG. Without
+    /// this flag, the track flagged as the default is read, else the first,
+    /// and its speech is in the language it declares.
+    #[arg(long, value_name = "LANG", value_parser = language)]
+    pub audio_language: Option<String>,
+
+    /// Read this sound track of a recording, counted from 1 as `-v` lists
+    /// them
+    ///
+    /// The others are sent to no model: a recording of several is sent as
+    /// one that holds this one alone.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+    pub audio_track: Option<u16>,
+
+    /// Read a recording in parts even when one request would take it:
+    /// `--split` or `--split=segments` cuts a video at its keyframes,
+    /// `--split=frames` reads its sound and its frames apart
+    ///
+    /// A recording past what one request takes inline (20 MB, or the
+    /// longest a recording is sent whole) is read on its own, in this
+    /// order: uploaded whole through the Gemini API's Files API (with an
+    /// API key; not with --no-upload); else, a video, cut at its keyframes
+    /// into segments, each a video of its own sent whole, picture and
+    /// sound, copied without decoding; else its sound alone separated and
+    /// cut into parts, a video's frames kept at its changes of picture. Each part is one call, the answers put back
+    /// on one timeline.
+    ///
+    /// `segments` is the default: the model sees every second of the picture. `frames` sends the sound alone and reads the
+    /// frames kept (at most one every five seconds, at least one a minute)
+    /// as pictures; it sends less of the picture, and needs ffmpeg, which you
+    /// install (`media.ffmpeg`): without it the sound alone is read.
+    ///
+    /// Where no model reads the recording (--transcribe whisper, subtitles),
+    /// `frames` reads its picture on this machine and keeps its frames as
+    /// figures, and `segments` does nothing but say so.
+    #[arg(
+        long,
+        value_enum,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "segments",
+        value_name = "HOW",
+        conflicts_with = "no_split"
+    )]
+    pub split: Option<SplitHow>,
+
+    /// Refuse a recording too large for one request rather than read it in
+    /// parts
+    #[arg(long)]
+    pub no_split: bool,
+
+    /// The longest a part of a recording read in parts lasts, in seconds
+    ///
+    /// A video's segments are cut at its keyframes, so a part lasts up to
+    /// this, as far as the keyframes before it allow. Without it, a part is
+    /// as long as one request takes; a video's sound, read apart from its
+    /// frames, is cut into parts of a minute, so that the times a model
+    /// gives in it stay near its frames'.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub max_part_seconds: Option<u64>,
+
+    /// Never upload a recording through the provider's Files API: read one
+    /// past one inline request in parts instead
+    ///
+    /// An uploaded file is deleted once read, and kept by the provider for
+    /// 48 hours at most if it cannot be.
+    #[arg(long)]
+    pub no_upload: bool,
+
     /// Save each email's attachments, and the files each PDF embeds, under
     /// DIR/<input stem>/, to convert on their own
     ///
@@ -462,6 +630,15 @@ pub struct ConvertArgs {
     /// its caption track.
     #[arg(long, value_name = "FILE")]
     pub reading_plan: Option<PathBuf>,
+}
+
+/// A `--audio-language`: a code that names a language.
+fn language(code: &str) -> Result<String, String> {
+    if fluree_doc_media::subtitles::names_a_language(code) {
+        Ok(code.to_string())
+    } else {
+        Err("not a language's code (`en`, `eng`, `en-GB`)".into())
+    }
 }
 
 #[derive(Args, Debug)]

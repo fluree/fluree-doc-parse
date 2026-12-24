@@ -13,6 +13,7 @@ pub(crate) mod describe;
 pub(crate) mod gemini;
 pub(crate) mod jobs;
 
+use crate::commands::read_by::Provider;
 use crate::config::Config;
 use fluree_doc_model::budget::{Budget, TooLarge};
 use fluree_doc_pdf::escalate::{self, Crop, CropHints, CropJobs, PageReasons, Readings};
@@ -52,6 +53,9 @@ pub(crate) fn read_image(
 /// it is not made again.
 const MEDIA_TIMEOUT_SECS: u64 = 600;
 
+/// The largest recording uploaded through the Files API.
+pub(crate) use gemini::MAX_UPLOAD_BYTES;
+
 /// The configured model, as `fluree-doc-media` asks one: the recording sent
 /// inline as one part, the engine's prompt after it, the answer asked as
 /// JSON that follows the engine's schema.
@@ -61,8 +65,10 @@ pub(crate) struct MediaReader {
 }
 
 impl MediaReader {
-    /// The configured reader, or why there is none.
-    pub(crate) fn open(config: &Config) -> Result<MediaReader, String> {
+    /// The configured reader, or why there is none, for a recording that may
+    /// be sent to it.
+    pub(crate) fn open(provider: &Provider<'_>) -> Result<MediaReader, String> {
+        let config = provider.config();
         Ok(MediaReader {
             reader: open_reader(config)?,
             model: config.model().to_string(),
@@ -72,6 +78,38 @@ impl MediaReader {
     /// What its requests were billed so far.
     pub(crate) fn usage(&self) -> gemini::Usage {
         self.reader.usage()
+    }
+
+    /// Read a recording through the Files API: upload `media`, wait until
+    /// it is processed, send `request` referring to it, and delete it
+    /// whatever came of the request. The answer, and why the file could
+    /// not be deleted, if it could not (the provider deletes it after 48
+    /// hours).
+    pub(crate) fn answer_uploaded(
+        &self,
+        media: &[u8],
+        request: &fluree_doc_media::Request,
+    ) -> (Result<String, String>, Option<String>) {
+        let (file, left) = match self.reader.upload(media, request.mime, "fdoc recording") {
+            (Ok(f), left) => (f, left),
+            (Err(e), left) => return (Err(format!("the upload failed: {e}")), left),
+        };
+        let answer = self
+            .reader
+            .generate(&gemini::Ask {
+                media: &[],
+                mime: request.mime,
+                file_uri: Some(&file.uri),
+                prompt: &request.prompt,
+                schema: Some(&request.schema),
+                max_output_tokens: request.max_output_tokens,
+                timeout: std::time::Duration::from_secs(MEDIA_TIMEOUT_SECS),
+                resolution: None,
+                thinking: None,
+                resend_late: false,
+            })
+            .and_then(|a| a.ok_or_else(|| "the model answered nothing".into()));
+        (answer, self.reader.delete(&file).err().or(left))
     }
 }
 
@@ -91,6 +129,7 @@ impl fluree_doc_media::Model for MediaReader {
             .generate(&gemini::Ask {
                 media,
                 mime: request.mime,
+                file_uri: None,
                 prompt: &request.prompt,
                 schema: Some(&request.schema),
                 max_output_tokens: request.max_output_tokens,
