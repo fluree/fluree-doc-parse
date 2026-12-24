@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-conform"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-html",
  "fluree-doc-markdown",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-csv"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-doc"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cfb",
  "encoding_rs",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-docx"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-ooxml",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-email"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cfb",
  "encoding_rs",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-epub"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-html",
  "fluree-doc-model",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-html"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-image"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-pdf",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-markdown"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-html",
  "fluree-doc-model",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-transcript",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-model"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-odf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-ooxml",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-ooxml"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "quick-xml 0.36.2",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-pdf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "fluree-doc-markdown",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-ppt"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cfb",
  "fluree-doc-model",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-pptx"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-ooxml",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-read"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-csv",
  "fluree-doc-doc",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-record"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-rtf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-text"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
@@ -881,14 +881,14 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-transcript"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
 ]
 
 [[package]]
 name = "fluree-doc-vision"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-xls"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "calamine",
  "cfb",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-xlsx"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fluree-doc-model",
  "fluree-doc-ooxml",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "fluree-doc-xps"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "fluree-doc-model",
