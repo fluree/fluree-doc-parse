@@ -26,7 +26,7 @@ pub enum Mode {
     Deterministic,
     /// And the built-in OCR engine on pages and regions whose text is pixels.
     Ocr,
-    /// And a model reader, for what OCR cannot do.
+    /// And a model reader, for what OCR cannot do and for audio and video.
     Vlm,
 }
 
@@ -49,7 +49,7 @@ impl Mode {
                 "The document alone: no OCR, no model; nothing leaves the machine"
             }
             Mode::Ocr => "And the built-in OCR engine on pages and regions whose text is pixels",
-            Mode::Vlm => "And a model reader, for what OCR cannot do",
+            Mode::Vlm => "And a model reader, for what OCR cannot do and for audio and video",
         }
     }
 }
@@ -200,6 +200,10 @@ pub struct Inputs {
     pub assets: bool,
     /// The config sets up a model reader.
     pub provider: bool,
+    /// Every input is an audio or video recording: read by a model, with no
+    /// OCR under it, so the OCR assets a mode of `ocr` or more needs are not
+    /// asked for.
+    pub recordings_only: bool,
     /// The config names an OCR engine (`ocr.engine`), which once turned OCR
     /// on by itself.
     pub legacy_ocr: bool,
@@ -303,7 +307,7 @@ pub fn resolve(i: &Inputs) -> Result<Resolved, String> {
         mode = Mode::Ocr;
         source = Source::Flag("--no-escalate");
     }
-    if mode >= Mode::Ocr && !i.assets && !i.ocr_words.any() {
+    if mode >= Mode::Ocr && !i.assets && !i.ocr_words.any() && !i.recordings_only {
         let how = if mode == Mode::Ocr {
             format!("mode ocr (from {source})")
         } else {
@@ -315,7 +319,7 @@ pub fn resolve(i: &Inputs) -> Result<Resolved, String> {
     }
     if mode == Mode::Vlm && !i.provider && !sidecars {
         return Err(format!(
-            "mode vlm (from {source}) needs a model reader: run `fdoc config gemini --credentials <key.json>`, or read its readings from files with --tier-results"
+            "mode vlm (from {source}) needs a model reader: run `fdoc config gemini --credentials <key.json>` (Vertex AI) or `--api-key-file <file>` (the Gemini API), or read its readings from files with --tier-results"
         ));
     }
     let call_model = mode == Mode::Vlm && i.provider && !i.tier_results.any() && !i.no_escalate;
@@ -655,6 +659,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: no error"));
             assert!(e.contains(says), "{name}: {e}");
         }
+    }
+
+    #[test]
+    fn a_run_of_recordings_alone_needs_no_ocr_assets() {
+        let answers = Inputs {
+            tier_results: Given::Flag,
+            ..Default::default()
+        };
+        assert!(resolve(&answers).unwrap_err().contains("OCR assets"));
+        let r = resolve(&Inputs {
+            recordings_only: true,
+            ..answers
+        })
+        .unwrap();
+        assert_eq!((r.mode, r.call_model), (Mode::Vlm, false));
+        // A model is still needed where none answers from files.
+        let e = resolve(&Inputs {
+            flag: Some(Mode::Vlm),
+            recordings_only: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(e.contains("needs a model reader"), "{e}");
     }
 
     #[test]

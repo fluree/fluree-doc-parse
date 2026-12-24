@@ -23,6 +23,7 @@ fdoc convert printed.xps
 fdoc convert call.vtt
 fdoc convert reply.eml
 fdoc convert episode.axf
+fdoc convert talk.mp3                      # with a model configured
 fdoc convert article.xml --reading-plan plan.json
 ```
 
@@ -55,7 +56,9 @@ By extension: `.pdf`, `.md`/`.markdown`, `.html`/`.htm`, `.docx`, `.doc`, `.pptx
 text file that writes Markdown's markup is read as Markdown. A transcript, an email or a
 [web archive](mhtml.md#detection) is also recognised by its content whatever its name, because each often arrives
 renamed or untyped; see [Transcripts](transcripts.md#detection) and
-[Email](email.md#detection). An XML document whose name says nothing of
+[Email](email.md#detection). An audio or video recording is recognised by its
+container (WAV, MP3, MP4, WebM, …), and read only by a multimodal model:
+see [Audio and video](audio-video.md). An XML document whose name says nothing of
 it is read as text, its tags with it: one named as nothing, or by an
 extension no reader takes (`.svg`, `.rss`), that opens with an XML
 declaration or with a first element of XML's (closed at its end; in a file

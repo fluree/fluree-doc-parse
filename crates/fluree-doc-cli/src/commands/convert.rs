@@ -120,8 +120,11 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
         args.ocr_words.as_deref(),
         args.emit_anchors,
     );
+    // A run of recordings alone builds on no OCR (`common::recordings_only`).
+    let recordings_only = common::recordings_only(&args.inputs);
     // Once per invocation, not once per document.
     let flags = common::ModeFlags {
+        recordings_only,
         mode: args.mode,
         escalate: args.escalate,
         no_escalate: args.no_escalate,
@@ -164,7 +167,7 @@ fn convert(args: &ConvertArgs, verbose: bool, quiet: bool) -> i32 {
     // config names, as `--tier-results` wins over a configured model.
     if cfg.ocr_words.is_none() {
         match crate::commands::ocr::engine_for_convert(
-            mode >= crate::mode::Mode::Ocr,
+            mode >= crate::mode::Mode::Ocr && !recordings_only,
             args.ocr,
             args.models.as_deref(),
             args.ocr_max_megapixels,
@@ -940,6 +943,7 @@ fn read_source(
         Kind::Email => return convert_email(&data, src, cfg, args, plan, quiet),
         Kind::Image => return convert_image(data, src, cfg, args, quiet),
         Kind::Xps => return convert_xps(&data, src, cfg, args, pages, quiet),
+        Kind::Media => return convert_media(&data, src, cfg, args, quiet),
         _ => {}
     }
     let (route, data) = match dispatch(path, data, kind, plan.is_some(), cfg, args) {
@@ -1020,6 +1024,145 @@ fn read_source(
         );
     }
     Ok(render(read.elements, src, args, Vec::new(), &read.notes))
+}
+
+/// Where a recording's reading comes from: the model's answer read from a
+/// file, or the configured model called, in mode `vlm` alone: a recording
+/// has no reading without a model, and the other modes send nothing. Or why
+/// neither can be had, in words that say what to set.
+enum MediaAnswer<'c> {
+    File(&'c Path),
+    Call,
+}
+
+fn media_answer<'c>(cfg: &'c TierConfig, args: &ConvertArgs) -> Result<MediaAnswer<'c>, String> {
+    if let Some(dir) = cfg.tier_results.as_deref() {
+        return Ok(MediaAnswer::File(dir));
+    }
+    const ANSWER: &str =
+        "or give the model's answer with --tier-results DIR (DIR/<stem>_media.json)";
+    if args.no_escalate {
+        return Err(format!(
+            "a recording is read only by a multimodal model, and --no-escalate calls none: \
+             drop it, {ANSWER}"
+        ));
+    }
+    match cfg.config.missing() {
+        None if cfg.escalate => Ok(MediaAnswer::Call),
+        // `--mode vlm` comes first: a long reason is cut in its middle where
+        // it is said of an e-mail's attachment.
+        None => Err(format!(
+            "a recording is read only with `--mode vlm`, by the configured multimodal model, and \
+             mode {} sends nothing: give it, {ANSWER}",
+            cfg.mode
+        )),
+        Some(why) => Err(format!(
+            "a recording is read with `--mode vlm`, by a multimodal model, and none is \
+             configured ({why}): run `fdoc config gemini --credentials <key.json>` (Vertex AI) \
+             or `--api-key-file <file>` (the Gemini API), {ANSWER}"
+        )),
+    }
+}
+
+/// An audio or video recording, read by one call to a multimodal model:
+/// its container read (`fluree_doc_media::probe`), the request the engine
+/// makes for it, the answer from the configured model, in mode `vlm`, or
+/// from `<stem>_media.json` in `--tier-results`, placed on one timeline.
+fn convert_media(
+    data: &[u8],
+    src: &Source,
+    cfg: &TierConfig,
+    args: &ConvertArgs,
+    quiet: bool,
+) -> Result<Rendered, String> {
+    use fluree_doc_media::Model;
+    let stem = src.stem;
+    let probe = fluree_doc_media::probe(data).map_err(|e| e.to_string())?;
+    let options = fluree_doc_media::Options::default().with_describe_shots(args.describe_shots);
+    if args.describe_shots && !probe.has_video() && !quiet {
+        say!("note: {stem}: a recording with no picture has no shots to describe");
+    }
+    let request = fluree_doc_media::request(&probe, &options).map_err(|e| e.to_string())?;
+    // After what the file is and whether it can be sent: a file that is no
+    // recording, or one too large, is said so whether a model is set or not.
+    let source = media_answer(cfg, args)?;
+    let (answer, model) = match source {
+        MediaAnswer::File(dir) => {
+            let path = dir.join(format!("{stem}_media.json"));
+            let answer =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            (answer, None)
+        }
+        MediaAnswer::Call => {
+            let reader = crate::escalate::MediaReader::open(&cfg.config)?;
+            // Said before the call: it is paid for.
+            if !quiet {
+                say!(
+                "note: {stem}: sending {} of {} ({}, {:.1} MB) to {}, some {} input tokens at most",
+                media_clock(request.duration_ms),
+                if request.on_screen { "video" } else { "audio" },
+                request.mime,
+                request.request_bytes as f64 / 1e6,
+                cfg.config.model(),
+                request.estimated_input_tokens
+            );
+            }
+            let answer = reader
+                .answer(data, &request)
+                .map_err(|e| format!("the model gave no reading: {e}"))?;
+            if cfg.verbose {
+                say!("{stem}: {}", reader.usage());
+            }
+            (answer, Some(cfg.config.model().to_string()))
+        }
+    };
+    let reading = fluree_doc_media::place(&probe, &request, &answer, model.as_deref())
+        .map_err(|e| e.to_string())?;
+    if !quiet {
+        for w in &reading.notes.warnings {
+            say!("warning: {stem}: {}", media_warning(&w.kind, w.count));
+        }
+        if reading.elements.is_empty() {
+            say!("note: {stem}: the model heard no speech and saw no text, so the output is empty");
+        }
+    }
+    Ok(render(
+        reading.elements,
+        src,
+        args,
+        Vec::new(),
+        &reading.notes,
+    ))
+}
+
+/// `ms` as `fluree-doc-media` writes a time.
+fn media_clock(ms: u64) -> String {
+    let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// What a kind of note on a model's answer means, `count` times.
+fn media_warning(kind: &str, count: usize) -> String {
+    use fluree_doc_media as m;
+    let what = match kind {
+        m::INVALID_ENTRY => "malformed entries of the model's answer, dropped",
+        m::INVALID_TIME => "entries whose time does not parse, dropped",
+        m::END_BEFORE_START => "entries ending before they start, dropped",
+        m::PAST_DURATION => "entries starting after the recording ends, dropped",
+        m::CLAMPED_TO_DURATION => "entries running past the recording's end, cut at it",
+        m::EMPTY_TEXT => "entries holding no text, dropped",
+        m::ENTRY_TOO_LONG => "entries holding more text than one turn can, dropped",
+        m::PAST_ENTRY_LIMIT => "entries past the most an answer is read to, dropped",
+        m::NOT_ASKED => "entries of a list not asked for, dropped",
+        m::REPEATED_KEY => "entries stating a field twice, dropped",
+        m::OVERLAPPING_SPEECH => "turns over another speaker's, kept: people talk over each other",
+        _ => "entries noted",
+    };
+    format!("{kind} ({count}): {what}")
 }
 
 /// What tells a file from any other whatever path names it, for the
@@ -1559,6 +1702,13 @@ pub(crate) fn convert_carried(
     match common::input_kind(path, &f.bytes) {
         Kind::Unsupported => return None,
         Kind::Image if f.info.inline || !readable_images => return None,
+        // A recording is read only by a model, called or read from a file:
+        // with neither, it is said as one left out, with why.
+        Kind::Media => {
+            if let Err(why) = media_answer(cfg, args) {
+                return Some(Err(why));
+            }
+        }
         _ => {}
     }
     let child = Source {
@@ -3144,6 +3294,7 @@ fn render(
                 unread_images: notes.unread_images.clone(),
                 ocr_readings: notes.ocr.clone(),
                 description_readings: notes.descriptions.clone(),
+                transcription_readings: notes.transcriptions.clone(),
                 running_text: notes.running_text.clone(),
                 info: notes.info.clone(),
                 attachments: notes.attachments.clone(),
@@ -3166,7 +3317,11 @@ fn render(
 /// `convert` reads them, deterministically, each format written from them
 /// and read back.
 pub(crate) fn conform_report(path: &Path) -> Result<String, String> {
-    let args = super::compat(path.to_path_buf(), Format::Conform);
+    // Read deterministically: never a paid call.
+    let args = ConvertArgs {
+        no_escalate: true,
+        ..super::compat(path.to_path_buf(), Format::Conform)
+    };
     let mut cfg = TierConfig::from_env_with(None, None, None, false);
     let deterministic = common::ModeFlags {
         mode: Some(crate::mode::Mode::Deterministic),

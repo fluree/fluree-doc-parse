@@ -54,7 +54,8 @@ C++ build tools). To run mode `deterministic`, the default, nothing more.
 Mode `ocr` also needs the OCR assets, a directory of models and ONNX Runtime
 built by a script in this repository ([the assets
 directory](../cli/ocr.md#the-assets-directory)). Mode `vlm` also needs a model
-reader: a Google Vertex AI key ([`fdoc config gemini`](../cli/config.md)), or
+reader: a Google Vertex AI service account's key or a Gemini API key
+([`fdoc config gemini`](../cli/config.md)), or
 readings produced by a model you run yourself and handed over as files
 ([Model readings](../integration/escalation-tiers.md)). None of the three
 needs a GPU or a Python runtime; see [modes](modes.md).

@@ -106,6 +106,11 @@ pub struct DocoOptions {
     /// `doc:descriptionReadings`: which model wrote each description, with
     /// which prompt, from what it was sent.
     pub description_readings: Vec<crate::element::DescriptionReading>,
+    /// The model readings of a recording ([`crate::Notes::transcriptions`]).
+    /// Emitted on the document node as `doc:transcriptionReadings`: which
+    /// model heard it, with which prompt, from what it was sent and how long
+    /// it lasts.
+    pub transcription_readings: Vec<crate::element::TranscriptionReading>,
     /// Page sizes, in PDF user units, for sources that have pages.
     ///
     /// Emitted on the document node as `doc:pages`. A `doc:bbox` cannot be
@@ -2351,6 +2356,14 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
             json!({ "@type": "@json", "@value": taken }),
         );
     }
+    if !opts.transcription_readings.is_empty() {
+        // As the description readings are: how the recording's turns, its
+        // text on the screen and its shots came to be written.
+        em.at(doc_idx).insert(
+            "doc:transcriptionReadings".into(),
+            json!({ "@type": "@json", "@value": opts.transcription_readings }),
+        );
+    }
     if !opts.pages.is_empty() {
         // A JSON literal rather than a node per page: these are the page's
         // measurements, not things a graph should grow edges to.
@@ -3315,7 +3328,8 @@ fn walk<W: Write>(em: &mut Emitter<'_, W>, elements: &[Element]) -> std::io::Res
             // before it; a stretch of a recording it describes is its
             // `doc:startMs`/`doc:endMs`. `doc:provenance` names the reader:
             // the reading itself is on the document node,
-            // `doc:descriptionReadings`.
+            // `doc:descriptionReadings`, or for a shot of a recording
+            // `doc:transcriptionReadings`.
             crate::element::DESCRIPTION => {
                 let parent = em.current_parent();
                 let d = em.node(Kind::Element, crate::element::DESCRIPTION, Some("p"));
@@ -5639,6 +5653,7 @@ mod tests {
                 bytes: 1_204,
                 width: Some(640),
                 height: Some(480),
+                duration_ms: None,
             },
             dropped: None,
         };
@@ -5675,6 +5690,38 @@ mod tests {
         assert!(find(&g, "foaf:Document")[0]
             .get("doc:descriptionReadings")
             .is_none());
+    }
+
+    #[test]
+    fn the_document_node_lists_its_transcription_readings_with_their_duration() {
+        let reading = crate::element::TranscriptionReading {
+            time: crate::element::TimeSpan::new(0, 90_000),
+            model: Some("a-model".into()),
+            prompt: "transcribe-audio-v1".into(),
+            sent: crate::element::Sent {
+                mime: "audio/mp3".into(),
+                bytes: 360_000,
+                width: None,
+                height: None,
+                duration_ms: Some(90_000),
+            },
+        };
+        let o = DocoOptions {
+            transcription_readings: vec![reading],
+            ..opts()
+        };
+        let v: Value = serde_json::from_str(&doco(&described_figure(), &o)).unwrap();
+        let doc = &find(v["@graph"].as_array().unwrap(), "foaf:Document")[0];
+        assert_eq!(doc["doc:transcriptionReadings"]["@type"], "@json");
+        let r = &doc["doc:transcriptionReadings"]["@value"][0];
+        assert_eq!(r["prompt"], "transcribe-audio-v1");
+        assert_eq!(
+            (r["time"]["start_ms"].clone(), r["time"]["end_ms"].clone()),
+            (json!(0), json!(90_000))
+        );
+        assert_eq!(r["sent"]["duration_ms"], 90_000);
+        assert!(r["sent"].get("width").is_none());
+        assert!(doc.get("doc:descriptionReadings").is_none());
     }
 
     #[test]

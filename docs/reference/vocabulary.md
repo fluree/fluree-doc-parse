@@ -98,7 +98,7 @@ A consumer should therefore not branch on either type expecting to see it.
 | `doc:pages` | `foaf:Document` | JSON literal: `[{pageIndex, width, height, folio?}]`, PDF units as displayed; `folio` is the printed page number where there is one |
 | `doc:unreadPages` | `foaf:Document` | JSON literal: `[{pageIndex, reason}]` — content nothing transcribed |
 | `doc:unreadRegions` | `foaf:Document` | JSON literal: `[{pageIndex, bbox, reason}]` — raster regions of otherwise read pages nothing transcribed; `bbox` as `doc:bbox`; `reason` `Region` (routed), `Small` or `NotTexty` (declined by the router), `Unprobed` (not examined: the run decoded no image, or none that small). Written by `fdoc convert` only with `--unread-regions` |
-| `doc:parseWarnings` | `foaf:Document` | JSON literal: `[{pageIndex, kind, count}]` — what the PDF interpreter reported, once per page and kind: `ImageDecodeFailure` |
+| `doc:parseWarnings` | `foaf:Document` | JSON literal: `[{pageIndex, kind, count}]` — what the PDF interpreter reported, once per page and kind: `ImageDecodeFailure`; for a recording, what a model's answer held that was dropped or changed, `pageIndex` 0: `InvalidEntry`, `InvalidTime`, `EndBeforeStart`, `PastDuration`, `ClampedToDuration`, `EmptyText`, `EntryTooLong`, `PastEntryLimit`, `NotAsked`, `RepeatedKey`, `OverlappingSpeech` ([Audio and video](../inputs/audio-video.md#what-comes-back)) |
 | `doc:unreadImages` | `foaf:Document` | JSON literal: `[{figure, image, part, reason}]` — images placed in the flow whose text nothing read |
 | `doc:ocrReadings` | `foaf:Document` | JSON literal: `[{pageIndex or image, crop, engine?, words, meanConfidence?, minConfidence?, setAside?}]` — the [OCR readings taken](../formats/doco.md#ocr-readings), with the engine's own confidence: information, not a routing signal |
 | `doc:runningText` | `foaf:Document` | JSON literal: the header/footer text stripped from the body |
@@ -168,7 +168,8 @@ clears the entry, an empty one too, except an OCR reading set aside
 |---|---|---|
 | `doc:describes` | `doc:Description` | every node of the figure it describes, each read before it, as `{"@id": …}` references |
 | `doc:provenance` | `doc:Description` | the reader that wrote it: `vlm` |
-| `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?}}]` — the [model readings that made a description](../formats/doco.md#description-readings) |
+| `doc:descriptionReadings` | `foaf:Document` | JSON literal: `[{figure?, image?, pageIndex?, time?, model?, prompt, sent: {mime, bytes, width?, height?, duration_ms?}}]` — the [model readings that made a description](../formats/doco.md#description-readings) |
+| `doc:transcriptionReadings` | `foaf:Document` | JSON literal: `[{time, model?, prompt, sent: {mime, bytes, duration_ms}}]` — the [model reading of a recording](../formats/doco.md#transcription-readings): its speech, text on the screen and shots; `prompt` `transcribe-audio-v1`, `transcribe-video-v1` or `transcribe-video-shots-v1` |
 
 **Structure**
 

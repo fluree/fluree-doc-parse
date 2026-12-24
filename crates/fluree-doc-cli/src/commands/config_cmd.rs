@@ -11,10 +11,21 @@ pub(crate) fn run(command: ConfigCommands) -> i32 {
         ConfigCommands::Init { global } => init(global),
         ConfigCommands::Set { key, value } => set(&key, &value),
         ConfigCommands::Gemini {
-            credentials,
+            credentials: Some(credentials),
             project,
             model,
+            ..
         } => gemini(credentials, project, model),
+        ConfigCommands::Gemini {
+            api_key_file: Some(key),
+            model,
+            ..
+        } => gemini_api(key, model),
+        // clap requires one of the two.
+        ConfigCommands::Gemini { .. } => {
+            say!("error: give --credentials (Vertex AI) or --api-key-file (the Gemini API)");
+            2
+        }
     }
 }
 
@@ -64,16 +75,28 @@ fn show() -> i32 {
     );
     // The path, not the key. A credential file is a secret and printing its
     // location is the useful half.
-    show!(
-        "gemini   credentials {}",
-        e.gemini
-            .credentials
-            .as_deref()
+    let path = |p: &Option<PathBuf>| {
+        p.as_deref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(unset)".into())
+    };
+    show!(
+        "gemini   credentials {}   (Vertex AI)",
+        path(&e.gemini.credentials)
     );
     if let Some(p) = &e.gemini.project {
         show!("         project {p}");
+    }
+    show!(
+        "         api_key_file {}   (the Gemini API)",
+        path(&e.gemini.api_key_file)
+    );
+    if let Ok(auth) = l.config.gemini_auth() {
+        let from = match &auth {
+            config::GeminiAuth::ApiKeyEnv => format!(", its key from {}", config::API_KEY_ENV),
+            _ => String::new(),
+        };
+        show!("         calls {}{from}", auth.service());
     }
     // What a document may take, the environment over the file; what of
     // the file's `[limits]` is not taken, said as every command says it.
@@ -131,7 +154,9 @@ fn init(global: bool) -> i32 {
     }
     restrict(&path);
     show!("wrote {}", path.display());
-    show!("next: fdoc config gemini --credentials <service-account.json>");
+    show!(
+        "next: fdoc config gemini --credentials <service-account.json>, or --api-key-file <file>"
+    );
     0
 }
 
@@ -215,6 +240,8 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
     };
     let write = |k: &str, v: Value| -> Result<(), String> { config::set(&path, k, v) };
     let result = (|| -> Result<(), String> {
+        // One service: a file left naming both is one no run would load.
+        config::remove(&path, "escalation.gemini.api_key_file")?;
         write("mode", Value::Str("vlm".into()))?;
         write("escalation.provider", Value::Str("gemini".into()))?;
         write(
@@ -240,10 +267,110 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
     });
     show!("escalation configured in {}", path.display());
     show!(
-        "  provider gemini, model {}, project {}",
+        "  provider gemini on Vertex AI, model {}, project {}",
         model.as_deref().unwrap_or(config::DEFAULT_MODEL),
         project.as_deref().unwrap_or("(from the key)")
     );
+    configured_next();
+    0
+}
+
+/// The guided setup for the Gemini API: point at a file holding an API key
+/// and the reader is on. The config names the file, never the key.
+fn gemini_api(key_file: PathBuf, model: Option<String>) -> i32 {
+    // Absolute, as a service account's key is stored.
+    let key_file = match key_file.canonicalize() {
+        Ok(p) => p,
+        Err(e) => {
+            say!("error: {}: {e}", key_file.display());
+            return 1;
+        }
+    };
+    // Read it now, so a wrong file is caught here rather than mid-batch;
+    // what it holds is never printed.
+    let text = match std::fs::read_to_string(&key_file) {
+        Ok(t) => t,
+        Err(e) => {
+            say!("error: {}: {e}", key_file.display());
+            return 1;
+        }
+    };
+    let key = text.trim();
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        say!(
+            "error: {} does not hold an API key alone on one line",
+            key_file.display()
+        );
+        say!(
+            "       create one in Google AI Studio, under API keys, and save it alone in the file"
+        );
+        return 1;
+    }
+    if key.starts_with('{') {
+        say!(
+            "error: {} looks like a JSON key: give a service account's key as --credentials",
+            key_file.display()
+        );
+        return 1;
+    }
+    warn_if_shared(&key_file);
+    let path = match target_path() {
+        Ok(p) => p,
+        Err(e) => {
+            say!("error: {e}");
+            return 1;
+        }
+    };
+    let write = |k: &str, v: Value| -> Result<(), String> { config::set(&path, k, v) };
+    let result = (|| -> Result<(), String> {
+        // One service: a file left naming both is one no run would load.
+        config::remove(&path, "escalation.gemini.credentials")?;
+        config::remove(&path, "escalation.gemini.project")?;
+        write("mode", Value::Str("vlm".into()))?;
+        write("escalation.provider", Value::Str("gemini".into()))?;
+        write(
+            "escalation.gemini.api_key_file",
+            Value::Str(key_file.display().to_string()),
+        )?;
+        if let Some(m) = &model {
+            write("escalation.model", Value::Str(m.clone()))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        say!("error: {e}");
+        return 1;
+    }
+    show!("escalation configured in {}", path.display());
+    show!(
+        "  provider gemini on the Gemini API, model {}, key from {}",
+        model.as_deref().unwrap_or(config::DEFAULT_MODEL),
+        key_file.display()
+    );
+    configured_next();
+    0
+}
+
+/// Say that a key file others on the machine can read is a key they hold.
+fn warn_if_shared(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(path) {
+            if m.permissions().mode() & 0o077 != 0 {
+                say!(
+                    "warning: {} is readable by others on this machine: `chmod 600` it",
+                    path.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// What the guided setups say once the reader is on.
+fn configured_next() {
     show!("  mode = \"vlm\": `fdoc convert <pdf>` sends a model what OCR cannot read");
     let assets = crate::config::load()
         .ok()
@@ -253,5 +380,4 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
         show!("vlm builds on ocr, which needs the OCR assets: set ocr.models (or FDOC_OCR_MODELS)");
     }
     show!("`--no-escalate` or `--mode ocr` turns the model off for one run; `fdoc triage <pdf>` shows what would go.");
-    0
 }

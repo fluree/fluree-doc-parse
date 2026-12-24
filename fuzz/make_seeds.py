@@ -1074,6 +1074,56 @@ def limit_seeds() -> list[tuple[str, bytes]]:
     return [("limit_headless", bytes([DETECT_NAMES.index("f.xml")]) + pdf)]
 
 
+MEDIA_FIXTURES = Path(__file__).resolve().parent.parent / "crates/fluree-doc-media/tests/fixtures"
+
+MEDIA_ANSWERS = [
+    ("answer_speech.json", 1, b'{"turns": [{"speaker": "Speaker 1", "start": "00:01.000", "end": "00:04.500", '
+     b'"text": "Good morning."}, {"speaker": "Speaker 2", "start": "00:04.000", "end": "00:06.000", '
+     b'"text": "Morning."}], "on_screen": []}'),
+    ("answer_video.json", 3, b'{"turns": [{"speaker": "Ada Park", "start": "0:00.5", "end": "0:02", '
+     b'"text": "Here is the plan."}], "on_screen": [{"start": "00:00.000", "end": "00:10.000", '
+     b'"text": "Q3 plan"}, {"start": "00:10.500", "end": "00:12.000", "text": "Q3 plan"}], '
+     b'"shots": [{"start": "00:00.000", "end": "01:30.000", "description": "A slide."}]}'),
+    ("answer_fenced.json", 1, b'```json\n{"turns": [{"speaker": "", "start": "1:00:00", "end": "x", '
+     b'"text": "bad"}, {"speaker": null, "start": 5, "end": 6.5, "text": "seconds"}]}\n```'),
+    ("answer_repeated.json", 1, b'{"turns": [{"speaker": "A", "start": "0:01", "end": "0:02", "text": "one", '
+     b'"text": "two"}, {"speaker": "\xe8\xa9\xb1\xe8\x80\x85\xef\xbc\x9a", "start": 1e20, "end": -1, '
+     b'"text": "\xe8\xa9\xb1\xe8\x80\x85\xef\xbc\x9a hi"}], "on_screen": [], "on_screen": []}'),
+]
+
+
+def damaged_clock() -> bytes:
+    """A transport stream of seven packets whose first clock reference is at
+    the top of its base with an extension of 511, past the 299 it counts to,
+    and whose last is zero."""
+
+    def packet(pid: int, payload: bytes = b"", clock: bytes | None = None) -> bytes:
+        head = bytes([0x47, 0x40 | pid >> 8, pid & 0xFF, 0x10 if clock is None else 0x30])
+        return (head + (b"" if clock is None else b"\x07\x10" + clock) + payload).ljust(188, b"\xff")
+
+    def table(kind: int, body: bytes) -> bytes:
+        return bytes([0, kind, 0xB0, len(body) + 9, 0, 1, 0xC1, 0, 0]) + body + bytes(4)
+
+    streams = bytes([0xE1, 0x01, 0xF0, 0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00])
+    return b"".join([
+        packet(0, table(0, bytes([0, 1, 0xE1, 0x00]))),
+        packet(0x100, table(2, streams)),
+        packet(0x101, clock=b"\xff" * 6),
+        *[packet(0x101)] * 3,
+        packet(0x101, clock=bytes(6)),
+    ])
+
+
+def media() -> list[tuple[str, bytes]]:
+    """The media target's seeds: each committed recording (`fluree-doc-media`'s
+    fixtures, made by ffmpeg from synthetic sources) after a 0, read as a
+    recording, and model answers after an odd byte, placed."""
+    out = [(f.name, b"\0" + f.read_bytes()) for f in sorted(MEDIA_FIXTURES.iterdir()) if f.suffix != ".md"]
+    out.append(("damaged_clock.ts", b"\0" + damaged_clock()))
+    out += [(name, bytes([pick]) + data) for name, pick, data in MEDIA_ANSWERS]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--extra", action="append", default=[], type=Path,
@@ -1123,6 +1173,8 @@ def main() -> None:
     seeds.setdefault("detect", []).extend(stdin_seeds())
     seeds["detect"].extend(salvaged_seeds())
     seeds["detect"].extend(limit_seeds())
+    # Committed recordings and model answers, read as they are written.
+    seeds["media"] = media()
     for extra, committed in [(e, True) for e in args.extra] + [(e, False) for e in args.local_extra]:
         for f in sorted(extra.glob("*")):
             target = TARGET_OF.get(f.suffix.lower())

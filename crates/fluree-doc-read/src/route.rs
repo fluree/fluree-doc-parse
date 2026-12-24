@@ -65,7 +65,13 @@ pub enum Route {
 pub fn route(data: &[u8], hint: &Hint, kind: Kind, planned: bool) -> Route {
     let read_first = matches!(
         kind,
-        Kind::Transcript | Kind::Email | Kind::Mhtml | Kind::Image | Kind::Xps | Kind::Unsupported
+        Kind::Transcript
+            | Kind::Email
+            | Kind::Mhtml
+            | Kind::Image
+            | Kind::Media
+            | Kind::Xps
+            | Kind::Unsupported
     );
     if read_first || (!planned && kind != Kind::Pdf) || by_signature(data).is_some() {
         return Route::Kind;

@@ -1,7 +1,8 @@
 # config
 
 ```bash
-fdoc config gemini --credentials ~/sa-key.json   # set the deep reader up
+fdoc config gemini --credentials ~/sa-key.json   # set the deep reader up: Vertex AI
+fdoc config gemini --api-key-file ~/gemini-key   # or: the Gemini API
 fdoc config show                                 # what is set, and is it ready
 fdoc config path                                 # which file is in effect
 fdoc config init [--global]                      # write a commented template
@@ -43,6 +44,47 @@ run started in.
 `--project` overrides the project in the key; `--model` names a different
 model.
 
+## Setting up the Gemini API
+
+The same models are served by the Gemini API (Google AI Studio), which takes
+an **API key** instead of a service account: create one in Google AI Studio
+under *API keys*, and save it alone in a file only you can read.
+
+```bash
+chmod 600 ~/gemini-key
+fdoc config gemini --api-key-file ~/gemini-key
+```
+
+```
+escalation configured in /Users/you/.config/fluree-doc-parse/config.toml
+  provider gemini on the Gemini API, model gemini-3-flash-preview, key from /Users/you/gemini-key
+```
+
+The config names the file, never the key: a config is shown (`fdoc config
+show`), copied and shared, and a key in it would travel with it. The file is
+read and checked now (a key alone on one line; a JSON file is refused as a
+service account's key given to the wrong option), and a file others on the
+machine can read is warned about. `--model` names a different model;
+`--project` is Vertex AI's and is refused here.
+
+Without a key file in the config, the key may instead be given in
+`GEMINI_API_KEY`, the variable Google's own tools read, with the provider
+named (`fdoc config set escalation.provider gemini`, and a mode that calls a
+model). A credential the config names always wins over the variable: it is
+set in a shell for other tools as often as for this one, and the two
+services are not interchangeable — they bill, and keep what they are sent,
+under their own terms (the Gemini API's free tier may use what it is sent to
+improve Google's products; see its pricing page) — so a variable that
+happens to be set never moves a deployment configured for Vertex AI onto the
+Gemini API. A config naming both a service account's key and a key file is
+refused until one is removed; `fdoc config gemini` removes the other when it
+sets one.
+
+The key is sent in the `x-goog-api-key` header, never in the URL, which is
+what proxies and servers log, and an error message that quotes it has it
+replaced by `[redacted]`. Both services take the same request: what is sent
+for a page, an image or a recording does not depend on which is configured.
+
 ## Where the config lives
 
 Nearest first:
@@ -69,6 +111,8 @@ concurrency = 6
 [escalation.gemini]
 credentials = "/Users/you/sa-key.json"
 project = "my-project"          # optional; read from the key when absent
+# or, for the Gemini API instead:
+# api_key_file = "/Users/you/gemini-key"
 ```
 
 | key | means |
@@ -79,8 +123,9 @@ project = "my-project"          # optional; read from the key when absent
 | `concurrency` | crops read at once |
 | `on_column_doubt` | also escalate pages that read across their panels |
 | `max_crops` | most crops one document sends; past it the most valuable are read and the rest keep their deterministic reading (default 200, `0` for no limit) |
-| `gemini.credentials` | path to the service-account JSON key |
-| `gemini.project` | overrides the project named in the key |
+| `gemini.credentials` | path to the service-account JSON key: Gemini on Vertex AI |
+| `gemini.project` | overrides the project named in the key (Vertex AI only) |
+| `gemini.api_key_file` | path to a file holding a Gemini API key: the Gemini API. With neither file set, `GEMINI_API_KEY` is read |
 
 ## Limits
 

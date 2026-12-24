@@ -31,6 +31,7 @@ fluree-doc-record = { path = "../crates/fluree-doc-record" }
 fluree-doc-image = { path = "../crates/fluree-doc-image" }
 fluree-doc-vision = { path = "../crates/fluree-doc-vision" }
 fluree-doc-read = { path = "../crates/fluree-doc-read" }
+fluree-doc-media = { path = "../crates/fluree-doc-media" }
 # Without the built-in OCR engine: detection, and the conversion of a
 # message's attachments, need none of it.
 fluree-doc-cli = { path = "../crates/fluree-doc-cli", default-features = false }
@@ -181,6 +182,13 @@ bench = false
 [[bin]]
 name = "epub"
 path = "fuzz_targets/epub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media"
+path = "fuzz_targets/media.rs"
 test = false
 doc = false
 bench = false

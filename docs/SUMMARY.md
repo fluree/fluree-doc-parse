@@ -36,6 +36,7 @@
   - [Records: XML and JSON](inputs/records.md)
   - [Media assets: AXF](inputs/media-assets.md)
   - [Images](inputs/images.md)
+  - [Audio and video](inputs/audio-video.md)
 
 - [CLI reference](cli/README.md)
   - [convert](cli/convert.md)

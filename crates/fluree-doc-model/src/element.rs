@@ -894,7 +894,7 @@ pub struct OcrReading {
     pub set_aside: Option<String>,
 }
 
-/// What a model was sent to describe, as the engine prepared it.
+/// What a model was sent to read, as the engine prepared it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sent {
@@ -908,6 +908,13 @@ pub struct Sent {
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Its duration in milliseconds, for audio and video: what a provider
+    /// counts the input by (so many tokens a second). Absent for a picture.
+    /// Written `duration_ms`, as every count of milliseconds in the output
+    /// is (`start_ms` and `end_ms` of a turn or a time span), not in the
+    /// camel case of the other fields.
+    #[serde(rename = "duration_ms", skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// One model reading asked for a description, taken or dropped: the
@@ -921,6 +928,7 @@ pub struct Sent {
 /// can tell a figure nobody described from one whose description failed.
 /// That is about the run, not the document: [`Notes::summary`] says it, and
 /// the graph lists only the readings taken.
+/// A recording's transcription is not one: it is a [`TranscriptionReading`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DescriptionReading {
@@ -952,6 +960,32 @@ pub struct DescriptionReading {
     /// by the reader that dropped it. Absent for a reading taken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dropped: Option<String>,
+}
+
+/// One model reading of a recording: the call that heard its speech, and
+/// for a video saw the text on its screen and, where asked, described its
+/// shots. The counterpart of [`DescriptionReading`] for a transcription.
+///
+/// A record of its own, not a kind of description reading: one call makes
+/// every turn, every text on the screen and every shot of the recording, so
+/// it names no figure, image or page, and it is never dropped whole into a
+/// missing element (an answer that is no reading fails the conversion; the
+/// entries it drops are counted in [`Notes::warnings`]). The shots it
+/// describes are [`DESCRIPTION`] elements placed in time, written by this
+/// reading, which `prompt` names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionReading {
+    /// The stretch of the recording sent: the whole of it, for one call.
+    pub time: TimeSpan,
+    /// The model as the caller that sent the request reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The name and version of the prompt the engine supplied
+    /// (`transcribe-video-v1`), which says what was asked for.
+    pub prompt: String,
+    /// What was sent, with its duration.
+    pub sent: Sent,
 }
 
 /// What a document says about itself: its title, who made it, and when.
@@ -1127,6 +1161,8 @@ pub struct Notes {
     pub ocr: Vec<OcrReading>,
     /// The model readings asked for a description, taken or dropped.
     pub descriptions: Vec<DescriptionReading>,
+    /// The model readings of a recording, its transcription.
+    pub transcriptions: Vec<TranscriptionReading>,
     /// Running header and footer text, kept once because it identifies the
     /// document even though it is noise inside the body.
     pub running_text: Vec<String>,
@@ -1142,6 +1178,7 @@ impl Notes {
             && self.unread_images.is_empty()
             && self.ocr.is_empty()
             && self.descriptions.is_empty()
+            && self.transcriptions.is_empty()
             && self.running_text.is_empty()
             && self.info.is_empty()
             && self.attachments.is_empty()
@@ -1391,6 +1428,7 @@ mod tests {
                 bytes: 1,
                 width: Some(1),
                 height: Some(1),
+                duration_ms: None,
             },
             dropped: dropped.map(Into::into),
         };
@@ -1560,6 +1598,7 @@ mod tests {
                 bytes: 48_213,
                 width: Some(1024),
                 height: Some(683),
+                duration_ms: None,
             },
             dropped: None,
         };
