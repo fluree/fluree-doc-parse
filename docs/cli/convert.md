@@ -37,6 +37,8 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. Contradicts `--no-escalate`. See [Describing pictures](#describing-pictures) |
+| `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, English. A caller that knows the document's language passes it |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--describe-shots` | also ask the model for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
 | `--transcribe <ENGINE>` | what hears a recording's speech: `model` (the configured model) or `whisper` (Whisper, on this machine, in a build with the `whisper` feature: no speaker, nothing sent; the text a video shows read by OCR beside it with `--on-screen`). Unset: the model in mode `vlm` where one is configured, else Whisper where its model is set. Env: `FDOC_TRANSCRIBE`; config: `transcribe`. See [Audio and video](../inputs/audio-video.md#whisper-on-this-machine) |
@@ -103,6 +105,51 @@ again would be surprising.
 
 `--pages` narrows what is *read*, not only what is printed, so inspecting one
 page of a long document costs one crop rather than all of them.
+
+## Describing pictures
+
+`--describe-images` sends each picture that is not text to the model
+reader configured for `vlm` ([`fdoc config gemini`](config.md)), whatever
+`--mode` is, and places its answer, a short paragraph, after the picture's
+figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint deck
+(`.pptx` or `.ppt`), an OpenDocument file, an EPUB, a web archive or an e-mail places, the
+pictures an XPS page draws as figures, and the figures and images of a PDF
+page are described, and with `--parse-attachments` the pictures attached to
+an e-mail as on their own; a scanned page, a picture under 48 × 400 pixels or one
+that is text (a page, a screen, a form) is not (OCR reads those), and a
+picture drawn several times is sent once. Where OCR reads a picture
+(`--mode ocr`, `--ocr-words`), whether it is text is decided after OCR, by
+its reading: at least 10 words, read at a mean confidence of 0.95 or more,
+over a quarter of the picture or more; else, or with no OCR, by the lines
+of text the pixel probe measures in it. `-v` says why each picture was not
+sent. The decision is the description's: what OCR reads is the same with
+or without `--describe-images`. A chart or a photograph with some
+text in it is described, and OCR, where it is asked for, reads its text as
+before. One document sends at most 64 pictures, each shrunk to 768 pixels on
+its long side, sent as a JPEG or a PNG, whichever is smaller, at the lowest media
+resolution of Gemini 3 and later (at most 280 tokens an image) and, on the
+Gemini 3 models that take it (3 Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash),
+the lowest thinking level (`MINIMAL`); every other Gemini 3 or 4 model is
+sent `LOW`. The descriptions are
+written in English unless `--describe-language` names another language:
+nothing guesses a document's language, so a caller that knows it (a
+pipeline that keeps it with the document) passes it.
+
+```bash
+fdoc convert report.docx -f doco --describe-images
+fdoc convert brochure.pdf --describe-images --describe-language French
+```
+
+stderr says how many pictures are sent; the summary of what the output is
+missing counts the answers dropped (empty, a refusal, too long, a failed
+call) and names their figures (a PDF's picture that has no figure of its
+own, by its image: `image p0_d0`), and a warning gives why a call failed, each
+reason once. `-v` names every picture sent, with its type and size, every
+answer dropped, and every picture left out and why. Each reading whose
+description was written is in
+[`doc:descriptionReadings`](../formats/doco.md#description-readings). See
+[Describing pictures](../design/image-description.md) for the rules and
+their measurements.
 
 ## OCR
 

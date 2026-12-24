@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Pictures are described on request: `fdoc convert --describe-images`
+  (`--describe-language`) sends each picture that is not text to the
+  configured model reader and places its answer, a short paragraph, after
+  its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
+  for each one written; an answer dropped is said on stderr. A bare image,
+  the pictures a DOCX, an XLSX, a PowerPoint deck (PPTX or 97-2003), an
+  OpenDocument file, an EPUB, a web archive or an e-mail places, those
+  attached to an e-mail (with `--parse-attachments`), those an XPS page
+  draws as figures, and a PDF's figures and images, cut from the page's
+  render, are described; a scanned page, a picture under the floor a model
+  is sent (48 × 400 pixels) or thinner than 48 pixels once shrunk, or one
+  that is text is not, and a picture drawn several times is sent once. One
+  document sends at most 64 pictures and 32 MiB, each shrunk to 768 pixels on
+  its long side, at the lowest media resolution and thinking level the model
+  takes; the prompt is `describe-image-v1`. Descriptions are written in
+  English unless `--describe-language`
+  (`describe::Options::language`) names a language. Works in any mode;
+  without a reader configured, or with `--no-escalate`, the flag is an error
+  that says so. Without the flag no output changes. The library makes no
+  call: `fluree_doc_image::describe` plans the requests, supplies the prompt
+  and settles the answers (`settle`, `place`), through a `Describer` a
+  caller implements; `fluree_doc_pdf::describe::plan` picks a PDF's
+  figures, and `Analysis::figures` lists them. `ImagesRead` carries the
+  readings (`descriptions`). A description does not make its page read: a
+  page nothing read stays listed in `doc:unreadPages`. What is taken for
+  text, and the measurements, are in `docs/design/image-description.md`.
+- A Gemini 4 model (`gemini-4-carbon`, `-neon`, `-hydrogen`) is asked to
+  think by `thinkingConfig.thinkingLevel`, as Gemini 3 is, in an
+  escalation as in a description. It was sent `thinkingBudget: 0`, which
+  the provider calls deprecated on Gemini 4 and maps to a level with a
+  warning: Gemini 4's thinking cannot be turned off.
+
 - A recording's speech can be heard on the machine by Whisper, with nothing
   sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
   --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature

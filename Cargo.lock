@@ -1334,6 +1334,7 @@ dependencies = [
  "fluree-doc-rtf",
  "fluree-doc-text",
  "fluree-doc-transcript",
+ "fluree-doc-vision",
  "fluree-doc-xls",
  "fluree-doc-xlsx",
  "fluree-doc-xps",

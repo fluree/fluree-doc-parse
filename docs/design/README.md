@@ -14,6 +14,7 @@ surface](../getting-started/rust-library.md#what-is-a-compatibility-surface).
 - [The router](router.md) — what earns escalation
 - [Decoding recordings](ffmpeg.md) — why an ffmpeg the user installs, how it is held, and how a video's frames are chosen
 - [How the limits were sized](limits.md) — what each bound on a document was measured against
+- [Describing pictures](image-description.md) — which pictures a model describes, how small they are sent, and the prompt
 - [Projection conformance](conformance.md) — every format's writer held to the element model
 - [Speech engines](speech-engines.md) — a recording heard by a multimodal model or by Whisper on the machine, and what each costs
 

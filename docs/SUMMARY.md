@@ -78,6 +78,7 @@
   - [The router](design/router.md)
   - [Decoding recordings](design/ffmpeg.md)
   - [How the limits were sized](design/limits.md)
+  - [Describing pictures](design/image-description.md)
   - [Projection conformance](design/conformance.md)
   - [Speech engines: a model or Whisper](design/speech-engines.md)
 

@@ -446,8 +446,9 @@ model as the caller that sent the request reports it (the library sends
 nothing itself); `prompt` the name and version of the prompt the library
 supplied; `sent` what it was sent, its media type, its bytes and, for a
 picture, its pixels after any downscaling. A reading whose answer made no
-description (`empty`, `refused`, `invalid`) is not in the graph: that a call
-failed is about the run, not the document. `Notes::descriptions` lists it
+description (`empty`, `refused`, `invalid`, or `failed`: the call failed, or
+the reader could not be opened) is not in the graph: that a call failed is
+about the run, not the document. `Notes::descriptions` lists it
 with why (`dropped`), which tells a figure nobody described from one whose
 description failed, and it is said where the pages nothing read are, on stderr and in the Markdown and XHTML
 comment, by what it was to describe (the first five, the rest counted):

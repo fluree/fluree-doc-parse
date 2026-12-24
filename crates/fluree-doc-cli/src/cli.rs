@@ -432,6 +432,29 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub comments: bool,
 
+    /// Ask the configured model reader (`fdoc config gemini`) for a short
+    /// description of each picture: an image given on its own, the pictures
+    /// a document places in its flow (DOCX, XLSX, PPTX, .ppt, OpenDocument,
+    /// EPUB, web archive, XPS, e-mail), a PDF's figures and photographs
+    ///
+    /// Each written as a `doc:Description` after the figure it describes,
+    /// in every format, and recorded in `doc:descriptionReadings`. Not sent:
+    /// pictures under 48 × 400 pixels, those that are text (a page, a
+    /// screen, a form: OCR's), a PDF's scanned pages; a chart or a photograph
+    /// with some text in it is described, and OCR still reads its text. Each
+    /// image once, shrunk to 768 pixels on its long side, at most 64 a
+    /// document. Works in any mode, and is an error without a configured
+    /// reader or with --no-escalate. Off by default: a description is a model's sentence, not the
+    /// document's.
+    #[arg(long, conflicts_with = "no_escalate")]
+    pub describe_images: bool,
+
+    /// The language descriptions are written in, as the model is told it
+    /// (`fr`, `German`): the document's, where the caller knows it;
+    /// default: English
+    #[arg(long, value_name = "LANGUAGE", requires = "describe_images")]
+    pub describe_language: Option<String>,
+
     /// Also ask for a description of each shot of a video, each placed at
     /// its time as a description (`doc:Description`)
     ///

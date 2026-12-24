@@ -15,7 +15,8 @@ building on the one before:
 | `ocr` | the built-in OCR engine, for text set as pixels | the OCR assets | 0.948890 | 0.356 (CPU) |
 | `vlm` | a model reader, for the pages and regions OCR cannot settle, and for audio and video | the OCR assets and a model reader | **0.953445** | 1.086 |
 
-In `deterministic` and `ocr`, nothing leaves the machine.
+In `deterministic` and `ocr`, nothing leaves the machine, unless
+`--describe-images` asks a model to describe the pictures.
 
 ¹ 200-document public evaluation corpus, measured 2026-12-01: the standings
 [below](#where-it-stands). The `deterministic` and `ocr` scores reproduce with
