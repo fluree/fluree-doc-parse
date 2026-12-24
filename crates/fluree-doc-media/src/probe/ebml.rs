@@ -137,13 +137,19 @@ pub(crate) fn uint(b: &[u8]) -> Option<u64> {
     (b.len() <= 8).then(|| b.iter().fold(0u64, |n, &x| (n << 8) | u64::from(x)))
 }
 
+/// A rate or a duration: never below nought.
 pub(crate) fn float(b: &[u8]) -> Option<f64> {
+    signed_float(b).filter(|v| *v >= 0.0)
+}
+
+/// A float that may be below nought, as an angle is.
+pub(crate) fn signed_float(b: &[u8]) -> Option<f64> {
     let v = match b.len() {
         4 => f64::from(f32::from_be_bytes(b.try_into().ok()?)),
         8 => f64::from_be_bytes(b.try_into().ok()?),
         _ => return None,
     };
-    (v.is_finite() && v >= 0.0).then_some(v)
+    v.is_finite().then_some(v)
 }
 
 /// The document type an EBML header names.

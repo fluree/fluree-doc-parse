@@ -191,6 +191,14 @@ const EXPECTED: &[Expected] = &[
         "video/webm",
     ),
     (
+        "rotated-back.mkv",
+        Container::Matroska,
+        &["H.264", "AAC"],
+        4128,
+        200,
+        "video/webm",
+    ),
+    (
         "rotated.mov",
         Container::QuickTime,
         &["H.264", "AAC"],

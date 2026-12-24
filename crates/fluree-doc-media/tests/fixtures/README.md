@@ -133,10 +133,12 @@ ffmpeg -itsoffset 10 -i whole.mp4 -c copy -avoid_negative_ts disabled from-ten.m
 
 `rotated.mp4`, `.mov` and `.mkv` are `seg.mp4` marked as filmed by a phone
 held upright, to be turned by 90° when shown: the track header's matrix in
-the first two, the projection's roll in the third.
+the first two, the projection's roll in the third. `rotated-back.mkv` is
+turned the other way, a roll below nought.
 
 ```sh
 for x in mp4 mov mkv; do ffmpeg -display_rotation 90 -i seg.mp4 -c copy -fflags +bitexact rotated.$x; done
+ffmpeg -display_rotation -90 -i seg.mp4 -c copy -fflags +bitexact rotated-back.mkv
 ```
 
 `edits.mp4` is `seg.mp4` with an edit list that plays two stretches of it,
