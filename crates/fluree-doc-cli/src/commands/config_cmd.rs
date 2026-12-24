@@ -139,7 +139,7 @@ fn show() -> i32 {
     show!(
         "transcribe {}",
         l.config.transcribe.as_deref().unwrap_or(
-            "(unset: the model where one is configured, else Whisper where its model is set)"
+            "(unset: the model in mode vlm where one is configured, else Whisper where its model is set)"
         )
     );
     show!();

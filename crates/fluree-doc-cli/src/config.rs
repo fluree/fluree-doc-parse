@@ -44,8 +44,8 @@ pub struct Config {
     #[serde(default)]
     pub limits: Limits,
     /// What hears a recording's speech: `model` or `whisper`
-    /// (`--transcribe`). Unset: the model where one is configured, else
-    /// Whisper where its model is set.
+    /// (`--transcribe`). Unset: the model in mode `vlm` where one is
+    /// configured, else Whisper where its model is set.
     #[serde(default)]
     pub transcribe: Option<String>,
     #[serde(default)]

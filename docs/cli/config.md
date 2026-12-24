@@ -180,7 +180,8 @@ machine and calls nothing outside it.
 ## Whisper
 
 ```toml
-transcribe = "whisper"          # or "model"; unset: the model where one is configured
+transcribe = "whisper"          # or "model"; unset: the model in mode "vlm",
+                                # else Whisper where its model is set
 
 [whisper]
 model = "/opt/fluree/assets/whisper/ggml-small-q8_0.bin"
@@ -193,7 +194,7 @@ max_minutes = 240
 
 | key | means |
 |---|---|
-| `transcribe` | what hears a recording's speech, `model` or `whisper` (top level, not in `[whisper]`). Unset: the model where a provider is configured and called, else Whisper where `whisper.model` is set. `--transcribe` and `FDOC_TRANSCRIBE` override it |
+| `transcribe` | what hears a recording's speech, `model` or `whisper` (top level, not in `[whisper]`). Unset: the model in mode `vlm` where a provider is configured, else Whisper where `whisper.model` is set. `--transcribe` and `FDOC_TRANSCRIBE` override it |
 | `model` | the ggml model file, as `tools/whisper-assets/fetch.py` fetches it, checked against the hash the build pins. `--whisper-model` and `FDOC_WHISPER_MODEL` override it |
 | `vad` | the Silero voice activity detector (`fetch.py --vad`): only what holds speech is heard. `FDOC_WHISPER_VAD` overrides it |
 | `language` | an ISO 639-1 code, or `auto` (the default). `--audio-language` and `--whisper-language` override it |
