@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-24
+
+More kinds of files are read, and the pictures inside them. The changes in
+full, with what each asks of a consumer, follow this summary.
+
+**New inputs:** EPUB books; web archives (`.mht`); Outlook's `winmail.dat`;
+GIF, BMP and WebP images; XML and JSON records by a reading plan, and AXF
+media assets; and audio and video, read by a Gemini model in `vlm` mode.
+
+**OCR reaches more.** The pictures in PPTX, OpenDocument and EPUB files and in
+web archives, and more of those on XPS pages, are figures now, and the `ocr`
+and `vlm` modes read the text in them, as they do a DOCX's. In
+`deterministic` mode they are listed as unread.
+
+**Also:** Gemini by an API key as well as on Vertex AI; legacy text that
+declares no encoding read in the one it is in; superscripts, subscripts and
+equations in DOCX; invoice line items and other PDF tables with few rules;
+and small hostile Office files that no longer hang or abort their reader.
+
+**Before you upgrade from 1.0.0**, look for the entries marked "Output
+changes", and for these:
+
+- A DOCX's raised and lowered digits are written as superscripts and
+  subscripts (`10⁴`, not `104`).
+- In `--format json`, a media asset's section titles carry their span as
+  `time`, not `turn`.
+- Some public Rust items changed. `Turn`'s times are in `turn.span`;
+  `fluree_doc_image::is_big_tiff` and `fluree_doc_cli::detect` are gone; and
+  `fluree_doc_ooxml::relationships`, `Package::relationships` and
+  `PartNames::resolve` return a `Result`.
+
+### All changes
+
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
   --api-key-file <file>` names a file holding the key
@@ -335,7 +368,7 @@
   Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 - Small hostile `.docx`, `.pptx`, `.xlsx`, `.xls`, `.rtf`, `.xps` and
   `.msg` files that made their reader abort or run for seconds are read, or
-  refused as too large ([Limits](docs/reference/limits.md)).
+  refused as too large ([Limits](https://github.com/fluree/fluree-doc-parse/blob/main/docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
   a warning, the rest of the message read. Its 8-bit text is read in the
   page of the language it states where its declared code page does not
