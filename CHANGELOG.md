@@ -399,6 +399,26 @@
   with a condition, an exponent or a fraction, is still shown as a bare
   percentage at the decimals it always shows; one whose `%` is only in a
   later section, as `[=0]?;0%`, shows as General, as before.
+- Records are read (`fluree-doc-record`): XML and JSON by a reading plan
+  (`fdoc convert --reading-plan plan.json`), and AXF media assets with or
+  without one. An element read from a record says which field it came from
+  (`doc:sourcePath`, `doc:sourceField`), and a media asset's turns and
+  sections carry `doc:startMs` and `doc:endMs`. A directory scan now lists
+  `.axf` files, and an e-mail's `.axf` attachment is read (#697).
+- An element read from a record's repeating group states the group and its
+  place in it (`doc:groupName`, `doc:position`; `group` in JSON), one read
+  from a media asset's track the segments it came from
+  (`doc:firstSegment`, `doc:lastSegment`, `doc:trackOrdinal`; `track_span`
+  in JSON), and the document node the record's syntax and root
+  (`doc:recordSyntax`, `doc:recordRoot`) (#716).
+- **Output changes (DOCX):** raised and lowered digits and signs that join
+  the text before them are written as superscripts and subscripts (`10⁴`,
+  `H₂O`, `reported¹`), where they were plain digits (`104`), and an
+  equation reads in a linear form (`a/b`, `t_R`, `√(x)`) (#693).
+- Parsing fixes: PDF tables with few or no rules, invoice line items among
+  them, read a row to each item in more layouts (#694, #696, #704); an
+  XHTML page's internal subset is no longer read as its text (#698); a
+  small hostile Word equation no longer hangs the reader (#703).
 
 ## 1.0.0 - 2026-12-04
 
