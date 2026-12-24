@@ -14,8 +14,8 @@ no crate links to it, and nothing downloads it.
 | a recording sent whole to a model, inline or uploaded | a video's frames (`--split=frames`) |
 | a video cut at its keyframes into segments, packets copied | the sound of a codec no model takes (AC-3, DTS, WMA, ALAC, AMR, AIFF-C of a codec…) |
 | the sound of AAC, MP3, Opus, Vorbis, FLAC or PCM, copied out and cut into parts | the sound of a container whose packets are not read here (ASF) |
-| one sound track of several written as a recording of its own | a second sound track a program stream does not tell from the first |
-| text subtitles, in the container or beside it | |
+| one sound track of several written as a recording of its own | all that Whisper hears: 16 kHz mono samples |
+| text subtitles, in the container or beside it | a second sound track a program stream does not tell from the first |
 
 So the way most recordings take, read by a model, works with nothing
 installed. Where ffmpeg is needed and missing, the reading says what it did
@@ -28,8 +28,9 @@ Three things were tried or weighed before.
 
 - **A Rust media library.** `symphonia` covers the common sound codecs,
   and is under the MPL-2.0. This repository holds no copyleft, as a
-  [release constraint](../reference/crate-map.md#third-party), and
-  it reads no video.
+  [release constraint](../reference/crate-map.md#third-party). It reads no
+  video, and Whisper, which it first fed, heard no Opus, HE-AAC or AC-3 and
+  nothing in AVI, MPEG-TS, FLV or ASF.
 - **A crate for each codec.** The permissive pure-Rust AAC decoders are
   months old, with little behind them to say what they do on the files people
   have. For pictures the repository had three: VP8 (`image-webp`), AV1
@@ -85,7 +86,12 @@ What each system enforces differs:
 | memory cap | the kernel's, from before it starts (`RLIMIT_DATA`) | looked at every 100 ms, and killed past it: a burst between two looks is not stopped | the kernel's (a job object), from just after it starts |
 | writes no file | the kernel's (`RLIMIT_FSIZE` 0) | the kernel's (`RLIMIT_FSIZE` 0) | by its arguments alone |
 | killed with what it started | its process group | its process group | its job |
-| when `fdoc` itself is killed | killed by the kernel | ends at its next write, its pipe closed | killed with its job |
+| when `fdoc` itself is killed or interrupted | killed by the kernel; what it started is not | it and what it started end at their next write, their pipe closed | killed with its job |
+
+Where `media.ffmpeg` names a script that runs ffmpeg, that ffmpeg is what the
+script started: if `fdoc` is interrupted (Ctrl-C, `SIGTERM`) or killed, it runs
+on until it next writes to the pipe `fdoc` held, or ends. A script that hands
+over with `exec` leaves nothing behind.
 
 **It is not a sandbox.** It runs as the user, and nothing but its arguments
 keeps it from the user's files or the network. Where recordings come from
@@ -151,6 +157,111 @@ frames kept of one video. A line added to a slide is under it, and is seen by
 the 60 seconds. Every picture is compared: at five a second, two neighbours
 differ more, and the same threshold kept 140 frames.
 
+## Reading the text of frames
+
+Where [the machine reads a video's
+picture](../inputs/audio-video.md#the-picture-on-this-machine), the frames are
+looked at for their text: a caption is shown for a few seconds, and five
+seconds between frames land in its fades. They are one a second at most, at a
+change, and one every two seconds at least. They are larger than a model is
+sent, 1280 pixels against 768: of three lines 12 to 16 pixels high in a 1080p
+picture, two had a letter misread at 768 and none at 1280 (one drawn frame).
+
+The rules that tell text from texture were set on two films, 640 × 360, read a
+frame a second: the documentary above and a minute of a news channel's. A line
+is text where it is read again, a character in five changed at most, within
+three seconds; lines of three letters or more:
+
+| confidence | under 0.6 | 0.6 to 0.8 | 0.8 to 0.9 | 0.9 to 0.95 | 0.95 and more |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| read again | 4 | 36 | 52 | 80 | 664 |
+| read once | 61 | 31 | 13 | 7 | 17 |
+
+**0.9** keeps 89 % of what is read again and 19 % of what is not, most of it
+real: titles shown for a second, words on a suit or a hull. What the cut loses
+of a caption is mostly its fades, its other frames being read surely.
+
+Against the multimodal model's reading of the same pictures, whole for the
+news and in segments for the documentary:
+
+| | news, 0:57 | documentary, 12:06 |
+| --- | ---: | ---: |
+| frames read | 35 | 450 |
+| texts the model lists | 4 | 48 |
+| read here, whole or in part | 4 | 32 |
+| words of them read here | all | 237 of 312 |
+| elements here | 12 | 101 |
+
+Both lists are readings, not a truth. The sixteen not read here are mostly a
+logo or a word painted on a hull, a suit or a crate. The other elements here
+are text the model left out (a timeline's dates, instrument labels, a
+channel's logo) and some ten misread: words set in a circle on a mission
+patch (`HURMLAEGYNUS`), or caught in a transition (`Hatocone`). A card of
+eight lines is up to eight elements here, and one from the model.
+
+Reading the documentary's 450 frames took 40 s, decoding included, and 141 s of
+CPU (load 5, four images at once). With the speech heard by Whisper small-q8_0
+too, 81 s and 453 s of CPU, against 41 s and 309 s for the hearing alone: the
+picture takes about as long as the hearing, a third of the CPU, and doubles the
+wait. The news took 6 s for its picture, 5 s for its speech, 12 s for both. The
+process peaked at 1.5 GiB with both, 1.1 GiB with the picture alone. On a
+machine under a load of 15, an earlier run of both on the documentary took
+234 s: Whisper's threads suffer most.
+
+### Frames with no text
+
+Can a frame that shows no text be told before OCR, and skipped? The engine
+does part of it already: its detector looks for boxes of text, and its
+recogniser reads those boxes alone. A frame with no box costs its detection,
+and that is most of what any frame costs.
+
+Measured on the same two films (640 × 360, enlarged to 736 on the short side
+for the detector), one frame at a time, one thread a model; frames are decoded
+by ffmpeg together:
+
+| | news, 35 frames | documentary, 450 frames |
+| --- | ---: | ---: |
+| decoded by ffmpeg, as JPEG | 0.2 s | 1.8 s |
+| decoded from JPEG | 0.02 s | 0.3 s |
+| the pixel test (`looks_like_text`) | 0.01 s | 0.1 s |
+| detected | 6.5 s | 76 s |
+| recognised | 1.0 s | 10 s |
+| frames with no box | 1 | 174 |
+| frames with a line of three letters or more read at 0.9 | 29 | 106 |
+
+What would skip some of it, each tried on both films, the elements made by the
+same rules from what is left:
+
+| | news | documentary | text lost |
+| --- | ---: | ---: | --- |
+| every frame read, as it is | 7.5 s | 85 s | |
+| skipped where the pixel test finds no text | 1.1 s | 34 s | 10 of 12 elements of the news, 26 of 101 of the documentary |
+| skipped where a first detection at 480 finds no box | 9.9 s | 71 s | a `000` of the documentary |
+| the same at 368 | 8.9 s | 54 s | `Canada`, twice, and the `000` |
+| detected at 600 and not 736 | 4.3 s, for 6.5 s at 736 | 70 s, for 84 s at 736 | `NASA`, the `000`, a word misread |
+| detected at 480 | 2.9 s | 44 s | eight words or more, a name caption's among them |
+| skipped where no block of 16 pixels changed by 12 levels in 255 since the frame before | none skipped | 4 frames skipped | not read again to see |
+
+The first four rows of times are sums of what each frame took; the two smaller
+detectors were run over all the frames, the news at a load of 3, the
+documentary while other programs ran (load 3 rising to 10), so its two times
+are rough and probably too long. The first table was taken at a load of 3 to 9.
+
+**Nothing is added.** The pixel test is made for documents, ink on paper, and
+takes a caption laid over a film for a photograph. A first, smaller detection
+pays only in a film with many empty frames, makes one with text in each of them
+slower, and loses text. A smaller detector saves on both, and loses words that
+are there. Frames are looked at where the picture changes, so in a film hardly
+two are alike; a recorded slide show, where they are, was not measured.
+
+Whether a frame goes to a **model** is another matter: a call is billed. With
+`--split=frames` and a model, one goes where OCR kept no text, and the pixel
+test finds some. Of the documentary's 116 frames kept for that, 25 went; in 14
+of them OCR had found no word, sure or not. Looked at one by one, eleven show
+nothing to read (faces, a launch pad, an orbit), two a name painted on a hull,
+in part, and one screens too small to read. So a frame OCR finds no word in is
+not sent, and 11 go. What that leaves out is what those last three show.
+
 ## Keeping times near the frames
 
 The model gives the times of what it hears, and on a long sound they drift.
@@ -181,3 +292,30 @@ A recording that is **sound alone** keeps parts as long as a request takes,
 and its times can drift. Cutting it shorter costs something else: a speaker
 nobody names is numbered afresh in each part. `--max-part-seconds 60` asks
 for it.
+
+## Samples for Whisper
+
+`Ffmpeg::pcm` gives the sound track chosen as 16 kHz mono 32-bit floats, read
+from ffmpeg's output as the engine asks for them
+([speech engines](speech-engines.md)). Nothing is written to disk, and a pipe
+that is full has ffmpeg wait, so memory does not grow with the recording.
+Where a container's packets leave a hole, or the sound starts after the
+picture, silence is put in its place (`aresample=async=1:first_pts=0`): a
+time heard is the recording's.
+
+ffmpeg reports damage and reads on. `fdoc` counts what it reports, hears what
+was decoded, and says of a recording that decodes to two seconds less than it
+states, with errors, that it was cut short. Of an MP3, a WAV or an AVI cut
+short ffmpeg reports nothing: the size a WAV or an AVI states tells, the frames
+an MP3 counts, and else a
+recording that decodes to less than it states is said to
+(`SoundShorterThanStated`). One timed here by its own packets, an FLV or an Ogg,
+states nothing more than it holds, and gives no sign. One stopped by its time or memory
+limit is an error, not a shorter reading.
+
+Each container and codec is tested against a tone whose frequency and length
+are measured in what comes out: PCM, FLAC, MP3, AAC, HE-AAC, Vorbis, Opus,
+AC-3, MP2 and WMA, in WAV, AIFF, MP4, QuickTime, 3GP, Ogg, Matroska, WebM,
+AVI, MPEG transport and program streams, FLV and ASF. The HE-AAC file is
+signalled as such and has no replicated upper band, for want of a free
+encoder: the band's reconstruction is ffmpeg's and is not checked here.

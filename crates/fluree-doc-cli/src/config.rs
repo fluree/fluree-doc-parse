@@ -43,6 +43,34 @@ pub struct Config {
     pub media: Media,
     #[serde(default)]
     pub limits: Limits,
+    /// What hears a recording's speech: `model` or `whisper`
+    /// (`--transcribe`). Unset: the model in mode `vlm` where one is
+    /// configured, else Whisper where its model is set.
+    #[serde(default)]
+    pub transcribe: Option<String>,
+    #[serde(default)]
+    pub whisper: Whisper,
+}
+
+/// Whisper, the local speech engine (`--transcribe whisper`). Like the OCR
+/// engine it reaches nothing outside the machine; it is configured so a
+/// deployment names its model once.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Whisper {
+    /// The ggml model file (`--whisper-model`, `FDOC_WHISPER_MODEL`).
+    pub model: Option<PathBuf>,
+    /// A Silero VAD ggml file: Whisper then hears only what holds speech
+    /// (`FDOC_WHISPER_VAD`). Unset: the whole sound is heard.
+    pub vad: Option<PathBuf>,
+    /// The language spoken, an ISO 639-1 code, or `auto` (the default).
+    pub language: Option<String>,
+    /// Threads whisper.cpp hears with, 1 to 64 (default half the cores, at
+    /// most 4).
+    pub threads: Option<usize>,
+    /// Beams searched for the words, 1 (greedy) to 8 (default 5).
+    pub beam_size: Option<usize>,
+    /// The longest recording heard, in minutes (default 240).
+    pub max_minutes: Option<u64>,
 }
 
 /// Which ffmpeg decodes a recording, and what one run of it may take. It is
@@ -815,6 +843,12 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # `--mode` and FDOC_MODE override it per run.
 # mode = "deterministic"
 
+# What hears a recording's speech: "model" (the provider below) or
+# "whisper" (on this machine, nothing sent; a build with the `whisper`
+# feature). Unset: the model where one is configured, in mode vlm, else
+# Whisper where [whisper] model is set. `--transcribe` and FDOC_TRANSCRIBE override it.
+# transcribe = "model"
+
 [escalation]
 
 # The only provider this build implements.
@@ -853,6 +887,17 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # readable by you only. `fdoc config gemini --api-key-file <path>` writes
 # this for you. With neither key set, GEMINI_API_KEY is read.
 # api_key_file = "/path/to/gemini-api-key"
+
+[whisper]
+# A ggml model this build pins: python3 -I tools/whisper-assets/fetch.py DIR
+# --models small-q8_0 fetches ggml-small-q8_0.bin. FDOC_WHISPER_MODEL overrides it.
+# model = "/path/to/ggml-small-q8_0.bin"
+# Silero VAD (fetch.py --vad): heard only where there is speech.
+# vad = "/path/to/ggml-silero-v6.2.0.bin"
+# language = "auto"
+# threads = 8
+# beam_size = 5           # 1 is greedy decoding: faster, a little less exact
+# max_minutes = 240
 
 [media]
 # The ffmpeg that decodes a recording: a video's frames (--split=frames) and

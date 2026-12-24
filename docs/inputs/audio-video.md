@@ -6,18 +6,23 @@ fdoc convert demo.mp4 --mode vlm -f doco --describe-shots
 fdoc convert demo.mp4 -f md  --tier-results answers/   # answers/demo_media.json
 fdoc convert lecture.mp4 -f doco --split        # cut at its keyframes, each segment sent whole
 fdoc convert lecture.mp4 -f doco --split=frames # its sound in parts, its frames read as pictures
+fdoc convert talk.mp3 -f md  --transcribe whisper --whisper-model ggml-small-q8_0.bin  # on this machine
 fdoc convert film.mkv -f md                     # its English subtitle track: no model call
 fdoc convert talk.mp4 --subtitles talk.vtt      # the speech from this file
-fdoc convert demo.mp4 --on-screen               # speech from subtitles, the screen's text from the model
+fdoc convert demo.mp4 --on-screen               # speech from subtitles, and the text on the screen
+fdoc convert demo.mp4 --transcribe whisper --on-screen --mode ocr  # speech and picture, on this machine
 fdoc convert dubbed.mkv --audio-language fr     # its French sound track, and its French subtitles
 ```
 
 A recording is read by **one call to a multimodal model**, which hears its
 speech and sees its pictures, or, past what one call takes inline,
-[uploaded or in parts](#past-one-request). The library reads the file's container to know
+[uploaded or in parts](#past-one-request); or, in a build with the `whisper`
+feature, its speech is heard **on this machine by Whisper**, and, asked for
+with `--on-screen`, the text a video shows read by OCR, with nothing sent anywhere
+([below](#whisper-on-this-machine)). The library reads the file's container to know
 what it holds, writes the request, and places the answer; it makes no network
-call. What has to be decoded (a video's frames, a sound no model takes) is
-decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
+call. What has to be decoded (a video's frames, a sound no model takes, all
+that Whisper hears) is decoded by [an ffmpeg you install](#ffmpeg); nothing else needs it. `fdoc` sends the request to the configured
 provider (Gemini, on Vertex AI or the Gemini API: [`fdoc config
 gemini`](../cli/config.md)) in [mode](../getting-started/modes.md) `vlm`
 alone: the other modes send nothing, and there is no other reading of a
@@ -265,7 +270,10 @@ keyframe every 5 s or so), read by `gemini-3-flash-preview`:
 | uploaded, one call | 1 | 66,440 | 14,059 | 85 s | 95 % | within 1 s | 52, of which 8 name captions said again where none was shown |
 | 6 segments of about 2 minutes | 6 | 68,342 | 21,731 | 99 s | 97 % | within 1 s | 48, every name caption checked shown |
 | `--split=frames`, its sound in one part | 1 sound + 9 frames | 31,322 | 6,350 | 36 s | 95 % | up to 104 s early | 48, from OCR and the model on 46 frames |
-| `--split=frames`, as it is now: parts of a minute, 116 frames | 13 sound + 19 frames | 48,528 | 14,288, and 7,108 of thinking | 122 s | 97 % | within 1.3 s | 141, from OCR and the model |
+| `--split=frames`, parts of a minute, 116 frames, on 2026-12-18 | 13 sound + 19 frames | 48,528 | 14,288, and 7,108 of thinking | 122 s | 97 % | within 1.3 s | 141, from OCR and the model |
+
+That last run sent the model some frames in which OCR had found no word. Since
+2026-12-19 it is [not sent them](#frames): fewer calls, not measured again.
 
 Speakers in the segments were named from the captions shown with them;
 uploaded whole, the same people were nine unnamed speakers. The sound read
@@ -350,14 +358,25 @@ frames were kept by, are recorded in
 Each frame kept is a `doco:Figure` (`figure-0-<n>`) with `doc:startMs` and
 `doc:endMs` (until the next frame kept, or the video's end), placed on the
 timeline with the text on the screen. It is read as a document's placed
-pictures are: OCR, or the model under the rules of [images](images.md);
-what it shows follows its figure, at its time, marked `doc:onScreen`. A
-frame's description is not asked for on this path yet.
+pictures are, by OCR. With a model configured, one is sent to it only where all
+of this holds: OCR kept no text of it but found some, read too unsurely; its
+pixels [look like text](images.md); and it is within `escalation.max_crops`.
+One OCR finds no word in is not sent, whatever its pixels look like: of the 116
+frames kept of a 12-minute film, 11 are sent, and 25 were by the pixels alone
+([what that leaves out](../design/ffmpeg.md#frames-with-no-text)). `-v` says
+why each other is not. One that is to be sent and that the model does not read
+(it cannot be had, or the frame is past `escalation.max_crops`) is in
+[`doc:unreadImages`](../formats/doco.md#images-nothing-read), and so is one
+whose text OCR sees and reads too unsurely where no model is asked. Words given with `--ocr-words` are judged alike, and a
+frame they hold no file for by its pixels. What it shows follows its figure,
+marked `doc:onScreen`, each text [once, for the time it is
+seen](#what-is-taken-for-text-shown). A frame's description is not asked for on
+this path: `--describe-shots` says so.
 
 ### ffmpeg
 
-Frames, and a sound no model takes, are decoded by an
-[ffmpeg](https://ffmpeg.org) **you install**. It is not part of this
+Frames, a sound no model takes, and all that [Whisper](#whisper-on-this-machine)
+hears are decoded by an [ffmpeg](https://ffmpeg.org) **you install**. It is not part of this
 project: no release holds it and nothing downloads it.
 
 ```bash
@@ -459,7 +478,8 @@ stderr and in `doc:parseWarnings`, a file as a track:
 
 `--transcript subtitles` takes any track read where the rule takes none
 (the default first, then the most covering) and fails where there is none;
-`--transcript model` calls the model whatever there is. `fdoc` says on
+`--transcript model` has the speech transcribed whatever there is, by the
+model or by [Whisper](#choosing-it). `fdoc` says on
 stderr where the speech came from (`note: film: its speech is read from its
 subtitle track 3 (SubRip, eng, "English"), not transcribed by a model`); `-v` names
 the speech's language, each track and why it was or was not taken, and the
@@ -476,7 +496,9 @@ is **in the language of the speech** and is **not partial**:
   the [sound track read](#several-sound-tracks) declares. Where either is
   not declared, only the **default** track is taken; where the speech's is
   not, that track may be a translation, which stderr and
-  `doc:parseWarnings` say (`SpeechLanguageUnknown`).
+  `doc:parseWarnings` say (`SpeechLanguageUnknown`). A language neither
+  states is [heard by Whisper](#the-language-of-the-speech) where its model
+  and detector are set.
 - *Forced*: Matroska `FlagForced`; MP4 a `kind` box of
   `urn:mpeg:dash:role:2011` `forced-subtitle` (as FFmpeg writes a forced
   disposition), a `tx3g` all-samples-forced flag, a `forc` track reference
@@ -552,8 +574,12 @@ shape is that of a transcription: the same turns, in DoCO, Markdown, text
 and JSON.
 
 **The picture.** A video's speech read from its subtitles is read from
-them alone: the text it shows is not read, and `-v` says so. `--on-screen`
-(or `--describe-shots`) still asks the model for the **picture alone**: the
+them alone: the text it shows is not read, and `-v` says so: reading it would turn
+a conversion of milliseconds into one of minutes, or a call. `--on-screen`
+asks for it: with no model configured, outside mode `vlm`, or with
+`--transcribe whisper`, the picture is read [on this
+machine](#the-picture-on-this-machine). With one, `--on-screen` (or
+`--describe-shots`) asks the model for the **picture alone**: the
 request (`screen-video-v1`, `screen-video-shots-v1`) asks for the text on
 the screen, and the shots where asked, not for the speech, and turns the
 model gives all the same are dropped and counted `NotAsked`. The subtitles'
@@ -563,8 +589,8 @@ with `--split`), the video is uploaded or cut into segments as when the
 speech is asked, each segment asked for its picture alone: a segment is the
 video's packets copied, so its sound goes with it, but no turn is taken
 from the answer. Read in parts (`--split=frames`), its sound is not cut or
-sent and no model is called: its frames are read by OCR alone. Where none
-of its frames can be decoded (no ffmpeg is installed), the
+sent: its frames are read as [pictures](#frames), with no `--on-screen`
+needed. Where none of its frames can be decoded (no ffmpeg is installed), the
 subtitles' turns are kept and stderr says the picture is not read.
 
 **In a directory.** A `.vtt` or `.srt` file named for a recording beside
@@ -592,10 +618,12 @@ configured.
 
 A recording whose [subtitles](#subtitles) are read needs no model, and is
 read in every mode. There is no other deterministic reading of a recording:
-it is never read short, only read or refused. It is sent to the configured model in mode `vlm`, and
-in no other: `deterministic` (the mode of a run that names none) and `ocr`
-send nothing. In those, without a provider configured, or with
-`--no-escalate`, the conversion fails and says what to set, unless the
+it is never read short, only read or refused. It is sent to the configured
+model in mode `vlm`, and in no other: `deterministic` (the mode of a run that
+names none) and `ocr` send nothing. In those, without a provider configured,
+or with `--no-escalate`, it is heard by Whisper where its model is set
+([below](#whisper-on-this-machine)); else the conversion fails and says what
+to set, unless the
 model's answer is given with `--tier-results DIR` (the file
 `DIR/<stem>_media.json`, the JSON the model answers). In a folder, each
 recording is refused so, the other files are converted, and the run exits 1.
@@ -619,6 +647,319 @@ attachment has no directory, so no subtitle file is paired with it: a
 `.srt` attached beside a video is converted on its own, as a transcript,
 and `--subtitles` names the speech of the input given, never of a file it
 carries.
+
+## Whisper, on this machine
+
+```bash
+cargo build --release -p fluree-doc-cli --features whisper      # cmake and a C++ compiler
+python3 -I tools/whisper-assets/fetch.py ~/assets/whisper --models small-q8_0 --vad
+fdoc config set whisper.model ~/assets/whisper/ggml-small-q8_0.bin    # or --whisper-model, FDOC_WHISPER_MODEL
+fdoc config set whisper.vad ~/assets/whisper/ggml-silero-v6.2.0.bin   # or FDOC_WHISPER_VAD: only speech is heard
+fdoc convert talk.mp3 -f md --transcribe whisper
+```
+
+[Whisper](https://github.com/openai/whisper), OpenAI's speech recogniser,
+run by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in the
+process: the recording's sound is decoded by [ffmpeg](#ffmpeg), resampled to 16 kHz mono and
+heard on the machine's CPU. Nothing leaves the machine, nothing is billed,
+and the same file gives the same text on the same build, model and
+settings. It is an
+alternative to the model, not its equal:
+
+- **No speaker.** Whisper does not tell voices apart. A turn names nobody
+  (no `doc:speaker`, no `Speaker 1:` in the Markdown or text), and turns are
+  cut where the transcript reader's turn builder cuts a long monologue: at
+  a pause, or at a sentence's end past its length, not where a voice
+  changes.
+- **The picture only on request.** Whisper hears the sound track; with
+  `--on-screen`, the text a video shows is read beside it by OCR
+  ([below](#the-picture-on-this-machine)). Without it, stderr says once that
+  `--on-screen` reads it, and the output that it is not read
+  (`PictureNotRead` in `doc:parseWarnings`). No shot is described.
+- **Numbers as digits**, punctuation and capitals Whisper's own: "at 9",
+  "2030, 2040".
+- Otherwise **the same document**: a turn is a `doco:Paragraph` with
+  `doc:startMs` and `doc:endMs`, on one timeline, in the same DoCO,
+  Markdown and text; its `provenance` is `asr`, its `evidence` `speech`. The
+  reading is recorded in
+  [`doc:transcriptionReadings`](../formats/doco.md#transcription-readings)
+  with `engine: "whisper"`, the model file, the language heard, what
+  the engine was given (`audio/pcm`, its bytes and duration), and the ffmpeg
+  that decoded it (`decoder`).
+
+**Which model.** `small-q8_0`, small with its weights in 8 bits: 264 MB, some
+710 MiB of memory, and small's words in French, German and English, clear or
+noisy. Base is two to three times faster and as good on clear English only;
+medium and large-v3-turbo are better in French, for three to five times the
+time and 2 GiB or more. That is
+measured on one three-minute extract a language, against a model's reading
+and not a person's transcript: try it on your own recordings. What each model
+costs and gets right is in [speech
+engines](../design/speech-engines.md#small-quantized). None is taken by
+default: `whisper.model` names the file.
+
+### Choosing it
+
+| set | heard by |
+| --- | --- |
+| `--transcribe whisper` (or `FDOC_TRANSCRIBE=whisper`, or `transcribe = "whisper"` in the config) | Whisper; an error if this build has no `whisper` feature or no model is set |
+| `--transcribe model` (or the variable, or the key) | the model, as without this engine |
+| nothing, a provider configured and mode `vlm`, or `--tier-results` | the model |
+| nothing, no provider, or a mode other than `vlm` (`--no-escalate` included), `whisper.model` set | Whisper |
+| nothing, neither | refused, saying what to set |
+
+Whisper is never chosen over a model that is called without being asked: the
+model hears more. Outside mode `vlm` none is called, and nothing is sent. The flag wins over the variable, the variable over the
+config. An e-mail's recording attachment (`--parse-attachments`) is heard by
+the same rule.
+
+| setting | |
+| --- | --- |
+| `--whisper-model FILE`, `FDOC_WHISPER_MODEL`, `whisper.model` | the ggml model, a file `fetch.py` fetches ([Whisper assets](https://github.com/fluree/fluree-doc-parse/tree/main/tools/whisper-assets)). Checked against the SHA-256 this build pins before it is loaded: a file of another hash is refused, whatever its name |
+| `FDOC_WHISPER_VAD`, `whisper.vad` | the Silero voice activity detector (`fetch.py --vad`): only the stretches that hold speech are heard, which keeps Whisper from writing words into silence and music and makes times start where the speech does. Unset: the whole sound is heard |
+| `--whisper-language CODE`, `FDOC_WHISPER_LANGUAGE`, `whisper.language` | the language spoken, an ISO 639-1 code (`en`, `fr`); `auto` (the default) detects it from the first 30 seconds, of speech with the detector, of any sound without it, and keeps it to the end. stderr says which (`note: talk: heard in en to its end`), for it is a guess: an announcement in another language before the talk, or music with no detector, has the whole recording heard in the wrong one, as fluent sentences nobody said. `--audio-language` is taken where `--whisper-language` is not given. A code given is taken as it is, not checked against the sound, and is the language the reading records: a wrong one makes more words wrong. A `.en` model hears English only |
+| `whisper.threads` | the threads whisper.cpp uses, 1 to 64 (default half the cores, at most 4, and at most 2 in a batch that reads other files than recordings at once). More are a little faster on an idle machine and nearly stop on a busy one, whisper.cpp's threads spinning while they wait for each other ([measured](../design/speech-engines.md#threads)). The detector takes one |
+| `whisper.beam_size` | the beams searched, 1 (greedy) to 8 (default 5) |
+| `whisper.max_minutes` | the longest recording heard (default 240): one whose container states more is refused, one that runs past it unstated is heard to there (`SoundPastLimit`) |
+
+### The picture, on this machine
+
+`--on-screen` has the picture of a video heard by Whisper read too, as beside
+subtitles with no model, and so does `--split=frames`, which asks for the
+frames by name. Without either it is not read: it takes [about as long as the
+hearing](../design/ffmpeg.md#reading-the-text-of-frames). The run must read with
+OCR: mode `ocr` or above, with the [OCR assets](images.md), or `--ocr-words`.
+Without OCR, or an ffmpeg, `--on-screen` is an error before anything is heard.
+ffmpeg decodes the frames, the OCR engine reads them as a document's pictures,
+and no frame is sent to a model, even one configured. A video with no sound
+track is then read by its picture alone.
+
+The output is the model's: each text a `doco:Paragraph` marked `doc:onScreen`,
+on the timeline with the speech, and no figure. `--split=frames` adds the
+frames as figures, kept where the [picture changes](#frames).
+
+**Which frames.** One a second at most and one every two seconds at least,
+between them where the picture changes, up to 1280 pixels on their long side.
+Past twenty minutes they are spread further apart, to stay under **1,200**: one
+every three to six seconds in an hour. A text shown for less than that may be
+missed. The frames held take 512 MiB at most, past which the rest of the video
+is not looked at, and stderr says from when.
+
+#### What is taken for text shown
+
+An OCR engine reads a film's texture as words, misses a frame here and there,
+and reads a caption once in each frame. The rules below were set on [two
+films](../design/ffmpeg.md#reading-the-text-of-frames):
+
+- a line read with **less than 0.9** confidence is dropped, and one of one or
+  two letters unless as many longer ones are beside it, as in a table: `OK` or
+  `2°C` alone on the screen is not kept. Words an engine wrote one by one
+  (`--ocr-words`) are judged by the line they are on;
+- a text of under six letters read in one frame, and not in the frames within
+  four seconds of it, is dropped, unless it is a number in itself: `19:45`,
+  `€1,250,000` and `5%` are kept, `47158` is not. Nor is a number that runs: a
+  clock, a timecode, a timer or a price alone on its line, where a frame within
+  four seconds shows another written the same but for its figures. It is read
+  where it stops, in two frames running;
+- the same text in one frame after another is **one element**, in the words read
+  most often; up to four seconds without it do not end it. Texts are compared
+  word by word, and the same one is read with **one letter otherwise in words of
+  five letters or more**: `Martina Keller` and `Martino Keller` are one text,
+  `John` and `Joan`, `Step 1` and `Step 2`, `Option A` and `Option B` are two.
+  In Chinese, Japanese, Thai, Lao, Burmese and Khmer, written without spaces,
+  each character is a word, so a caption with another character is another,
+  unless one frame alone reads it so right after a caption that stays.
+  Words an engine joins or splits (`Good morning`, `Goodmorning`) are the same;
+- a reading in **one frame alone, among those of another text**, a fifth of its
+  characters or less read otherwise, is that text misread. Two captions of one
+  frame each, so alike, are then one;
+- a text read in **two frames running is never lost**: it is an element, or it
+  is in a longer one shown over the same frames. `Our plan covers costs, two
+  hires, main risks` and then `Main risks` alone are two elements, and so are
+  `Allowed` and `Not allowed`, or `Male patients` and `Female patients`;
+- a **number** is another where its figures are, or where the same figures are
+  clearly another value: a decimal point or comma in one where they touch in
+  the other (`1.5%`, `15%`; `12.50`, `1,250`), a minus where the other has no
+  dash (`Change -5%`, `Change 5%`), or another unit or none (`$500`, `€500`;
+  `5%`, `5`). An engine writes the marks of one number
+  otherwise from a frame to the next, so nothing else tells two apart: `12,50`
+  and `12.50`, `1.250` and `1250`, `10:30` and `1030`, `1 5` and `15`, `.5` and
+  `5`, `-$5` and `$5`, `-5 apples` (a bullet's dash, perhaps) and `5 apples` are
+  each one text. A value seen in single frames among the other's, never in two
+  running, is the other misread;
+- a text that **fills in**, a slide line by line or a title fading in or out, is
+  one element, its fullest reading, from its first words to its last. It fills
+  in where what is there first is how the whole begins, and does not stay once
+  the whole is gone;
+- a text that **moves**, rolling credits or a ticker, is an element again each
+  time what is in view of it has lost some words and gained others: all of it
+  is read, and some of it more than once. A counter or a clock with words
+  beside it is an element for each value read;
+- its **time** runs from the first frame that shows it to the last: not until
+  the next frame, which shows it gone. One frame alone is an instant;
+- a text that comes back is an element again, but a channel's logo, seen in a
+  quarter of the frames and three times or more, is one, from its first frame
+  to its last.
+
+They hold for the frames `--split=frames` keeps for a model's reading too.
+What OCR cannot do stays: a map's labels and a scoreboard are text on the
+screen like a title, and a caption in letters it does not know is not read.
+
+In `doc:ocrReadings` the frames are one reading, `"image": "frames"`.
+
+### What reads what
+
+`text` is the text on the screen. "OCR" is mode `ocr` or above with its
+assets, or `--ocr-words`; "model", one configured and mode `vlm`, or
+`--tier-results`.
+
+| a video's speech from | flags | text | |
+| --- | --- | --- | --- |
+| the model | none, `--on-screen`, `--split` | the model | `--on-screen` adds nothing: it is always asked |
+| | `--describe-shots` | the model | and its shots |
+| | `--split=frames` | OCR, or the model for [a frame OCR sees text in and cannot read](#frames) | `--describe-shots`: a note, no shot is described |
+| Whisper | none | not read | a note that `--on-screen` reads it, and `PictureNotRead` |
+| | `--on-screen` | OCR | without OCR or ffmpeg: an error, before anything is heard |
+| | `--split=frames` | OCR, or the frames' readings in `--tier-results`; the frames as figures | with neither: the figures alone, and a note; with `--on-screen` too, an error |
+| | `--describe-shots` | as without | a note: no shot is described |
+| subtitles | none | not read | `-v` says so |
+| | `--on-screen`, a model | the model | with `--describe-shots`, its shots |
+| | `--on-screen`, no model | OCR | without OCR: an error |
+| | `--split=frames`, a model | OCR, or the model for [a frame OCR sees text in and cannot read](#frames), the frames as figures | `--describe-shots`: a note |
+| | `--split=frames`, no model | OCR, the frames as figures | without OCR: the figures alone, and a note; with `--on-screen` too, an error; `--describe-shots`: a note |
+| | `--describe-shots`, a model | the model | and its shots |
+| | `--describe-shots`, no model | | an error: only a model describes shots; where Whisper is [chosen](#choosing-it), a note |
+
+- `--transcribe whisper` says that nothing of a recording goes to a model:
+  with subtitles and `--on-screen` or `--split=frames`, the picture is read by
+  OCR though a model is configured. Modes other than `vlm`, and
+  `--no-escalate`, send none of it either.
+  Who hears, who reads the picture and whether a model may be called at all are
+  decided once for a recording, before anything of it is read.
+- `--transcript` says where the words come from before what hears them:
+  `auto` takes subtitles first, with either engine; `model` passes over them
+  and has the engine chosen, Whisper included, hear the speech; `subtitles`
+  takes a track or is an error. With `--subtitles`, `model` is an error.
+- A mode other than `vlm`, or `--no-escalate`, with no subtitles and no Whisper
+  model is an error, as `--transcribe model` with either is.
+- `--split`, `--split=segments` and `--max-part-seconds` cut a recording for a
+  model: where none reads it, a note says they do nothing. So does
+  `--split=frames` for a recording with no picture.
+- `--on-screen` and `--describe-shots` for a recording with no picture: a
+  note.
+- ffmpeg missing or failing on the picture: the speech is kept, with a warning
+  and `PictureNotRead`. With no speech, an error.
+
+### What it decodes
+
+The sound is decoded by [the ffmpeg you install](#ffmpeg), which Whisper
+always needs: every container in the [table above](#formats), and every codec
+that ffmpeg reads, Opus, HE-AAC, AC-3, DTS and WMA among them. It is made
+16 kHz mono, its channels mixed into one, a stretch the container leaves
+empty kept as silence so that times stay the recording's. Sound that starts
+late is timed so in every container but an Ogg of Vorbis, or of several
+streams: what starts late there is timed from 0, and said to be shorter than
+it states. Of several sound
+tracks [the one chosen](#several-sound-tracks) is heard.
+
+Errors ffmpeg reports while decoding are counted (`SoundDamaged`); a file
+cut short is heard to where it ends (`CutShort`), and where nothing but the
+duration it states tells so, that is said
+(`SoundShorterThanStated`: a video whose sound ends two seconds or more before
+its picture says it too). A file that ends early is said to once on stderr,
+however many of these tell it, and all of them are in the notes. Damage to its
+pictures well before that end is said too. Stretches
+Whisper itself marks as no speech (`[BLANK_AUDIO]`, `(music)`, a word written over silence)
+are dropped and counted (`NonSpeech`).
+
+**Words that were not said.** Over music, noise or a long silence Whisper can
+write a phrase again and again, or a paragraph in a second. What tells itself
+so is **kept, warned of and counted** (`DoubtfulSpeech`): thirty letters or more
+that are the same few said four times running, within a stretch or over
+several, or more than 45 letters a second. A refrain or a chant is counted too.
+What does not tell itself is not seen: a sentence that reads well and nobody
+said, a phrase said three times, a loop whose words change. The detector
+(`whisper.vad`) prevents most of them.
+
+With no ffmpeg installed, the
+conversion fails and says how to install it.
+
+### The language of the speech
+
+A recording whose container declares no language, with
+[subtitles](#subtitles) that declare theirs, leaves a question: is the
+default track what is spoken, or a translation? In a build with the
+`whisper` feature, with a Whisper model named (`whisper.model`,
+`FDOC_WHISPER_MODEL` or `--whisper-model`) and its voice activity detector
+(`whisper.vad` or `FDOC_WHISPER_VAD`), Whisper answers it from the
+**first thirty seconds of speech**, looked for in the first ten minutes, and
+the subtitles in that language are read. stderr says so (`note: talk: its
+speech is in en, as Whisper hears it`). It is done whatever transcribes the
+recording, and only where it decides something: not where
+`--audio-language`, `--whisper-language` or the container says the language,
+nor where a file beside the recording is named for it alone, nor where every
+track that declares a language is forced or partial. Where Whisper gives no language
+half its confidence or more, the model is a `.en` one, or there is no detector,
+none is told, and the default track is read with the warning as before. The
+detector is needed because Whisper is as sure of music and noise: base gave a
+chord `en` and pink noise `nn`.
+
+### Memory and time
+
+- **Memory is bounded by a window, not by the recording.** The sound is
+  decoded and heard ten minutes at a time (38 MB of samples); an hour,
+  decoded whole, would be 230 MB. A window's last sentence, cut by the
+  window's end, is heard again whole at the start of the next. Beside the
+  window, the process holds the model (78 MB tiny, 148 MB
+  base, 488 MB small) and whisper.cpp's state: in all about 280 MiB with
+  tiny, 410 MiB with base, 710 MiB with small-q8_0 and 920 MiB with small for a recording of a few
+  minutes ([speech engines](../design/speech-engines.md)). ffmpeg takes some
+  15 MiB more, in its own process. **The file is not held**: ffmpeg
+  reads it itself, and past 64 MiB `fdoc` maps it, pages the system takes
+  back when it needs them. A 3.3 GiB WAV of 1 h 41 was heard under a 2 GB
+  limit with 348 MiB of the process's own. (A file made shorter by another
+  program while it is mapped ends `fdoc` by a signal; a recording from
+  standard input or an e-mail is held, and written to a private temporary
+  file for ffmpeg.) Medium takes 2.2 GiB and large-v3-turbo 2.0
+  GiB for a few minutes of sound.
+- **Time grows with the sound heard**, so it is bounded by
+  `whisper.max_minutes` (four hours by default): a recording whose
+  container states more is refused before it is decoded, and one that
+  decodes past it (a container that understates) is heard to there, with a
+  warning and `SoundPastLimit` in `doc:parseWarnings`. Sound
+  that is not speech can take Whisper several times longer than speech
+  (it retries a stretch it cannot read at higher temperatures): the
+  detector (`whisper.vad`) keeps it from hearing it at all.
+- One recording is heard at a time per process; `--jobs` runs other
+  documents beside it, not a second hearing. A recording waiting its turn
+  holds one window decoded, so a batch of many long
+  recordings with many jobs takes a window's 38 MB per job beside the
+  model.
+
+**On AWS Lambda** (900 seconds, up to 10 GB of memory, but 2 GB is common):
+tiny, base and small fit in 2 GB, medium and large-v3-turbo do not. In a
+cgroup of 2 GB standing in for a function (not run on Lambda), 15 minutes
+of speech took tiny 52 s and base 113 s on one CPU, and base 50 s, small 152 s
+and small-q8_0 145 s (in 783 MiB) on two ([measured](../design/speech-engines.md#a-lambdas-share-and-a-file-of-gigabytes)).
+Lambda
+gives a 2 GB function about one vCPU, and a 10 GB one six, so a function
+should set `whisper.threads` to the vCPUs it has and `whisper.max_minutes`
+to what it can hear in 900 seconds at that speed (at most two hours with
+base on one vCPU, reckoned from those 15 minutes), keeping a margin for sound that is not speech, rather than
+the four-hour default; past it,
+use a machine with more cores, or the model. The whisper.cpp in the build is compiled for the CPU it was built on
+(`GGML_NATIVE`), so a binary built for Lambda should be built with
+`GGML_NATIVE=OFF` (portable, slower) or on the instance type it runs on.
+
+### Building it
+
+The `whisper` feature is off by default: it builds whisper.cpp 1.8.3 from
+the source `whisper-rs-sys` vendors, which needs **cmake**, a C++ compiler
+and libclang (for bindgen). It adds 1.6 MB to `fdoc` (31.8 MB to 33.4 MB,
+release, symbols stripped) and some 25 seconds to a clean release build
+on twelve cores (45 for a debug one: whisper.cpp is optimised either way).
+No model is built in: models are fetched by `tools/whisper-assets/fetch.py`
+and loaded at run time, as the OCR models are, and never committed.
 
 ## As a library
 
@@ -667,6 +1008,14 @@ takes are left out, with why. `split_with` cuts without asking a model, and
 `split` without decoding anything. `SplitOptions::with_audio_track` chooses the sound track
 (`Probe::audio_track`, `Probe::audio_in`), and `one_sound_track` writes a
 recording again with it alone.
+
+A local engine is anything implementing `fluree_doc_speech::SpeechEngine`
+(it hears 16 kHz mono samples into timed segments);
+`fluree_doc_media::hear::hear(&bytes, &hearing, &options, &engine)` decodes,
+windows, hears and places (`Hearing`: the `Decoder`, and the sound track),
+`hear::language` tells the language spoken, and `hear::place_heard` places a transcript a
+caller made its own way. Whisper is `fluree_doc_speech::whisper::WhisperEngine`
+(feature `whisper`).
 
 [g-audio]: https://ai.google.dev/gemini-api/docs/audio
 [g-video]: https://ai.google.dev/gemini-api/docs/video-understanding

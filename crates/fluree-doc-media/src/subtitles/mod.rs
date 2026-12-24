@@ -94,6 +94,13 @@ pub const SPEECH_LANGUAGE_UNKNOWN: &str = "SpeechLanguageUnknown";
 /// whatever the rule says. They may hold a part of the speech alone.
 pub const PARTIAL_SUBTITLES: &str = "PartialSubtitles";
 
+/// The code a speech engine knows the language `declared` by: its ISO 639-1
+/// code (`fr` for `fra`, `fre` and `fr-CA`), else the three letters it has;
+/// `None` where it names none.
+pub fn engine_code(declared: &str) -> Option<String> {
+    lang::short(declared)
+}
+
 /// Whether `declared` names a language: an ISO 639 code (`en`, `eng`) or a
 /// BCP 47 tag (`en-GB`), not `und`.
 pub fn names_a_language(declared: &str) -> bool {

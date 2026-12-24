@@ -38,6 +38,7 @@ mod chunk;
 pub(crate) mod demux;
 mod flv;
 mod frames;
+pub(crate) use frames::input;
 pub(crate) mod mkv;
 mod mp4_write;
 mod ogg;
@@ -46,7 +47,7 @@ mod ts;
 mod webm;
 
 pub use demux::MAX_PACKETS;
-pub use frames::{Frame, FrameOptions, FrameReport, Kept, THRESHOLD};
+pub use frames::{Frame, FrameOptions, FrameReport, Kept, TEXT_FRAMES, THRESHOLD};
 pub use segment::{one_sound_track, segment};
 
 use crate::answer::{place_parts, PartAnswer, Reading};
@@ -429,12 +430,8 @@ fn cut(
     let told = told_by(&probe, options.audio_track);
     let demuxed = (!alone)
         .then(|| demux::demux(data, probe.container, told.as_ref().ok().copied().flatten()));
-    // What ffmpeg gives is timed from the first thing the recording holds,
-    // which its container may time later than 0.
-    let start_us = match (&demuxed, probe.container) {
-        // Timed from it already.
-        (_, Container::MpegTs | Container::MpegPs) => 0,
-        (Some(Ok(d)), _) => d.start_us(),
+    let start_us = match &demuxed {
+        Some(Ok(d)) => decoded_from_us(d, probe.container),
         _ => 0,
     };
     let sound = if alone && probe.has_video() {
@@ -576,9 +573,21 @@ fn cut(
             match decode("its picture") {
                 Ok((ffmpeg, input)) => {
                     let start_ms = start_us / 1000;
+                    // Where its file ends before it does, its last frame
+                    // lasts to there.
+                    let video = match &demuxed {
+                        Some(Ok(d)) => d.video.as_ref(),
+                        _ => None,
+                    };
+                    let ends = video.and_then(|v| picture_held_ms(data, probe.container, v));
+                    let inside = video.and_then(|v| {
+                        let before = v.packets.len().checked_sub(frames::AHEAD)?;
+                        (v.shown_us(v.packets.get(before)?) / 1000).checked_sub(start_ms)
+                    });
+                    let duration = ends.unwrap_or(duration).min(duration);
                     let lasts = duration.saturating_sub(start_ms);
                     let (mut frames, mut report) =
-                        frames::select(ffmpeg, input, &options.frames, lasts);
+                        frames::select(ffmpeg, input, &options.frames, lasts, inside);
                     for f in &mut frames {
                         f.time_ms += start_ms;
                         f.end_ms += start_ms;
@@ -611,8 +620,10 @@ fn cut(
         }
     }
     if out.parts.is_empty() && out.frames.is_empty() {
+        // A sound not asked for is no reason for anything.
+        let sound = out.audio_left_out.as_deref();
         let mut whys: Vec<&str> = [
-            out.audio_left_out.as_deref(),
+            sound.filter(|_| options.request.speech || out.frames_left_out.is_none()),
             out.frames_left_out.as_deref(),
         ]
         .into_iter()
@@ -760,14 +771,11 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
         | Container::Avi) => {
             let d = demux::demux(data, c, None).ok()?;
             let tracks = || [&d.audio, &d.video].into_iter().flatten();
-            // An AVI file's index is not read: its first list's size tells.
-            let riff = data.get(4..8).and_then(|b| b.try_into().ok());
-            let past = riff.is_some_and(|b| u32::from_le_bytes(b) as usize > data.len());
             let ends = |s: &demux::Stream| s.packets.iter().map(|p| s.shown_us(p)).max();
             // Not one whose packets are more than are listed.
             let cut = |s: &&demux::Stream| s.truncated && s.packets.len() < MAX_PACKETS;
             match c {
-                Container::Avi if past => tracks().filter_map(ends).max().unwrap_or(0),
+                Container::Avi if riff_cut(data) => tracks().filter_map(ends).max().unwrap_or(0),
                 Container::Avi => return None,
                 Container::Matroska | Container::WebM => {
                     tracks().find(cut)?;
@@ -790,6 +798,55 @@ pub fn held_ms(data: &[u8], probe: &Probe) -> Option<u64> {
         _ => return None,
     } / 1000;
     (stated >= held.saturating_add(1000)).then_some(held)
+}
+
+/// When what ffmpeg gives of the recording `d` starts, in microseconds: it
+/// times it from the first thing the recording holds, which its container may
+/// time later than 0.
+fn decoded_from_us(d: &demux::Demuxed, container: Container) -> u64 {
+    match container {
+        // Timed from it already.
+        Container::MpegTs | Container::MpegPs => 0,
+        _ => d.start_us(),
+    }
+}
+
+/// [`decoded_from_us`] of `data`, read as `probe`, in milliseconds, where it
+/// is asked for its sound track `audio_track`.
+pub(crate) fn decoded_from_ms(data: &[u8], probe: &Probe, audio_track: Option<usize>) -> u64 {
+    if probe.container == Container::Ogg {
+        return ogg::opus_starts_ms(data).unwrap_or(0);
+    }
+    let told = told_by(probe, audio_track).ok().flatten();
+    demux::demux(data, probe.container, told)
+        .map_or(0, |d| decoded_from_us(&d, probe.container) / 1000)
+}
+
+/// Whether `data` is a RIFF file (WAV, AVI) that states it is longer than it
+/// is. A writer that never came back to state its size leaves it at nought or
+/// near its maximum, which says nothing.
+pub(crate) fn riff_cut(data: &[u8]) -> bool {
+    const UNFINISHED: u64 = 0x7FFF_0000;
+    /// Writers are off by a header or a pad byte.
+    const SLACK: u64 = 4096;
+    let Some((b"RIFF", rest)) = data.split_first_chunk::<4>() else {
+        return false;
+    };
+    let size = rest.first_chunk().map_or(0, |s| u32::from_le_bytes(*s));
+    let size = u64::from(size);
+    size < UNFINISHED && size > data.len() as u64 + SLACK
+}
+
+/// To where the pictures of `video` are there, in milliseconds, where its
+/// file, `data`, ends before they do.
+fn picture_held_ms(data: &[u8], container: Container, video: &demux::Stream) -> Option<u64> {
+    // Not one whose packets are more than are listed.
+    let cut = match container {
+        Container::Avi => riff_cut(data),
+        _ => video.truncated && video.packets.len() < MAX_PACKETS,
+    };
+    let shown = video.packets.iter().map(|p| video.shown_us(p)).max()?;
+    cut.then_some(shown / 1000)
 }
 
 /// Put what was read in each frame at the frame's time: the elements placed

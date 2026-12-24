@@ -138,24 +138,31 @@ fn what_is_decoded_of_a_stream_is_timed_from_its_first_packet_of_either_track() 
 #[test]
 fn channels_mixed_to_one_are_no_louder_than_they_were() {
     let Some(ffmpeg) = ffmpeg() else { return };
-    // A tone of 0.89 of full scale in AAC, which decodes to floats.
+    // A tone of 0.89 of full scale in AAC or MP3, which decode to floats.
     let peak = |name: &str, pan: &str| {
+        let (codec, rate, demuxer) = match name.ends_with(".mp3") {
+            true => ("libmp3lame", "320k", Demuxer::Mp3),
+            false => ("aac", "384k", Demuxer::Mov),
+        };
         let filter = format!("volume=17dB,aformat=sample_fmts=fltp,pan={pan}");
         let path = made(
             &ffmpeg,
             name,
             &["-f", "lavfi", "-i", "sine=f=440:d=2", "-af", &filter]
                 .into_iter()
-                .chain(["-c:a", "aac", "-b:a", "384k"])
+                .chain(["-c:a", codec, "-b:a", rate])
                 .collect::<Vec<_>>(),
         );
-        let input = Input::file(&path, Demuxer::Mov);
+        let input = Input::file(&path, demuxer);
         loudest(&samples(&ffmpeg, &input, Track::Nth(0), 60_000), 500, 1000)
     };
-    let mono = peak("loud-1.m4a", "mono|c0=c0");
-    assert!((0.8..0.95).contains(&mono), "{mono}");
-    let stereo = peak("loud-2.m4a", "stereo|c0=c0|c1=c0");
-    assert!((stereo - mono).abs() < 0.05, "{stereo}, mono {mono}");
+    let [mono, _] = ["m4a", "mp3"].map(|ext| {
+        let mono = peak(&format!("loud-1.{ext}"), "mono|c0=c0");
+        assert!((0.8..0.95).contains(&mono), "{ext}: {mono}");
+        let stereo = peak(&format!("loud-2.{ext}"), "stereo|c0=c0|c1=c0");
+        assert!((stereo - mono).abs() < 0.05, "{ext}: {stereo}, mono {mono}");
+        mono
+    });
     let six = peak("loud-6.m4a", "5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0");
     assert!((0.5..1.0).contains(&six), "{six}");
     // Speech in the centre alone is 7.4 dB quieter, and twice a front channel.

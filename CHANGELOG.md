@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- A recording's speech can be heard on the machine by Whisper, with nothing
+  sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
+  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature
+  (off by default; it builds whisper.cpp, and needs cmake and a C++
+  compiler). Unset, `--transcribe` keeps the model where one is configured
+  and called, in mode `vlm`, and picks Whisper elsewhere where
+  `whisper.model` is set; `FDOC_TRANSCRIBE` and `transcribe` in the config
+  set it too. `tools/whisper-assets/fetch.py` fetches the pinned models and
+  the voice activity detector (`whisper.vad`). The language Whisper tells
+  from the opening, and keeps for the whole recording, is said on stderr
+  (`--whisper-language` names it), and picks the subtitles where the container
+  declares none. The output has a model's shape, with no speaker and no
+  shots, provenance `asr`; `doc:transcriptionReadings` gains `engine` and
+  `language`. What was doubtful is noted (`DoubtfulSpeech`), and sound past
+  `whisper.max_minutes` (four hours) is not heard. The library is
+  `fluree-doc-speech` (`SpeechEngine`) and `fluree_doc_media::hear`
+  ([why, and seven models measured](docs/design/speech-engines.md)).
+
+- The text a video shows is read on the machine too, beside Whisper or
+  subtitles: `--on-screen` (or `--split=frames`) has OCR read the frames
+  ffmpeg decodes, in mode `ocr` or above, each text one element timed from the
+  first frame that shows it to the last (`fluree_doc_media::merge_screen_text`).
+  Where nothing can read it `--on-screen` is an error, and without the flag
+  `PictureNotRead` says it was not read. A flag that can do nothing for a
+  recording says so ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
+
 - A recording past one inline request is read all the same with `--mode vlm`,
   in this order: uploaded through the Gemini API's Files API (with an API key
   only; 2 GB at most, deleted once read, and said on stderr, `--quiet` or

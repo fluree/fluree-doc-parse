@@ -64,6 +64,10 @@ fn run(dir: &Path, args: &[&str], ffmpeg: Option<&str>) -> Output {
         "FDOC_TIER_RESULTS",
         "FDOC_VLM_ANCHORS",
         "FDOC_FFMPEG",
+        "FDOC_TRANSCRIBE",
+        "FDOC_WHISPER_MODEL",
+        "FDOC_WHISPER_VAD",
+        "FDOC_WHISPER_LANGUAGE",
     ] {
         cmd.env_remove(var);
     }
@@ -328,9 +332,13 @@ fn no_way_of_reading_a_recording_sends_it_outside_mode_vlm() {
         assert!(err.contains("no client_email"), "{file} {extra:?}: {err}");
         for mode in ["deterministic", "ocr"] {
             let err = run(file, extra, mode);
+            // Its speech its subtitles', the text it shows is OCR's to read here.
+            let why = match extra.contains(&"--on-screen") {
+                true => "is read on this machine by OCR".to_string(),
+                false => format!("mode {mode} sends nothing"),
+            };
             assert!(
-                err.contains(&format!("mode {mode} sends nothing"))
-                    && !err.contains("client_email"),
+                err.contains(&why) && !err.contains("client_email"),
                 "{mode} {file} {extra:?}: {err}"
             );
         }

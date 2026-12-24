@@ -460,6 +460,52 @@ fn frames_and_decoded_sound_are_on_the_clock_of_the_recording() {
     }
 }
 
+/// Text is timed by these frames: on the clock the recording plays on, where
+/// its picture starts after its sound and where its start is edited out.
+#[test]
+fn frames_for_text_are_timed_as_the_recording_is_played() {
+    let Some(f) = ffmpeg() else { return };
+    let dir = std::env::temp_dir().join(format!("fdoc-text-times-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = |name: &str| format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let (slides, tone) = (source("slides.mp4"), source("tone.wav"));
+    let cuts = |file: &str, args: &[&str]| -> Vec<u64> {
+        let out = dir.join(file);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y"])
+            .args(args)
+            .arg(&out)
+            .status();
+        assert!(made.unwrap().success());
+        let decoder = Decoder {
+            ffmpeg: Ok(&f),
+            path: None,
+        };
+        let options = SplitOptions::default().with_frames(FrameOptions::for_text(Some(100_000)));
+        let s = split_with(&std::fs::read(&out).unwrap(), &options, &decoder).unwrap();
+        let cuts = s.frames.iter().filter(|f| f.kept == Kept::Cut);
+        cuts.map(|f| f.time_ms).collect()
+    };
+    let whole = cuts("whole.mp4", &["-i", &slides, "-c", "copy"]);
+    assert_eq!(whole, [10_000, 20_000, 30_000, 33_000]);
+    let both = [
+        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-ar", "48000",
+    ];
+    let offset = ["-itsoffset", "4", "-i", &slides, "-i", &tone];
+    let late = cuts("late.ts", &[&offset[..], &both].concat());
+    let edited = cuts("edited.mp4", &["-ss", "4", "-i", &slides, "-c", "copy"]);
+    std::fs::remove_dir_all(&dir).ok();
+    let shifted = |by: i64| whole.iter().map(move |t| *t as i64 + by);
+    for (got, want) in [(late, shifted(4_000)), (edited, shifted(-4_000))] {
+        let want: Vec<i64> = want.filter(|t| *t > 0).collect();
+        let near = |(g, w): (&u64, &i64)| (*g as i64 - w).abs() <= 100;
+        assert!(
+            got.len() == want.len() && got.iter().zip(&want).all(near),
+            "{got:?}, not {want:?}"
+        );
+    }
+}
+
 #[test]
 fn long_sound_is_cut_into_parts_at_its_frames_each_a_recording_with_its_offset() {
     for name in [

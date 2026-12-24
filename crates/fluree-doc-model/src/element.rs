@@ -994,13 +994,26 @@ pub struct DescriptionReading {
 pub struct TranscriptionReading {
     /// The stretch of the recording sent: the whole of it, for one call.
     pub time: TimeSpan,
-    /// The model as the caller that sent the request reports it.
+    /// The local engine that heard it (`whisper`); absent for a caller's
+    /// model, which the request was sent to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// The model as the caller that sent the request reports it; for a
+    /// local engine, its model's file name (`ggml-base.bin`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The name and version of the prompt the engine supplied
-    /// (`transcribe-video-v1`), which says what was asked for.
+    /// (`transcribe-video-v1`), which says what was asked for. Empty, and
+    /// not written, for a local engine, which is asked nothing.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub prompt: String,
-    /// What was sent, with its duration.
+    /// The language the speech was heard in, as the engine names it
+    /// (`en`): the one asked for, or the one it detected. Absent where the
+    /// reading does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// What was sent, with its duration: for a local engine, the sound it
+    /// was given, decoded (`audio/pcm`, 16 kHz mono 32-bit float).
     pub sent: Sent,
     /// What decoded the sound first, with its version (`ffmpeg 8.0.1`),
     /// where it was not sent as the recording holds it.

@@ -124,6 +124,24 @@ fn show() -> i32 {
         ),
         Err(e) => show!("limits   {e}"),
     }
+    let w = &l.config.whisper;
+    show!(
+        "whisper  model {}   vad {}   language {}{}",
+        path(&w.model),
+        path(&w.vad),
+        w.language.as_deref().unwrap_or("auto"),
+        if cfg!(feature = "whisper") {
+            ""
+        } else {
+            "   (this build has no Whisper engine)"
+        }
+    );
+    show!(
+        "transcribe {}",
+        l.config.transcribe.as_deref().unwrap_or(
+            "(unset: the model in mode vlm where one is configured, else Whisper where its model is set)"
+        )
+    );
     show!();
     match l.config.missing() {
         None => show!("the model reader is ready: mode vlm uses it"),

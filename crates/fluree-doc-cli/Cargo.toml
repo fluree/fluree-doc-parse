@@ -43,6 +43,8 @@ fluree-doc-image.workspace = true
 fluree-doc-conform.workspace = true
 fluree-doc-read.workspace = true
 fluree-doc-media.workspace = true
+# The speech engine interface and its options; the engine only with `whisper`.
+fluree-doc-speech.workspace = true
 fluree-doc-ffmpeg.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
@@ -57,6 +59,9 @@ ureq = { version = "3.3.0", features = ["json"] }
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 base64 = "0.22"
+# A recording of hundreds of megabytes read where it lies, not held (MIT or
+# Apache-2.0).
+memmap2 = "0.9"
 ctrlc = { version = "3.5", features = ["termination"] }
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -82,3 +87,8 @@ default = ["ocr"]
 # Runtime and the models loaded at run time from `--models`. Without it,
 # `fdoc` still reads words an outside engine wrote (`--ocr-words`).
 ocr = ["fluree-doc-vision/oar"]
+# Whisper, on this machine (`--transcribe whisper`): whisper.cpp built from
+# source (needs cmake and a C++ compiler), its ggml model loaded at run time
+# from `--whisper-model`, the sound decoded by the ffmpeg installed. Off by
+# default: without it a recording is read by the configured model only.
+whisper = ["fluree-doc-media/whisper", "fluree-doc-speech/whisper"]

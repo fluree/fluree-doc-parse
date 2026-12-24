@@ -444,7 +444,7 @@ pub fn run(args: &OcrArgs, verbose: bool, quiet: bool) -> i32 {
 /// each within the limits the caller reads within
 /// ([`fluree_doc_model::budget::limited_to`]): a thread spawned starts
 /// with the defaults.
-fn in_workers<T: Sync>(workers: usize, items: &[T], each: impl Fn(&T) + Sync) {
+pub(super) fn in_workers<T: Sync>(workers: usize, items: &[T], each: impl Fn(&T) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let limits = fluree_doc_model::budget::limits();
     std::thread::scope(|s| {

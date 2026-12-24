@@ -641,6 +641,7 @@ dependencies = [
  "fluree-doc-read",
  "fluree-doc-record",
  "fluree-doc-rtf",
+ "fluree-doc-speech",
  "fluree-doc-text",
  "fluree-doc-transcript",
  "fluree-doc-vision",
@@ -650,6 +651,7 @@ dependencies = [
  "hayro",
  "hayro-syntax",
  "libc",
+ "memmap2",
  "png 0.17.16",
  "rsa",
  "serde",
@@ -762,6 +764,7 @@ dependencies = [
  "flate2",
  "fluree-doc-ffmpeg",
  "fluree-doc-model",
+ "fluree-doc-speech",
  "fluree-doc-transcript",
  "image",
  "serde",
@@ -916,6 +919,10 @@ dependencies = [
  "encoding_rs",
  "fluree-doc-model",
 ]
+
+[[package]]
+name = "fluree-doc-speech"
+version = "1.0.0"
 
 [[package]]
 name = "fluree-doc-text"
@@ -1530,6 +1537,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "miniz_oxide"
