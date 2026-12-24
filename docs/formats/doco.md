@@ -353,6 +353,16 @@ warning: report: ImageDecodeFailure on page 4: an image could not be decoded; wh
 Over the PDFs in this repository's test and evaluation fixtures, none is
 reported: a clean document says nothing.
 
+Of a recording, the kinds are what a model's answer or its
+[subtitles](../inputs/audio-video.md#doubtful-subtitles) held that does not
+hold, `pageIndex` 0. A part no reading came of is noted once, with the stretch
+it held:
+
+```json
+{ "pageIndex": 0, "kind": "PartNotRead", "count": 1,
+  "time": { "start_ms": 120000, "end_ms": 180000 } }
+```
+
 ## Images nothing read
 
 ```json
@@ -463,7 +473,44 @@ it names no figure and is never dropped (an answer that is no reading fails
 the conversion; the entries it drops are counted in `doc:parseWarnings`).
 `time` is the stretch sent, the whole recording; `prompt` says what was asked
 (`transcribe-audio-v1`, `transcribe-video-v1`, `transcribe-video-shots-v1`);
-`sent` its media type, bytes and duration, which a provider bills by.
+`sent` its media type, bytes and duration, which a provider bills by;
+`decoder`, where the sound sent was decoded first, the program that did
+(`ffmpeg 8.0.1`).
+
+## Frame readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:frameReadings": { "@type": "@json",
+                         "@value": [
+    { "time": { "start_ms": 0, "end_ms": 99900 }, "decoder": "ffmpeg 8.0.1",
+      "threshold": 0.02, "min_gap_ms": 5000, "max_gap_ms": 60000, "frames": 6 } ] } }
+```
+
+Present for a video whose [frames](../inputs/audio-video.md#frames) were
+read: `time` the stretch looked at, `decoder` the ffmpeg that decoded it,
+the scene score a frame is kept at and the shortest and longest time between
+two, and how many were kept. Another version of ffmpeg may keep others.
+
+## Subtitle readings
+
+```json
+{ "@type": "foaf:Document",
+  "doc:subtitleReadings": { "@type": "@json",
+                            "@value": [
+    { "time": { "start_ms": 0, "end_ms": 888032 }, "format": "SubRip", "track": 4,
+      "language": "eng", "name": "English", "cues": 26, "default": true } ] } }
+```
+
+Present for a [recording whose speech was read from its
+subtitles](../inputs/audio-video.md#subtitles), in place of a
+`doc:transcriptionReadings` record for the speech: no model, no prompt.
+`time` is the recording; `format` `SubRip`, `ASS`, `SSA`, `WebVTT` or
+`3GPP timed text`; `track` the container's track ID (Matroska
+`TrackNumber`, MP4 `track_ID`) or `file` the subtitle file's name, without
+its directory; `language` and `name` as declared; `cues` the cues read from
+a track; `default`, `forced` and `hearingImpaired` written when true. A
+video whose picture was read too (`--on-screen`) carries both records.
 
 ## OCR readings
 

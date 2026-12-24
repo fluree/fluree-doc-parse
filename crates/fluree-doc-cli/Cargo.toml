@@ -43,6 +43,7 @@ fluree-doc-image.workspace = true
 fluree-doc-conform.workspace = true
 fluree-doc-read.workspace = true
 fluree-doc-media.workspace = true
+fluree-doc-ffmpeg.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true
@@ -56,7 +57,12 @@ ureq = { version = "3.3.0", features = ["json"] }
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 base64 = "0.22"
+ctrlc = { version = "3.5", features = ["termination"] }
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# What signals a run was started to ignore, which no handler is to undo.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # A program that panics, run as a child of itself: the panic hook the
 # binary installs is what it tests, and the libtest harness has its own.

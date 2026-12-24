@@ -1,0 +1,229 @@
+//! Which frames of a video are kept: at its changes of picture, at least
+//! one a minute, at most one every five seconds.
+//!
+//! ffmpeg decodes the video and chooses them as it goes
+//! ([`fluree_doc_ffmpeg::Ffmpeg::frames`]), so that only those come out of
+//! it, one at a time, shrunk; each is encoded as a JPEG here and its pixels
+//! dropped.
+
+use crate::probe::Container;
+use fluree_doc_ffmpeg as ffmpeg;
+use fluree_doc_ffmpeg::{Demuxer, Ffmpeg, Input};
+use std::path::Path;
+
+/// The scene score a change of picture is told by: 0.02, as ffmpeg's
+/// `scene` gives it, from 0 to 1.
+///
+/// Set low, for the change that matters most and shows least: a slide
+/// whose words are replaced on the same ground. `tests/fixtures/slides.mp4`
+/// holds four such, which score 0.037 to 0.069, and nothing else of it
+/// scores past 0.003. One line added to a slide scores 0.012, under it: it
+/// is seen in the next frame kept, within the minute.
+///
+/// In a film a score this low is also reached by what moves, and the five
+/// seconds between two frames are then what bounds them. Over a 12-minute
+/// documentary (84 cuts): 0.01 keeps 137 frames, 0.02 116, 0.05 77, 0.1 68
+/// and 0.3 35; every cut is shown by a frame within five seconds down from
+/// 0.1, and 54 of the 84 at 0.3.
+pub const THRESHOLD: f64 = 0.02;
+
+/// What frames are kept of a video, and the bounds on them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FrameOptions {
+    /// The least time between two frames kept: 5 s. A change sooner is kept
+    /// when they have passed.
+    pub min_gap_ms: u64,
+    /// The most time between two frames kept: 60 s.
+    pub max_gap_ms: u64,
+    /// The most frames kept of one video: 120, two hours at one a minute,
+    /// ten minutes at one every five seconds.
+    pub max_frames: usize,
+    /// The scene score a change is told by ([`THRESHOLD`]).
+    pub threshold: f64,
+    /// The longest side of a frame kept, in pixels: 768, one tile of the
+    /// provider's image tiling, as a described picture is sent at.
+    pub max_side: u32,
+    /// The JPEG quality a frame kept is encoded at: 85.
+    pub quality: u8,
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        FrameOptions {
+            min_gap_ms: 5_000,
+            max_gap_ms: 60_000,
+            max_frames: 120,
+            threshold: THRESHOLD,
+            max_side: 768,
+            quality: 85,
+        }
+    }
+}
+
+impl FrameOptions {
+    /// The same, with gaps between kept frames of `min_ms` to `max_ms`.
+    pub fn with_gaps(self, min_ms: u64, max_ms: u64) -> Self {
+        FrameOptions {
+            min_gap_ms: min_ms,
+            max_gap_ms: max_ms.max(min_ms),
+            ..self
+        }
+    }
+
+    /// The same, at most `n` frames kept.
+    pub fn with_max_frames(self, n: usize) -> Self {
+        FrameOptions {
+            max_frames: n,
+            ..self
+        }
+    }
+
+    /// The same, a change told by a score of `threshold` or more.
+    pub fn with_threshold(self, threshold: f64) -> Self {
+        FrameOptions { threshold, ..self }
+    }
+}
+
+/// Why a frame was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kept {
+    /// The video's first frame.
+    First,
+    /// The picture changed since the frame kept before it.
+    Cut,
+    /// A minute went by with no change.
+    Floor,
+}
+
+/// A frame kept, as it is handed on: a JPEG, shrunk, at its time.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// Milliseconds from the start of the video.
+    pub time_ms: u64,
+    /// Where the next frame kept is, or the video's end: the span this
+    /// frame stands for.
+    pub end_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    /// The frame encoded as a JPEG.
+    pub jpeg: Vec<u8>,
+    pub kept: Kept,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Frame({} ms, {:?}, {}×{}, {} bytes)",
+            self.time_ms,
+            self.kept,
+            self.width,
+            self.height,
+            self.jpeg.len()
+        )
+    }
+}
+
+/// What looking for frames came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameReport {
+    /// What decoded them, with its version; `None` where nothing did.
+    pub decoder: Option<String>,
+    /// The errors it reported, damage it read past.
+    pub decode_errors: u64,
+    /// The last of them, or what ended it before the video's end.
+    pub error: Option<String>,
+    /// It ended before the video did: the frames kept are the ones before.
+    pub cut_short: bool,
+    /// Where the video stopped being looked at, past
+    /// [`FrameOptions::max_frames`], in milliseconds.
+    pub stopped_at_ms: Option<u64>,
+}
+
+/// What ffmpeg calls `container`.
+pub(crate) fn demuxer(container: Container) -> Demuxer {
+    match container {
+        Container::Wav => Demuxer::Wav,
+        Container::Aiff => Demuxer::Aiff,
+        Container::MpegAudio => Demuxer::Mp3,
+        Container::Adts => Demuxer::Adts,
+        Container::Flac => Demuxer::Flac,
+        Container::Ogg => Demuxer::Ogg,
+        Container::Mp4 | Container::QuickTime | Container::ThreeGpp => Demuxer::Mov,
+        Container::Matroska | Container::WebM => Demuxer::Matroska,
+        Container::Avi => Demuxer::Avi,
+        Container::MpegTs => Demuxer::MpegTs,
+        Container::MpegPs => Demuxer::MpegPs,
+        Container::Flv => Demuxer::Flv,
+        Container::Asf => Demuxer::Asf,
+    }
+}
+
+/// The recording `data` as ffmpeg is given it: the file at `path` where it
+/// is one, else a private copy.
+pub(crate) fn input<'a>(
+    data: &[u8],
+    path: Option<&'a Path>,
+    container: Container,
+) -> Result<Input<'a>, ffmpeg::Error> {
+    match path {
+        Some(p) => Ok(Input::file(p, demuxer(container))),
+        None => Input::bytes(data, demuxer(container)),
+    }
+}
+
+/// The frames to keep of `input`'s video, which ends at `end_ms`.
+pub(crate) fn select(
+    ffmpeg: &Ffmpeg,
+    input: &Input<'_>,
+    o: &FrameOptions,
+    end_ms: u64,
+) -> (Vec<Frame>, FrameReport) {
+    let mut out: Vec<Frame> = Vec::new();
+    let mut unwritten = None;
+    let options = ffmpeg::FrameOptions {
+        threshold: o.threshold,
+        min_gap_ms: o.min_gap_ms,
+        max_gap_ms: o.max_gap_ms,
+        max_frames: o.max_frames,
+        max_side: o.max_side,
+    };
+    let run = ffmpeg.frames(input, &options, &mut |p| {
+        let kept = match out.last() {
+            None => Kept::First,
+            Some(_) if p.score >= o.threshold => Kept::Cut,
+            Some(last) if p.time_ms - last.time_ms >= o.max_gap_ms => Kept::Floor,
+            Some(_) => Kept::Cut,
+        };
+        let mut jpeg = Vec::new();
+        let written = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, o.quality)
+            .encode(&p.rgb, p.width, p.height, image::ExtendedColorType::Rgb8);
+        match written {
+            Ok(()) => out.push(Frame {
+                time_ms: p.time_ms,
+                end_ms: 0,
+                width: p.width,
+                height: p.height,
+                jpeg,
+                kept,
+            }),
+            Err(e) => unwritten = Some(e.to_string()),
+        }
+    });
+    let ends: Vec<u64> = out.iter().skip(1).map(|f| f.time_ms).collect();
+    for (i, f) in out.iter_mut().enumerate() {
+        f.end_ms = ends.get(i).copied().unwrap_or(end_ms).max(f.time_ms);
+    }
+    let (decode_errors, last) = run.damage;
+    let report = FrameReport {
+        decoder: Some(ffmpeg.label()),
+        decode_errors,
+        cut_short: run.error.is_some(),
+        error: run.error.map(|e| e.to_string()).or(unwritten).or(last),
+        stopped_at_ms: run.stopped_ms,
+    };
+    (out, report)
+}

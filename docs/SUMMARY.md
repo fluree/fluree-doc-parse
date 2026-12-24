@@ -76,6 +76,7 @@
   - [Paragraphs across page breaks](design/paragraphs-across-pages.md)
   - [Page furniture](design/furniture.md)
   - [The router](design/router.md)
+  - [Decoding recordings](design/ffmpeg.md)
   - [How the limits were sized](design/limits.md)
   - [Projection conformance](design/conformance.md)
 

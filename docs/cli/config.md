@@ -177,6 +177,24 @@ max_small_regions_per_page = 0
 engine does not turn OCR on; the mode does (`mode = "ocr"`). Unlike the model reader, OCR runs on the
 machine and calls nothing outside it.
 
+## Recordings
+
+```toml
+[media]
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+ffmpeg_timeout_seconds = 3600
+ffmpeg_max_memory = 2048
+```
+
+| key | means |
+|---|---|
+| `ffmpeg` | the [ffmpeg you installed](../inputs/audio-video.md#ffmpeg), 5.1 or later, by its absolute path; without it, the one on `PATH`. `FDOC_FFMPEG` overrides it. It is a program `fdoc` runs, so it is read from your own config alone (2 and 3 [above](#where-the-config-lives)): a project's `.fdoc/config.toml` may have come with the folder, and one it names is not run, with a note saying so. `fdoc config set media.ffmpeg` writes it to your own |
+| `ffmpeg_timeout_seconds` | the longest one run is waited for (default 3600) |
+| `ffmpeg_max_memory` | the memory one run may take, in MiB (default 2048): enforced by the system on Linux and Windows, looked at ten times a second on macOS |
+
+It decodes a video's frames, and a sound no model takes; a recording that
+needs neither runs none. `fdoc config show` says which is found.
+
 ## Pages that read across their panels
 
 A page laid out as panels side by side under a full-width heading has columns

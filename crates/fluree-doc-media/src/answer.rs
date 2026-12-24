@@ -14,6 +14,7 @@
 //! cannot be told. An entry stating one of its fields twice is dropped.
 
 use crate::request::Request;
+use crate::split::Holes;
 use crate::{probe::Probe, MediaError};
 use fluree_doc_model::{Element, Notes, ParseWarning, Sent, TimeSpan, TranscriptionReading, Turn};
 use fluree_doc_transcript::{utterance_turns, Utterance};
@@ -374,15 +375,23 @@ fn entries(
     out
 }
 
-/// Read `answer`, the model's reply to `request` for the recording `probe`
-/// describes, into elements on one timeline. `model` is the model as the
-/// caller names it, recorded with the reading.
-pub fn place(
-    probe: &Probe,
+/// One answer's entries, valid, in its own times.
+pub(crate) struct Parsed {
+    said: Vec<Entry>,
+    shown: Vec<Entry>,
+    shots: Vec<Entry>,
+}
+
+/// Read `answer`, the model's reply to `request`, into its valid entries;
+/// what is dropped is counted in `tally`, and each entry read spends one of
+/// `budget`. An answer that is no JSON object holding a list of turns is
+/// no reading at all.
+fn parse(
     request: &Request,
     answer: &str,
-    model: Option<&str>,
-) -> Result<Reading, MediaError> {
+    tally: &mut Tally,
+    budget: &mut usize,
+) -> Result<Parsed, MediaError> {
     if answer.len() > MAX_ANSWER_BYTES {
         return Err(MediaError::Answer(format!(
             "{} bytes, past the {MAX_ANSWER_BYTES} read",
@@ -402,27 +411,34 @@ pub fn place(
         let r = &repeats;
         move |i: usize| r.entries.contains(&(list.to_string(), i))
     };
-    let turns = o
-        .get("turns")
-        .and_then(Value::as_array)
-        .ok_or_else(|| MediaError::Answer("it holds no list of turns".into()))?;
     let duration = request.duration_ms;
-    let mut tally = Tally::default();
-    let mut budget = MAX_ENTRIES;
-    let said = entries(
-        turns,
-        "text",
-        true,
-        duration,
-        repeated("turns"),
-        &mut budget,
-        &mut tally,
-    );
+    let said = if request.speech {
+        let turns = o
+            .get("turns")
+            .and_then(Value::as_array)
+            .ok_or_else(|| MediaError::Answer("it holds no list of turns".into()))?;
+        entries(
+            turns,
+            "text",
+            true,
+            duration,
+            repeated("turns"),
+            budget,
+            tally,
+        )
+    } else {
+        // The speech not asked for (read from subtitles): turns given all
+        // the same are not taken.
+        if let Some(Value::Array(a)) = o.get("turns") {
+            a.iter().for_each(|_| tally.add(NOT_ASKED));
+        }
+        Vec::new()
+    };
     let mut list = |key: &'static str, text: &str, asked: bool, tally: &mut Tally| -> Vec<Entry> {
         match o.get(key) {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) if asked => {
-                entries(a, text, false, duration, repeated(key), &mut budget, tally)
+                entries(a, text, false, duration, repeated(key), budget, tally)
             }
             Some(Value::Array(a)) => {
                 a.iter().for_each(|_| tally.add(NOT_ASKED));
@@ -434,8 +450,50 @@ pub fn place(
             }
         }
     };
-    let shown = merge_repeats(list("on_screen", "text", request.on_screen, &mut tally));
-    let shots = list("shots", "description", request.shots, &mut tally);
+    let shown = list("on_screen", "text", request.on_screen, tally);
+    let shots = list("shots", "description", request.shots, tally);
+    Ok(Parsed { said, shown, shots })
+}
+
+/// The answers of a recording's parts, each read from `offset_ms` into the
+/// whole, and the `extra` elements placed at their times (a still of the
+/// video: `(start, rank, end, element)`, rank 1 as text on the screen is),
+/// as elements on one timeline in time order, named `elem-<n>` in order.
+///
+/// Speech is grouped into turns once, over all the parts: a turn a part's
+/// end cut goes on in the next part's first turn when the same speaker
+/// goes on, as an utterance does within a part. Never across one of
+/// `breaks`, where a part that was not read starts: what was said in it is
+/// missing, and the speech either side of it is not one turn. Nor where the
+/// speaker is one the model could only number ([`numbered`]) and did not
+/// speak through the cut: each part's model numbers those it hears from 1,
+/// so that the `Speaker 1` of two parts is as often two people.
+fn assemble(
+    parts: Vec<(u64, Parsed)>,
+    breaks: &[u64],
+    extra: Vec<(u64, u8, u64, Element)>,
+    tally: &mut Tally,
+) -> Vec<Element> {
+    let shift = |e: &mut Entry, by: u64| {
+        e.start = e.start.saturating_add(by);
+        e.end = e.end.saturating_add(by);
+    };
+    let (mut said, mut shown, mut shots) = (Vec::new(), Vec::new(), Vec::new());
+    let mut parts = parts;
+    let mut breaks = breaks.to_vec();
+    breaks.extend(trim_repeats_at_cuts(&mut parts, &breaks));
+    breaks.sort_unstable();
+    for (offset, mut p) in parts {
+        for list in [&mut p.said, &mut p.shown, &mut p.shots] {
+            list.iter_mut().for_each(|e| shift(e, offset));
+        }
+        said.append(&mut p.said);
+        shown.append(&mut p.shown);
+        shots.append(&mut p.shots);
+    }
+    said.sort_by_key(|e| (e.start, e.end));
+    shown.sort_by_key(|e| (e.start, e.end));
+    let shown = merge_repeats(shown);
 
     // Speech over another speaker's, counted before turns are joined.
     let mut until: Option<(u64, Option<&str>)> = None;
@@ -462,7 +520,15 @@ pub fn place(
     // One timeline: a shot sets the scene, then what it shows, then what
     // is said, at the same instant.
     let mut timeline: Vec<(u64, u8, u64, Element)> = Vec::new();
-    for (turn, text) in utterance_turns(&utterances) {
+    let mut runs: Vec<&[Utterance]> = Vec::new();
+    let mut rest = utterances.as_slice();
+    for b in breaks {
+        let k = rest.partition_point(|u| u.start_ms < b);
+        runs.push(&rest[..k]);
+        rest = &rest[k..];
+    }
+    runs.push(rest);
+    for (turn, text) in runs.into_iter().flat_map(utterance_turns) {
         let Turn { span, .. } = turn;
         timeline.push((
             span.start_ms,
@@ -497,25 +563,129 @@ pub fn place(
             },
         ));
     }
+    timeline.extend(extra);
     timeline.sort_by_key(|(start, rank, end, _)| (*start, *rank, *end));
-    let elements: Vec<Element> = timeline
+    timeline
         .into_iter()
         .enumerate()
         .map(|(i, (.., mut e))| {
             e.id = format!("elem-{:05}", i + 1);
             e
         })
-        .collect();
+        .collect()
+}
+
+/// The most words a part's first turn is looked at for repeating the end
+/// of the part before.
+const MAX_REPEATED_WORDS: usize = 6;
+
+/// How near a part's start a turn must start, and the part before's last
+/// turn end, for the two to be one turn cut by the part's start.
+const CUT_SLACK_MS: u64 = 1_500;
+
+/// A word as compared at a cut: its letters and digits, in lower case.
+fn word_key(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Where a part was cut through speech, the words both sides heard said
+/// once: a cut between two keyframes or two frames of sound falls where it
+/// falls, often in a word, and each part's model hears that word, so the
+/// same speaker's last words before the cut and first words after it are
+/// the same ("in the last 30 years. | years. While…"). The longest run of
+/// up to [`MAX_REPEATED_WORDS`] that ends the one turn and opens the other
+/// is dropped from the second, when the second starts within
+/// [`CUT_SLACK_MS`] of its part's start, the first ends as near the cut,
+/// and both are the same speaker's. Not across a part that was not read
+/// (`breaks`).
+///
+/// Returns the parts' starts no turn goes on across, the speakers either
+/// side sharing no more than a number.
+fn trim_repeats_at_cuts(parts: &mut [(u64, Parsed)], breaks: &[u64]) -> Vec<u64> {
+    let mut apart = Vec::new();
+    for k in 1..parts.len() {
+        let (before, after) = parts.split_at_mut(k);
+        let (_, prev) = &before[k - 1];
+        let (offset, next) = &mut after[0];
+        let offset = *offset;
+        if breaks.iter().any(|&b| b <= offset && b > before[k - 1].0) {
+            continue;
+        }
+        let Some(last) = prev.said.iter().max_by_key(|e| e.end) else {
+            continue;
+        };
+        let Some(first) = next.said.iter_mut().min_by_key(|e| e.start) else {
+            continue;
+        };
+        let cut_end = before[k - 1].0.saturating_add(last.end);
+        let through = first.start <= THROUGH_MS && offset.saturating_sub(cut_end) <= THROUGH_MS;
+        if !through && first.speaker.as_deref().is_some_and(numbered) {
+            apart.push(offset);
+        }
+        if first.start > CUT_SLACK_MS
+            || offset.saturating_sub(cut_end) > CUT_SLACK_MS
+            || last.speaker != first.speaker
+        {
+            continue;
+        }
+        let tail: Vec<String> = last.text.split_whitespace().map(word_key).collect();
+        let words: Vec<&str> = first.text.split_whitespace().collect();
+        let head: Vec<String> = words.iter().map(|w| word_key(w)).collect();
+        let n = (1..=MAX_REPEATED_WORDS.min(tail.len()).min(head.len()))
+            .rev()
+            .find(|&n| {
+                head[..n] == tail[tail.len() - n..] && head[..n].iter().all(|w| !w.is_empty())
+            });
+        if let Some(n) = n {
+            first.text = words[n..].join(" ");
+            // The same words heard on both sides: one voice.
+            apart.retain(|&b| b != offset);
+        }
+    }
+    for (_, p) in parts.iter_mut() {
+        p.said.retain(|e| !e.text.is_empty());
+    }
+    apart
+}
+
+/// How near a cut speech must end and start again to run through it.
+const THROUGH_MS: u64 = 300;
+
+/// A speaker's label that is a number the model gave, not a name or a role:
+/// `Speaker 2`, as it is asked for.
+fn numbered(label: &str) -> bool {
+    let (word, n) = label.split_once(' ').unwrap_or((label, ""));
+    word.eq_ignore_ascii_case("speaker") && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// What `tally` counted, as `doc:parseWarnings` lists it.
+fn warnings(tally: Tally) -> Vec<ParseWarning> {
+    tally
+        .0
+        .into_iter()
+        .map(|(kind, count)| ParseWarning::new(0, kind, count))
+        .collect()
+}
+
+/// Read `answer`, the model's reply to `request` for the recording `probe`
+/// describes, into elements on one timeline. `model` is the model as the
+/// caller names it, recorded with the reading.
+pub fn place(
+    probe: &Probe,
+    request: &Request,
+    answer: &str,
+    model: Option<&str>,
+) -> Result<Reading, MediaError> {
+    let mut tally = Tally::default();
+    let mut budget = MAX_ENTRIES;
+    let parsed = parse(request, answer, &mut tally, &mut budget)?;
+    let elements = assemble(vec![(0, parsed)], &[], Vec::new(), &mut tally);
+    let duration = request.duration_ms;
     let notes = Notes {
-        warnings: tally
-            .0
-            .into_iter()
-            .map(|(kind, count)| ParseWarning {
-                page: 0,
-                kind: kind.into(),
-                count,
-            })
-            .collect(),
+        warnings: warnings(tally),
         transcriptions: vec![TranscriptionReading {
             time: TimeSpan::new(0, duration),
             model: model.map(String::from),
@@ -527,7 +697,99 @@ pub fn place(
                 height: None,
                 duration_ms: Some(duration),
             },
+            decoder: None,
         }],
+        ..Notes::default()
+    };
+    Ok(Reading { elements, notes })
+}
+
+/// A part's answer that is no reading at all (not JSON, no list of turns):
+/// that part is left out, and the parts read are kept. Noted once for each,
+/// with the stretch of the recording it held ([`ParseWarning::time`]).
+pub const PART_NOT_READ: &str = "PartNotRead";
+
+/// One part of a recording as it was read: where it starts in the whole,
+/// the request it was sent with, its size as sent, and the model's answer
+/// (or why none came).
+pub(crate) struct PartAnswer<'a> {
+    pub(crate) offset_ms: u64,
+    /// The holes of the recording its sound was joined over.
+    pub(crate) holes: &'a Holes,
+    pub(crate) request: &'a Request,
+    pub(crate) bytes: u64,
+    /// What decoded the sound it was sent as, where it was decoded.
+    pub(crate) decoder: Option<&'a str>,
+    pub(crate) answer: Result<&'a str, String>,
+}
+
+/// Read the answers to a recording's parts into one reading: each part's
+/// entries put back at its offset, speech grouped into turns over all of
+/// them, and `extra` elements placed at their times among them. A part
+/// whose answer is no reading, or which got none, is left out and noted with
+/// the time it held ([`PART_NOT_READ`]); when no part was read, that is the error.
+pub(crate) fn place_parts(
+    parts: &[PartAnswer<'_>],
+    extra: Vec<(u64, u8, u64, Element)>,
+    model: Option<&str>,
+) -> Result<Reading, MediaError> {
+    let mut tally = Tally::default();
+    let mut budget = MAX_ENTRIES;
+    let mut read = Vec::new();
+    let mut transcriptions = Vec::new();
+    let mut last_error = None;
+    let mut breaks = Vec::new();
+    let mut unread = Vec::new();
+    for p in parts {
+        let (_, lasts) = p.holes.span(0, p.request.duration_ms);
+        let time = TimeSpan::new(p.offset_ms, p.offset_ms.saturating_add(lasts));
+        let parsed = match &p.answer {
+            Ok(a) => parse(p.request, a, &mut tally, &mut budget),
+            Err(e) => Err(MediaError::Model(e.clone())),
+        };
+        match parsed {
+            Ok(mut parsed) => {
+                for list in [&mut parsed.said, &mut parsed.shown, &mut parsed.shots] {
+                    for e in list {
+                        (e.start, e.end) = p.holes.span(e.start, e.end);
+                    }
+                }
+                read.push((p.offset_ms, parsed));
+                transcriptions.push(TranscriptionReading {
+                    time,
+                    model: model.map(String::from),
+                    prompt: p.request.prompt_name.into(),
+                    sent: Sent {
+                        mime: p.request.mime.into(),
+                        bytes: p.bytes,
+                        width: None,
+                        height: None,
+                        duration_ms: Some(p.request.duration_ms),
+                    },
+                    decoder: p.decoder.map(String::from),
+                });
+            }
+            Err(e) => {
+                unread.push(ParseWarning {
+                    time: Some(time),
+                    ..ParseWarning::new(0, PART_NOT_READ, 1)
+                });
+                breaks.push(p.offset_ms);
+                last_error = Some(e);
+            }
+        }
+    }
+    if read.is_empty() {
+        if let Some(e) = last_error {
+            return Err(e);
+        }
+    }
+    breaks.sort_unstable();
+    let elements = assemble(read, &breaks, extra, &mut tally);
+    unread.extend(warnings(tally));
+    let notes = Notes {
+        warnings: unread,
+        transcriptions,
         ..Notes::default()
     };
     Ok(Reading { elements, notes })
@@ -617,6 +879,86 @@ mod tests {
         }
         assert_eq!(parse_time(&json!(-1)), None);
         assert_eq!(parse_time(&json!(null)), None);
+    }
+
+    /// Two parts of 15 s, read as `answers`, joined.
+    fn joined(answers: [Value; 2]) -> Vec<String> {
+        let r = request(&video(15), &Options::default()).unwrap();
+        let texts: Vec<String> = answers.iter().map(Value::to_string).collect();
+        let holes = Holes::default();
+        let parts: Vec<PartAnswer<'_>> = texts
+            .iter()
+            .enumerate()
+            .map(|(k, a)| PartAnswer {
+                offset_ms: k as u64 * 15_000,
+                holes: &holes,
+                request: &r,
+                bytes: 1,
+                decoder: None,
+                answer: Ok(a.as_str()),
+            })
+            .collect();
+        place_parts(&parts, Vec::new(), None)
+            .unwrap()
+            .elements
+            .into_iter()
+            .map(|e| e.text)
+            .collect()
+    }
+
+    fn turn(speaker: &str, start: &str, end: &str, text: &str) -> Value {
+        json!({"speaker": speaker, "start": start, "end": end, "text": text})
+    }
+
+    #[test]
+    fn a_word_both_parts_heard_at_their_cut_is_said_once() {
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "in the last 30 years.")]}),
+            json!({"turns": [turn("A", "00:00.000", "00:03.000", "years. While ice reflects heat")]}),
+        ]);
+        assert_eq!(
+            got,
+            vec!["A: in the last 30 years. While ice reflects heat"]
+        );
+        // Another speaker's, or words that only look alike, are kept.
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "thirty years")]}),
+            json!({"turns": [turn("B", "00:00.000", "00:03.000", "years ago")]}),
+        ]);
+        assert_eq!(got, vec!["A: thirty years", "B: years ago"]);
+        // A turn starting well after the cut repeats nothing cut.
+        let got = joined([
+            json!({"turns": [turn("A", "00:10.000", "00:15.000", "Yes.")]}),
+            json!({"turns": [turn("A", "00:05.000", "00:06.000", "Yes.")]}),
+        ]);
+        assert_eq!(got, vec!["A: Yes.", "A: Yes."]);
+    }
+
+    #[test]
+    fn speakers_two_parts_number_alike_are_joined_only_through_the_cut() {
+        let said = |who: &str, end: &str, start: &str, then: &str| {
+            joined([
+                json!({"turns": [turn(who, "00:10.000", end, "One of them.")]}),
+                json!({"turns": [turn(who, start, "00:03.000", then)]}),
+            ])
+        };
+        // Speech up to the cut and from it on.
+        assert_eq!(
+            said("Speaker 1", "00:15.000", "00:00.100", "And on.").len(),
+            1
+        );
+        // A second's silence at it: another may speak, under the same number.
+        assert_eq!(
+            said("Speaker 1", "00:14.500", "00:00.500", "Another."),
+            ["Speaker 1: One of them.", "Speaker 1: Another."]
+        );
+        // The same word heard on both sides.
+        assert_eq!(
+            said("Speaker 1", "00:14.500", "00:00.500", "them. And on."),
+            ["Speaker 1: One of them. And on."]
+        );
+        // A name is the same person's in any part.
+        assert_eq!(said("Ada", "00:14.500", "00:00.500", "And on.").len(), 1);
     }
 
     #[test]
@@ -732,6 +1074,23 @@ mod tests {
         );
         assert!(r.elements.is_empty());
         assert_eq!(warned(&r, NOT_ASKED), 1);
+    }
+
+    #[test]
+    fn with_the_speech_not_asked_a_reading_of_the_picture_needs_no_turns() {
+        let p = video(60);
+        let r = request(&p, &Options::default().with_speech(false)).unwrap();
+        let shown = json!({"on_screen": [{"start": "0:01", "end": "0:04", "text": "Agenda"}]});
+        let read = place(&p, &r, &shown.to_string(), None).unwrap();
+        assert_eq!(read.elements.len(), 1);
+        assert!(read.elements[0].on_screen);
+        assert_eq!(read.notes.transcriptions[0].prompt, "screen-video-v1");
+        // Turns given all the same are not taken.
+        let both = json!({"turns": [{"speaker": "A", "start": "0:01", "end": "0:02", "text": "hi"}],
+            "on_screen": []});
+        let read = place(&p, &r, &both.to_string(), None).unwrap();
+        assert!(read.elements.is_empty());
+        assert_eq!(warned(&read, NOT_ASKED), 1);
     }
 
     #[test]

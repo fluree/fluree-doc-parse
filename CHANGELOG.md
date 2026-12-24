@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- A recording past one inline request is read all the same with `--mode vlm`,
+  in this order: uploaded through the Gemini API's Files API (with an API key
+  only; 2 GB at most, deleted once read, and said on stderr, `--quiet` or
+  not, if it could not be), else cut at its keyframes into videos of their
+  own (`fluree_doc_media::segment`), else its sound cut into parts and its
+  frames read as pictures (`split`, `read_split`). Nothing is decoded but the
+  frames and a sound no model takes: MP4, MOV, 3GP, Matroska, WebM, AVI, FLV
+  and transport streams are written again around their packets, edit lists,
+  delays and the rotation of a video filmed upright kept, and an AIFF of PCM
+  is sent as WAV (`sendable`). The answers go on one timeline; a part with no
+  reading is left out and noted with its time (`PartNotRead`, `time` in
+  `doc:parseWarnings`: `ParseWarning::time`). `fdoc convert` takes
+  `--split[=segments|frames]`, `--no-split`, `--no-upload` and
+  `--max-part-seconds N`. How frames were chosen is in `doc:frameReadings`,
+  what decoded a sound in `decoder`.
+
+- A recording's speech is read from its subtitles where they say what is
+  spoken, in every mode and with no model call
+  (`fluree_doc_media::subtitles`): a `.vtt` or `.srt` named for it beside it,
+  else a text track of its container (MP4 `tx3g` and `wvtt`; Matroska and
+  WebM SubRip, ASS, SSA and WebVTT) in the speech's language, neither forced
+  nor partial. `--transcript auto|subtitles|model` and `--subtitles FILE`
+  choose, and `--on-screen` still asks the model for a video's picture. The
+  reading is recorded in `doc:subtitleReadings`, its turns of provenance
+  `subtitles`; subtitles that may be the wrong ones are noted
+  (`SpeechLanguageUnknown`, `PartialSubtitles`, cues past the recording's end
+  dropped as `PastDuration`). In a folder, the subtitle files no recording is
+  read from are named and counted in the summary. Bitmap subtitles,
+  CEA-608/708 captions and TTML are not read.
+
+- Of a recording's several sound tracks one is read and sent: the one its
+  container marks as the default, else the first. `--audio-track N` and
+  `--audio-language LANG` choose, and `-v` lists them.
+
+- What must be decoded, a video's frames and a sound no model takes (AC-3,
+  DTS, WMA), is by an ffmpeg the user installs, 5.1 or later, run as a
+  bounded subprocess (`fluree-doc-ffmpeg`) and never shipped
+  ([why](docs/design/ffmpeg.md)). It is found at `FDOC_FFMPEG`, `media.ffmpeg`
+  or on `PATH`; `media.ffmpeg` is read from the user's own config alone, and
+  a folder's `.fdoc/config.toml` naming one is said not to be followed.
+
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
   --api-key-file <file>` names a file holding the key
@@ -30,7 +71,8 @@
   containers read, without decoding and against hostile lengths, for their
   duration (none where it is stated as zero; a chained Ogg file's links
   added up), tracks and codecs. `request` gives the media type Vertex AI
-  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  lists for it (AIFF, which it lists none for, is refused there and
+  rewrapped as WAV by `sendable`), a named prompt
   and a JSON schema within Vertex's structured-output subset, and refuses a
   recording past one inline request (20 MB, base64 included), an hour of
   audio or 45 minutes of video; `place` reads the answer, dropping and

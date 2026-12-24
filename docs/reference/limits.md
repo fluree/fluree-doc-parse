@@ -667,6 +667,20 @@ about the attached message's own size, which is within 64 MiB for it to
 be followed, and more for a `.msg` whose messages nest
 ([An e-mail's own layer](#an-e-mails-own-layer)).
 
+## Recordings
+
+| | bound | |
+| --- | --- | --- |
+| one request | 20 MB, an hour of sound or 45 minutes of video | past it, uploaded or read in parts ([Past one request](../inputs/audio-video.md#past-one-request)) |
+| in parts | four hours, 64 parts | refused past them |
+| frames kept | 120, one every 5 s at most | the rest of the video is not looked at, and stderr says from when |
+| a picture decoded | 36 million pixels | not decoded |
+| a sound decoded for a model | 512 MiB of FLAC | refused |
+| one run of ffmpeg | an hour waited for, 2 GiB of memory, four threads | killed, and what it gave so far kept where it can be; `media.ffmpeg_timeout_seconds` and `media.ffmpeg_max_memory` in the [config](../cli/config.md#recordings) |
+
+ffmpeg's memory is its own process's: it is outside `--max-memory`, and a
+[batch](#batches) does not count it.
+
 ## Batches
 
 The budget is a document's, and a batch (`fdoc convert DIR --out-dir OUT

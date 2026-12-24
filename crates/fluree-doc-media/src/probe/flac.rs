@@ -13,7 +13,7 @@ pub(super) fn sniff(data: &[u8]) -> Option<Container> {
 
 /// A STREAMINFO block's rate and total of samples, its 34 bytes from
 /// `info`: `(rate, samples)`, `samples` zero where the encoder did not know.
-pub(super) fn stream_info(info: &[u8]) -> Option<(u32, u64)> {
+pub(crate) fn stream_info(info: &[u8]) -> Option<(u32, u64)> {
     let b = info.get(10..18)?;
     let rate = (u32::from(b[0]) << 12) | (u32::from(b[1]) << 4) | (u32::from(b[2]) >> 4);
     let samples =
