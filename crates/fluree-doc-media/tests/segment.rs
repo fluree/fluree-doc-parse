@@ -287,11 +287,13 @@ fn picture_matrix(bytes: &[u8]) -> [u32; 9] {
 #[test]
 fn a_video_filmed_upright_is_turned_the_same_in_each_segment() {
     let upright = [0, 0xFFFF_0000, 0, 0x1_0000, 0, 0, 0, 0, 0x4000_0000];
+    let other_way = [0, 0x1_0000, 0, 0xFFFF_0000, 0, 0, 0, 0, 0x4000_0000];
     let level = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
     for (name, matrix) in [
         ("rotated.mp4", upright),
         ("rotated.mov", upright),
         ("rotated.mkv", upright),
+        ("rotated-back.mkv", other_way),
         ("seg.mp4", level),
         ("seg-h264.mkv", level),
     ] {

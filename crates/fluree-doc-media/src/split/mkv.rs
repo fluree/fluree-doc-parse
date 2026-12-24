@@ -7,8 +7,9 @@
 use super::demux::{codec_of, Codec, Demuxed, NotDemuxed, Pcm, Stream, MAX_CONFIG};
 use crate::probe::ebml::codec_name;
 use crate::probe::ebml::{
-    children, doc_type, element, float, uint, El, BLOCK, BLOCK_GROUP, CLUSTER, CODEC_ID, INFO,
-    SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TOP_LEVEL, TRACKS, TRACK_ENTRY, TRACK_TYPE,
+    children, doc_type, element, float, signed_float, uint, El, BLOCK, BLOCK_GROUP, CLUSTER,
+    CODEC_ID, INFO, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TOP_LEVEL, TRACKS,
+    TRACK_ENTRY, TRACK_TYPE,
 };
 use crate::probe::{TrackKind, MAX_STEPS};
 
@@ -177,8 +178,8 @@ fn track(data: &[u8], t: &El, steps: &mut usize) -> Option<(u64, Stream)> {
                     roll = children(data, f.start, f.end, steps)
                         .iter()
                         .find(|p| p.id == PROJECTION_POSE_ROLL)
-                        .and_then(|p| float(bytes(data, p)))
-                        .filter(|r| r.is_finite() && *r != 0.0)
+                        .and_then(|p| signed_float(bytes(data, p)))
+                        .filter(|r| *r != 0.0)
                 }
                 _ => {}
             }
