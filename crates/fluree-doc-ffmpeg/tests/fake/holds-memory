@@ -1,0 +1,5 @@
+#!/bin/sh
+# Holds more and more memory.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+x=0123456789abcdef
+while :; do x=$x$x; done

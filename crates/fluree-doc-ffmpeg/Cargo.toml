@@ -1,0 +1,18 @@
+[package]
+name = "fluree-doc-ffmpeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "An ffmpeg the user installed, run as a bounded subprocess: a recording's sound as samples, a video's frames as pictures"
+
+# No decoder and no ffmpeg code is in this crate: it starts the program it is
+# pointed at. The platform crates below set the limits the program runs in.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

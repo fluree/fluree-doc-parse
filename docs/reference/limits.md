@@ -667,6 +667,22 @@ about the attached message's own size, which is within 64 MiB for it to
 be followed, and more for a `.msg` whose messages nest
 ([An e-mail's own layer](#an-e-mails-own-layer)).
 
+## Recordings
+
+| | bound | |
+| --- | --- | --- |
+| one request | 20 MB, an hour of sound or 45 minutes of video | past it, uploaded or read in parts ([Past one request](../inputs/audio-video.md#past-one-request)) |
+| in parts | four hours, 64 parts | refused past them |
+| frames kept | 120, one every 5 s at most | the rest of the video is not looked at, and stderr says from when |
+| frames read for their text on this machine | 1,200, one a second at most | further apart over a longer video ([The picture, on this machine](../inputs/audio-video.md#the-picture-on-this-machine)) |
+| a picture decoded | 36 million pixels | not decoded |
+| a sound decoded for a model | 512 MiB of FLAC | refused |
+| heard by Whisper | four hours (`whisper.max_minutes`) | refused where the file states more, else heard to there, with a warning. Ten minutes of sound are held at a time, and the file is not |
+| one run of ffmpeg | an hour waited for, 2 GiB of memory, four threads | killed, and what it gave so far kept where it can be; `media.ffmpeg_timeout_seconds` and `media.ffmpeg_max_memory` in the [config](../cli/config.md#recordings) |
+
+ffmpeg's memory is its own process's: it is outside `--max-memory`, and a
+[batch](#batches) does not count it.
+
 ## Batches
 
 The budget is a document's, and a batch (`fdoc convert DIR --out-dir OUT
@@ -760,6 +776,14 @@ documents (`6661 MiB of it for OCR`), room for two counted at a whole
 budget, or for many small ones. Set `ocr.max_memory`
 lower to run more documents at once; the engine then reads fewer images at
 a time ([Memory and speed](../cli/ocr.md#memory-and-speed)).
+
+A batch whose recordings Whisper hears sets aside what it may take in the same
+way, once, as it hears one recording at a time: the model file, 240 MiB (tiny)
+to 880 MiB (medium) beside it, and a window of sound, some 810 MiB in all for
+`small-q8_0`. It does where one of the files is a recording, or an e-mail whose
+attached files are converted too; and as much where Whisper does not hear them
+but may be asked [the language they are
+in](../inputs/audio-video.md#the-language-of-the-speech).
 
 What these figures were measured on is in [How the limits were
 sized](../design/limits.md#batches).
@@ -914,6 +938,19 @@ pixels) is refused from its header. What decoding, reducing and making the
 PNG hold at their peak, up to 24 bytes a pixel of the PNG and 9 of the
 image decoded, is spent from the document's memory before anything is
 decoded, and given back after ([Read by a model](../inputs/images.md#read-by-a-model)).
+
+## Pictures described
+
+With `--describe-images` (`fluree_doc_image::describe::Allowance::DOCUMENT`),
+one document sends at most **64 pictures** and **32 MiB** of them, as
+encoded; past either, the rest are not sent, and counted in one note. A PDF's
+figures past the 64 are not cut from a render, nor past 64 more the pixel
+probe took for text (cut to be judged by the description's text rule). Each
+picture is shrunk to **768 pixels** on its long side, and one whose short
+side would then be under 48 pixels is not sent; a description longer than
+**1,500 characters** is dropped. The CLI asks Gemini 3 and later for each at
+the lowest media resolution, at most **280 tokens** an image. Measured: [Describing
+pictures](../design/image-description.md#the-cap-measured).
 
 ## Time
 

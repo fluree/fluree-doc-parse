@@ -2,14 +2,24 @@
 
 ## Unreleased
 
-## 1.1.0 - 2026-12-24
+## 1.1.0 - 2026-12-29
 
 More kinds of files are read, and the pictures inside them. The changes in
 full, with what each asks of a consumer, follow this summary.
 
 **New inputs:** EPUB books; web archives (`.mht`); Outlook's `winmail.dat`;
 GIF, BMP and WebP images; XML and JSON records by a reading plan, and AXF
-media assets; and audio and video, read by a Gemini model in `vlm` mode.
+media assets; and audio and video.
+
+**Audio and video** are read by a Gemini model in `vlm` mode, long recordings
+included. Without a model, speech is read from a recording's subtitles, or
+heard on your machine by Whisper, and OCR reads the text a video shows
+(`--on-screen`). Whisper needs a build with the `whisper` feature, which the
+prebuilt binaries do not have. Whisper and OCR of a video's frames need an
+ffmpeg you install, 5.1 or later.
+
+**Pictures can be described.** With `--describe-images`, the configured model
+writes a short paragraph on each picture that is not text. Off by default.
 
 **OCR reaches more.** The pictures in PPTX, OpenDocument and EPUB files and in
 web archives, and more of those on XPS pages, are figures now, and the `ocr`
@@ -31,9 +41,109 @@ changes", and for these:
 - Some public Rust items changed. `Turn`'s times are in `turn.span`;
   `fluree_doc_image::is_big_tiff` and `fluree_doc_cli::detect` are gone; and
   `fluree_doc_ooxml::relationships`, `Package::relationships` and
-  `PartNames::resolve` return a `Result`.
+  `PartNames::resolve` return a `Result`. `ParseWarning` has a new field,
+  `time`: build one with `ParseWarning::new`.
 
 ### All changes
+
+- Pictures are described on request: `fdoc convert --describe-images`
+  (`--describe-language`) sends each picture that is not text to the
+  configured model reader and places its answer, a short paragraph, after
+  its figure as a `doc:Description`, with a `doc:descriptionReadings` entry
+  for each one written; an answer dropped is said on stderr. A bare image,
+  the pictures a DOCX, an XLSX, a PowerPoint deck (PPTX or 97-2003), an
+  OpenDocument file, an EPUB, a web archive or an e-mail places, those
+  attached to an e-mail (with `--parse-attachments`), those an XPS page
+  draws as figures, and a PDF's figures and images, cut from the page's
+  render, are described; a scanned page, a picture under the floor a model
+  is sent (48 × 400 pixels) or thinner than 48 pixels once shrunk, or one
+  that is text is not, and a picture drawn several times is sent once. One
+  document sends at most 64 pictures and 32 MiB, each shrunk to 768 pixels on
+  its long side, at the lowest media resolution and thinking level the model
+  takes; the prompt is `describe-image-v1`. Descriptions are written in
+  English unless `--describe-language`
+  (`describe::Options::language`) names a language. Works in any mode;
+  without a reader configured, or with `--no-escalate`, the flag is an error
+  that says so. Without the flag no output changes. The library makes no
+  call: `fluree_doc_image::describe` plans the requests, supplies the prompt
+  and settles the answers (`settle`, `place`), through a `Describer` a
+  caller implements; `fluree_doc_pdf::describe::plan` picks a PDF's
+  figures, and `Analysis::figures` lists them. `ImagesRead` carries the
+  readings (`descriptions`). A description does not make its page read: a
+  page nothing read stays listed in `doc:unreadPages`. What is taken for
+  text, and the measurements, are in `docs/design/image-description.md`.
+- A Gemini 4 model (`gemini-4-carbon`, `-neon`, `-hydrogen`) is asked to
+  think by `thinkingConfig.thinkingLevel`, as Gemini 3 is, in an
+  escalation as in a description. It was sent `thinkingBudget: 0`, which
+  the provider calls deprecated on Gemini 4 and maps to a level with a
+  warning: Gemini 4's thinking cannot be turned off.
+
+- A recording's speech can be heard on the machine by Whisper, with nothing
+  sent anywhere: `fdoc convert talk.mp3 --transcribe whisper
+  --whisper-model ggml-small-q8_0.bin`, in a build with the `whisper` feature
+  (off by default; it builds whisper.cpp, and needs cmake and a C++
+  compiler). Unset, `--transcribe` keeps the model where one is configured
+  and called, in mode `vlm`, and picks Whisper elsewhere where
+  `whisper.model` is set; `FDOC_TRANSCRIBE` and `transcribe` in the config
+  set it too. `tools/whisper-assets/fetch.py` fetches the pinned models and
+  the voice activity detector (`whisper.vad`). The language Whisper tells
+  from the opening, and keeps for the whole recording, is said on stderr
+  (`--whisper-language` names it), and picks the subtitles where the container
+  declares none. The output has a model's shape, with no speaker and no
+  shots, provenance `asr`; `doc:transcriptionReadings` gains `engine` and
+  `language`. What was doubtful is noted (`DoubtfulSpeech`), and sound past
+  `whisper.max_minutes` (four hours) is not heard. The library is
+  `fluree-doc-speech` (`SpeechEngine`) and `fluree_doc_media::hear`
+  ([why, and seven models measured](https://github.com/fluree/fluree-doc-parse/blob/main/docs/design/speech-engines.md)).
+
+- The text a video shows is read on the machine too, beside Whisper or
+  subtitles: `--on-screen` (or `--split=frames`) has OCR read the frames
+  ffmpeg decodes, in mode `ocr` or above, each text one element timed from the
+  first frame that shows it to the last (`fluree_doc_media::merge_screen_text`).
+  Where nothing can read it `--on-screen` is an error, and without the flag
+  `PictureNotRead` says it was not read. A flag that can do nothing for a
+  recording says so ([what reads what](https://github.com/fluree/fluree-doc-parse/blob/main/docs/inputs/audio-video.md#what-reads-what)).
+
+- A recording past one inline request is read all the same with `--mode vlm`,
+  in this order: uploaded through the Gemini API's Files API (with an API key
+  only; 2 GB at most, deleted once read, and said on stderr, `--quiet` or
+  not, if it could not be), else cut at its keyframes into videos of their
+  own (`fluree_doc_media::segment`), else its sound cut into parts and its
+  frames read as pictures (`split`, `read_split`). Nothing is decoded but the
+  frames and a sound no model takes: MP4, MOV, 3GP, Matroska, WebM, AVI, FLV
+  and transport streams are written again around their packets, edit lists,
+  delays and the rotation of a video filmed upright kept, and an AIFF of PCM
+  is sent as WAV (`sendable`). The answers go on one timeline; a part with no
+  reading is left out and noted with its time (`PartNotRead`, `time` in
+  `doc:parseWarnings`: `ParseWarning::time`). `fdoc convert` takes
+  `--split[=segments|frames]`, `--no-split`, `--no-upload` and
+  `--max-part-seconds N`. How frames were chosen is in `doc:frameReadings`,
+  what decoded a sound in `decoder`.
+
+- A recording's speech is read from its subtitles where they say what is
+  spoken, in every mode and with no model call
+  (`fluree_doc_media::subtitles`): a `.vtt` or `.srt` named for it beside it,
+  else a text track of its container (MP4 `tx3g` and `wvtt`; Matroska and
+  WebM SubRip, ASS, SSA and WebVTT) in the speech's language, neither forced
+  nor partial. `--transcript auto|subtitles|model` and `--subtitles FILE`
+  choose, and `--on-screen` still asks the model for a video's picture. The
+  reading is recorded in `doc:subtitleReadings`, its turns of provenance
+  `subtitles`; subtitles that may be the wrong ones are noted
+  (`SpeechLanguageUnknown`, `PartialSubtitles`, cues past the recording's end
+  dropped as `PastDuration`). In a folder, the subtitle files no recording is
+  read from are named and counted in the summary. Bitmap subtitles,
+  CEA-608/708 captions and TTML are not read.
+
+- Of a recording's several sound tracks one is read and sent: the one its
+  container marks as the default, else the first. `--audio-track N` and
+  `--audio-language LANG` choose, and `-v` lists them.
+
+- What must be decoded, a video's frames and a sound no model takes (AC-3,
+  DTS, WMA), is by an ffmpeg the user installs, 5.1 or later, run as a
+  bounded subprocess (`fluree-doc-ffmpeg`) and never shipped
+  ([why](https://github.com/fluree/fluree-doc-parse/blob/main/docs/design/ffmpeg.md)). It is found at `FDOC_FFMPEG`, `media.ffmpeg`
+  or on `PATH`; `media.ffmpeg` is read from the user's own config alone, and
+  a folder's `.fdoc/config.toml` naming one is said not to be followed.
 
 - `fdoc` reaches Gemini on the Gemini API (Google AI Studio) with an API key
   as well as on Vertex AI with a service account's key: `fdoc config gemini
@@ -63,7 +173,8 @@ changes", and for these:
   containers read, without decoding and against hostile lengths, for their
   duration (none where it is stated as zero; a chained Ogg file's links
   added up), tracks and codecs. `request` gives the media type Vertex AI
-  lists for it (AIFF, which it lists none for, is refused), a named prompt
+  lists for it (AIFF, which it lists none for, is refused there and
+  rewrapped as WAV by `sendable`), a named prompt
   and a JSON schema within Vertex's structured-output subset, and refuses a
   recording past one inline request (20 MB, base64 included), an hour of
   audio or 45 minutes of video; `place` reads the answer, dropping and
@@ -81,12 +192,13 @@ changes", and for these:
   or reads the answer from `--tier-results` (`<stem>_media.json`); a run of
   recordings alone needs no OCR assets for either. In any other mode, which
   sends nothing, with no model configured or with `--no-escalate`, a
-  recording is refused saying what to set, and an e-mail's recording
+  recording that neither its subtitles nor Whisper gives the speech of (both
+  above) is refused saying what to set, and an e-mail's recording
   attachment is listed as not converted, with why. A `media` fuzz target
   reads both halves.
-- `fdoc convert` on a folder holding recordings, without `--mode vlm`, exits
-  1: each is refused, saying how to have it read, and the other files are
-  converted. They were skipped, and the run exited 0.
+- `fdoc convert` on a folder holding recordings that nothing set up can read
+  (no `--mode vlm`, subtitles or Whisper) exits 1: each is refused, saying how
+  to have it read, and the other files are converted. They were skipped, and the run exited 0.
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`

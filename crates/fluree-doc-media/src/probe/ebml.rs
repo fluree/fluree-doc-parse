@@ -11,26 +11,31 @@
 
 use super::{Container, Probe, Track, TrackKind, Unreadable};
 
-const EBML: u32 = 0x1A45_DFA3;
-const DOC_TYPE: u32 = 0x4282;
-const SEGMENT: u32 = 0x1853_8067;
-const INFO: u32 = 0x1549_A966;
-const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
-const DURATION: u32 = 0x4489;
-const TRACKS: u32 = 0x1654_AE6B;
-const TRACK_ENTRY: u32 = 0xAE;
-const TRACK_TYPE: u32 = 0x83;
-const CODEC_ID: u32 = 0x86;
-const CLUSTER: u32 = 0x1F43_B675;
-const TIMESTAMP: u32 = 0xE7;
-const SIMPLE_BLOCK: u32 = 0xA3;
-const BLOCK_GROUP: u32 = 0xA0;
-const BLOCK: u32 = 0xA1;
-const BLOCK_DURATION: u32 = 0x9B;
+pub(crate) const EBML: u32 = 0x1A45_DFA3;
+pub(crate) const DOC_TYPE: u32 = 0x4282;
+pub(crate) const SEGMENT: u32 = 0x1853_8067;
+pub(crate) const INFO: u32 = 0x1549_A966;
+pub(crate) const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
+pub(crate) const DURATION: u32 = 0x4489;
+pub(crate) const TRACKS: u32 = 0x1654_AE6B;
+pub(crate) const TRACK_ENTRY: u32 = 0xAE;
+pub(crate) const TRACK_TYPE: u32 = 0x83;
+pub(crate) const CODEC_ID: u32 = 0x86;
+pub(crate) const TRACK_NUMBER: u32 = 0xD7;
+pub(crate) const NAME: u32 = 0x536E;
+pub(crate) const LANGUAGE: u32 = 0x22_B59C;
+pub(crate) const LANGUAGE_BCP47: u32 = 0x22_B59D;
+pub(crate) const FLAG_DEFAULT: u32 = 0x88;
+pub(crate) const CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const TIMESTAMP: u32 = 0xE7;
+pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const BLOCK: u32 = 0xA1;
+pub(crate) const BLOCK_DURATION: u32 = 0x9B;
 
 /// The elements a segment holds, any of which ends a cluster of unknown
 /// size.
-const TOP_LEVEL: [u32; 9] = [
+pub(crate) const TOP_LEVEL: [u32; 9] = [
     0x114D_9B74,
     INFO,
     TRACKS,
@@ -71,35 +76,50 @@ fn header(data: &[u8], at: usize) -> Option<(u32, Option<u64>, usize)> {
 
 /// An element: its ID, where its data is, and where it ends (the end of
 /// what holds it, for one of unknown size or a size past it).
-struct El {
-    id: u32,
-    start: usize,
-    end: usize,
-    sized: bool,
+pub(crate) struct El {
+    pub(crate) id: u32,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) sized: bool,
+    /// Its size goes past what holds it: the file was cut short.
+    pub(crate) cut: bool,
 }
 
-fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
+pub(crate) fn element(data: &[u8], at: usize, limit: usize) -> Option<El> {
     let (id, size, start) = header(data, at)?;
     if start > limit {
         return None;
     }
-    let end = match size {
-        Some(n) => start
-            .saturating_add(usize::try_from(n).unwrap_or(usize::MAX))
-            .min(limit),
-        None => limit,
-    };
+    let stated = size.map(|n| start.saturating_add(usize::try_from(n).unwrap_or(usize::MAX)));
+    let end = stated.map_or(limit, |end| end.min(limit));
     Some(El {
         id,
         start,
         end,
         sized: size.is_some(),
+        cut: stated.is_some_and(|end| end > limit),
     })
+}
+
+pub(crate) fn string(data: &[u8], e: &El) -> String {
+    String::from_utf8_lossy(&data[e.start..e.end])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string()
+}
+
+/// A track entry's language: `LanguageBCP47` where there is one, else
+/// `Language`, which absent is English, Matroska's default.
+pub(crate) fn language(data: &[u8], fields: &[El]) -> Option<String> {
+    let find = |id: u32| fields.iter().find(|f| f.id == id).map(|f| string(data, f));
+    find(LANGUAGE_BCP47)
+        .filter(|l| !l.is_empty())
+        .or_else(|| Some(find(LANGUAGE).unwrap_or_else(|| "eng".into())))
 }
 
 /// The children of `data[start..end]`, `steps` counting each against
 /// [`super::MAX_STEPS`].
-fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El> {
+pub(crate) fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El> {
     let mut out = Vec::new();
     let mut at = start;
     while at < end && *steps < super::MAX_STEPS {
@@ -113,21 +133,27 @@ fn children(data: &[u8], start: usize, end: usize, steps: &mut usize) -> Vec<El>
     out
 }
 
-fn uint(b: &[u8]) -> Option<u64> {
+pub(crate) fn uint(b: &[u8]) -> Option<u64> {
     (b.len() <= 8).then(|| b.iter().fold(0u64, |n, &x| (n << 8) | u64::from(x)))
 }
 
-fn float(b: &[u8]) -> Option<f64> {
+/// A rate or a duration: never below nought.
+pub(crate) fn float(b: &[u8]) -> Option<f64> {
+    signed_float(b).filter(|v| *v >= 0.0)
+}
+
+/// A float that may be below nought, as an angle is.
+pub(crate) fn signed_float(b: &[u8]) -> Option<f64> {
     let v = match b.len() {
         4 => f64::from(f32::from_be_bytes(b.try_into().ok()?)),
         8 => f64::from_be_bytes(b.try_into().ok()?),
         _ => return None,
     };
-    (v.is_finite() && v >= 0.0).then_some(v)
+    v.is_finite().then_some(v)
 }
 
 /// The document type an EBML header names.
-fn doc_type(data: &[u8]) -> Option<(String, usize)> {
+pub(crate) fn doc_type(data: &[u8]) -> Option<(String, usize)> {
     let head = element(data, 0, data.len()).filter(|e| e.id == EBML)?;
     let mut steps = 0;
     let doc = children(data, head.start, head.end, &mut steps)
@@ -220,7 +246,19 @@ pub(super) fn probe(data: &[u8], container: Container) -> Result<Probe, Unreadab
                         _ => continue,
                     };
                     if tracks.len() < super::MAX_TRACKS {
-                        tracks.push(Track::new(kind, codec_name(&codec)));
+                        let find = |id: u32| fields.iter().find(|f| f.id == id);
+                        let number = |id: u32| find(id).and_then(|f| uint(&data[f.start..f.end]));
+                        tracks.push(Track {
+                            id: number(TRACK_NUMBER),
+                            name: find(NAME)
+                                .map(|f| string(data, f))
+                                .filter(|n| !n.is_empty()),
+                            // Set where absent, as Matroska says.
+                            default: kind == TrackKind::Audio
+                                && number(FLAG_DEFAULT).is_none_or(|v| v != 0),
+                            ..Track::new(kind, codec_name(&codec))
+                                .with_language(language(data, &fields))
+                        });
                     }
                 }
             }
@@ -300,7 +338,7 @@ fn block_time(block: &[u8], base: u64, duration: u64) -> Option<u64> {
     u64::try_from(t.max(0)).ok()
 }
 
-fn codec_name(id: &str) -> String {
+pub(crate) fn codec_name(id: &str) -> String {
     let name = match id {
         "V_VP8" => "VP8",
         "V_VP9" => "VP9",

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Starts another program, which holds its output, and names it.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+sleep 600 &
+echo "child $!" >&2
+printf "\000\000\000\077"
+wait

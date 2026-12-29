@@ -98,6 +98,13 @@ fn show() -> i32 {
         };
         show!("         calls {}{from}", auth.service());
     }
+    if let Some(why) = l.config.media.not_taken() {
+        say!("note: {why}");
+    }
+    match l.config.media.ffmpeg() {
+        Ok(f) => show!("ffmpeg   {}   ({})", f.path().display(), f.version()),
+        Err(e) => show!("ffmpeg   {e}"),
+    }
     // What a document may take, the environment over the file; what of
     // the file's `[limits]` is not taken, said as every command says it.
     for w in l.config.limits.warnings() {
@@ -117,6 +124,24 @@ fn show() -> i32 {
         ),
         Err(e) => show!("limits   {e}"),
     }
+    let w = &l.config.whisper;
+    show!(
+        "whisper  model {}   vad {}   language {}{}",
+        path(&w.model),
+        path(&w.vad),
+        w.language.as_deref().unwrap_or("auto"),
+        if cfg!(feature = "whisper") {
+            ""
+        } else {
+            "   (this build has no Whisper engine)"
+        }
+    );
+    show!(
+        "transcribe {}",
+        l.config.transcribe.as_deref().unwrap_or(
+            "(unset: the model in mode vlm where one is configured, else Whisper where its model is set)"
+        )
+    );
     show!();
     match l.config.missing() {
         None => show!("the model reader is ready: mode vlm uses it"),
@@ -173,13 +198,22 @@ fn restrict(path: &std::path::Path) {
     let _ = path;
 }
 
-fn target_path() -> Result<PathBuf, String> {
+/// Where `key` is written: the config in effect, but for the program to
+/// run, which is read from the user's own alone.
+fn target_path(key: &str) -> Result<PathBuf, String> {
+    if key == "media.ffmpeg" {
+        return config::user_file().ok_or_else(|| {
+            "media.ffmpeg is read from your own config, and there is no home directory to \
+             keep it in: set FDOC_HOME"
+                .into()
+        });
+    }
     let l = config::load()?;
     Ok(l.path)
 }
 
 fn set(key: &str, value: &str) -> i32 {
-    let path = match target_path() {
+    let path = match target_path(key) {
         Ok(p) => p,
         Err(e) => {
             say!("error: {e}");
@@ -231,7 +265,7 @@ fn gemini(credentials: PathBuf, project: Option<String>, model: Option<String>) 
             return 1;
         }
     }
-    let path = match target_path() {
+    let path = match target_path("escalation") {
         Ok(p) => p,
         Err(e) => {
             say!("error: {e}");
@@ -314,7 +348,7 @@ fn gemini_api(key_file: PathBuf, model: Option<String>) -> i32 {
         return 1;
     }
     warn_if_shared(&key_file);
-    let path = match target_path() {
+    let path = match target_path("escalation") {
         Ok(p) => p,
         Err(e) => {
             say!("error: {e}");

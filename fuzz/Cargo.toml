@@ -194,6 +194,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "media_split"
+path = "fuzz_targets/media_split.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mhtml"
 path = "fuzz_targets/mhtml.rs"
 test = false

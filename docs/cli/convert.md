@@ -37,8 +37,22 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--doc-iri <IRI>` | stamp `-f doco` nodes with `doc:sourceDocument`, the tag a re-extraction retracts by. One input only |
 | `--source-name <NAME>` | what `-f doco` records as the input's name, `doc:sourceName`. Default: the input's file name; none from stdin. One input only |
 | `--comments` | also read the notes reviewers left: a PDF's annotations, and the comments of a Word, OpenDocument or RTF document. Off by default. See [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
+| `--describe-images` | describe the pictures that are not text with the configured model reader: a photograph, a chart, a diagram gains a short paragraph after its figure (`doc:Description`). Off by default; an error without a reader configured. Contradicts `--no-escalate`. See [Describing pictures](#describing-pictures) |
+| `--describe-language <LANGUAGE>` | with `--describe-images`, the language descriptions are written in (`French`, `de`); without it, English. A caller that knows the document's language passes it |
 | `--attachments <DIR>` | save each email's attachments, and each PDF's embedded files, under `DIR/<input name>/`, to convert on their own. See [Email](../inputs/email.md#attachments) and [PDF](../inputs/pdf.md#annotations-and-embedded-files) |
 | `--describe-shots` | also ask the model for a description of each shot of a video, placed at its time as a `doc:Description`. Off by default: speech and the text on the screen are always asked for. See [Audio and video](../inputs/audio-video.md) |
+| `--transcribe <ENGINE>` | what hears a recording's speech: `model` (the configured model) or `whisper` (Whisper, on this machine, in a build with the `whisper` feature: no speaker, nothing sent; the text a video shows read by OCR beside it with `--on-screen`). Unset: the model in mode `vlm` where one is configured, else Whisper where its model is set. Env: `FDOC_TRANSCRIBE`; config: `transcribe`. See [Audio and video](../inputs/audio-video.md#whisper-on-this-machine) |
+| `--whisper-model <FILE>` | the Whisper ggml model, checked against the hash this build pins. Env: `FDOC_WHISPER_MODEL`; config: `whisper.model` |
+| `--whisper-language <CODE>` | the language Whisper hears, an ISO 639-1 code, or `auto` (the default). Env: `FDOC_WHISPER_LANGUAGE`; config: `whisper.language` |
+| `--transcript FROM` | where a recording's speech is taken from: `auto` (default: its subtitles where they say what is spoken, else the model), `subtitles` (any subtitle track or file; an error with none), `model`. See [Subtitles](../inputs/audio-video.md#subtitles) |
+| `--subtitles FILE` | the WebVTT or SubRip file a recording's speech is read from, with no model call (single input) |
+| `--on-screen` | with a video's speech read from its subtitles or heard by Whisper, read the text on its screen too: beside subtitles by the model (and its shots with `--describe-shots`), else by OCR on this machine. Without it (or `--split=frames`) that text is not read. An error where nothing can read it. See [What reads what](../inputs/audio-video.md#what-reads-what) |
+| `--audio-track <N>` | the sound track read of a recording that holds several, counted from 1 as `-v` lists them; the others are sent to no model. Without it, the one its container marks as the default, else the first. See [Several sound tracks](../inputs/audio-video.md#several-sound-tracks) |
+| `--audio-language <LANG>` | read the sound track declared in this language (`fr`, `fra`, `en-GB`), and subtitles in the same one. Of a recording with one sound track, or with `--audio-track`, it says what language the speech is in |
+| `--split[=HOW]` | read a recording in parts even when one request would take it. `segments`, the default (`--split` alone): a video cut at its keyframes into videos of its own, picture and sound, each read whole by one call, nothing decoded. `frames`: its sound separated and cut into parts each read by one call, its frames kept where the picture changes and read as pictures at their times, decoded by an [ffmpeg you install](../inputs/audio-video.md#ffmpeg). A recording past one request is read without it: uploaded through the Gemini API's Files API where it can be, else in segments, else its sound in parts. See [Audio and video](../inputs/audio-video.md#past-one-request) |
+| `--max-part-seconds <N>` | the longest part or segment, in seconds, below what one request takes (1 to 86,400). Without it, a video's sound read beside its frames is cut into parts of a minute |
+| `--no-upload` | never upload a recording through the Files API: read it in segments or parts instead |
+| `--no-split` | refuse a recording too large for one request rather than upload it or read it in parts |
 | `--parse-attachments` | with `--attachments`, also convert each email's attachments, and those of attached messages, into `DIR/<email name>/<sha256>.<format>`; an attached `.xml` or `.json` record is read by `--reading-plan`. See [Email](../inputs/email.md#reading-the-attachments-too) |
 | `--reading-plan <FILE>` | read XML and JSON records, and media assets, by this [reading plan](../inputs/records.md#the-reading-plan): which fields are text, in which order, and what the tracks are. An `.xml` or `.json` input is read only with one. See [Records](../inputs/records.md) |
 | `--tier-results <DIR>` | model readings to splice, in place of calling a model; asks for `vlm`. Env: `FDOC_TIER_RESULTS` |
@@ -51,7 +65,7 @@ fdoc convert article.xml --reading-plan plan.json  # a record, its text fields i
 | `--probe-images` | decode the images to tell those holding text from pictures, without reading them: a region is then `Region`, `Small` or `NotTexty` where a plain run counts it `Unprobed`. Escalation, OCR and the anchors probe already |
 | `--unread-regions` | write the raster regions no reader transcribed into the output: [`doc:unreadRegions`](../formats/doco.md#regions-nothing-read) in DoCO, every region with its reason, and a comment in Markdown and XHTML for the `Region` ones. Without it, a `Region` is said on stderr only: it may hold content or be a photograph the probe took for text |
 | `--escalate` | superseded by `--mode vlm`, which it asks for |
-| `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`, and a recording, which only a model reads, is refused. Contradicts `--mode vlm` |
+| `--no-escalate` | never call a model, whatever `FDOC_MODE` or the config says: `vlm` reads as `ocr`, and a recording is heard by Whisper where its model is set, else refused. Contradicts `--mode vlm` |
 | `--strict` | fail a PDF that yields nothing: no text, and no page or region reported unread. A document read short of a limit is not one: its pages read are output. See [Exit codes](#exit-codes) |
 | `--max-memory <MIB>` | the memory one document may take, in MiB (default 2560); a document past it is refused, the error naming this flag, except a PDF past it on a page after the first, read to the page before, the rest listed unread, `PastMemoryLimit`; a PDF's notes (`--comments`) past what its pages left are left out with a warning, and a picture a document places whose reading is past what the document left is listed unread, `PastMemoryLimit`. Also sizes `-j`. Env: `FDOC_MAX_MEMORY` |
 | `--max-work <STEPS>` | the steps of layout and parsing one document may take (default 2^28); past it, as `--max-memory`, `PastWorkLimit`. Env: `FDOC_MAX_WORK` |
@@ -91,6 +105,51 @@ again would be surprising.
 
 `--pages` narrows what is *read*, not only what is printed, so inspecting one
 page of a long document costs one crop rather than all of them.
+
+## Describing pictures
+
+`--describe-images` sends each picture that is not text to the model
+reader configured for `vlm` ([`fdoc config gemini`](config.md)), whatever
+`--mode` is, and places its answer, a short paragraph, after the picture's
+figure. A bare image, the pictures a DOCX, an XLSX, a PowerPoint deck
+(`.pptx` or `.ppt`), an OpenDocument file, an EPUB, a web archive or an e-mail places, the
+pictures an XPS page draws as figures, and the figures and images of a PDF
+page are described, and with `--parse-attachments` the pictures attached to
+an e-mail as on their own; a scanned page, a picture under 48 × 400 pixels or one
+that is text (a page, a screen, a form) is not (OCR reads those), and a
+picture drawn several times is sent once. Where OCR reads a picture
+(`--mode ocr`, `--ocr-words`), whether it is text is decided after OCR, by
+its reading: at least 10 words, read at a mean confidence of 0.95 or more,
+over a quarter of the picture or more; else, or with no OCR, by the lines
+of text the pixel probe measures in it. `-v` says why each picture was not
+sent. The decision is the description's: what OCR reads is the same with
+or without `--describe-images`. A chart or a photograph with some
+text in it is described, and OCR, where it is asked for, reads its text as
+before. One document sends at most 64 pictures, each shrunk to 768 pixels on
+its long side, sent as a JPEG or a PNG, whichever is smaller, at the lowest media
+resolution of Gemini 3 and later (at most 280 tokens an image) and, on the
+Gemini 3 models that take it (3 Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash),
+the lowest thinking level (`MINIMAL`); every other Gemini 3 or 4 model is
+sent `LOW`. The descriptions are
+written in English unless `--describe-language` names another language:
+nothing guesses a document's language, so a caller that knows it (a
+pipeline that keeps it with the document) passes it.
+
+```bash
+fdoc convert report.docx -f doco --describe-images
+fdoc convert brochure.pdf --describe-images --describe-language French
+```
+
+stderr says how many pictures are sent; the summary of what the output is
+missing counts the answers dropped (empty, a refusal, too long, a failed
+call) and names their figures (a PDF's picture that has no figure of its
+own, by its image: `image p0_d0`), and a warning gives why a call failed, each
+reason once. `-v` names every picture sent, with its type and size, every
+answer dropped, and every picture left out and why. Each reading whose
+description was written is in
+[`doc:descriptionReadings`](../formats/doco.md#description-readings). See
+[Describing pictures](../design/image-description.md) for the rules and
+their measurements.
 
 ## OCR
 

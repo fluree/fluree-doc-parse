@@ -2,7 +2,7 @@
 
 use crate::detect::{detect, refusal, Hint, Kind};
 use fluree_doc_model::budget::{Budget, TooLarge};
-use fluree_doc_model::{Element, Media, Notes, OcrReading, UnreadImage};
+use fluree_doc_model::{DescriptionReading, Element, Media, Notes, OcrReading, UnreadImage};
 
 /// How a file is read.
 ///
@@ -37,8 +37,9 @@ pub struct Reading {
     pub elements: Vec<Element>,
     /// The file's title, author and dates as it declares them
     /// (`Notes::info`); a DOCX's header and footer lines (`running_text`);
-    /// the images it places that nothing read (`unread_images`) and the OCR
-    /// readings taken into the elements (`ocr`).
+    /// the images it places that nothing read (`unread_images`), the OCR
+    /// readings taken into the elements (`ocr`) and the descriptions asked
+    /// of a model (`descriptions`).
     pub notes: Notes,
     /// What the file holds and its reader leaves out, named (a Word
     /// 97-2003 document's headers and footers or text boxes, where their
@@ -62,6 +63,11 @@ pub struct ImagesRead {
     pub unread: Vec<UnreadImage>,
     /// The OCR readings whose words are in the output, by image.
     pub ocr: Vec<OcrReading>,
+    /// The model readings asked for a description of an image, taken or
+    /// dropped (`Notes::descriptions`): a description taken is in `read`,
+    /// after the image's text, as a `doc:Description` element
+    /// (`fluree_doc_image::describe`).
+    pub descriptions: Vec<DescriptionReading>,
 }
 
 /// What reads the images a DOCX, an XLSX, a PowerPoint deck (PPTX or
@@ -382,6 +388,19 @@ fn read_packaged(
     )
 }
 
+/// The notes of a document whose pictures `media` came of: those nothing
+/// read, the OCR readings taken and the descriptions asked for. Every
+/// reader with pictures makes its notes of this, so none leaves out a part
+/// of what its images reader handed back.
+fn noted(media: ImagesRead) -> Notes {
+    Notes {
+        unread_images: media.unread,
+        ocr: media.ocr,
+        descriptions: media.descriptions,
+        ..Default::default()
+    }
+}
+
 /// A DOCX: its body, header, footer and notes, the images placed in its
 /// flow read by `images` from the package opened once, each image's first
 /// bytes alone telling its format without decompressing the rest.
@@ -420,10 +439,8 @@ fn read_docx(
         elements,
         notes: Notes {
             running_text,
-            unread_images: media.unread,
-            ocr: media.ocr,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -442,10 +459,8 @@ fn read_xlsx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -464,10 +479,8 @@ fn read_pptx(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -489,10 +502,8 @@ fn read_odf(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info: odf.info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: Vec::new(),
     })
@@ -511,10 +522,8 @@ fn read_epub(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Read
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info: book.info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: book.left_out.into_iter().map(String::from).collect(),
     })
@@ -538,10 +547,8 @@ fn read_mhtml(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, Rea
     Ok(Reading {
         elements,
         notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
             info: read.info,
-            ..Default::default()
+            ..noted(media)
         },
         left_out: read.left_out,
     })
@@ -573,11 +580,7 @@ fn read_ppt(data: &[u8], images: &mut dyn ImagesReader) -> Result<Reading, ReadE
     );
     Ok(Reading {
         elements,
-        notes: Notes {
-            unread_images: media.unread,
-            ocr: media.ocr,
-            ..Default::default()
-        },
+        notes: noted(media),
         left_out: Vec::new(),
     })
 }

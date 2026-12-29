@@ -1,0 +1,11 @@
+[Script Info]
+ScriptType: v4.00
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,20,16777215,255,0,0,0,0,1,1,0,2,10,10,10,0,0
+
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: Marked=0,0:00:00.20,0:00:01.00,Default,Ada Park,0000,0000,0000,,{\i1}Bonjour{\i0}\Nà tous.
+Dialogue: Marked=0,0:00:01.10,0:00:01.90,Default,Ben Ode,0000,0000,0000,,Prêts ?

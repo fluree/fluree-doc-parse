@@ -40,7 +40,121 @@ pub struct Config {
     #[serde(default)]
     pub ocr: Ocr,
     #[serde(default)]
+    pub media: Media,
+    #[serde(default)]
     pub limits: Limits,
+    /// What hears a recording's speech: `model` or `whisper`
+    /// (`--transcribe`). Unset: the model in mode `vlm` where one is
+    /// configured, else Whisper where its model is set.
+    #[serde(default)]
+    pub transcribe: Option<String>,
+    #[serde(default)]
+    pub whisper: Whisper,
+}
+
+/// Whisper, the local speech engine (`--transcribe whisper`). Like the OCR
+/// engine it reaches nothing outside the machine; it is configured so a
+/// deployment names its model once.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Whisper {
+    /// The ggml model file (`--whisper-model`, `FDOC_WHISPER_MODEL`).
+    pub model: Option<PathBuf>,
+    /// A Silero VAD ggml file: Whisper then hears only what holds speech
+    /// (`FDOC_WHISPER_VAD`). Unset: the whole sound is heard.
+    pub vad: Option<PathBuf>,
+    /// The language spoken, an ISO 639-1 code, or `auto` (the default).
+    pub language: Option<String>,
+    /// Threads whisper.cpp hears with, 1 to 64 (default half the cores, at
+    /// most 4).
+    pub threads: Option<usize>,
+    /// Beams searched for the words, 1 (greedy) to 8 (default 5).
+    pub beam_size: Option<usize>,
+    /// The longest recording heard, in minutes (default 240).
+    pub max_minutes: Option<u64>,
+}
+
+/// Which ffmpeg decodes a recording, and what one run of it may take. It is
+/// a program the user installs, never shipped; what needs none is in
+/// `docs/inputs/audio-video.md`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Media {
+    /// The ffmpeg to run, an absolute path. Unset, the first on `PATH`.
+    /// [`FFMPEG_ENV`] overrides it. Taken from the per-user config alone: a
+    /// folder's may have come with the folder, and would choose a program
+    /// that runs as whoever opened it ([`Media::not_taken`]).
+    pub ffmpeg: Option<PathBuf>,
+    /// The longest it is waited for in one run, in seconds (default 3600).
+    /// Time spent on what it gave (a transcription) does not count.
+    pub ffmpeg_timeout_seconds: Option<u64>,
+    /// The most memory one run of it holds, in MiB (default 2048).
+    pub ffmpeg_max_memory: Option<u64>,
+    /// The config read, where it is a folder's and not the user's own.
+    #[serde(skip)]
+    folder: Option<PathBuf>,
+}
+
+/// Names the ffmpeg to run, over `media.ffmpeg`.
+pub const FFMPEG_ENV: &str = "FDOC_FFMPEG";
+
+impl Media {
+    /// The ffmpeg in effect, found and its version checked.
+    pub fn ffmpeg(&self) -> Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error> {
+        self.ffmpeg_with(std::env::var_os(FFMPEG_ENV).map(PathBuf::from))
+    }
+
+    /// [`Media::ffmpeg`], `env` what [`FFMPEG_ENV`] holds.
+    fn ffmpeg_with(
+        &self,
+        env: Option<PathBuf>,
+    ) -> Result<fluree_doc_ffmpeg::Ffmpeg, fluree_doc_ffmpeg::Error> {
+        // Set but empty is unset, as a shell's `VAR=` often means.
+        let env = env.filter(|p| !p.as_os_str().is_empty());
+        let named = match (&env, &self.folder) {
+            (Some(_), _) => None,
+            (None, None) => self.ffmpeg.clone(),
+            (None, Some(_)) => users_ffmpeg().map_err(fluree_doc_ffmpeg::Error::NotFound)?,
+        };
+        if let Some(p) = &named {
+            // Relative, it would be whatever lies there in the directory a
+            // run happens to start in: a program, run.
+            if !p.is_absolute() {
+                return Err(fluree_doc_ffmpeg::Error::NotFound(format!(
+                    "media.ffmpeg is not an absolute path: {}",
+                    p.display()
+                )));
+            }
+        }
+        let given = env.or(named);
+        fluree_doc_ffmpeg::Ffmpeg::find(given.as_deref(), self.limits())
+    }
+
+    /// What to say where the config read is a folder's and names an ffmpeg,
+    /// which is not run.
+    pub fn not_taken(&self) -> Option<String> {
+        let (folder, named) = (self.folder.as_ref()?, self.ffmpeg.as_ref()?);
+        let own = match user_file() {
+            Some(p) => format!("in {}", p.display()),
+            None => "in your own config".into(),
+        };
+        Some(format!(
+            "{}: media.ffmpeg names a program ({}), which is not run from a folder's config: \
+             set it {own}, or in {FFMPEG_ENV}",
+            folder.display(),
+            named.display()
+        ))
+    }
+
+    /// What one run may take: zero, as no value, is the default.
+    fn limits(&self) -> fluree_doc_ffmpeg::Limits {
+        let mut l = fluree_doc_ffmpeg::Limits::default();
+        if let Some(s) = self.ffmpeg_timeout_seconds.filter(|s| *s > 0) {
+            l.wait = std::time::Duration::from_secs(s);
+        }
+        if let Some(m) = self.ffmpeg_max_memory.filter(|m| *m > 0) {
+            l.memory = m.saturating_mul(1 << 20);
+        }
+        l
+    }
 }
 
 /// What one document may take, where the built-in defaults do not suit
@@ -476,13 +590,44 @@ pub fn load() -> Result<Loaded, String> {
         });
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let config = toml::from_str(&text)
-        .map_err(|e: toml::de::Error| toml_error(path.display(), &text, e.message(), e.span()))?;
+    let mut config: Config = parsed(&path, &text)?;
+    if !is_users(&path) {
+        config.media.folder = Some(path.clone());
+    }
     Ok(Loaded {
         path,
         exists: true,
         config,
     })
+}
+
+fn parsed(path: &Path, text: &str) -> Result<Config, String> {
+    toml::from_str(text)
+        .map_err(|e: toml::de::Error| toml_error(path.display(), text, e.message(), e.span()))
+}
+
+/// The per-user config file, where there is a place for one.
+pub fn user_file() -> Option<PathBuf> {
+    user_dir().map(|d| d.join(CONFIG_FILE))
+}
+
+/// Whether the config at `path` is the user's own, however it was found.
+fn is_users(path: &Path) -> bool {
+    let Some(own) = user_file() else { return false };
+    match (path.canonicalize(), own.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The ffmpeg the per-user config names, read where a folder's config is
+/// the one in effect.
+fn users_ffmpeg() -> Result<Option<PathBuf>, String> {
+    let Some(path) = user_file().filter(|p| p.is_file()) else {
+        return Ok(None);
+    };
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(parsed(&path, &text)?.media.ffmpeg)
 }
 
 /// Where a config file's TOML does not read, and why, on one line:
@@ -534,8 +679,14 @@ fn locate() -> Option<PathBuf> {
 /// — which would put the first copyleft licence into a tree that has none,
 /// for less code than this comment.
 pub fn default_path() -> PathBuf {
-    if let Some(home) = std::env::var_os(HOME_ENV) {
-        return PathBuf::from(home);
+    user_dir().unwrap_or_else(|| PathBuf::from(FDOC_DIR))
+}
+
+/// [`default_path`], or `None` where nothing says where the user's own
+/// configuration is: a directory relative to the working one is a folder's.
+fn user_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os(HOME_ENV).filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home));
     }
     let name = "fluree-doc-parse";
     #[cfg(target_os = "macos")]
@@ -548,8 +699,7 @@ pub fn default_path() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.map(|b| b.join(name))
-        .unwrap_or_else(|| PathBuf::from(FDOC_DIR))
+    base.filter(|b| b.is_absolute()).map(|b| b.join(name))
 }
 
 /// Set one dotted key, creating the file if it does not exist.
@@ -693,6 +843,12 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # `--mode` and FDOC_MODE override it per run.
 # mode = "deterministic"
 
+# What hears a recording's speech: "model" (the provider below) or
+# "whisper" (on this machine, nothing sent; a build with the `whisper`
+# feature). Unset: the model where one is configured, in mode vlm, else
+# Whisper where [whisper] model is set. `--transcribe` and FDOC_TRANSCRIBE override it.
+# transcribe = "model"
+
 [escalation]
 
 # The only provider this build implements.
@@ -731,6 +887,27 @@ pub const TEMPLATE: &str = r#"# fluree-doc-parse configuration.
 # readable by you only. `fdoc config gemini --api-key-file <path>` writes
 # this for you. With neither key set, GEMINI_API_KEY is read.
 # api_key_file = "/path/to/gemini-api-key"
+
+[whisper]
+# A ggml model this build pins: python3 -I tools/whisper-assets/fetch.py DIR
+# --models small-q8_0 fetches ggml-small-q8_0.bin. FDOC_WHISPER_MODEL overrides it.
+# model = "/path/to/ggml-small-q8_0.bin"
+# Silero VAD (fetch.py --vad): heard only where there is speech.
+# vad = "/path/to/ggml-silero-v6.2.0.bin"
+# language = "auto"
+# threads = 8
+# beam_size = 5           # 1 is greedy decoding: faster, a little less exact
+# max_minutes = 240
+
+[media]
+# The ffmpeg that decodes a recording: a video's frames (--split=frames) and
+# a sound no model takes as it is (AC-3, WMA...). It is a program you
+# install, not part of this one; unset, the first on PATH. An absolute path;
+# FDOC_FFMPEG overrides it. Read from your own config alone, never from a
+# folder's .fdoc/config.toml. `fdoc config show` says which is found.
+# ffmpeg = "/usr/bin/ffmpeg"
+# ffmpeg_timeout_seconds = 3600   # the longest one run is waited for
+# ffmpeg_max_memory = 2048        # MiB
 
 [limits]
 # What one document may take; past it the document is refused, or a paged
@@ -967,6 +1144,34 @@ mod tests {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         assert!(!c.reader_is_configured());
         assert_eq!(c.limits, Limits::default());
+    }
+
+    #[test]
+    fn the_ffmpeg_run_is_the_variable_s_over_the_config_s() {
+        let c: Config = toml::from_str(
+            "[media]\nffmpeg = \"/from/config\"\nffmpeg_timeout_seconds = 9\nffmpeg_max_memory = 100\n",
+        )
+        .unwrap();
+        let l = c.media.limits();
+        assert_eq!((l.wait.as_secs(), l.memory), (9, 100 << 20));
+        let said = |env: Option<&str>| {
+            c.media
+                .ffmpeg_with(env.map(PathBuf::from))
+                .unwrap_err()
+                .to_string()
+        };
+        let config = if cfg!(windows) {
+            // Not absolute there: refused as such.
+            "not an absolute path"
+        } else {
+            "no file at /from/config"
+        };
+        assert!(said(None).contains(config), "{}", said(None));
+        assert!(said(Some("")).contains(config));
+        assert!(said(Some("/from/env")).contains("no file at /from/env"));
+        let relative: Config = toml::from_str("[media]\nffmpeg = \"bin/ffmpeg\"\n").unwrap();
+        let e = relative.media.ffmpeg_with(None).unwrap_err().to_string();
+        assert!(e.contains("not an absolute path: bin/ffmpeg"), "{e}");
     }
 
     #[test]

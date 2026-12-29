@@ -14,9 +14,11 @@ configure it — not in the sense that you cannot audit it.
 | value | meaning |
 |---|---|
 | `rust` | the deterministic PDF engine |
-| `vlm` | spliced in from a model tier |
+| `vlm` | spliced in from a model tier, or a recording read by a multimodal model |
+| `asr` | a recording's speech heard on the machine by a local speech engine ([Whisper](../inputs/audio-video.md#whisper-on-this-machine)) |
 | `ocr` | assembled by the deterministic engine from [OCR words](../integration/sidecar-formats.md#3-ocr-words----ocr-words) |
 | `markdown` / `html` / `docx` / `pptx` / `xlsx` / `xls` / `xlsb` / `doc` / `ppt` / `odt` / `ods` / `odp` / `rtf` / `epub` / `mhtml` / `csv` / `vtt` / `srt` / `eml` / `msg` / `tnef` | the corresponding reader |
+| `subtitles` | a recording's speech read from a text track of its container ([Subtitles](../inputs/audio-video.md#subtitles)); its `evidence` is `subtitles` too |
 
 So `provenance` answers "which reader", and for PDF specifically it
 distinguishes deterministic output from escalated output. An `ocr` element
@@ -73,6 +75,11 @@ From the escalation path:
 | `page-tier` | the whole page escalated |
 | `table-confidence` | a table escalated because its reading is in doubt: structure that disagrees with itself, or a header other than one plain row |
 | `layout-demoted` | a grid read as no table (a drawing's labels, a chart's scales), kept as prose in its reading order |
+
+From a recording: `model` for what a multimodal model heard or saw
+(provenance `vlm`), `speech` for what a local speech engine heard
+(provenance `asr`). Both are a model's words, not the file's: a recording
+declares none.
 
 And from the declared formats: `markdown`, `text`, `html`, `docx`, `pptx`, `xlsx`, `xls`, `xlsb`, `doc`, `ppt`, `odt`, `ods`, `odp`, `rtf`, `csv`, and
 `header` and `footer` for what a Word file's page header and footer hold,

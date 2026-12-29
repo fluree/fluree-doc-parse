@@ -36,20 +36,20 @@ fn after_tag(data: &[u8], tag: usize) -> usize {
 
 /// One MPEG audio frame header.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Mpeg {
+pub(crate) struct Mpeg {
     /// 1 for MPEG-1, 2 for MPEG-2, 25 for MPEG-2.5.
-    version: u8,
+    pub(crate) version: u8,
     /// 1, 2 or 3.
-    layer: u8,
+    pub(crate) layer: u8,
     /// Kilobits a second.
-    kbps: u32,
-    rate: u32,
-    padding: bool,
-    mono: bool,
+    pub(crate) kbps: u32,
+    pub(crate) rate: u32,
+    pub(crate) padding: bool,
+    pub(crate) mono: bool,
 }
 
 impl Mpeg {
-    fn parse(b: &[u8]) -> Option<Mpeg> {
+    pub(crate) fn parse(b: &[u8]) -> Option<Mpeg> {
         let h = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?);
         if h >> 21 != 0x7FF {
             return None;
@@ -111,7 +111,7 @@ impl Mpeg {
         })
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         let (br, sr, pad) = (
             self.kbps as usize * 1000,
             self.rate as usize,
@@ -124,7 +124,7 @@ impl Mpeg {
         }
     }
 
-    fn samples(&self) -> u64 {
+    pub(crate) fn samples(&self) -> u64 {
         match self.layer {
             1 => 384,
             3 if self.version != 1 => 576,
@@ -132,7 +132,7 @@ impl Mpeg {
         }
     }
 
-    fn same_stream(&self, o: &Mpeg) -> bool {
+    pub(crate) fn same_stream(&self, o: &Mpeg) -> bool {
         (self.version, self.layer, self.rate) == (o.version, o.layer, o.rate)
     }
 
@@ -146,15 +146,15 @@ impl Mpeg {
 }
 
 /// One ADTS frame header: its length and what it holds.
-struct Adts {
-    len: usize,
-    rate: u32,
+pub(crate) struct Adts {
+    pub(crate) len: usize,
+    pub(crate) rate: u32,
     /// Raw data blocks, each of 1024 samples.
-    blocks: u64,
+    pub(crate) blocks: u64,
 }
 
 impl Adts {
-    fn parse(b: &[u8]) -> Option<Adts> {
+    pub(crate) fn parse(b: &[u8]) -> Option<Adts> {
         let h = b.get(0..7)?;
         if h[0] != 0xFF || h[1] & 0xF6 != 0xF0 {
             return None;
@@ -214,7 +214,7 @@ pub(super) fn sniff(data: &[u8]) -> Option<Container> {
 }
 
 /// Where the frames start: past an ID3 tag, if there is one.
-pub(super) fn start(data: &[u8]) -> usize {
+pub(crate) fn start(data: &[u8]) -> usize {
     id3_len(data).map_or(0, |tag| after_tag(data, tag))
 }
 

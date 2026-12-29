@@ -92,6 +92,18 @@ impl ApiKey {
     }
 }
 
+/// What makes the requests, each of at most `secs`. A redirect is not
+/// followed: the API key's header would go along to wherever it leads, and
+/// nothing asked here answers with one. It is a failure, as any status that
+/// is no success.
+fn agent(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(secs)))
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
 /// Which service a reader calls, and with what it signs in.
 enum Service {
     /// Vertex AI, with a service account's key traded for access tokens.
@@ -109,6 +121,9 @@ pub struct Reader {
     service: Service,
     model: String,
     agent: ureq::Agent,
+    /// Where the Files API is ([`FILES_HOST`]), and how it is waited for.
+    files_host: String,
+    wait: fn(std::time::Duration),
     /// What the requests made so far were billed, as their answers say.
     usage: std::sync::Mutex<Usage>,
 }
@@ -183,10 +198,9 @@ impl Reader {
         Ok(Reader {
             service,
             model: model.to_string(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
-                .build()
-                .into(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
+            files_host: FILES_HOST.into(),
+            wait: std::thread::sleep,
             usage: std::sync::Mutex::new(Usage::default()),
         })
     }
@@ -317,7 +331,9 @@ impl Reader {
         self.read_typed(png, "image/png", prompt)
     }
 
-    /// Read one image of a stated media type.
+    /// Send one image of a stated media type with a prompt, and give back
+    /// what the model wrote: a transcription asked for by escalation, a
+    /// description asked for by `--describe-images` ([`Describer`]).
     ///
     /// Separate from [`Reader::read`] because a source image is passed through
     /// as it arrived: re-encoding a JPEG to PNG to fit one code path would
@@ -402,6 +418,424 @@ impl Reader {
     }
 }
 
+/// The Gemini API's Files API: where a file is uploaded, and where an
+/// uploaded file is read and deleted (`{FILES_HOST}/v1beta/{name}`, `name` being
+/// `files/<id>`). Checked 2026-12-18 on the "Prompting with media" page
+/// (the resumable upload, its headers, the `x-goog-upload-url` answered)
+/// and the API reference for files (the `File` resource, its `state`).
+const FILES_HOST: &str = "https://generativelanguage.googleapis.com";
+
+/// The largest file the Files API takes: "2 GB per file" (checked
+/// 2026-12-18), read as decimal gigabytes, the smaller.
+pub const MAX_UPLOAD_BYTES: u64 = 2_000_000_000;
+
+/// How often an uploaded file's state is asked while it is processed, and
+/// for how long at most: the provider's own examples wait 5 seconds
+/// between checks; a video of an hour is processed in a minute or two.
+const POLL_SECS: u64 = 5;
+const POLL_LIMIT_SECS: u64 = 900;
+
+/// A file uploaded through the Files API: its resource name, to read its
+/// state and delete it, and its URI, to refer to it in a request. The
+/// provider keeps it 48 hours unless it is deleted first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uploaded {
+    pub name: String,
+    pub uri: String,
+}
+
+/// A `File` resource's name, URI and state, as an upload or a read
+/// answers it (the upload wraps it in `file`).
+fn file_of(v: &serde_json::Value) -> Option<(Uploaded, String)> {
+    let f = v.get("file").unwrap_or(v);
+    let field = |k: &str| {
+        f.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(String::from)
+    };
+    let name = field("name").filter(|n| {
+        n.strip_prefix("files/").is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+    })?;
+    Some((
+        Uploaded {
+            name,
+            uri: field("uri")?,
+        },
+        field("state").unwrap_or_else(|| "STATE_UNSPECIFIED".into()),
+    ))
+}
+
+impl Reader {
+    /// Upload `bytes`, of type `mime`, through the Files API's resumable
+    /// protocol (a start request answered with the URL to send the bytes
+    /// to, then the bytes, finalized), and wait until the file is
+    /// `ACTIVE`: a video is processed before it can be read. The file is
+    /// named by no more than `display`, never by the file's own name.
+    ///
+    /// Uploaded and then not to be read, it is deleted here. Beside the
+    /// file, or why there is none: why one may be left at the provider, if
+    /// one may.
+    pub fn upload(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        display: &str,
+    ) -> (Result<Uploaded, String>, Option<String>) {
+        // A file sent whole whose answer was lost is there under a name
+        // never learnt.
+        let lost = std::cell::Cell::new(false);
+        let left = || {
+            lost.get().then(|| {
+                "the answer to an upload was lost, and the file's name with it".to_string()
+            })
+        };
+        let (file, state) = match self.send(bytes, mime, display, &lost) {
+            Ok(sent) => sent,
+            Err(why) => return (Err(why), left()),
+        };
+        self.hold(&file);
+        match self.active(&file, state) {
+            Ok(()) => (Ok(file), left()),
+            Err(why) => (Err(why), self.delete(&file).err().or_else(left)),
+        }
+    }
+
+    /// Wait until `file`, in `state`, can be read.
+    fn active(&self, file: &Uploaded, mut state: String) -> Result<(), String> {
+        let mut waited = 0;
+        while state != "ACTIVE" {
+            if state == "FAILED" {
+                return Err("the provider could not process the file uploaded".into());
+            }
+            if waited >= POLL_LIMIT_SECS {
+                return Err(format!(
+                    "the file uploaded was still {state} after {POLL_LIMIT_SECS} s"
+                ));
+            }
+            (self.wait)(std::time::Duration::from_secs(POLL_SECS));
+            waited += POLL_SECS;
+            state = self.state(file)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the key may be sent to `url`, which the service answered as
+    /// where to send the file: an address of Google's.
+    fn is_google_s(&self, url: &str) -> bool {
+        let host = |u: &str| -> Option<String> {
+            let authority = u.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+            (!authority.contains(['@', '\\'])).then(|| {
+                let host = authority.split(':').next().unwrap_or_default();
+                host.to_ascii_lowercase()
+            })
+        };
+        url.starts_with(&format!("{}/", self.files_host))
+            || host(url).is_some_and(|h| h.ends_with(".googleapis.com"))
+    }
+
+    /// Send `bytes` as a file: what it is there, and its state. `lost` is
+    /// set where one may have arrived whole and its answer did not.
+    fn send(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        display: &str,
+        lost: &std::cell::Cell<bool>,
+    ) -> Result<(Uploaded, String), String> {
+        let Service::Api(key) = &self.service else {
+            return Err("Vertex AI has no Files API here; a recording past one inline request is read in segments".into());
+        };
+        if bytes.len() as u64 > MAX_UPLOAD_BYTES {
+            return Err(format!(
+                "{:.1} GB is past the {:.0} GB a file the Files API takes",
+                bytes.len() as f64 / 1e9,
+                MAX_UPLOAD_BYTES as f64 / 1e9
+            ));
+        }
+        // A minute, and a second for each half megabyte sent.
+        let timeout =
+            std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + bytes.len() as u64 / 500_000);
+        let v = with_retries(
+            || {
+                let start = self
+                    .agent
+                    .post(&format!("{}/upload/v1beta/files", self.files_host))
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .header("X-Goog-Upload-Protocol", "resumable")
+                    .header("X-Goog-Upload-Command", "start")
+                    .header(
+                        "X-Goog-Upload-Header-Content-Length",
+                        &bytes.len().to_string(),
+                    )
+                    .header("X-Goog-Upload-Header-Content-Type", mime)
+                    .content_type("application/json")
+                    .send_json(serde_json::json!({ "file": { "display_name": display } }))
+                    .map_err(|e| Failure::Request("upload", e))?;
+                let status = start.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(status_failure("upload", start));
+                }
+                let url = start
+                    .headers()
+                    .get("x-goog-upload-url")
+                    .and_then(|u| u.to_str().ok())
+                    .filter(|u| self.is_google_s(u))
+                    .ok_or_else(|| {
+                        Failure::Fatal(
+                            "the upload was answered with no URL of Google's to send the file to"
+                                .into(),
+                        )
+                    })?
+                    .to_string();
+                let mut sent = self
+                    .agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .header("X-Goog-Upload-Offset", "0")
+                    .header("X-Goog-Upload-Command", "upload, finalize")
+                    .send(bytes)
+                    .map_err(|e| {
+                        lost.set(true);
+                        Failure::Request("upload", e)
+                    })?;
+                let status = sent.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(status_failure("upload", sent));
+                }
+                sent.body_mut()
+                    .read_json::<serde_json::Value>()
+                    .map_err(|e| {
+                        lost.set(true);
+                        Failure::Request("upload", e)
+                    })
+            },
+            self.wait,
+        )
+        .map_err(|e| key.redact(&e))?;
+        file_of(&v).ok_or_else(|| {
+            lost.set(true);
+            "the upload was answered with no file".to_string()
+        })
+    }
+
+    /// An uploaded file's state (`PROCESSING`, `ACTIVE`, `FAILED`).
+    fn state(&self, file: &Uploaded) -> Result<String, String> {
+        let Service::Api(key) = &self.service else {
+            return Err("no Files API".into());
+        };
+        let url = format!("{}/v1beta/{}", self.files_host, file.name);
+        let v = with_retries(
+            || {
+                let mut r = self
+                    .agent
+                    .get(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header(API_KEY_HEADER, &key.0)
+                    .call()
+                    .map_err(|e| Failure::Request("file state", e))?;
+                if !(200..300).contains(&r.status().as_u16()) {
+                    return Err(status_failure("file state", r));
+                }
+                r.body_mut()
+                    .read_json::<serde_json::Value>()
+                    .map_err(|e| Failure::Request("file state", e))
+            },
+            self.wait,
+        )
+        .map_err(|e| key.redact(&e))?;
+        file_of(&v)
+            .map(|(_, s)| s)
+            .ok_or_else(|| "the file's state was answered with no file".into())
+    }
+
+    /// Delete an uploaded file, rather than leave it the 48 hours the
+    /// provider keeps it.
+    pub fn delete(&self, file: &Uploaded) -> Result<(), String> {
+        let Service::Api(key) = &self.service else {
+            return Err("no Files API".into());
+        };
+        let url = format!("{}/v1beta/{}", self.files_host, file.name);
+        let deleted = with_retries(|| delete_file(&self.agent, &url, key), self.wait)
+            .map_err(|e| key.redact(&e));
+        if let Ok(mut held) = HELD.lock() {
+            held.retain(|h| h.url != url);
+        }
+        deleted
+    }
+
+    /// Have `file` deleted if this process is interrupted before it is
+    /// ([`Reader::delete`]).
+    fn hold(&self, file: &Uploaded) {
+        let Service::Api(key) = &self.service else {
+            return;
+        };
+        if let Ok(mut held) = HELD.lock() {
+            held.push(Held {
+                url: format!("{}/v1beta/{}", self.files_host, file.name),
+                key: ApiKey(key.0.clone()),
+            });
+        }
+        // Set once, where something is uploaded: no other run's way of
+        // being interrupted changes. One that cannot be set leaves the file
+        // the 48 hours, as a kill does.
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            let ignored = Ignored::now();
+            let _ = ctrlc::set_handler(interrupted);
+            ignored.restore();
+        });
+    }
+}
+
+/// A file uploaded and not deleted yet: what deletes it.
+struct Held {
+    url: String,
+    key: ApiKey,
+}
+
+static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+/// How long an interrupted run stays to delete a file.
+const LAST_DELETE_SECS: u64 = 10;
+
+/// What a program its user interrupted exits with, as a shell reports it.
+const INTERRUPTED: i32 = 130;
+
+/// The run is interrupted: what is uploaded is deleted, then it ends. Again,
+/// and it ends at once.
+fn interrupted() {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(INTERRUPTED);
+    }
+    // Beside the thread that is told of signals, which hears the second.
+    let deleting = std::thread::Builder::new().spawn(|| {
+        let _none_held = delete_held();
+        std::process::exit(INTERRUPTED);
+    });
+    if deleting.is_err() {
+        std::process::exit(INTERRUPTED);
+    }
+}
+
+/// Delete what is uploaded, every file at once and asked once, and say what
+/// is left. Files other documents upload meanwhile are deleted too; none is
+/// held any more while what this returns is.
+fn delete_held() -> std::sync::MutexGuard<'static, Vec<Held>> {
+    let mut said = false;
+    loop {
+        // Poisoned by a thread that panicked: its files are there all the same.
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_empty() {
+            return held;
+        }
+        let files = std::mem::take(&mut *held);
+        drop(held);
+        if !said {
+            say!("interrupted: deleting what was uploaded (again to leave it there)");
+            said = true;
+        }
+        let agent = agent(LAST_DELETE_SECS);
+        std::thread::scope(|s| {
+            for h in &files {
+                s.spawn(|| {
+                    if delete_file(&agent, &h.url, &h.key).is_err() {
+                        say!(
+                            "warning: interrupted: the file uploaded could not be deleted; the \
+                             provider deletes it after 48 hours"
+                        );
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// The signals this process was started to ignore, as `nohup` has it ignore
+/// the end of its terminal: they stay ignored, whatever handler is set.
+#[cfg(unix)]
+struct Ignored(Vec<libc::c_int>);
+
+#[cfg(unix)]
+impl Ignored {
+    fn now() -> Ignored {
+        let ignored = |&signal: &libc::c_int| {
+            // SAFETY: a null action changes nothing, and what is set is
+            // written to `old`, a plain C structure zero is a value of.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, std::ptr::null(), &mut old) == 0
+                    && old.sa_sigaction == libc::SIG_IGN
+            }
+        };
+        let handled = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+        Ignored(handled.into_iter().filter(ignored).collect())
+    }
+
+    fn restore(self) {
+        for signal in self.0 {
+            // SAFETY: ignoring a signal runs no code of ours.
+            unsafe { libc::signal(signal, libc::SIG_IGN) };
+        }
+    }
+}
+
+/// Windows has no signal to ignore.
+#[cfg(not(unix))]
+struct Ignored;
+
+#[cfg(not(unix))]
+impl Ignored {
+    fn now() -> Ignored {
+        Ignored
+    }
+
+    fn restore(self) {}
+}
+
+/// One request to delete the file at `url`. One that is not there is deleted:
+/// an answer lost is asked for again.
+fn delete_file(agent: &ureq::Agent, url: &str, key: &ApiKey) -> Result<(), Failure> {
+    let r = agent
+        .delete(url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header(API_KEY_HEADER, &key.0)
+        .call()
+        .map_err(|e| Failure::Request("delete", e))?;
+    match r.status().as_u16() {
+        200..300 | 404 => Ok(()),
+        _ => Err(status_failure("delete", r)),
+    }
+}
+
+/// A response's error status, with what the service said.
+fn status_failure(what: &'static str, mut resp: ureq::http::Response<ureq::Body>) -> Failure {
+    let status = resp.status().as_u16();
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(ERROR_BODY_BYTES)
+        .read_to_string()
+        .unwrap_or_default();
+    Failure::Status(what, status, error_message(&text))
+}
+
 /// What an error response says went wrong: the `error.status` and
 /// `error.message` Google's services answer with, else the start of the
 /// body as it came.
@@ -434,8 +868,8 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
         // levels, more of it makes transcription *worse* -- the model
         // starts reconciling what it reads with what it expects a
         // document to say -- as well as several times slower.
-        "thinkingConfig": if model.starts_with("gemini-3") {
-            serde_json::json!({ "thinkingLevel": "LOW" })
+        "thinkingConfig": if takes_thinking_level(model) {
+            serde_json::json!({ "thinkingLevel": ask.thinking_level(model) })
         } else {
             serde_json::json!({ "thinkingBudget": 0 })
         },
@@ -445,14 +879,19 @@ fn request_body(model: &str, ask: &Ask<'_>) -> serde_json::Value {
         config["responseMimeType"] = "application/json".into();
         config["responseSchema"] = schema.clone();
     }
+    // One media part a request: the global setting is that part's.
+    if let Some(r) = ask.resolution.filter(|_| takes_media_resolution(model)) {
+        config["mediaResolution"] = r.into();
+    }
+    let media = match ask.file_uri {
+        Some(uri) => serde_json::json!({ "fileData": { "mimeType": ask.mime, "fileUri": uri } }),
+        None => serde_json::json!({ "inlineData": { "mimeType": ask.mime,
+            "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } }),
+    };
     serde_json::json!({
         "contents": [{
             "role": "user",
-            "parts": [
-                { "inlineData": { "mimeType": ask.mime,
-                                  "data": base64::engine::general_purpose::STANDARD.encode(ask.media) } },
-                { "text": ask.prompt },
-            ],
+            "parts": [media, { "text": ask.prompt }],
         }],
         "generationConfig": config,
     })
@@ -464,6 +903,9 @@ pub struct Ask<'a> {
     pub media: &'a [u8],
     /// The media type declared for it.
     pub mime: &'a str,
+    /// The media uploaded through the Files API ([`Reader::upload`]),
+    /// referred to by its URI as `fileData` in place of `media` inline.
+    pub file_uri: Option<&'a str>,
     pub prompt: &'a str,
     /// The schema the answer follows, asked as JSON; `None` for text.
     pub schema: Option<&'a serde_json::Value>,
@@ -471,10 +913,30 @@ pub struct Ask<'a> {
     /// How long the request may take, its response read whole, before it
     /// is given up.
     pub timeout: std::time::Duration,
+    /// The media resolution asked for, where the model takes one
+    /// ([`takes_media_resolution`]); `None` for the model's default.
+    pub resolution: Option<&'a str>,
+    /// The thinking level asked for, where the model takes it
+    /// ([`takes_minimal_thinking`] for `MINIMAL`); `None` for `LOW`, a
+    /// transcription's.
+    pub thinking: Option<&'a str>,
     /// Make the request again when it was sent and not answered in time.
     /// The service may bill the one given up, so this is for a request
     /// that costs little.
     pub resend_late: bool,
+}
+
+impl Ask<'_> {
+    /// The `thinkingLevel` a `model` that takes one
+    /// ([`takes_thinking_level`]) is sent: [`Ask::thinking`]
+    /// where it takes it, else `LOW`.
+    fn thinking_level(&self, model: &str) -> &str {
+        match self.thinking {
+            Some("MINIMAL") if !takes_minimal_thinking(model) => "LOW",
+            Some(level) => level,
+            None => "LOW",
+        }
+    }
 }
 
 impl Default for Ask<'_> {
@@ -484,12 +946,116 @@ impl Default for Ask<'_> {
         Ask {
             media: &[],
             mime: "",
+            file_uri: None,
             prompt: "",
             schema: None,
             max_output_tokens: 8000,
             timeout: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            resolution: None,
+            thinking: None,
             resend_late: true,
         }
+    }
+}
+
+/// The media resolution a picture is sent to be described at, on a model
+/// that takes one per image (Gemini 3 and later): the lowest, at most 280 tokens an
+/// image where the default is 1,120 (the provider's documentation, Dec
+/// 2026, which calls it "sufficient for most tasks" and keeps `high` for
+/// reading fine detail). A description says what kind of picture it is,
+/// what it shows and a chart's trend, and is told not to transcribe its
+/// labels: what a higher resolution adds is the small text it must not
+/// read. A transcription (escalation) keeps the model's default.
+pub const DESCRIBE_MEDIA_RESOLUTION: &str = "MEDIA_RESOLUTION_LOW";
+
+/// Whether `model` bills an image by the media resolution asked for
+/// (`generationConfig.mediaResolution`): Gemini 3 and later, as for the
+/// thinking level ([`takes_thinking_level`]). Gemini 2.x bills an image by its tiles, 258 tokens for one of the
+/// 768 pixels a description sends, and reads its `LOW` as 64 tokens, too
+/// few to tell a chart's trend; it is sent nothing.
+fn takes_media_resolution(model: &str) -> bool {
+    takes_thinking_level(model)
+}
+
+/// Whether `model` is asked to think by `thinkingConfig.thinkingLevel`:
+/// a Gemini model of generation 3 or later (`gemini-3-flash-preview`,
+/// `gemini-3.1-pro-preview`, `gemini-4-neon`). The provider's thinking page
+/// (Dec 2026) has Gemini 4 and Gemini 3 take a level, and Gemini 2.5 a
+/// `thinkingBudget` only, which it calls deprecated on Gemini 4: there it
+/// is mapped to the nearest level with a warning, and a budget of none
+/// does not turn off a thinking Gemini 4 cannot be without. Any other id
+/// (Gemini 2.x, an alias such as `gemini-flash-latest`) is sent a budget
+/// of none, as before.
+fn takes_thinking_level(model: &str) -> bool {
+    let Some(rest) = model.strip_prefix("gemini-") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let follows = rest.as_bytes().get(digits);
+    digits > 0
+        && matches!(follows, None | Some(b'.' | b'-'))
+        && rest[..digits].parse::<u32>().is_ok_and(|major| major >= 3)
+}
+
+/// The thinking level a picture is asked to be described at, on a Gemini 3
+/// model that takes it ([`takes_minimal_thinking`]; `LOW` on one that does
+/// not): the lowest, which the provider calls near-off. At `LOW`, a
+/// description thought 407 to 1,155 tokens for an answer of 57 to 89, and
+/// thinking was 80 to 90 % of its cost; at `MINIMAL` the same eight
+/// pictures thought none, and were described as well, cost about a fifth
+/// (measured on Gemini 3 Flash, `docs/design/image-description.md`). A
+/// transcription keeps `LOW`.
+pub const DESCRIBE_THINKING_LEVEL: &str = "MINIMAL";
+
+/// The Gemini 3 models the provider lists as taking the `MINIMAL` thinking
+/// level, by the start of their id (its thinking page, Dec 2026): Gemini 3
+/// Flash, 3.1 and 3.5 Flash-Lite, 3.6 Flash. Not every Flash does
+/// (`gemini-3.8-flash` takes `LOW` at least), nor any Pro (3 Pro takes
+/// `LOW` and `HIGH`, 3.1 Pro `LOW` to `HIGH`), nor any Gemini 4 (Carbon,
+/// Neon, Hydrogen: `LOW` and up).
+const MINIMAL_THINKING_MODELS: [&str; 4] = [
+    "gemini-3-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+];
+
+/// Whether `model` takes the `MINIMAL` thinking level
+/// ([`MINIMAL_THINKING_MODELS`]). A model not listed, a Pro, a later
+/// Flash, a Gemini 4, one released since, is sent `LOW`, which every
+/// Gemini 3 and 4 model that reads text takes: it thinks more than it need, but it is not
+/// refused a level it does not have.
+fn takes_minimal_thinking(model: &str) -> bool {
+    MINIMAL_THINKING_MODELS.iter().any(|m| {
+        model
+            .strip_prefix(m)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
+/// A description is asked of the model as a transcription is, the same
+/// request with the engine's prompt
+/// ([`fluree_doc_image::describe::prompt`]): at temperature 0, so the same
+/// pixels are described alike in every run, and at the lowest media
+/// resolution where the model takes one ([`DESCRIBE_MEDIA_RESOLUTION`]).
+impl fluree_doc_image::describe::Describer for Reader {
+    fn model(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
+    fn describe(
+        &self,
+        image: &fluree_doc_image::describe::Image,
+        prompt: &str,
+    ) -> fluree_doc_image::describe::Answer {
+        self.generate(&Ask {
+            media: &image.bytes,
+            mime: image.mime,
+            prompt,
+            resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+            thinking: Some(DESCRIBE_THINKING_LEVEL),
+            ..Ask::default()
+        })
     }
 }
 
@@ -671,6 +1237,254 @@ mod tests {
         )
     }
 
+    /// A Files API on this machine, answering each request as `answer`
+    /// says, by its method and path: a status and a body. What it was asked
+    /// is sent on, a line each.
+    fn files_api(
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", server.local_addr().unwrap());
+        let (tell, asked) = std::sync::mpsc::channel();
+        let here = host.clone();
+        std::thread::spawn(move || {
+            for c in server.incoming() {
+                let mut c = BufReader::new(c.unwrap());
+                let mut first = String::new();
+                c.read_line(&mut first).unwrap();
+                let (mut len, mut line) = (0u64, String::new());
+                while c.read_line(&mut line).unwrap() > 2 {
+                    let l = line.to_ascii_lowercase();
+                    if let Some(n) = l.strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                std::io::copy(&mut c.by_ref().take(len), &mut std::io::sink()).unwrap();
+                let mut words = first.split(' ');
+                let (method, path) = (words.next().unwrap(), words.next().unwrap());
+                let (status, body) = answer(method, path);
+                let _ = tell.send(format!("{method} {path}"));
+                // A redirect's body is where it leads.
+                let (to, body) = match status {
+                    300..400 => (body.as_str(), ""),
+                    _ => ("", body.as_str()),
+                };
+                // Status 0: the connection is dropped with no answer.
+                if status > 0 {
+                    let _ = write!(
+                        c.get_mut(),
+                        "HTTP/1.1 {status} X\r\nx-goog-upload-url: {here}/send\r\n\
+                         location: {to}\r\n\
+                         connection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        (host, asked)
+    }
+
+    fn reader_of(host: &str) -> Reader {
+        Reader {
+            service: Service::Api(ApiKey("secret-key".into())),
+            model: "m".into(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
+            files_host: host.into(),
+            wait: |_| {},
+            usage: Default::default(),
+        }
+    }
+
+    fn file(state: &str) -> String {
+        serde_json::json!({ "file": { "name": "files/a", "uri": "u", "state": state } }).to_string()
+    }
+
+    #[test]
+    fn a_file_uploaded_and_not_to_be_read_is_deleted_and_one_left_is_said() {
+        // What its state is asked to be, and what its deletion is answered.
+        for (state, delete, why, left) in [
+            ((200, "FAILED"), 200, "could not process", false),
+            ((200, "PROCESSING"), 200, "still PROCESSING", false),
+            // Its state cannot be read: it is there all the same.
+            ((403, ""), 200, "file state failed", false),
+            ((500, ""), 404, "file state failed", false),
+            ((403, ""), 403, "file state failed", true),
+        ] {
+            let (host, asked) = files_api(move |method, path| match (method, path) {
+                ("POST", "/send") => (200, file("PROCESSING")),
+                ("GET", _) => (state.0, file(state.1)),
+                ("DELETE", _) => (delete, "{}".into()),
+                _ => (200, "{}".into()),
+            });
+            let (got, undeleted) = reader_of(&host).upload(b"x", "video/mp4", "d");
+            let e = got.unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(undeleted.is_some(), left, "{undeleted:?}");
+            let last = asked.try_iter().last();
+            assert_eq!(last.as_deref(), Some("DELETE /v1beta/files/a"), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_whose_answer_was_lost_is_said_to_be_left() {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let (host, _asked) = files_api(move |_, path| match path {
+            "/send" if first.swap(false, std::sync::atomic::Ordering::SeqCst) => (0, String::new()),
+            "/send" => (200, file("ACTIVE")),
+            _ => (200, "{}".into()),
+        });
+        let reader = reader_of(&host);
+        let (got, left) = reader.upload(b"x", "video/mp4", "d");
+        let uploaded = got.unwrap();
+        assert!(left.unwrap().contains("lost"));
+        reader.delete(&uploaded).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_sent_with_the_key_to_google_alone() {
+        let r = reader_of(FILES_HOST);
+        for (url, google) in [
+            (
+                "https://generativelanguage.googleapis.com/upload?id=1",
+                true,
+            ),
+            ("https://storage.GoogleAPIs.com:443/x", true),
+            ("http://generativelanguage.googleapis.com/x", false),
+            ("https://googleapis.com.example.org/x", false),
+            ("https://evilgoogleapis.com/x", false),
+            ("https://example.org/.googleapis.com", false),
+            ("https://a.googleapis.com@example.org/", false),
+            ("https://example.org#.googleapis.com", false),
+        ] {
+            assert_eq!(r.is_google_s(url), google, "{url}");
+        }
+    }
+
+    /// Run again by the tests below, as a process of its own to interrupt.
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_with_files_uploaded() {
+        if let Ok(host) = std::env::var("FDOC_TEST_INTERRUPTED") {
+            // Two documents at once, and one after they are deleted.
+            let reader = reader_of(&host);
+            for _ in 0..2 {
+                reader.upload(b"x", "video/mp4", "d").0.unwrap();
+            }
+            // Asks once more, to say it holds them.
+            let _ = reader.state(&Uploaded {
+                name: "files/held".into(),
+                uri: String::new(),
+            });
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// The test above as a process, its files uploaded to `host`, `asked`
+    /// being what that is asked. Started through `sh` after `first`.
+    #[cfg(unix)]
+    fn holding(
+        host: &str,
+        asked: &std::sync::mpsc::Receiver<String>,
+        first: &str,
+    ) -> std::process::Child {
+        let run = std::process::Command::new("sh")
+            .args(["-c", &format!("{first} exec \"$0\" \"$@\"")])
+            .arg(std::env::current_exe().unwrap())
+            .args(["interrupted_with_files_uploaded", "--nocapture"])
+            .env("FDOC_TEST_INTERRUPTED", host)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while next(asked) != "GET /v1beta/files/held" {}
+        run
+    }
+
+    #[cfg(unix)]
+    fn next(asked: &std::sync::mpsc::Receiver<String>) -> String {
+        asked
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+    }
+
+    /// `SIGTERM` is sent where a user's Ctrl-C would be: a shell has what it
+    /// runs in the background, these tests perhaps, ignore `SIGINT`.
+    #[cfg(unix)]
+    fn send(signal: &str, run: &std::process::Child) {
+        let sent = std::process::Command::new("kill")
+            .args([signal, &run.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupted_run_deletes_what_it_uploaded() {
+        let (host, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let mut run = holding(&host, &asked, "");
+        send("-TERM", &run);
+        assert_eq!(next(&asked), "DELETE /v1beta/files/a");
+        assert_eq!(next(&asked), "DELETE /v1beta/files/a");
+        assert_eq!(run.wait().unwrap().code(), Some(130));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_interrupted_again_ends_at_once() {
+        let (host, asked) = files_api(|method, _| {
+            if method == "DELETE" {
+                // Not answered before the run gives up by itself.
+                std::thread::sleep(std::time::Duration::from_secs(2 * LAST_DELETE_SECS));
+            }
+            (200, file("ACTIVE"))
+        });
+        let mut run = holding(&host, &asked, "");
+        let start = std::time::Instant::now();
+        send("-TERM", &run);
+        // Signals pending together are one: the second is sent until heard.
+        let code = loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match run.try_wait().unwrap() {
+                Some(code) => break code,
+                None => send("-TERM", &run),
+            }
+        };
+        assert_eq!(code.code(), Some(130));
+        let took = start.elapsed().as_secs();
+        assert!(took < LAST_DELETE_SECS / 2, "{took} s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_a_run_is_started_to_ignore_does_not_end_it() {
+        let (host, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let mut run = holding(&host, &asked, "trap '' HUP;");
+        send("-HUP", &run);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(run.try_wait().unwrap().is_none());
+        assert!(asked.try_recv().is_err());
+        send("-TERM", &run);
+        assert_eq!(run.wait().unwrap().code(), Some(130));
+    }
+
+    #[test]
+    fn the_key_follows_no_redirect() {
+        let (elsewhere, asked) = files_api(|_, _| (200, file("ACTIVE")));
+        let (host, _) = files_api(move |_, _| (307, format!("{elsewhere}/x")));
+        let reader = reader_of(&host);
+        let uploaded = Uploaded {
+            name: "files/a".into(),
+            uri: String::new(),
+        };
+        assert!(reader.upload(b"x", "video/mp4", "d").0.is_err());
+        assert!(reader.state(&uploaded).is_err());
+        assert!(reader.delete(&uploaded).is_err());
+        assert_eq!(asked.try_iter().count(), 0);
+    }
+
     #[test]
     fn a_recording_is_sent_inline_with_its_schema_as_structured_output() {
         let schema = serde_json::json!({ "type": "OBJECT", "properties": {} });
@@ -696,6 +1510,44 @@ mod tests {
         let image = request_body("gemini-2.5-flash", &Ask::default());
         assert!(image["generationConfig"].get("responseSchema").is_none());
         assert_eq!(image["generationConfig"]["maxOutputTokens"], 8000);
+    }
+
+    #[test]
+    fn an_uploaded_recording_is_referred_to_by_its_uri_not_sent_inline() {
+        let ask = Ask {
+            media: b"ignored",
+            mime: "video/mp4",
+            file_uri: Some("https://generativelanguage.googleapis.com/v1beta/files/abc-1"),
+            prompt: "p",
+            ..Ask::default()
+        };
+        let body = request_body("gemini-3-flash-preview", &ask);
+        let part = &body["contents"][0]["parts"][0];
+        assert!(part.get("inlineData").is_none(), "{part}");
+        assert_eq!(part["fileData"]["mimeType"], "video/mp4");
+        assert_eq!(
+            part["fileData"]["fileUri"],
+            "https://generativelanguage.googleapis.com/v1beta/files/abc-1"
+        );
+    }
+
+    #[test]
+    fn a_file_is_read_from_an_upload_s_answer_and_its_name_is_held_to_files_id() {
+        let up = serde_json::json!({ "file": {
+            "name": "files/abc-1", "uri": "https://x/files/abc-1", "state": "PROCESSING" } });
+        let (f, state) = file_of(&up).unwrap();
+        assert_eq!(
+            (f.name.as_str(), f.uri.as_str(), state.as_str()),
+            ("files/abc-1", "https://x/files/abc-1", "PROCESSING")
+        );
+        // A read answers the resource bare.
+        let got = serde_json::json!({ "name": "files/abc-1", "uri": "u", "state": "ACTIVE" });
+        assert_eq!(file_of(&got).unwrap().1, "ACTIVE");
+        // A name that would reach another path is no file of ours.
+        for bad in ["files/../models", "files/", "abc", "files/a?key=1"] {
+            let v = serde_json::json!({ "name": bad, "uri": "u" });
+            assert!(file_of(&v).is_none(), "{bad}");
+        }
     }
 
     #[test]
@@ -744,7 +1596,9 @@ mod tests {
         let reader = Reader {
             service: api,
             model: "m".into(),
-            agent: ureq::Agent::new_with_defaults(),
+            agent: agent(REQUEST_TIMEOUT_SECS),
+            files_host: FILES_HOST.into(),
+            wait: std::thread::sleep,
             usage: Default::default(),
         };
         let (header, value) = reader.credential().ok().unwrap();
@@ -885,6 +1739,141 @@ mod tests {
             u.to_string(),
             "2 request(s): 4416 prompt tokens, 900 response tokens, 120 thinking tokens"
         );
+    }
+
+    #[test]
+    fn a_description_is_asked_at_the_lowest_media_resolution_a_transcription_at_the_default() {
+        let config = |b: serde_json::Value| b["generationConfig"].clone();
+        let describe = |model| {
+            request_body(
+                model,
+                &Ask {
+                    media: b"x",
+                    mime: "image/jpeg",
+                    prompt: "Describe",
+                    resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+                    thinking: Some(DESCRIBE_THINKING_LEVEL),
+                    ..Ask::default()
+                },
+            )
+        };
+        let described = describe("gemini-3-flash-preview");
+        assert_eq!(
+            config(described.clone())["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW"
+        );
+        // Thought at the lowest level where the model takes it; Gemini 3
+        // Pro takes LOW at least, and Gemini 2.x a budget of none.
+        assert_eq!(
+            config(described)["thinkingConfig"]["thinkingLevel"],
+            "MINIMAL"
+        );
+        assert_eq!(
+            config(describe("gemini-3-pro-preview"))["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        // Only the models listed as taking MINIMAL are sent it: a Flash
+        // that does not take it, a Pro, a model this build does not know,
+        // are sent LOW.
+        let level = |model| config(describe(model))["thinkingConfig"]["thinkingLevel"].clone();
+        for model in [
+            "gemini-3-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite-preview",
+            "gemini-3.6-flash",
+        ] {
+            assert_eq!(level(model), "MINIMAL", "{model}");
+        }
+        for model in [
+            "gemini-3.8-flash",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-image",
+            "gemini-3.65-flash",
+            "gemini-3.9-flash-lite",
+            // A listed id followed by more than a "-" suffix is another
+            // model: matched on the start alone, it was sent MINIMAL.
+            "gemini-3.6-flash8b",
+            "gemini-3-flashx",
+        ] {
+            assert_eq!(level(model), "LOW", "{model}");
+        }
+        assert_eq!(
+            config(describe("gemini-2.5-flash"))["thinkingConfig"]["thinkingBudget"],
+            0
+        );
+        let read = request_body(
+            "gemini-3-flash-preview",
+            &Ask {
+                media: b"x",
+                mime: "image/png",
+                prompt: "Read",
+                ..Ask::default()
+            },
+        );
+        assert!(config(read.clone()).get("mediaResolution").is_none());
+        assert_eq!(
+            config(read.clone())["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        assert_eq!(
+            read["contents"][0]["parts"][0]["inlineData"]["data"],
+            "eA=="
+        );
+        // Gemini 2.x bills by tiles, and reads LOW as too few tokens.
+        assert!(config(describe("gemini-2.5-flash"))
+            .get("mediaResolution")
+            .is_none());
+    }
+
+    #[test]
+    fn gemini_3_and_later_are_asked_a_thinking_level_earlier_models_a_budget() {
+        let config = |model, ask: &Ask<'_>| request_body(model, ask)["generationConfig"].clone();
+        let described = Ask {
+            resolution: Some(DESCRIBE_MEDIA_RESOLUTION),
+            thinking: Some(DESCRIBE_THINKING_LEVEL),
+            ..Ask::default()
+        };
+        // Gemini 4 takes a level, LOW and up, not MINIMAL, and a media
+        // resolution; a budget is deprecated on it, and none cannot turn
+        // its thinking off.
+        for model in ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"] {
+            let described = config(model, &described);
+            assert_eq!(
+                described["thinkingConfig"]["thinkingLevel"], "LOW",
+                "{model}"
+            );
+            assert!(described["thinkingConfig"].get("thinkingBudget").is_none());
+            assert_eq!(
+                described["mediaResolution"], "MEDIA_RESOLUTION_LOW",
+                "{model}"
+            );
+            let read = config(model, &Ask::default());
+            assert_eq!(read["thinkingConfig"]["thinkingLevel"], "LOW", "{model}");
+            assert!(read.get("mediaResolution").is_none(), "{model}");
+        }
+        for model in [
+            "gemini-3-flash-preview",
+            "gemini-3.1-pro-preview",
+            "gemini-10-x",
+        ] {
+            assert!(takes_thinking_level(model), "{model}");
+        }
+        // Gemini 2.x, an alias, a family the id does not number, and ids
+        // whose number is not a generation are sent a budget of none.
+        for model in [
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-flash-latest",
+            "gemini-nano-banana-3",
+            "gemini-30b",
+            "gemini-",
+            "gemma-3-27b",
+        ] {
+            assert!(!takes_thinking_level(model), "{model}");
+            let described = config(model, &described);
+            assert_eq!(described["thinkingConfig"]["thinkingBudget"], 0, "{model}");
+            assert!(described.get("mediaResolution").is_none(), "{model}");
+        }
     }
 
     #[test]

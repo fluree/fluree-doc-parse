@@ -321,6 +321,29 @@ fn mean_and_min(confs: impl Iterator<Item = f64>) -> (Option<f64>, Option<f64>) 
 }
 
 impl Injected {
+    /// Each region the reading was to read ([`Injected::regions`]), with
+    /// the words taken in it ([`Injected::regions_taken`]). The two are
+    /// keyed apart: `regions_taken` by the region's index among the page's
+    /// routed regions, `regions` by place, every routed region in order for
+    /// a page read whole and the one read for a region's reading
+    /// (`Crop::Region(i)`, region `i`), so a region's words are found by
+    /// its routed index, not its place in `regions`.
+    pub fn region_words(&self) -> Vec<(BBox, usize)> {
+        let routed = |place: usize| match self.crop {
+            Crop::Region(i) => i,
+            Crop::Page => place,
+        };
+        (self.regions.iter().enumerate())
+            .map(|(place, region)| {
+                let words = (self.regions_taken.iter())
+                    .filter(|(i, _)| *i == routed(place))
+                    .map(|(_, n)| n)
+                    .sum();
+                (*region, words)
+            })
+            .collect()
+    }
+
     fn new(page: usize, crop: Crop) -> Self {
         Injected {
             page,
@@ -6907,6 +6930,38 @@ mod tests {
         assert_eq!(r[0].taken, 0);
         assert_eq!(r[1].refused, None, "{r:?}");
         assert_eq!(r[1].taken, 1);
+    }
+
+    #[test]
+    fn a_readings_words_are_its_regions_by_their_routed_index() {
+        // Two words in the lower of two routed regions, one in the upper.
+        let lower = vec![
+            word("Account", [100.0, 500.0, 150.0, 513.0]),
+            word("4417", [200.0, 500.0, 240.0, 513.0]),
+        ];
+        let upper = word("Balance", [100.0, 150.0, 160.0, 163.0]);
+        let display = |b| page_with_regions(&[UPPER, LOWER]).pages[0].to_display(b);
+        // The reading of region 1 holds that region alone, keyed 1.
+        let mut doc = page_with_regions(&[UPPER, LOWER]);
+        let r = inject(&mut doc, &[(0, Crop::Region(1), page_units(lower.clone()))]);
+        assert_eq!(r[0].regions_taken, [(1, 2)], "{:?}", r[0]);
+        assert_eq!(r[0].region_words(), [(display(LOWER), 2)]);
+        // The page read whole holds both, in their routed order.
+        let mut doc = page_with_regions(&[UPPER, LOWER]);
+        let mut whole = lower;
+        whole.push(upper);
+        let w = inject(&mut doc, &[(0, Crop::Page, page_units(whole))]);
+        assert_eq!(
+            w[0].region_words(),
+            [(display(UPPER), 1), (display(LOWER), 2)],
+            "{:?}",
+            w[0]
+        );
+        // Either way, a picture cut at the lower region is given its two.
+        for read in [&r, &w] {
+            let got = crate::describe::OcrEvidence::of_region(read, 0, &display(LOWER));
+            assert_eq!(got.map(|e| e.words), Some(2), "{read:?}");
+        }
     }
 
     /// A page of native text below two routed regions.

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Gives its environment and its arguments as what it fails with.
+[ "$1" = -version ] && { echo "ffmpeg version 8.0-fake"; exit 0; }
+echo "$(env | cut -d= -f1 | sort | tr "\n" " ")| $*" >&2
+exit 1

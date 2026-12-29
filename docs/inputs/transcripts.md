@@ -89,6 +89,13 @@ turns:
 The same rules and thresholds apply to both formats. As Rust constants they
 are `PAUSE_MS`, `LONG_TURN_MS` and `MAX_TURN_MS` in `fluree-doc-transcript`.
 
+A file read as a recording's subtitles ([Audio and
+video](audio-video.md#subtitles)) is grouped as a container's text track
+is (`fluree_doc_transcript::captions`, then `caption_turns_within`): there
+a line opening with a dash is another voice, the subtitling convention, and
+the notes before the first cue are not read. Converted on its own, as
+here, a file keeps its dashes as written.
+
 ## What is kept
 
 | in the file | in the output |

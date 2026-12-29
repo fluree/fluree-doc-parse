@@ -52,7 +52,7 @@ pub(super) fn probe(data: &[u8]) -> Result<Probe, Unreadable> {
     Err(Unreadable::new("its common chunk (COMM) is missing"))
 }
 
-fn aifc_codec(code: &[u8; 4]) -> String {
+pub(crate) fn aifc_codec(code: &[u8; 4]) -> String {
     match code {
         b"NONE" | b"twos" | b"sowt" | b"raw " | b"in24" | b"in32" => "PCM".into(),
         b"fl32" | b"fl64" | b"FL32" | b"FL64" => "PCM (float)".into(),
@@ -66,7 +66,7 @@ fn aifc_codec(code: &[u8; 4]) -> String {
 /// An IEEE 754 80-bit extended float, as AIFF writes a sample rate: `None`
 /// for a rate that is no positive, finite number a recording has (up to
 /// ten million a second).
-fn extended(b: &[u8]) -> Option<f64> {
+pub(crate) fn extended(b: &[u8]) -> Option<f64> {
     let exp = i32::from(u16::from_be_bytes([b[0], b[1]]) & 0x7FFF);
     let negative = b[0] & 0x80 != 0;
     let mantissa = u64::from_be_bytes(b[2..10].try_into().ok()?);

@@ -499,26 +499,34 @@ pub(crate) fn records_in(dir: &Path, planned: bool) -> Result<Vec<PathBuf>, Stri
     Ok(v)
 }
 
+/// What the file at `path` is, told as `convert` tells it, by its name and the
+/// first `SNIFFED` bytes; `None` where it cannot be read.
+pub(crate) fn kind_of(path: &Path) -> Option<fluree_doc_read::Kind> {
+    use std::io::Read;
+    /// Enough of a file for every container `fluree-doc-media` tells by its
+    /// head, five transport packets and a file-type box included.
+    const SNIFFED: u64 = 64 << 10;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
+        .ok()?;
+    Some(input_kind(path, &head))
+}
+
+/// Whether the file at `path` is an audio or video recording ([`kind_of`]).
+fn is_recording(path: &Path) -> bool {
+    kind_of(path) == Some(fluree_doc_read::Kind::Media)
+}
+
 /// Whether every file `inputs` name, each given or in a directory given,
 /// is an audio or video recording, told as `convert` tells it, by its name
-/// and the first [`SNIFFED`] bytes; `false` for stdin, read only later,
+/// and its first bytes ([`is_recording`]); `false` for stdin, read only later,
 /// for a directory holding records, and for nothing at all.
 ///
 /// A recording is read by a model and by nothing under it: a run of
 /// recordings alone needs no OCR assets for the mode a model's readings
 /// raise it to.
 pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
-    use std::io::Read;
-    /// Enough of a file for every container `fluree-doc-media` tells by its
-    /// head, five transport packets and a file-type box included.
-    const SNIFFED: u64 = 64 << 10;
-    let recording = |p: &Path| {
-        let mut head = Vec::new();
-        std::fs::File::open(p)
-            .and_then(|f| f.take(SNIFFED).read_to_end(&mut head))
-            .is_ok()
-            && input_kind(p, &head) == fluree_doc_read::Kind::Media
-    };
     let mut files = Vec::new();
     for input in inputs {
         if input == Path::new("-") {
@@ -534,7 +542,7 @@ pub(crate) fn recordings_only(inputs: &[PathBuf]) -> bool {
             files.push(input.clone());
         }
     }
-    !files.is_empty() && files.iter().all(|f| recording(f))
+    !files.is_empty() && files.iter().all(|f| is_recording(f))
 }
 
 pub(crate) fn stem_of(pdf: &Path) -> &str {
@@ -570,6 +578,9 @@ pub(crate) struct TierConfig {
     pub emit_anchors: bool,
     /// Call the configured reader during this run.
     pub escalate: bool,
+    /// Describe pictures with the configured reader, and how
+    /// (`--describe-images`): checked configured before it is set.
+    pub describe: Option<fluree_doc_image::describe::Options>,
     /// The mode this run reads in ([`Self::resolve_mode`]).
     pub mode: crate::mode::Mode,
     /// What the config file says, loaded once per invocation rather than per
@@ -598,6 +609,7 @@ impl TierConfig {
             ocr: None,
             emit_anchors: std::env::var_os("FDOC_VLM_ANCHORS").is_some(),
             escalate: false,
+            describe: None,
             mode: crate::mode::Mode::Deterministic,
             config: crate::config::Config::default(),
             config_path: None,
