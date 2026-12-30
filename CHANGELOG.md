@@ -515,11 +515,17 @@
   the text before them are written as superscripts and subscripts (`10⁴`,
   `H₂O`, `reported¹`), where they were plain digits (`104`), and an
   equation reads in a linear form (`a/b`, `t_R`, `√(x)`) (#693).
+- Every power and note number on a line of a PDF that draws no spaces, as
+  most made with TeX do not, is written as a superscript: `4.52 × 10⁶ to
+  4.66 × 10⁶`. Only the first on the line was, and the rest ran into the text
+  before them (`4.66 × 106`), author lists' affiliation numbers among them. A
+  note's letter now parts from its word there too, as it did for the first. A
+  consumer that matched the flat text of such lines has to match the
+  superscripts (#735).
 - Parsing fixes: PDF tables with few or no rules, invoice line items among
   them, read a row to each item in more layouts (#694, #696, #704); an
   XHTML page's internal subset is no longer read as its text (#698); a
-  small hostile Word equation no longer hangs the reader (#703); every
-  power on a line keeps its exponent in a PDF that draws no spaces (#735).
+  small hostile Word equation no longer hangs the reader (#703).
 
 ## 1.0.0 - 2026-12-04
 
