@@ -1948,10 +1948,15 @@ impl<'a> Device<'a> for Collector<'a, '_> {
         // consistently, so no metadata-conforming decode can recover the
         // truth (every conforming reader emits the same `S ¼ kB ln Ω`). The outline cannot
         // lie: an equals sign is two straight bars, and no real ¼ ever is.
-        if matches!(
-            text.as_str(),
-            "¼" | "½" | "þ" | "ð" | "Þ" | "#" | "\u{FFFD}"
-        ) {
+        // In a font whose characters are plain codes of its set, `#` is a
+        // code, and a `.` read by shape would be taken for one.
+        let coded = symbol_font.is_some_and(symbols::plain_codes);
+        if !coded
+            && matches!(
+                text.as_str(),
+                "¼" | "½" | "þ" | "ð" | "Þ" | "#" | "\u{FFFD}"
+            )
+        {
             if let HGlyph::Outline(o) = glyph {
                 if let Some(fixed) = lookalike_repair(&text, &o.outline()) {
                     text = fixed.to_string();

@@ -289,9 +289,9 @@ impl<'a> Faces<'a> {
                         self.tex_programs.insert(key, tex);
                     }
                 }
-                if !self.wp.contains_key(&key) && !self.wp_programs.contains_key(&key) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.wp_sets.entry(key) {
                     if let Some(set) = wp_set(&font) {
-                        self.wp_sets.insert(key, set);
+                        slot.insert(set);
                         if let Some(program) = wp_program(&font) {
                             self.wp_programs.insert(key, (set, program));
                         }

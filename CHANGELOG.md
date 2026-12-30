@@ -519,7 +519,7 @@
   them, read a row to each item in more layouts (#694, #696, #704); an
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
-  WordPerfect's symbol fonts are read under their shortened names (#739).
+  WordPerfect's symbol fonts are read under their shortened names (#741).
 
 ## 1.0.0 - 2026-12-04
 

@@ -423,6 +423,10 @@ mod tests {
         for name in ["WPMathA", "ABCDEF+WPMTHA"] {
             assert_eq!(read(name, math, "\"H", Some(&ascii)), "±×");
         }
+        // The code of `≤`, whatever its glyph's shape: a square is what a
+        // `#` that is really a `×` looks like.
+        let le: &[(u8, &str)] = &[(35, "numbersign")];
+        assert_eq!(read("ABCDEF+WPMTHA", le, "#", Some(&ascii)), "≤");
         let greek: &[(u8, &str)] = &[(34, "quotedbl"), (36, "dollar")];
         let quoted = |c: u8| if c == 34 { '\u{201C}' } else { c as char };
         assert_eq!(read("ABCDEF+WPGRCY", greek, "\"$", Some(&quoted)), "αβ");
