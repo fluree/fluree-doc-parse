@@ -519,7 +519,7 @@
   them, read a row to each item in more layouts (#694, #696, #704); an
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
-  a value wrapped at its `±` is one cell of its row (#737).
+  in a PDF table, a value wrapped at its `±` is one cell of its row (#743).
 
 ## 1.0.0 - 2026-12-04
 

@@ -1574,48 +1574,63 @@ fn wants_deviation(c: &Chunk) -> bool {
 fn is_deviation(c: &Chunk) -> bool {
     let n = c.text.trim().trim_end_matches(['*', '%']).trim_end();
     n.starts_with(|ch: char| ch.is_ascii_digit())
+        && n.ends_with(|ch: char| ch.is_ascii_digit())
         && n.chars()
             .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ',')
 }
 
-/// `all` with each value cut at its `±` in `region` read whole: a column too
+/// Whether `d` is a deviation centred under the value `c` is cut after: under
+/// its figure and `±`, not under a label read into one chunk with them.
+fn deviation_of(c: &Chunk, d: &Chunk) -> bool {
+    let figure = c
+        .words
+        .iter()
+        .rfind(|w| w.text.contains(|ch: char| ch.is_ascii_digit()))
+        .map_or(c.x0, |w| w.x0);
+    let centre = (d.x0 + d.x1) / 2.0;
+    wants_deviation(c) && is_deviation(d) && (figure..=c.x1).contains(&centre)
+}
+
+/// A table's `lines` with each value cut at its `±` read whole: a column too
 /// narrow for `99.7 ± 1.3` sets the deviation under its value, and each of
 /// the two lines read as a row of its own. `None` where no value is cut so.
 ///
-/// The deviation is the next chunk down within the value's extent, on the
-/// next line of the cell ([`NEXT_LINE`]). It is none where the value has its
-/// deviation beside it, in a column of its own (`0.174 ± | 0.033`), nor where
-/// a `±` follows it: that is the next row's value. The value goes on the row's own
-/// line: one set between the two, as a label centred on its row is
-/// (`99.7 ±` over `1 | 100.7 ± 1.3` over `1.3`), else the line it starts on.
-fn join_deviations(all: &[Line], region: &BBox) -> Option<Vec<Line>> {
-    let within = |l: &Line| l.base >= region.y0 && l.y0 <= region.y1;
+/// The deviations are on the next line down that has anything under the
+/// value, on the cell's next line ([`NEXT_LINE`]), and that line holds nothing
+/// else. One with a label, or a number under a column that is not cut, is the
+/// next row, and its numbers are values: `Lead | 0.21 ± | 0.04` over `Zinc |
+/// 1.35 | 0.12`, the deviations in a column of their own. It is the same row
+/// where figures are set on a line between the two: the row's other values,
+/// centred beside a label that wraps as well.
+///
+/// The value goes on the row's own line: the one it starts on, or a line
+/// between the two where the row is centred on that, as it is where the first
+/// line starts with a cut value (`99.7 ±` over `1 | 100.7 ± 1.3` over `1.3`)
+/// or the label wraps.
+fn join_deviations(lines: &[Line], in_band: impl Fn(&Line) -> bool) -> Option<Vec<Line>> {
     let over = |a: &Chunk, b: &Chunk| a.x0 < b.x1 && b.x0 < a.x1;
-    let mut lines: Option<Vec<Line>> = None;
-    for i in 0..all.len() {
-        if !within(&all[i]) {
-            continue;
-        }
-        for (n, c) in all[i].chunks.iter().enumerate() {
-            let beside = all[i].chunks.get(n + 1);
-            if !wants_deviation(c) || beside.is_some_and(is_deviation) {
-                continue;
-            }
-            let Some((j, d)) = all[i + 1..]
-                .iter()
-                .enumerate()
-                .take_while(|(_, l)| l.base - all[i].base <= all[i].fs * NEXT_LINE)
-                .find_map(|(n, l)| Some((i + 1 + n, l.chunks.iter().position(|d| over(c, d))?)))
+    let mut joined: Option<Vec<Line>> = None;
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| in_band(l)) {
+        for c in line.chunks.iter().filter(|c| wants_deviation(c)) {
+            let Some(j) = (i + 1..lines.len())
+                .take_while(|&j| lines[j].base - line.base <= line.fs * NEXT_LINE)
+                .find(|&j| lines[j].chunks.iter().any(|d| over(c, d)))
             else {
                 continue;
             };
-            let after = all[j].chunks.get(d + 1);
-            let d = &all[j].chunks[d];
-            let centre = (d.x0 + d.x1) / 2.0;
-            let valued = after.is_some_and(|a| a.text.trim_start().starts_with('±'));
-            if !is_deviation(d) || valued || centre < c.x0 || centre > c.x1 {
+            let under = &lines[j].chunks;
+            let alone = under
+                .iter()
+                .all(|d| line.chunks.iter().any(|c| deviation_of(c, d)));
+            // A raised mark's line is no line of the row.
+            let between = (i + 1..j).find(|&m| lines[m].fs >= line.fs * 0.9);
+            let figures = |m: usize| lines[m].chunks.iter().any(|c| is_figure(&c.text));
+            if !alone && !between.is_some_and(figures) {
                 continue;
             }
+            let Some(d) = under.iter().find(|d| deviation_of(c, d)) else {
+                continue;
+            };
             let mut whole = c.clone();
             whole.text = format!("{} {}", c.text.trim_end(), d.text.trim());
             whole.glyphs.extend(&d.glyphs);
@@ -1626,21 +1641,23 @@ fn join_deviations(all: &[Line], region: &BBox) -> Option<Vec<Line>> {
             whole.y0 = c.y0.min(d.y0);
             whole.y1 = c.y1.max(d.y1);
             whole.reach = whole.reach.max(whole.x1);
-            let row = if j > i + 1 { i + 1 } else { i };
-            let lines = lines.get_or_insert_with(|| all.to_vec());
-            lines[i].chunks.retain(|k| k.glyphs != c.glyphs);
-            lines[j].chunks.retain(|k| k.glyphs != d.glyphs);
-            let l = &mut lines[row];
+            let row = between
+                .filter(|_| !alone || wants_deviation(&line.chunks[0]))
+                .unwrap_or(i);
+            let joined = joined.get_or_insert_with(|| lines.to_vec());
+            joined[i].chunks.retain(|k| k.glyphs != c.glyphs);
+            joined[j].chunks.retain(|k| k.glyphs != d.glyphs);
+            let l = &mut joined[row];
             l.y0 = l.y0.min(whole.y0);
             l.y1 = l.y1.max(whole.y1);
             let at = l.chunks.partition_point(|k| k.x0 < whole.x0);
             l.chunks.insert(at, whole);
         }
     }
-    if let Some(lines) = lines.as_mut() {
-        lines.retain(|l| !l.chunks.is_empty());
+    if let Some(joined) = joined.as_mut() {
+        joined.retain(|l| !l.chunks.is_empty());
     }
-    lines
+    joined
 }
 
 /// [`read`] or [`read_ruled_stack`], the values cut at their `±` read whole
@@ -1653,22 +1670,27 @@ fn read_beside(
     page: usize,
     own_rules: bool,
 ) -> Vec<Grid> {
-    let grids = read_lines(all, rules, region, page, own_rules);
-    if grids.is_empty() {
+    let grids = read_lines(all, rules, region, page, own_rules, false);
+    if grids.is_empty() || !all.iter().any(|l| l.chunks.iter().any(wants_deviation)) {
         return grids;
     }
-    join_deviations(all, &region)
-        .map(|whole| read_lines(&whole, rules, region, page, own_rules))
-        .filter(|g| !g.is_empty())
-        .unwrap_or(grids)
+    let whole = read_lines(all, rules, region, page, own_rules, true);
+    if whole.is_empty() {
+        grids
+    } else {
+        whole
+    }
 }
 
+/// The tables of a region. With `whole`, only where a value in them is cut at
+/// its `±`, and then with those values read whole.
 fn read_lines(
     all: &[Line],
     rules: &[Rule],
     region: BBox,
     page: usize,
     own_rules: bool,
+    whole: bool,
 ) -> Vec<Grid> {
     let fs = all
         .iter()
@@ -1830,7 +1852,13 @@ fn read_lines(
         x0 = x0.min(frame.iter().map(|r| r.bbox.x0).fold(f64::MAX, f64::min) - 0.5);
         x1 = x1.max(frame.iter().map(|r| r.bbox.x1).fold(f64::MIN, f64::max) + 0.5);
     }
-    let clipped: Vec<Line> = all.iter().filter_map(|l| clip(l, x0, x1)).collect();
+    let mut clipped: Vec<Line> = all.iter().filter_map(|l| clip(l, x0, x1)).collect();
+    if whole {
+        match join_deviations(&clipped, in_band) {
+            Some(joined) => clipped = joined,
+            None => return Vec::new(),
+        }
+    }
     let band: Vec<usize> = (0..clipped.len())
         .filter(|&i| in_band(&clipped[i]))
         .collect();
@@ -8703,19 +8731,13 @@ mod tests {
 
     #[test]
     fn a_value_cut_at_its_plus_minus_is_read_whole() {
-        let region = BBox {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 400.0,
-            y1: 200.0,
-        };
         let read = |parts: &[(&str, f64, f64)]| -> Vec<Vec<String>> {
             let mut gl = Vec::new();
             for &(text, x, y) in parts {
                 gl.extend(set_sized(text, x, y, 10.0));
             }
             let ls = lines(&gl);
-            join_deviations(&ls, &region)
+            join_deviations(&ls, |_| true)
                 .unwrap_or(ls)
                 .iter()
                 .map(|l| l.chunks.iter().map(|c| c.text.clone()).collect())
@@ -8732,7 +8754,8 @@ mod tests {
             ]),
             [["1", "99.7 ± 1.3", "98.2 ± 1.2"]]
         );
-        // The label on the value's first line.
+        // The label on the value's first line; with a line between the two
+        // as well, the row is still the label's.
         assert_eq!(
             read(&[
                 ("Surface", 20.0, 50.0),
@@ -8741,36 +8764,137 @@ mod tests {
             ]),
             [["Surface", "0.1 ± 0.3"]]
         );
+        assert_eq!(
+            read(&[
+                ("Surface", 20.0, 50.0),
+                ("0.1 ±", 100.0, 50.0),
+                ("ND", 200.0, 56.0),
+                ("0.3", 100.0, 62.0),
+            ])[0],
+            ["Surface", "0.1 ± 0.3"]
+        );
+        // Plain numbers in the columns beside it, on the value's line.
+        assert_eq!(
+            read(&[
+                ("Row 1", 20.0, 50.0),
+                ("99.7 ±", 100.0, 50.0),
+                ("12", 200.0, 50.0),
+                ("0.05", 260.0, 50.0),
+                ("1.3", 107.0, 62.0),
+            ]),
+            [["Row 1", "99.7 ± 1.3", "12", "0.05"]]
+        );
         // The next row's value under it, whole or cut as it is, is no
-        // deviation; nor is a number past the cell's own leading, or one in
-        // the column beside it.
+        // deviation; nor is a number past the cell's own leading, one in
+        // the column beside it, or a note's `1.`.
         for (text, x, y) in [
             ("98.2 ± 1.2", 100.0, 62.0),
             ("98.2 ±", 100.0, 62.0),
             ("1.3", 100.0, 80.0),
             ("1.3", 180.0, 62.0),
+            ("1.", 107.0, 62.0),
         ] {
             assert_eq!(read(&[("99.7 ±", 100.0, 50.0), (text, x, y)]).len(), 2);
         }
         // Values, signs and deviations in columns of their own: the number
         // under a value is the next row's.
+        for beside in ["0.04", "0.04 mg/kg", "0.04 (a)"] {
+            assert_eq!(
+                read(&[
+                    ("Lead", 20.0, 50.0),
+                    ("0.21 ±", 100.0, 50.0),
+                    (beside, 160.0, 50.0),
+                    ("Zinc", 20.0, 62.0),
+                    ("1.35", 100.0, 62.0),
+                    ("0.12", 160.0, 62.0),
+                ]),
+                [["Lead", "0.21 ±", beside], ["Zinc", "1.35", "0.12"]]
+            );
+        }
         assert_eq!(
             read(&[
-                ("0.174 ±", 100.0, 50.0),
-                ("0.033", 160.0, 50.0),
-                ("1.61", 100.0, 62.0),
-                ("0.16", 160.0, 62.0),
+                ("5.12 ±", 100.0, 50.0),
+                ("14.7", 100.0, 62.0),
+                ("±", 140.0, 62.0),
+                ("0.6", 160.0, 62.0),
             ]),
-            [["0.174 ±", "0.033"], ["1.61", "0.16"]]
+            [vec!["5.12 ±"], vec!["14.7", "±", "0.6"]]
+        );
+        // A row with a label of its own, and no deviation beside its value.
+        assert_eq!(
+            read(&[
+                ("Lead", 20.0, 50.0),
+                ("0.21 ±", 100.0, 50.0),
+                ("Zinc", 20.0, 62.0),
+                ("1.35", 100.0, 62.0),
+            ])
+            .len(),
+            2
+        );
+        // A label that wraps too, the row's other values centred beside it.
+        assert_eq!(
+            read(&[
+                ("Vitamin", 20.0, 50.0),
+                ("5200 ±", 200.0, 50.0),
+                ("5080", 120.0, 56.0),
+                ("tablets", 20.0, 62.0),
+                ("310", 205.0, 62.0),
+            ]),
+            [vec!["Vitamin"], vec!["5080", "5200 ± 310"], vec!["tablets"]]
+        );
+        // A label and its value in one chunk: a number under the label is
+        // not under the value.
+        assert_eq!(
+            read(&[("Row1 99.7 ±", 20.0, 50.0), ("2", 24.0, 62.0)]).len(),
+            2
         );
         assert_eq!(
-            read(&[
-                ("4.93 ±", 100.0, 50.0),
-                ("16.4", 100.0, 62.0),
-                ("±", 140.0, 62.0),
-                ("0.8", 160.0, 62.0),
-            ]),
-            [vec!["4.93 ±"], vec!["16.4", "±", "0.8"]]
+            read(&[("Row1 99.7 ±", 20.0, 50.0), ("1.3", 57.0, 62.0)]),
+            [["Row1 99.7 ± 1.3"]]
+        );
+    }
+
+    #[test]
+    fn a_cut_value_is_joined_in_its_own_table_only() {
+        // A table in the page's left column, prose in the right one, its
+        // lines between the table's and level with them.
+        let mut gl = Vec::new();
+        for (i, label) in ["Surface", "Core", "Edge"].into_iter().enumerate() {
+            let y = 50.0 + 30.0 * i as f64;
+            gl.extend(set_sized(label, 20.0, y, 10.0));
+            gl.extend(set_sized("12.5", 80.0, y, 10.0));
+            for x in [130.0, 190.0] {
+                gl.extend(set_sized(&format!("{i}.5 ±"), x, y, 10.0));
+                gl.extend(set_sized("0.3", x, y + 12.0, 10.0));
+            }
+            gl.extend(set_sized("the samples were", 320.0, y + 6.0, 10.0));
+            gl.extend(set_sized("kept 12 days", 320.0, y + 12.0, 10.0));
+        }
+        let region = BBox {
+            x0: 15.0,
+            y0: 40.0,
+            x1: 240.0,
+            y1: 125.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].rows(), 3, "{grids:?}");
+        assert_eq!(
+            grids[0].cell_texts(&gl),
+            [
+                "Surface",
+                "12.5",
+                "0.5 ± 0.3",
+                "0.5 ± 0.3",
+                "Core",
+                "12.5",
+                "1.5 ± 0.3",
+                "1.5 ± 0.3",
+                "Edge",
+                "12.5",
+                "2.5 ± 0.3",
+                "2.5 ± 0.3"
+            ]
         );
     }
 
