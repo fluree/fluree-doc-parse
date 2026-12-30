@@ -1583,7 +1583,9 @@ fn is_deviation(c: &Chunk) -> bool {
 /// the two lines read as a row of its own. `None` where no value is cut so.
 ///
 /// The deviation is the next chunk down within the value's extent, on the
-/// next line of the cell ([`NEXT_LINE`]). The value goes on the row's own
+/// next line of the cell ([`NEXT_LINE`]). It is none where the value has its
+/// deviation beside it, in a column of its own (`0.174 ± | 0.033`), nor where
+/// a `±` follows it: that is the next row's value. The value goes on the row's own
 /// line: one set between the two, as a label centred on its row is
 /// (`99.7 ±` over `1 | 100.7 ± 1.3` over `1.3`), else the line it starts on.
 fn join_deviations(all: &[Line], region: &BBox) -> Option<Vec<Line>> {
@@ -1594,17 +1596,24 @@ fn join_deviations(all: &[Line], region: &BBox) -> Option<Vec<Line>> {
         if !within(&all[i]) {
             continue;
         }
-        for c in all[i].chunks.iter().filter(|c| wants_deviation(c)) {
+        for (n, c) in all[i].chunks.iter().enumerate() {
+            let beside = all[i].chunks.get(n + 1);
+            if !wants_deviation(c) || beside.is_some_and(is_deviation) {
+                continue;
+            }
             let Some((j, d)) = all[i + 1..]
                 .iter()
                 .enumerate()
                 .take_while(|(_, l)| l.base - all[i].base <= all[i].fs * NEXT_LINE)
-                .find_map(|(n, l)| Some((i + 1 + n, l.chunks.iter().find(|d| over(c, d))?)))
+                .find_map(|(n, l)| Some((i + 1 + n, l.chunks.iter().position(|d| over(c, d))?)))
             else {
                 continue;
             };
+            let after = all[j].chunks.get(d + 1);
+            let d = &all[j].chunks[d];
             let centre = (d.x0 + d.x1) / 2.0;
-            if !is_deviation(d) || centre < c.x0 || centre > c.x1 {
+            let valued = after.is_some_and(|a| a.text.trim_start().starts_with('±'));
+            if !is_deviation(d) || valued || centre < c.x0 || centre > c.x1 {
                 continue;
             }
             let mut whole = c.clone();
@@ -1634,6 +1643,9 @@ fn join_deviations(all: &[Line], region: &BBox) -> Option<Vec<Line>> {
     lines
 }
 
+/// [`read`] or [`read_ruled_stack`], the values cut at their `±` read whole
+/// ([`join_deviations`]) in a region that reads as a table as it stands. One
+/// that does not is left for the page's other readers.
 fn read_beside(
     all: &[Line],
     rules: &[Rule],
@@ -1641,8 +1653,23 @@ fn read_beside(
     page: usize,
     own_rules: bool,
 ) -> Vec<Grid> {
-    let joined = join_deviations(all, &region);
-    let all = joined.as_deref().unwrap_or(all);
+    let grids = read_lines(all, rules, region, page, own_rules);
+    if grids.is_empty() {
+        return grids;
+    }
+    join_deviations(all, &region)
+        .map(|whole| read_lines(&whole, rules, region, page, own_rules))
+        .filter(|g| !g.is_empty())
+        .unwrap_or(grids)
+}
+
+fn read_lines(
+    all: &[Line],
+    rules: &[Rule],
+    region: BBox,
+    page: usize,
+    own_rules: bool,
+) -> Vec<Grid> {
     let fs = all
         .iter()
         .filter(|l| l.base >= region.y0 && l.y0 <= region.y1)
@@ -8725,6 +8752,26 @@ mod tests {
         ] {
             assert_eq!(read(&[("99.7 ±", 100.0, 50.0), (text, x, y)]).len(), 2);
         }
+        // Values, signs and deviations in columns of their own: the number
+        // under a value is the next row's.
+        assert_eq!(
+            read(&[
+                ("0.174 ±", 100.0, 50.0),
+                ("0.033", 160.0, 50.0),
+                ("1.61", 100.0, 62.0),
+                ("0.16", 160.0, 62.0),
+            ]),
+            [["0.174 ±", "0.033"], ["1.61", "0.16"]]
+        );
+        assert_eq!(
+            read(&[
+                ("4.93 ±", 100.0, 50.0),
+                ("16.4", 100.0, 62.0),
+                ("±", 140.0, 62.0),
+                ("0.8", 160.0, 62.0),
+            ]),
+            [vec!["4.93 ±"], vec!["16.4", "±", "0.8"]]
+        );
     }
 
     #[test]
