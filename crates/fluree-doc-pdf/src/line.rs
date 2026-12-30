@@ -2224,10 +2224,12 @@ fn adaptive_space_ratio(glyphs: &[Glyph], groups: &[(Vec<usize>, i32, bool)]) ->
 /// The run of raised, smaller glyphs that `idxs[k]` begins, as text, where
 /// it follows a glyph of the line's own size: a superscript, which may be a
 /// note's mark. With it, the first character after the run that is not
-/// whitespace. `None` mid-run, and on a vertical line.
+/// whitespace. `None` mid-run, and on a vertical line. `word` is where the
+/// word it follows begins in `idxs`.
 fn raised_mark(
     glyphs: &[Glyph],
     idxs: &[usize],
+    word: usize,
     k: usize,
     adv: Advance,
     degrees: &[usize],
@@ -2266,7 +2268,10 @@ fn raised_mark(
     // A word that holds a script of its own is a formula's term (`cₚhᵖ`),
     // and what is raised after it is an index or a power. A degree read
     // already is no script: `20°C/min→250°C` sets its second like its first.
-    let word = idxs[..k]
+    // The word begins where the line's reading parted it from the last one,
+    // since a PDF that draws no spaces, as TeX's do, has no blank to end it:
+    // `4.52 × 10⁶ to 4.66 × 10⁶` is no one word.
+    let word = idxs[word..k]
         .iter()
         .rev()
         .take_while(|&&i| glyphs[i].bbox.is_some() && !glyphs[i].text.trim().is_empty());
@@ -2926,6 +2931,8 @@ fn build_line_parted(
     let mut fraction: Option<usize> = None;
     // The glyphs read as degree signs so far.
     let mut degrees: Vec<usize> = Vec::new();
+    // Where the word being read begins.
+    let mut word = 0;
     let mut words: Vec<Word> = Vec::new();
     // A drop cap at the head of the line ([`drop_caps`]) is its first
     // word's first letter, set apart from the rest by the cap's indent
@@ -3075,10 +3082,13 @@ fn build_line_parted(
                 // space, a raised mark is read only as a degree before its
                 // unit, the space kept as printed: `75 °F`.
                 let spaced = text.ends_with(' ');
+                if spaced {
+                    word = k;
+                }
                 let raised = if in_fraction {
                     None
                 } else {
-                    raised_mark(glyphs, idxs, k, adv, &degrees).filter(|(m, next)| {
+                    raised_mark(glyphs, idxs, word, k, adv, &degrees).filter(|(m, next)| {
                         !spaced
                             || (matches!(next, Some('C' | 'F'))
                                 && marks::degree(text.trim_end(), m, *next))
@@ -5133,6 +5143,34 @@ mod tests {
         let mut v = word("0", 0.0, true);
         v.extend(word("C", 3.0, false));
         assert_eq!(assemble(&v)[0].text, "°C");
+    }
+
+    #[test]
+    fn every_power_on_a_line_with_no_drawn_spaces_keeps_its_place() {
+        // The words stand apart by gaps alone, as TeX sets them.
+        let set = |parts: &[(&str, bool)]| {
+            let (mut v, mut x) = (Vec::new(), 0.0);
+            for &(text, raised) in parts {
+                match text {
+                    " " => x += 3.0,
+                    _ => {
+                        v.extend(word(text, x, raised));
+                        x += text.len() as f64 * if raised { 3.0 } else { 5.0 };
+                    }
+                }
+            }
+            assemble(&v)[0].text.clone()
+        };
+        let six = [("10", false), ("6", true)];
+        let mut parts = vec![("Between", false), (" ", false)];
+        parts.extend(six);
+        parts.extend([(" ", false), ("and", false), (" ", false)]);
+        parts.extend(six);
+        assert_eq!(set(&parts), "Between 10⁶ and 10⁶");
+        // Within one word, what is raised after a script is still a
+        // formula's index.
+        let term = [("(a", false), ("2", true), ("b)", false), ("3", true)];
+        assert_eq!(set(&term), "(a2b)3");
     }
 
     #[test]

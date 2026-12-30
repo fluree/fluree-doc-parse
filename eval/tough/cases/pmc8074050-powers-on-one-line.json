@@ -1,0 +1,25 @@
+{
+  "document": {
+    "file": "pmc8074050.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC8074050.1/PMC8074050.1.pdf",
+    "sha256": "0cbf820134513f29209d1fed03a9b40b9d87d53937fff29caf94da4f4b30966b",
+    "about": "A paper on viral vectors (open access) giving titers as ranges of powers of ten in its abstract."
+  },
+  "notes": [
+    "2026-12-30: #735. The PDF draws no spaces, so the first power on a line was taken for a script inside the same word as every later one, and only it was raised."
+  ],
+  "checks": [
+    {
+      "id": "range",
+      "found": "2026-12-30",
+      "issue": "`3.4 × 10¹¹–7 × 10¹³` read `3.4 × 1011–7 × 1013`.",
+      "text": "3.4 × 10¹¹–7 × 10¹³"
+    },
+    {
+      "id": "none-flat",
+      "found": "2026-12-30",
+      "issue": "Powers read as `1013`.",
+      "no_text": "× 1013"
+    }
+  ]
+}
