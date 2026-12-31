@@ -415,6 +415,30 @@ mod tests {
     }
 
     #[test]
+    fn a_wordperfect_font_is_read_by_its_set_once() {
+        // A ToUnicode map that gives the codes as ASCII, or as the quote
+        // they are typed with, under the fonts' long and shortened names.
+        let math: &[(u8, &str)] = &[(34, "quotedbl"), (72, "H")];
+        let ascii = |c: u8| c as char;
+        for name in ["WPMathA", "ABCDEF+WPMTHA"] {
+            assert_eq!(read(name, math, "\"H", Some(&ascii)), "±×");
+        }
+        // The code of `≤`, whatever its glyph's shape: a square is what a
+        // `#` that is really a `×` looks like.
+        let le: &[(u8, &str)] = &[(35, "numbersign")];
+        assert_eq!(read("ABCDEF+WPMTHA", le, "#", Some(&ascii)), "≤");
+        let greek: &[(u8, &str)] = &[(34, "quotedbl"), (36, "dollar")];
+        let quoted = |c: u8| if c == 34 { '\u{201C}' } else { c as char };
+        assert_eq!(read("ABCDEF+WPGRCY", greek, "\"$", Some(&quoted)), "αβ");
+        // No map, and names that say nothing: the code's character is final.
+        // `&` is the set's `/`, whose own code would read `≡`.
+        let unnamed: &[(u8, &str)] = &[(38, "g38"), (47, "g47")];
+        assert_eq!(read("ABCDEF+WPMTHA", unnamed, "&/", None), "/≡");
+        // A text font's stay as they are.
+        assert_eq!(read("ABCDEF+Text", math, "\"H", Some(&ascii)), "\"H");
+    }
+
+    #[test]
     fn other_fonts_and_maps_stand() {
         let ascii = |c: u8| if c < 32 { '\u{FFFD}' } else { c as char };
         // Not a TeX font by its name.
