@@ -3272,6 +3272,99 @@ fn with_stub_of_own_lines(cols: Vec<(f64, f64)>, body: &[&Line]) -> Vec<(f64, f6
     std::iter::once((a, b)).chain(cols).collect()
 }
 
+/// Whether `b` ends the interval `a` opens, its two ends drawn apart on one
+/// line: `(0.681,` and `0.741)`.
+fn closes(a: &Chunk, b: &Chunk) -> bool {
+    let (a, b) = (a.text.trim(), b.text.trim());
+    a.starts_with(['(', '['])
+        && a.ends_with([',', ';', '–', '-', '−'])
+        && b.ends_with([')', ']'])
+        && !b.contains(['(', '['])
+}
+
+/// The columns, with those two columns share parted: columns set in pairs
+/// under a group's name (`A | B` under each dose), over rows that give one
+/// value for the pair, centred on it (a mean, its interval). Where such
+/// rows are many, their values ink the gutter inside every pair, and the
+/// rows' stripes ([`columns`]) take the two columns for one.
+///
+/// A column is two where the header's last line sets two labels over it,
+/// two rows or more set two figures in it, all of them clear of one gutter,
+/// and every other row sets one value there, on a side of the gutter or
+/// centred on the pair. Returns the columns and the first of each pair
+/// parted.
+fn part_pairs(
+    cols: Vec<(f64, f64)>,
+    head: &[&Line],
+    body: &[&Line],
+) -> (Vec<(f64, f64)>, Vec<usize>) {
+    let Some(names) = head.last() else {
+        return (cols, Vec::new());
+    };
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut pairs = Vec::new();
+    for (k, &(a, b)) in cols.iter().enumerate() {
+        // The values a line sets in the column, an interval's two ends one.
+        let inside = |l: &&Line| -> Vec<Chunk> {
+            let mut held: Vec<Chunk> = Vec::new();
+            for c in l.chunks.iter().filter(|c| column_of(&cols, c) == Some(k)) {
+                match held.last_mut() {
+                    Some(p) if closes(p, c) => {
+                        p.text = format!("{} {}", p.text, c.text);
+                        p.x1 = c.x1;
+                    }
+                    _ => held.push(c.clone()),
+                }
+            }
+            held
+        };
+        let parted = || -> Option<[(f64, f64); 2]> {
+            if k == 0 {
+                return None;
+            }
+            let labels = inside(names);
+            let [la, lb] = &labels[..] else {
+                return None;
+            };
+            let rows: Vec<Vec<Chunk>> = body.iter().map(inside).collect();
+            let two: Vec<&Vec<Chunk>> = rows.iter().filter(|r| r.len() == 2).collect();
+            if two.len() < 2
+                || rows.iter().any(|r| r.len() > 2)
+                || two.iter().any(|r| r.iter().any(|c| !is_figure(&c.text)))
+            {
+                return None;
+            }
+            let side = |i: usize| {
+                two.iter()
+                    .map(|r| &r[i])
+                    .fold((f64::MAX, f64::MIN), |s, c| (s.0.min(c.x0), s.1.max(c.x1)))
+            };
+            let (left, right) = (side(0), side(1));
+            let fs = names.fs.max(1.0);
+            let mid = |c: &Chunk| (c.x0 + c.x1) / 2.0;
+            let over = |c: &Chunk, s: (f64, f64)| mid(c) >= s.0 && mid(c) <= s.1;
+            let centred =
+                |c: &Chunk| (mid(c) - (left.0 + right.1) / 2.0).abs() <= (right.1 - left.0) / 10.0;
+            (right.0 - left.1 >= fs * 0.3
+                && over(la, left)
+                && over(lb, right)
+                && rows
+                    .iter()
+                    .filter(|r| r.len() == 1)
+                    .all(|r| r[0].x1 <= right.0 || r[0].x0 >= left.1 || centred(&r[0])))
+            .then_some([(a.min(left.0), left.1), (right.0, b.max(right.1))])
+        };
+        match parted() {
+            Some(two) => {
+                pairs.push(out.len());
+                out.extend(two);
+            }
+            None => out.push((a, b)),
+        }
+    }
+    (out, pairs)
+}
+
 fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Option<Grid> {
     let fs = lines.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
     // The header ends above the first line of figures past the label column.
@@ -3434,7 +3527,14 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     if cols.len() < 2 {
         return None;
     }
-    let cols = with_stub_of_own_lines(cols, &body);
+    let (cols, pairs) = part_pairs(cols, &head, &body);
+    let stubbed = with_stub_of_own_lines(cols.clone(), &body);
+    let added = stubbed.len() - cols.len();
+    let pairs: Vec<(f64, f64)> = pairs
+        .iter()
+        .map(|&k| (stubbed[k + added].1, stubbed[k + 1 + added].0))
+        .collect();
+    let cols = stubbed;
     // The first row of figures labelled by the lines over it: nothing of
     // its own in the stub, and the label's lines set close over it
     // ([`labels_row_below`]). Those lines are the row's, not the header's,
@@ -4688,11 +4788,29 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     // Each chunk's glyphs into its cell: a header label across columns into
     // the first it names, a section label into the first column.
     let mut cells: Vec<Vec<usize>> = vec![Vec::new(); all_rows.len() * ncols];
+    // One value for a pair of columns ([`part_pairs`]), set across the
+    // gutter between them, is a cell of both.
+    let over_pair = |l: &Line, i: usize| {
+        let c = &l.chunks[i];
+        let (mut x0, mut x1) = (c.x0, c.x1);
+        if let Some(n) = l.chunks.get(i + 1).filter(|n| closes(c, n)) {
+            x1 = n.x1;
+        }
+        if let Some(p) = i.checked_sub(1).map(|j| &l.chunks[j]) {
+            if closes(p, c) {
+                x0 = p.x0;
+            }
+        }
+        pairs
+            .iter()
+            .find(|&&(a, b)| x0 < b && x1 > a && (x0 + x1) / 2.0 > a && (x0 + x1) / 2.0 < b)
+            .and_then(|&(a, _)| cols.iter().rposition(|col| col.0 < a))
+    };
     for (r, ls) in all_rows.iter().enumerate() {
         let section = sub_headers.contains(&r);
         for l in ls {
             let mut prev: Option<(usize, &Chunk)> = None;
-            for c in &l.chunks {
+            for (i, c) in l.chunks.iter().enumerate() {
                 let k = if section {
                     0
                 } else if r < header_rows {
@@ -4702,6 +4820,11 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
                     } else {
                         column_of(&cols, c).unwrap_or(0)
                     }
+                } else if let Some(k) = over_pair(l, i) {
+                    if !spans.contains(&(r, k, k + 2)) {
+                        spans.push((r, k, k + 2));
+                    }
+                    k
                 } else {
                     column_of(&cols, c).unwrap_or(0)
                 };
@@ -6116,6 +6239,90 @@ mod tests {
             "{:?}",
             lay.downs
         );
+    }
+
+    /// Two doses, two runs each (`A | B`), and under the rounds four rows
+    /// that give one value for a dose, centred on its pair.
+    fn paired_runs(labels: [&str; 4]) -> Vec<Grid> {
+        let mut gl = Vec::new();
+        let mut row = |y: f64, cells: &[(&str, f64)]| {
+            for (t, x) in cells {
+                gl.extend(set(t, *x, y));
+            }
+        };
+        let [a, b, c, d] = labels;
+        row(
+            40.0,
+            &[
+                ("Round", 20.0),
+                (a, 130.0),
+                (b, 180.0),
+                (c, 260.0),
+                (d, 310.0),
+            ],
+        );
+        for (i, r) in ["1", "2", "3"].iter().enumerate() {
+            let y = 56.0 + 16.0 * i as f64;
+            row(
+                y,
+                &[
+                    (r, 20.0),
+                    ("0.61", 124.0),
+                    ("0.58", 174.0),
+                    ("1.13", 254.0),
+                    ("1.09", 304.0),
+                ],
+            );
+        }
+        for (i, l) in ["Mean", "Median", "Slope", "Bias"].iter().enumerate() {
+            let y = 104.0 + 16.0 * i as f64;
+            row(y, &[(l, 20.0), ("0.595", 146.0), ("1.110", 276.0)]);
+        }
+        row(
+            168.0,
+            &[
+                ("Range", 20.0),
+                ("(0.57,", 126.0),
+                ("0.62)", 164.0),
+                ("(1.08,", 256.0),
+                ("1.14)", 294.0),
+            ],
+        );
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 340.0,
+            y1: 175.0,
+        };
+        read(&lines(&gl), &[], region, 0)
+    }
+
+    #[test]
+    fn columns_in_pairs_stay_apart_over_values_centred_on_each_pair() {
+        let grids = paired_runs(["A", "B", "A", "B"]);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let g = &grids[0];
+        assert_eq!(g.cols(), 5, "{:?}", g.xs);
+        let lay = g.layout.as_deref().expect("read from its text");
+        // Each round's figures, a cell of its own each; a summary row's two
+        // values over a pair each, the interval's two ends one value.
+        for r in 1..4 {
+            assert!(lay.spans.iter().all(|s| s.0 != r), "{:?}", lay.spans);
+            assert!((0..5).all(|c| !lay.cells[r * 5 + c].is_empty()));
+        }
+        for r in 4..g.rows() {
+            assert!(lay.spans.contains(&(r, 1, 3)), "{r} {:?}", lay.spans);
+            assert!(lay.spans.contains(&(r, 3, 5)), "{r} {:?}", lay.spans);
+            assert!(lay.cells[r * 5 + 2].is_empty() && lay.cells[r * 5 + 4].is_empty());
+        }
+    }
+
+    #[test]
+    fn a_column_the_header_names_once_is_not_parted() {
+        // The same rows under one label a dose: a value and its error.
+        let grids = paired_runs(["A", "", "B", ""]);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].cols(), 3, "{:?}", grids[0].xs);
     }
 
     #[test]
