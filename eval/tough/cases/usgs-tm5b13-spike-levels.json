@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "usgs-tm5b13.pdf",
+    "url": "https://pubs.usgs.gov/tm/05/b13/tm5b13.pdf",
+    "sha256": "52dfce95f32953ebfa8d7f1af27b0bc4f8ffae16918bba0ceb01af066be8d594",
+    "about": "USGS Techniques and Methods 5-B13 (doi:10.3133/tm5B13). Its recovery tables name eight columns by spike level, `L1 (2.1)` to `L8 (1,033)`, under one label."
+  },
+  "notes": [
+    "2026-12-30: #738, another publisher's. The levels hold more digits than letters, and were the first row."
+  ],
+  "checks": [
+    {
+      "id": "level-2",
+      "found": "2026-12-30",
+      "issue": "The value had no spike level in its column's name.",
+      "cell": {
+        "value": "126.9 (31.5)",
+        "column": "Spike level (nominal concentration [ng/L]) / L2 (10.3)",
+        "row": "PFBA"
+      }
+    }
+  ]
+}
