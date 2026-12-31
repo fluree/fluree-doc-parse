@@ -540,7 +540,24 @@ fn centred_row(glyphs: &[Glyph], ls: &[&Line], lo: f64, hi: f64) -> Option<Line>
     type Cell<'a> = Vec<(f64, Vec<&'a Chunk>)>;
     let mut cells: Vec<(f64, Cell)> = Vec::new();
     for (base, c) in pieces {
-        if !cells.last().is_some_and(|(x1, _)| c.x0 < *x1) {
+        // A sign drawn apart from the number before it on its line (`61.20 –`)
+        // is of that number's cell.
+        let sign = || {
+            c.text
+                .trim()
+                .chars()
+                .all(|ch| matches!(ch, '-' | '–' | '−' | '±' | '=' | '+'))
+        };
+        let carries_on = cells.last().is_some_and(|(x1, held)| {
+            c.x0 < *x1
+                || (sign()
+                    && c.x0 - *x1 < fs
+                    && held.iter().any(|(b, line)| {
+                        (b - base).abs() <= fs * 0.3
+                            && line.iter().any(|p| p.x1 < c.x0 && is_figure(&p.text))
+                    }))
+        });
+        if !carries_on {
             cells.push((c.x1, Vec::new()));
         }
         let (x1, held) = cells.last_mut()?;
