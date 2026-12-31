@@ -527,6 +527,7 @@
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
   in a PDF table, a value wrapped at its `±` is one cell of its row (#743);
+  two figures set close in columns no line parts are two cells (#745);
   WordPerfect's symbol fonts are read under their shortened names (#741);
   a PDF table's lower heading row whose names hold digits or a `%` (`Day 0`,
   `U11`, `% RSD`) is a heading and no longer the first row (#744).
