@@ -73,6 +73,11 @@ const NEXT_LINE: f64 = 1.6;
 /// Vertical gap between consecutive lines, in font sizes, that ends a table.
 const MAX_ROW_GAP: f64 = 2.6;
 
+/// Widest space, in font sizes, between two words of one heading, where the
+/// line was cut between them for the columns under it: a word space and the
+/// letters' own side bearings.
+const LABEL_SPACE: f64 = 0.7;
+
 /// Share of the table's width a rule must run across to set off a band of
 /// its rows: a section's rule, not a column group's.
 const BAND_RULE_SPAN: f64 = 0.6;
@@ -186,7 +191,8 @@ fn is_figure(text: &str) -> bool {
     // An amount with its ISO currency code: `GBP 3.29`, `3.29 EUR`.
     let t = text.trim();
     let code = |w: &str| w.len() == 3 && w.chars().all(|c| c.is_ascii_uppercase());
-    if let Some((a, b)) = t.split_once(' ') {
+    // A percent sign alone is no amount: `% RSD` names a column.
+    if let Some((a, b)) = t.split_once(' ').filter(|(a, _)| *a != "%") {
         if (code(a) && !b.contains(' ') && is_figure(b))
             || (code(b) && !a.contains(' ') && is_figure(a))
         {
@@ -2292,7 +2298,12 @@ fn read_lines(
                 .iter()
                 .filter(|&&y| y > above.base && y < cur.y0 + 1.0)
                 .count();
-            if crossed + between >= 2 && !framed_at(first - 1) {
+            // A table ruled round each cell has a rule under the columns'
+            // names and one under their groups.
+            if crossed + between >= 2
+                && !framed_at(first - 1)
+                && !groups_named(&cols0, above, cur).is_some()
+            {
                 break;
             }
             // A stub's head beside the columns' own heads may run to a
@@ -2449,13 +2460,15 @@ fn read_lines(
                         .is_some_and(|s| above.chunks[0].x1 > s.0 && above.chunks[0].x0 < s.1)
                     && fills_gap(&above.chunks[0])
                     && (heads_over(above) || straddles(above));
-            if header_named && !(banner || wrapped || fills_gaps) {
+            if header_named
+                && !(banner || wrapped || fills_gaps || groups_named(&cols0, above, cur).is_some())
+            {
                 break;
             }
-            if value_row(above) {
+            if value_row(above) && groups_named(&cols0, above, cur).is_none() {
                 header_seen = 0;
                 header_named = false;
-            } else if header {
+            } else if header || groups_named(&cols0, above, cur).is_some() {
                 header_seen += 1;
                 if !wraps_onto(above, cur) {
                     levels += 1;
@@ -3088,6 +3101,32 @@ fn is_unit_head(t: &str) -> bool {
         .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether text names a share by its symbol: `% RSD`, `% GDP`.
+fn names_a_share(t: &str) -> bool {
+    t.trim()
+        .strip_prefix("% ")
+        .is_some_and(|w| w.trim().len() == 3 && w.trim().chars().all(|c| c.is_ascii_uppercase()))
+}
+
+/// Whether text names a column rather than giving a value in it: it opens on
+/// a letter (`Day 0`, `U11`, `T1 (*)`), or is a unit or a count of what the
+/// column gives (`% RSD`, `(%)`, `95% CI`, `n = 59`), or a year. A value opens
+/// on its figure, whatever unit follows it; a code for no value (`ND`), a
+/// currency's before its amount (`GBP 3.29`) and an equation (`y = 5.2x`)
+/// are values too.
+fn names_a_column(t: &str) -> bool {
+    let t = t.trim();
+    if is_year(t) || is_sample_size(t) || is_unit_head(t) || is_unit_in_parens(t) {
+        return true;
+    }
+    let opens = t.trim_start_matches(['(', '%', ' ']);
+    let bare = !t.chars().any(|c| c.is_ascii_digit());
+    let amount = t.split_once(' ').is_some_and(|(code, rest)| {
+        code.len() == 3 && code.chars().all(|c| c.is_ascii_uppercase()) && is_figure(rest)
+    });
+    opens.starts_with(char::is_alphabetic) && !t.contains('=') && !amount && !(bare && is_figure(t))
+}
+
 /// A unit set in parentheses (`(µg/L)`, `(m s−1)`): no figure's value but
 /// the symbol of what a column's figures count. In its parentheses alone,
 /// two letters or more (a value's letter or a note's, `(F1)`, `(2b)`, is no
@@ -3120,6 +3159,171 @@ fn in_words(c: &Chunk) -> bool {
     c.text
         .split(|ch: char| !ch.is_alphabetic())
         .any(|w| w.chars().count() >= 3)
+}
+
+/// The columns each label of the line `l` names, where they are groups of the
+/// columns `names` names: two labels or more, words less than a space apart
+/// read as one, over as many runs of the columns past the stub, each centred
+/// on its run, where the columns' names repeat from run to run (`Microwave |
+/// Soxhlet` over `µg/kg | % RSD | µg/kg | % RSD`), a size after them aside
+/// (`All (N = 1229)` and `All (N = 344)`).
+fn groups_named(cols: &[(f64, f64)], l: &Line, names: &Line) -> Option<Vec<(Chunk, f64, f64)>> {
+    let mut labels: Vec<Chunk> = Vec::new();
+    for c in &l.chunks {
+        match labels.last_mut() {
+            Some(p) if c.x0 - p.x1 <= l.fs * LABEL_SPACE => join_label(p, c),
+            _ => labels.push(c.clone()),
+        }
+    }
+    let (n, past) = (labels.len(), cols.len().saturating_sub(1));
+    if n < 2 || past < 2 * n || past % n != 0 {
+        return None;
+    }
+    let run = past / n;
+    let name = |k: usize| {
+        names
+            .chunks
+            .iter()
+            .find(|c| column_of(cols, c) == Some(k))
+            .map(|c| match c.text.split_once('(') {
+                Some((t, _)) if !t.trim().is_empty() => t.trim(),
+                _ => c.text.trim(),
+            })
+    };
+    let words = l
+        .chunks
+        .iter()
+        .all(|c| !is_figure(&c.text) || is_sample_size(&c.text));
+    let repeat = (1..=past)
+        .all(|k| name(k).is_some_and(|t| !is_figure(t)) && (k <= run || name(k) == name(k - run)));
+    if !words || !repeat {
+        return None;
+    }
+    labels
+        .into_iter()
+        .enumerate()
+        .map(|(g, c)| {
+            let (x0, x1) = (cols[1 + g * run].0, cols[(g + 1) * run].1);
+            let off = ((c.x0 + c.x1) - (x0 + x1)).abs() / 2.0;
+            (off <= (x1 - x0) * 0.15).then_some((c, x0, x1))
+        })
+        .collect()
+}
+
+/// A label with the next piece of it read on: `c`, after or under `p`.
+fn join_label(p: &mut Chunk, c: &Chunk) {
+    p.text = format!("{} {}", p.text.trim_end(), c.text.trim_start());
+    p.glyphs.extend(&c.glyphs);
+    p.words.extend(c.words.iter().cloned());
+    p.trailing.clone_from(&c.trailing);
+    p.x0 = p.x0.min(c.x0);
+    p.x1 = p.x1.max(c.x1);
+    p.y0 = p.y0.min(c.y0);
+    p.y1 = p.y1.max(c.y1);
+    p.reach = p.reach.max(c.reach);
+}
+
+/// The header's lines with each group's label over the groups' own rule read
+/// as one: a rule under every column but the stub, two lines or more over it
+/// and the columns' names under it (`Actual Concentration | Mean ± SD%` over
+/// `(100 mg/10 mL) | Remaining`, over the rule, over `Day 0 | Day 5`). The
+/// labels go on the last of their lines. Where a label stands over two of the
+/// next line's, the lines are levels of their own and stay.
+fn groups_over_rule(cols: &[(f64, f64)], head: Vec<Line>, rules: &[Rule]) -> Vec<Line> {
+    let (Some(last), true) = (head.last(), cols.len() > 2) else {
+        return head;
+    };
+    let rule = rules
+        .iter()
+        .filter(|r| {
+            r.orientation == Orientation::Horizontal
+                && r.bbox.x0 > cols[0].0 + last.fs
+                && r.bbox.x0 <= cols[1].0 + last.fs
+                && r.bbox.x1 >= cols[cols.len() - 1].1 - last.fs
+                && r.axis_pos() < last.y0 + 1.0
+        })
+        .map(|r| r.axis_pos())
+        .reduce(f64::max);
+    let Some(rule) = rule else {
+        return head;
+    };
+    let n = head.iter().take_while(|l| l.base < rule).count();
+    let past = |c: &Chunk| column_of(cols, c) != Some(0);
+    let over: Vec<usize> = (0..n)
+        .filter(|&i| head[i].chunks.iter().any(past))
+        .collect();
+    if over.len() < 2 || n + 1 != head.len() {
+        return head;
+    }
+    let mut labels: Vec<(usize, Chunk)> = Vec::new();
+    for &i in &over {
+        let mut line: Vec<Chunk> = Vec::new();
+        for c in head[i].chunks.iter().filter(|c| past(c)) {
+            match line.last_mut() {
+                Some(p) if c.x0 - p.x1 <= head[i].fs * LABEL_SPACE => join_label(p, c),
+                _ => line.push(c.clone()),
+            }
+        }
+        for c in line {
+            let mut met = labels
+                .iter_mut()
+                .filter(|(_, p)| p.x0 < c.x1 && c.x0 < p.x1);
+            match (met.next(), met.next()) {
+                (None, _) => labels.push((i, c)),
+                (Some((at, p)), None) if *at < i => {
+                    join_label(p, &c);
+                    *at = i;
+                }
+                _ => return head,
+            }
+        }
+    }
+    let mut out = head.clone();
+    for &i in &over {
+        out[i].chunks.retain(|c| !past(c));
+    }
+    let row = over[over.len() - 1];
+    out[row].chunks.extend(labels.into_iter().map(|(_, c)| c));
+    out[row].chunks.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let l = &mut out[row];
+    l.y0 = l.chunks.iter().map(|c| c.y0).fold(l.y0, f64::min);
+    out.retain(|l| !l.chunks.is_empty());
+    out
+}
+
+/// A header's line with the pieces of each group's label read as one: words
+/// a space apart over one rule of the group's own, which runs under two
+/// columns or more and not the whole table (`Continence at` and `3 months
+/// (n=204)`, cut where the columns under them part).
+fn joined_over_rules(cols: &[(f64, f64)], l: &Line, rules: &[Rule]) -> Line {
+    let over = |c: &Chunk| {
+        let mid = (c.x0 + c.x1) / 2.0;
+        rules
+            .iter()
+            .filter(|r| r.orientation == Orientation::Horizontal)
+            .filter(|r| r.bbox.y0 >= l.base - l.fs * 0.2 && r.bbox.y0 <= l.base + l.fs * 0.8)
+            .find(|r| {
+                let under = cols
+                    .iter()
+                    .filter(|k| (k.0 + k.1) / 2.0 > r.bbox.x0 && (k.0 + k.1) / 2.0 < r.bbox.x1)
+                    .count();
+                r.bbox.x0 <= mid && r.bbox.x1 >= mid && (2..cols.len() - 1).contains(&under)
+            })
+            .map(|r| (r.bbox.x0, r.bbox.x1))
+    };
+    let mut out: Line = l.clone();
+    out.chunks.clear();
+    for c in &l.chunks {
+        match out.chunks.last_mut() {
+            Some(p)
+                if c.x0 - p.x1 <= l.fs * LABEL_SPACE && over(c).is_some() && over(p) == over(c) =>
+            {
+                join_label(p, c);
+            }
+            _ => out.chunks.push(c.clone()),
+        }
+    }
+    out
 }
 
 /// Rows, header and bands from the table's lines.
@@ -3375,7 +3579,9 @@ fn part_pairs(
 fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Option<Grid> {
     let fs = lines.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
     // The header ends above the first line of figures past the label column.
-    let first_body = {
+    // `named`: the lines from there on that name the columns all the same.
+    // `voters`: those with the lines of units among them.
+    let (first_body, named, voters) = {
         let cols = columns(&lines, x0, x1);
         let first = lines.iter().position(|l| has_figures(&cols, l))?;
         // Lines of the columns' sample sizes (`(n=735) | (n=640)`) under
@@ -3427,17 +3633,92 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
                     .iter()
                     .any(|c| is_figure(&c.text) && is_unit_in_parens(&c.text))
         };
+        // So is a line of the columns' names that hold a digit or a sign and
+        // read as figures for it (`Day 0 | Day 5`, `U11 | U22`, `Mw (kDa) |
+        // % RSD`), nothing in the stub: a row of data names itself there.
+        let coded_names = |l: &Line| {
+            l.chunks.len() >= 2
+                && !l.chunks.iter().any(|c| column_of(&cols, c) == Some(0))
+                && l.chunks.iter().all(|c| names_a_column(&c.text))
+        };
         let mut k = first;
-        while k < lines.len() && (sizes(lines[k]) || (first > 0 && labelled_units(lines[k]))) {
+        while k < lines.len()
+            && (sizes(lines[k])
+                || (first > 0 && (labelled_units(lines[k]) || coded_names(lines[k]))))
+        {
             k += 1;
+        }
+        // Or the header's levels down to the table's first rule across it,
+        // the stub's column too, where the last of them names the columns: a
+        // unit of an upper level (`(100 mg/10 mL)`) reads as a figure. A
+        // plain number over that line is a row's.
+        let plain = |c: &Chunk| c.text.replace([',', ' '], "").parse::<f64>().is_ok();
+        let ruled = band_edges(rules, x0, x1)
+            .into_iter()
+            .filter(|&y| {
+                y > lines[0].base
+                    && rules.iter().any(|r| {
+                        r.orientation == Orientation::Horizontal
+                            && (r.axis_pos() - y).abs() <= 1.0
+                            && r.bbox.x0 <= cols[0].0 + fs * 0.5
+                    })
+            })
+            .reduce(f64::min)
+            .map(|y| lines.iter().take_while(|l| l.base < y).count());
+        if let Some(n) = ruled.filter(|&n| n > k && n > 1 && n <= MAX_HEADER_LINES) {
+            if coded_names(lines[n - 1]) && !lines[..n].iter().any(|l| l.chunks.iter().any(plain)) {
+                k = n;
+            }
         }
         if !lines[k..].iter().any(|l| has_figures(&cols, l)) {
             k = first;
         }
-        lines[k..]
+        // The stub's head wrapped round the columns' names: its second line,
+        // under them, is the header's (`Item` over `A4-80 | A3-80` over
+        // `code`).
+        let in_stub = |l: &Line| {
+            l.chunks.len() == 1
+                && column_of(&cols, &l.chunks[0]) == Some(0)
+                && !is_figure(&l.chunks[0].text)
+        };
+        if k > first
+            && lines[k..].iter().skip(1).any(|l| has_figures(&cols, l))
+            && in_stub(lines[k])
+            && lines[..k - 1]
+                .iter()
+                .any(|l| in_stub(l) && lines[k].base - l.base <= l.fs * WRAP_LEADING * 1.2)
+        {
+            k += 1;
+        }
+        let body = lines[k..]
             .iter()
             .position(|l| has_figures(&cols, l))
-            .map(|p| k + p)?
+            .map(|p| k + p)?;
+        // A line of one label under the columns' names, over the first row:
+        // the first section's title, as `Perfluorocarboxylates (PFCAs)`
+        // centred over its rows. It names those rows, not the columns.
+        let titled = k > first
+            && body == k + 1
+            && lines[k].chunks.len() == 1
+            && !lines[k].chunks[0].text.starts_with(char::is_lowercase)
+            && !sizes(lines[k - 1])
+            && !labelled_units(lines[k - 1]);
+        // And a line with a share among its names (`% RSD`, `% GDP`), which
+        // is one of them whatever its letters are a currency's code for.
+        let share = |l: &&Line| l.chunks.iter().any(|c| names_a_share(&c.text));
+        let from = lines.iter().position(share).map_or(first, |p| p.min(first));
+        // Lines of units and sizes keep the rules of their own.
+        let named: Vec<&Line> = lines[from..k.max(from)]
+            .iter()
+            .filter(|l| !sizes(l))
+            .copied()
+            .collect();
+        let voters: Vec<&Line> = if named.is_empty() {
+            Vec::new()
+        } else {
+            lines[from..k].to_vec()
+        };
+        (if titled { k } else { body }, named, voters)
     };
     let (head, body) = lines.split_at(first_body);
     // Body section labels set above the first figures belong to the body:
@@ -3500,7 +3781,12 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     // The baselines of a block of totals under the items.
     let mut totals_bases: Vec<f64> = Vec::new();
     let cols = {
-        let rows: Vec<&Line> = body.iter().filter(|l| !is_title(l)).copied().collect();
+        // The line of the columns' names votes too, set over each of them.
+        let rows: Vec<&Line> = voters
+            .iter()
+            .chain(body.iter().filter(|l| !is_title(l)))
+            .copied()
+            .collect();
         // A block of totals under the items casts no vote here either. An
         // item's lines of words alone (its title wrapped) part its figures
         // from the totals: the block is found among the lines with figures,
@@ -3615,7 +3901,9 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
             let p = head[head.len() - 2];
             l.base - p.base <= l.fs * WRAP_LEADING
                 && !p.chunks.is_empty()
-                && p.chunks.iter().all(in_words)
+                && p.chunks
+                    .iter()
+                    .all(|c| in_words(c) || names_a_column(&c.text))
                 && !in_stub(p)
                 && head[..head.len() - 2]
                     .iter()
@@ -3640,6 +3928,34 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
         .enumerate()
         .map(|(i, l)| part_labels(&mut cols, l, &head[i + 1..]))
         .collect();
+    let parted: Vec<Line> = parted
+        .iter()
+        .map(|l| joined_over_rules(&cols, l, rules))
+        .collect();
+    let mut parted = if named.is_empty() {
+        parted
+    } else {
+        groups_over_rule(&cols, parted, rules)
+    };
+    // A group's label reaches as far as the columns it names. Over a middle
+    // column it may be that column's own first line (`Accumulated` over
+    // `Cost | amortization | Net`), and is read as one unless the names under
+    // it are a line read into the header.
+    for i in 1..parted.len() {
+        let promoted = named.iter().any(|n| (n.base - parted[i].base).abs() < 0.01);
+        let groups = groups_named(&cols, &parted[i - 1], &parted[i])
+            .filter(|g| promoted || ((cols.len() - 1) / g.len()).is_multiple_of(2));
+        if let Some(groups) = groups {
+            parted[i - 1].chunks = groups
+                .into_iter()
+                .map(|(c, x0, x1)| Chunk {
+                    x0: c.x0.min(x0),
+                    x1: c.x1.max(x1),
+                    ..c
+                })
+                .collect();
+        }
+    }
     for l in &parted {
         fit_labels_in_order(&mut cols, l);
     }
@@ -3714,13 +4030,41 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     };
     // A label alone on its header line, centred over the columns of
     // figures, names them all: `(in millions)` under the years.
+    // Whether the line `l` stands further over `n`, in column `k`, than the
+    // label there stands over its own next line: a title over the table.
+    let apart = |l: &Line, n: &Line, k: Option<usize>| {
+        head.iter()
+            .find(|m| m.base > n.base && m.chunks.iter().any(|d| column_of(&cols, d) == k))
+            .is_some_and(|m| n.base - l.base > (m.base - n.base) * TIGHT_WRAP)
+    };
+    // Not a column's own label wrapped onto the next line, `True` over
+    // `Conc.`: no wider than that line's label, and set on its axis.
+    let wraps_down = |l: &Line, c: &Chunk| {
+        head.iter()
+            .find(|n| n.base > l.base)
+            .filter(|n| named.iter().any(|m| (m.base - n.base).abs() < 0.01))
+            .is_some_and(|n| {
+                n.base - l.base <= n.fs * WRAP_LEADING * 1.2
+                    && n.chunks.len() >= 2
+                    && n.chunks.iter().any(|d| {
+                        ((c.x0 + c.x1) - (d.x0 + d.x1)).abs() <= n.fs
+                            && c.width() <= d.width() + n.fs
+                            && column_of(&cols, d) == column_of(&cols, c)
+                            && !apart(l, n, column_of(&cols, c))
+                    })
+            })
+    };
     let lone_centred = |l: &Line, c: &Chunk| {
         let n = cols.len();
-        l.chunks.len() == 1 && n >= 3 && column_of(&cols, c).is_some_and(|k| k > 0) && {
-            let (a, b) = (cols[1].0, cols[n - 1].1);
-            let mid = (c.x0 + c.x1) / 2.0;
-            (mid - (a + b) / 2.0).abs() <= (b - a) * 0.15 && c.width() > cols[1].1 - cols[1].0
-        }
+        l.chunks.len() == 1
+            && !wraps_down(l, c)
+            && n >= 3
+            && column_of(&cols, c).is_some_and(|k| k > 0)
+            && {
+                let (a, b) = (cols[1].0, cols[n - 1].1);
+                let mid = (c.x0 + c.x1) / 2.0;
+                (mid - (a + b) / 2.0).abs() <= (b - a) * 0.15 && c.width() > cols[1].1 - cols[1].0
+            }
     };
     let mut leaf: Vec<Chunk> = Vec::new();
     // (base, chunks, above the column labels, columns named)
@@ -3728,6 +4072,7 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     let mut leaf_bases: Vec<(usize, f64)> = Vec::new();
     let mut kinds: Vec<Vec<bool>> = Vec::new();
     for (i, l) in head.iter().enumerate() {
+        let over_names = named.iter().any(|n| n.base > l.base);
         let mut ks = Vec::new();
         for c in &l.chunks {
             let k = column_of(&cols, c).unwrap_or(0);
@@ -3793,14 +4138,38 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
                         .iter()
                         .any(|d| column_of(&cols, d) == Some(k) && covered(&cols, d).len() <= 1)
             };
+            // Over a line of names read into the header ([`names_a_column`]),
+            // it is none where it names no column under it, or is no wider
+            // than the label under it and set on its axis: that label's own
+            // first line (`True` over `Conc.`), on a line of such labels
+            // alone. A label centred over all the columns is level with none
+            // of them.
+            let own = over_names
+                && below.is_none_or(|(n, d)| {
+                    runs_on
+                        && !l.chunks.iter().any(|d| covered(&cols, d).len() >= 2)
+                        && ((c.x0 + c.x1) - (d.x0 + d.x1)).abs() <= n.fs
+                        && c.width() <= d.width() + n.fs * 0.5
+                        && !apart(l, n, Some(k))
+                });
+            let level = |n: &Line, d: &Chunk| {
+                if over_names {
+                    !lone_centred(n, d)
+                        && (column_of(&cols, d) == Some(k + 1)
+                            || covered(&cols, d).contains(&(k + 1)))
+                } else {
+                    column_of(&cols, d) == Some(k + 1)
+                }
+            };
             let over_next = k > 0
                 && !tight_below
+                && !own
                 && !wraps_from_above
                 && k + 1 < cols.len()
                 && head[i + 1..].iter().any(|n| label_of(n, k + 1))
                 && !head[..=i]
                     .iter()
-                    .any(|n| n.chunks.iter().any(|d| column_of(&cols, d) == Some(k + 1)));
+                    .any(|n| n.chunks.iter().any(|d| level(n, d)));
             let banner = covered(&cols, c).len() >= 2
                 || ruled_across
                 || over_next
@@ -4036,7 +4405,12 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
         && body
             .iter()
             .find(|l| full(l))
-            .is_some_and(|f| !f.chunks.iter().any(|c| column_of(&cols, c) == Some(0)));
+            .is_some_and(|f| !f.chunks.iter().any(|c| column_of(&cols, c) == Some(0)))
+        // Not a label wrapped round its figures, set level between its lines.
+        && !matches!(&body[..], [l, n, m, ..] if full(n) && label_only(m) && {
+            let d = leading(l, m);
+            d > 0.0 && d <= l.fs.max(m.fs) * WRAP_LEADING
+        });
     let reach = if foot_set { MAX_ROW_GAP } else { WRAP_LEADING };
     // A label's next line in such a table: set tight under it, or a line's
     // leading under it as [`leading`] measures, a descender aside. Its
@@ -9143,6 +9517,203 @@ mod tests {
     }
 
     #[test]
+    fn text_that_names_a_column_is_no_value() {
+        for t in [
+            "Day 0",
+            "U11",
+            "T1 (*)",
+            "Mw (kDa *)",
+            "% RSD",
+            "% GDP",
+            "95% CI",
+            "(%)",
+            "n",
+            "2024",
+            "n = 59",
+            "L2 (10.3)",
+        ] {
+            assert!(names_a_column(t), "{t}");
+        }
+        for t in [
+            "6962", "12 mg", "ND", "n/a", "GBP 3.29", "y = 5.2x", "+0.4", "(3.2 m)", "—",
+        ] {
+            assert!(!names_a_column(t), "{t}");
+        }
+        // A share is no amount in the currency its letters are a code for.
+        assert!(!is_figure("% RSD"));
+        assert!(is_figure("RSD 120") && is_figure("120 RSD"));
+    }
+
+    /// The header's rows of the one table read from `parts`, each cell's text
+    /// with the columns it spans, and the first body row's cells.
+    fn head_and_first(
+        parts: &[(&str, f64, f64)],
+        rules: &[(f64, f64, f64)],
+        region: BBox,
+    ) -> (usize, Vec<String>, Vec<(usize, usize, usize)>) {
+        let mut gl = Vec::new();
+        for &(text, x, y) in parts {
+            gl.extend(set_sized(text, x, y, 10.0));
+        }
+        let rules: Vec<Rule> = rules
+            .iter()
+            .map(|&(x0, x1, y)| Rule {
+                bbox: BBox {
+                    x0,
+                    y0: y,
+                    x1,
+                    y1: y + 0.5,
+                },
+                orientation: Orientation::Horizontal,
+                page: 0,
+            })
+            .collect();
+        let grids = read(&lines(&gl), &rules, region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        let layout = grids[0].layout.as_deref().unwrap();
+        (
+            layout.header_rows,
+            grids[0].cell_texts(&gl),
+            layout.spans.clone(),
+        )
+    }
+
+    #[test]
+    fn a_line_of_coded_names_is_the_headers() {
+        // Two groups over names that hold digits or a share's sign, the
+        // stub's head centred beside the two lines.
+        let region = BBox {
+            x0: 15.0,
+            y0: 30.0,
+            x1: 420.0,
+            y1: 110.0,
+        };
+        let mut parts = vec![
+            ("First fit method", 100.0, 40.0),
+            ("Second fit method", 260.0, 40.0),
+            ("Strain", 20.0, 47.0),
+            ("Mw 1", 100.0, 54.0),
+            ("% RSD", 170.0, 54.0),
+            ("Mw 2", 260.0, 54.0),
+            ("% RSD", 330.0, 54.0),
+        ];
+        for (i, y) in [70.0, 84.0, 98.0].into_iter().enumerate() {
+            for (t, x) in [
+                (["A", "B", "C"][i], 20.0),
+                ("6120", 100.0),
+                ("1.25", 170.0),
+                ("6340", 260.0),
+                ("1.75", 330.0),
+            ] {
+                parts.push((t, x, y));
+            }
+        }
+        let (rows, texts, spans) = head_and_first(&parts, &[], region);
+        assert_eq!(rows, 2, "{texts:?}");
+        let joined = texts.join("|");
+        assert!(
+            joined.contains("Mw 1|% RSD|Mw 2|% RSD|A|6120|1.25"),
+            "{joined}"
+        );
+        assert!(
+            spans.contains(&(0, 1, 3)) && spans.contains(&(0, 3, 5)),
+            "{spans:?}"
+        );
+    }
+
+    #[test]
+    fn a_header_ends_at_the_first_rule_across_the_table() {
+        // A group's unit reads as a figure (`(100 mg/10 mL)`), over the
+        // groups' own rule, the names under it and the rule across the table.
+        // The region is the rows of figures.
+        let region = BBox {
+            x0: 167.0,
+            y0: 109.0,
+            x1: 559.0,
+            y1: 140.0,
+        };
+        let mut parts = vec![
+            ("Actual amount", 270.0, 75.0),
+            ("Share of the first amount", 393.0, 75.0),
+            ("Bottle", 192.0, 88.0),
+            ("(100 mg/10 mL)", 268.0, 88.0),
+            ("left", 454.0, 88.0),
+            ("Day 0", 293.0, 104.0),
+            ("Day 7", 399.0, 104.0),
+            ("Day 21", 494.0, 104.0),
+        ];
+        for (i, y) in [117.5, 128.5, 139.5].into_iter().enumerate() {
+            for (t, x) in [
+                (["A", "B", "C"][i], 205.0),
+                ("100.1 ± 1.5", 280.0),
+                ("97.5 ± 1.5", 388.0),
+                ("85.5 ± 1.5", 486.0),
+            ] {
+                parts.push((t, x, y));
+            }
+        }
+        let rules = [
+            (167.0, 559.0, 63.9),
+            (251.0, 559.0, 90.8),
+            (167.0, 559.0, 106.6),
+            (167.0, 559.0, 144.5),
+        ];
+        let (rows, texts, spans) = head_and_first(&parts, &rules, region);
+        let joined = texts.join("|");
+        assert_eq!(rows, 2, "{joined}");
+        assert!(
+            joined.starts_with("Bottle|Actual amount (100 mg/10 mL)|Share of"),
+            "{joined}"
+        );
+        assert!(spans.contains(&(0, 2, 4)), "{spans:?}");
+        assert!(
+            joined.contains("Day 0|Day 7|Day 21|A|100.1 ± 1.5"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn groups_are_named_over_names_that_repeat() {
+        let cols = [
+            (20.0, 90.0),
+            (120.0, 150.0),
+            (180.0, 210.0),
+            (260.0, 290.0),
+            (320.0, 350.0),
+        ];
+        let line = |parts: &[(&str, f64)]| {
+            let mut gl = Vec::new();
+            for &(t, x) in parts {
+                gl.extend(set_sized(t, x, 50.0, 10.0));
+            }
+            lines(&gl).remove(0)
+        };
+        let names = line(&[
+            ("Analyte", 20.0),
+            ("ng/kg", 120.0),
+            ("% RSD", 180.0),
+            ("ng/kg", 260.0),
+            ("% RSD", 320.0),
+        ]);
+        let groups = line(&[("Method A", 143.0), ("Method B", 283.0)]);
+        let named = groups_named(&cols, &groups, &names).unwrap();
+        assert_eq!((named[0].1, named[0].2), (120.0, 210.0));
+        assert_eq!((named[1].1, named[1].2), (260.0, 350.0));
+        // Off its columns, or over names that do not repeat, a label says
+        // nothing of which it names.
+        let off = line(&[("Method A", 105.0), ("Method B", 283.0)]);
+        assert!(groups_named(&cols, &off, &names).is_none());
+        let other = line(&[
+            ("Analyte", 20.0),
+            ("ng/kg", 120.0),
+            ("% RSD", 180.0),
+            ("Range", 260.0),
+            ("Bias", 320.0),
+        ]);
+        assert!(groups_named(&cols, &groups, &other).is_none());
+    }
+
+    #[test]
     fn a_line_beside_a_raised_line_stays_apart() {
         // Raised words, not a mark: five glyphs and more.
         assert_eq!(
@@ -9309,11 +9880,11 @@ mod tests {
             rows.iter().flatten().any(|c| c.contains("(m3/s)")),
             "{rows:?}"
         );
-        // A figure's share in parentheses is no unit: `(95% CI)` stays as read.
-        let (gl, grids) = stations(true, ["(95% CI)", "(m)"]);
+        // A value in parentheses is no unit.
+        let (gl, grids) = stations(true, ["(3.2 m)", "(m)"]);
         let rows = station_rows(&gl, &grids);
         assert!(
-            rows.iter().flatten().any(|c| c.contains("(95% CI)")),
+            rows.iter().flatten().any(|c| c.contains("(3.2 m)")),
             "{rows:?}"
         );
     }

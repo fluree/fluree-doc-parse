@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "NIST.SP.260-220.pdf",
+    "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.260-220.pdf",
+    "sha256": "08035b4e427b49fdb5e5bc8fcb4ff38c494f82244b33b798745d76109729c0cd",
+    "about": "NIST Special Publication 260-220 (doi:10.6028/NIST.SP.260-220), a reference material's certification. Its laboratories' tables set each replicate in a column of its own, the columns close and with no line drawn between them."
+  },
+  "notes": [
+    "2026-12-30: #736. The three replicates read as one cell across their columns, `1.540 1.550 1.640`, and the mean and its deviation as another."
+  ],
+  "checks": [
+    {
+      "id": "replicate-b",
+      "found": "2026-12-30",
+      "issue": "`1.540 1.550 1.640` was one cell, and no value was named by its replicate.",
+      "cell": {
+        "value": "1.550",
+        "column": "B",
+        "row": "E001"
+      }
+    },
+    {
+      "id": "deviation",
+      "found": "2026-12-30",
+      "issue": "`1.577 0.055` was one cell: the deviation was under `Mean`.",
+      "cell": {
+        "value": "0.055",
+        "column": "SD",
+        "row": "E001"
+      }
+    }
+  ]
+}
