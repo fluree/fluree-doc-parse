@@ -1,0 +1,44 @@
+{
+  "document": {
+    "file": "ntp-tr541.pdf",
+    "url": "https://ntp.niehs.nih.gov/sites/default/files/ntp/htdocs/lt_rpts/tr541.pdf",
+    "sha256": "57165d243a5556ddabb1208cf3b01384ad8d893adcffc91d3e761893382251f6",
+    "about": "NTP Technical Report 541 (WordPerfect). Significance levels under its tables set ≤ in WPMTHA, and a contaminants table its Greek letters in WPGRCY, Type 1C fonts with WinAnsi encoding."
+  },
+  "notes": [
+    "2026-12-30: #739. WordPerfect's WP MathA and WP Greek faces under shortened names, WPMTHA and WPGRCY: the same sets, their codes read as ASCII.",
+    "The text map gives the Greek face's code for α as a typographic quote."
+  ],
+  "checks": [
+    {
+      "id": "le-in-significance-note",
+      "found": "2026-12-30",
+      "issue": "`(P≤0.05)` read `(P#0.05)`.",
+      "text": "Significantly different (P≤0.05) from the vehicle control group"
+    },
+    {
+      "id": "no-hash-for-le",
+      "found": "2026-12-30",
+      "issue": "`P≤0.01` read `P#0.01`.",
+      "no_text": "P#0.0"
+    },
+    {
+      "id": "alpha-from-a-typographic-quote",
+      "found": "2026-12-30",
+      "issue": "`α-BHC` read `“-BHC`.",
+      "text": "α-BHC"
+    },
+    {
+      "id": "beta",
+      "found": "2026-12-30",
+      "issue": "`β-BHC` read `$-BHC`.",
+      "text": "β-BHC"
+    },
+    {
+      "id": "delta",
+      "found": "2026-12-30",
+      "issue": "`δ-BHC` read `*-BHC`.",
+      "text": "δ-BHC"
+    }
+  ]
+}

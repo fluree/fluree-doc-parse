@@ -1,0 +1,43 @@
+{
+  "document": {
+    "file": "pernod-ricard-comptes-consolides-2023-24.pdf",
+    "url": "https://www.pernod-ricard.com/sites/default/files/inline-files/Comptes%20consolid%C3%A9s%202023-24.pdf",
+    "sha256": "6a52a89725f66e3dd864d031d19cd5c1982e73572e2633d3ac784aa905bbe214",
+    "about": "Pernod Ricard's consolidated accounts 2023-24, in French. Its notes set a year's closing date (`30.06.2023`) over the current and non-current amounts of each year, in tables ruled under every row."
+  },
+  "notes": [
+    "2026-12-31: #749. The dates read as figures, and were left over the tables as paragraphs: no amount said of which year it was."
+  ],
+  "checks": [
+    {
+      "id": "earlier-year",
+      "found": "2026-12-31",
+      "issue": "`9 678` was under `Non courant`, with no year.",
+      "cell": {
+        "value": "9 678",
+        "column": "30.06.2023 / Non courant",
+        "row": "Emprunts obligataires"
+      }
+    },
+    {
+      "id": "later-year",
+      "found": "2026-12-31",
+      "issue": "`12 685` was under `Total`, with no year.",
+      "cell": {
+        "value": "12 685",
+        "column": "30.06.2024 / Total",
+        "row": "Emprunts obligataires"
+      }
+    },
+    {
+      "id": "no-rule-over-dates",
+      "found": "2026-12-31",
+      "issue": "`855` was under `Non courant`, with no year; no rule stands over the dates.",
+      "cell": {
+        "value": "855",
+        "column": "30.06.2023 / Non courant",
+        "row": "Total actifs financiers non courants nets"
+      }
+    }
+  ]
+}

@@ -845,11 +845,13 @@ impl<'a> Collector<'a, '_> {
             let g = &mut self.glyphs[i];
             // WordPerfect's fonts give their codes as plain ASCII, or by the
             // names StandardEncoding gives codes 39 and 96: a font read by
-            // its glyph names reads the `'` it sets as `’`.
+            // its glyph names reads the `'` it sets as `’`. A text map can
+            // give the `"` as a typographic quote too (`“-BHC` for `α-BHC`).
             let plain = symbols::plain_codes(font);
             let ascii = |c: char| match c {
                 '\u{2019}' if plain => '\'',
                 '\u{2018}' if plain => '`',
+                '\u{201C}' | '\u{201D}' if plain => '"',
                 c => c,
             };
             let code = |c: char| symbol_code(c) || (plain && ('!'..='~').contains(&ascii(c)));
@@ -1861,6 +1863,7 @@ impl<'a> Device<'a> for Collector<'a, '_> {
         // font set in TrueType, the program's own Unicode cmap
         // (`faces::Faces::mapped`); in a CID font numbered in an Adobe
         // collection, the collection's map (`faces::Faces::collection`).
+        let mut by_set = false;
         if text.is_empty() {
             if let HGlyph::Outline(o) = glyph {
                 let (key, id) = (o.font_cache_key(), o.glyph_id().to_u32());
@@ -1869,7 +1872,11 @@ impl<'a> Device<'a> for Collector<'a, '_> {
                     .named(key, id)
                     .or_else(|| self.faces.mapped(key, id).map(String::from))
                     .or_else(|| self.faces.collection(key, id))
-                    .or_else(|| self.faces.wordperfect(key, id).map(String::from))
+                    .or_else(|| {
+                        let c = self.faces.wordperfect(key, id)?;
+                        by_set = true;
+                        Some(c.to_string())
+                    })
                     .unwrap_or_default();
             }
         }
@@ -1904,7 +1911,9 @@ impl<'a> Device<'a> for Collector<'a, '_> {
         // characters once it is final (see `read_symbols`). The font is
         // known by the name the PDF gives it, or, where a producer renamed
         // its fonts (`CIDFont+F4`) and the glyph says a symbol font's code,
-        // by the name inside the font program.
+        // by the name inside the font program. A simple Type 1 font has no
+        // name here but its dictionary's (`faces::Faces::wordperfect_set`);
+        // a glyph read by its set above is a character already, no code.
         let symbol_font = match glyph {
             HGlyph::Outline(o) => {
                 let (font, asked) =
@@ -1912,7 +1921,11 @@ impl<'a> Device<'a> for Collector<'a, '_> {
                         .entry(o.font_cache_key())
                         .or_insert_with(|| {
                             let named = o.font_data().and_then(|f| f.postscript_name);
-                            (named.as_deref().and_then(symbols::pdf_font), false)
+                            let set = named
+                                .as_deref()
+                                .and_then(symbols::pdf_font)
+                                .or_else(|| self.faces.wordperfect_set(o.font_cache_key()));
+                            (set, false)
                         });
                 if font.is_none() && !*asked && text.chars().any(symbol_code) {
                     *asked = true;
@@ -1922,7 +1935,7 @@ impl<'a> Device<'a> for Collector<'a, '_> {
                         .as_deref()
                         .and_then(symbols::pdf_font);
                 }
-                *font
+                font.filter(|_| !by_set)
             }
             _ => None,
         };
@@ -1935,10 +1948,15 @@ impl<'a> Device<'a> for Collector<'a, '_> {
         // consistently, so no metadata-conforming decode can recover the
         // truth (every conforming reader emits the same `S ¼ kB ln Ω`). The outline cannot
         // lie: an equals sign is two straight bars, and no real ¼ ever is.
-        if matches!(
-            text.as_str(),
-            "¼" | "½" | "þ" | "ð" | "Þ" | "#" | "\u{FFFD}"
-        ) {
+        // In a font whose characters are plain codes of its set, `#` is a
+        // code, and a `.` read by shape would be taken for one.
+        let coded = symbol_font.is_some_and(symbols::plain_codes);
+        if !coded
+            && matches!(
+                text.as_str(),
+                "¼" | "½" | "þ" | "ð" | "Þ" | "#" | "\u{FFFD}"
+            )
+        {
             if let HGlyph::Outline(o) = glyph {
                 if let Some(fixed) = lookalike_repair(&text, &o.outline()) {
                     text = fixed.to_string();

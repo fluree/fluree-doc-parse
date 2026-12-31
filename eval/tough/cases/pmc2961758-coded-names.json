@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "pmc2961758.pdf",
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC2961758/",
+    "sha256": "940b0e92e73861b82d4bca766a45641dd1ded810055102b3c2dcea8b76abaa40",
+    "about": "A crystal structure report (Acta Cryst. E). Its tables of displacement parameters name their columns `U11` to `U23`, nothing over the atoms' names."
+  },
+  "notes": [
+    "2026-12-30: #738, another publisher's. The names read as figures for their digits, and were the first row."
+  ],
+  "checks": [
+    {
+      "id": "c1-u11",
+      "found": "2026-12-30",
+      "issue": "The value was under no name.",
+      "cell": {
+        "value": "0.0430 (13)",
+        "column": "Atomic displacement parameters (Å2) / U11",
+        "row": "C1"
+      }
+    }
+  ]
+}

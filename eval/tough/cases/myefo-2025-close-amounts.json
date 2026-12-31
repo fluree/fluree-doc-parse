@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "myefo-2025-26-part-3.pdf",
+    "url": "https://archive.budget.gov.au/2025-26/myefo/download/03_Part_3.pdf",
+    "sha256": "9dce0111d4ee0b3ee2c5148db9ac31f396a0708c627fd4030ded6f5dc6ab141b",
+    "about": "Australian Government, Mid-Year Economic and Fiscal Outlook 2025-26, Part 3. Its tables set each year's amount and its share of GDP in two narrow columns, a share and the next year's amount 0.4 em apart where the amount is four digits long."
+  },
+  "notes": [
+    "2026-12-30: #736, another publisher's. A share and the next year's amount read as one cell, `36.5 1,161.0`: by its ink a `1` is narrow, and the amount was taken for two words."
+  ],
+  "checks": [
+    {
+      "id": "gross-debt-amount",
+      "found": "2026-12-30",
+      "issue": "`36.5 1,161.0` was one cell.",
+      "cell": {
+        "value": "1,161.0",
+        "column": "Estimates",
+        "row": "PEFO"
+      }
+    },
+    {
+      "id": "gross-debt-share",
+      "found": "2026-12-30",
+      "issue": "`36.9 1,223.0` was one cell.",
+      "cell": {
+        "value": "36.9",
+        "column": "Estimates",
+        "row": "PEFO"
+      }
+    }
+  ]
+}

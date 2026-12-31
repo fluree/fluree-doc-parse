@@ -84,6 +84,9 @@ pub(crate) struct Faces<'a> {
     /// What each such program's glyphs are, by glyph ID: the character its
     /// code places in the font's set.
     wp: HashMap<u128, Vec<Option<char>>>,
+    /// The WordPerfect set each simple Type 1 font's name says it is set in
+    /// ([`Faces::wordperfect_set`]).
+    wp_sets: HashMap<u128, &'static str>,
     /// Each CID font with no ToUnicode map whose CIDs are an Adobe
     /// character collection's (`Adobe-Japan1`), until a glyph drawn in it
     /// is read by its collection ([`Faces::collection`]).
@@ -224,6 +227,15 @@ impl<'a> Faces<'a> {
         *self.wp.get(&key)?.get(glyph as usize)?
     }
 
+    /// The WordPerfect character set a simple Type 1 font is set in, by the
+    /// name its dictionary gives it: the interpreter names no Type 1 font.
+    ///
+    /// Such a font can have a ToUnicode map, or an encoding, that reads its
+    /// codes as the ASCII they are: `(P#0.05)` for `(P≤0.05)`.
+    pub(crate) fn wordperfect_set(&self, key: u128) -> Option<&'static str> {
+        self.wp_sets.get(&key).copied()
+    }
+
     /// The text a glyph drawn in a CID font with no ToUnicode map is, read
     /// by the character collection its CIDs are numbered in: the glyph's
     /// CID (its program's charset, or the CID-to-glyph map), and the
@@ -277,9 +289,12 @@ impl<'a> Faces<'a> {
                         self.tex_programs.insert(key, tex);
                     }
                 }
-                if !self.wp.contains_key(&key) && !self.wp_programs.contains_key(&key) {
-                    if let Some(wp) = wp_program(&font) {
-                        self.wp_programs.insert(key, wp);
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.wp_sets.entry(key) {
+                    if let Some(set) = wp_set(&font) {
+                        slot.insert(set);
+                        if let Some(program) = wp_program(&font) {
+                            self.wp_programs.insert(key, (set, program));
+                        }
                     }
                 }
             }
@@ -512,18 +527,18 @@ fn tex_program<'a>(font: &Dict<'a>) -> Option<(crate::tex::Layout, Program<'a>, 
     Some((layout, Program::Cff(program), win_ansi))
 }
 
-/// A simple Type 1 font's embedded program, with the WordPerfect set its
-/// name says it is set in.
-fn wp_program<'a>(font: &Dict<'a>) -> Option<(&'static str, Stream<'a>)> {
+/// The WordPerfect set a simple Type 1 font's name says it is set in.
+fn wp_set(font: &Dict<'_>) -> Option<&'static str> {
     if font.get::<Name<'_>>(SUBTYPE).as_deref() != Some(TYPE1) {
         return None;
     }
-    let set = fluree_doc_model::symbols::pdf_font(font.get::<Name<'_>>(BASE_FONT)?.as_str())
-        .filter(|f| fluree_doc_model::symbols::plain_codes(f))?;
-    let program = font
-        .get::<Dict<'a>>(FONT_DESC)?
-        .get::<Stream<'a>>(FONT_FILE)?;
-    Some((set, program))
+    fluree_doc_model::symbols::pdf_font(font.get::<Name<'_>>(BASE_FONT)?.as_str())
+        .filter(|f| fluree_doc_model::symbols::plain_codes(f))
+}
+
+/// The embedded Type 1 program of a font set in a WordPerfect set.
+fn wp_program<'a>(font: &Dict<'a>) -> Option<Stream<'a>> {
+    font.get::<Dict<'a>>(FONT_DESC)?.get(FONT_FILE)
 }
 
 /// The character each glyph of a WordPerfect font's program is, by glyph

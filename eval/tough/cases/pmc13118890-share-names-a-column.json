@@ -1,0 +1,40 @@
+{
+  "document": {
+    "file": "pmc13118890.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC13118890.1/PMC13118890.1.pdf",
+    "sha256": "35ab102cbff4c4af849e8c71dc6e2be4ec53f0c2e1b85c5bf12ebd219fc948de",
+    "about": "A paper on conjugate vaccines (open access). Table 2 sets two columns, `Mw (kDa *)` and `% RSD`, under each of two groups, the first column's head centred beside the two lines."
+  },
+  "notes": [
+    "2026-12-30: #738. `% RSD` was read as an amount, RSD being a currency's code, so its line was the first row."
+  ],
+  "checks": [
+    {
+      "id": "berry-mw",
+      "found": "2026-12-30",
+      "issue": "The value was under `Berry’s 2nd Order Fit` alone.",
+      "cell": {
+        "value": "6962",
+        "column": "Berry’s 2nd Order Fit / Mw (kDa *)"
+      }
+    },
+    {
+      "id": "berry-rsd",
+      "found": "2026-12-30",
+      "issue": "So was its deviation.",
+      "cell": {
+        "value": "1.28",
+        "column": "Berry’s 2nd Order Fit / % RSD",
+        "row": "1"
+      }
+    },
+    {
+      "id": "names-are-no-row",
+      "found": "2026-12-30",
+      "issue": "The columns' names were a row of the table.",
+      "no_row": {
+        "Berry’s 2nd Order Fit": "Mw (kDa *)"
+      }
+    }
+  ]
+}

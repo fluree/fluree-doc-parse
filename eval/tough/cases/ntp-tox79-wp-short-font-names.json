@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "ntp-tox079.pdf",
+    "url": "https://ntp.niehs.nih.gov/sites/default/files/ntp/htdocs/st_rpts/tox079.pdf",
+    "sha256": "59ab6d6390def8619f56ee3414a2690ea8e92f6e2df72fb616b44b1fda5d9837",
+    "about": "NTP Toxicity Report 79 (WordPerfect). WPMTHA and WPGRCY, Type 1C fonts with a custom encoding, in running text."
+  },
+  "notes": [
+    "2026-12-30: #739. WordPerfect's WP MathA and WP Greek faces under shortened names, WPMTHA and WPGRCY: the same sets, their codes read as ASCII."
+  ],
+  "checks": [
+    {
+      "id": "beta-endorphin",
+      "found": "2026-12-30",
+      "issue": "`β-endorphin` read `$-endorphin`.",
+      "text": "of vasopressin and β-endorphin"
+    },
+    {
+      "id": "alpha-level",
+      "found": "2026-12-30",
+      "issue": "`α=0.05` read `\"=0.05`.",
+      "text": "at the α=0.05 level"
+    },
+    {
+      "id": "le",
+      "found": "2026-12-30",
+      "issue": "`(P≤0.05)` read `(P#0.05)`.",
+      "text": "(P≤0.05)"
+    }
+  ]
+}

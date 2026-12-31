@@ -1,0 +1,23 @@
+{
+  "document": {
+    "file": "PMC5198025.1.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC5198025.1/PMC5198025.1.pdf",
+    "sha256": "d0f7f87c36ec0688e660d734e192b02c67ce751e25dc0429c9022290bc090301",
+    "about": "An HPLC method for miglitol, Scientia Pharmaceutica (PMC5198025). Its forced degradation table is ruled under every row, the last column's remarks on two lines beside values on one."
+  },
+  "notes": [
+    "2026-12-31: #737. The table read as loose paragraphs, a value to each."
+  ],
+  "checks": [
+    {
+      "id": "oxidation-remark",
+      "found": "2026-12-31",
+      "issue": "No row of the table was read as one.",
+      "cell": {
+        "value": "Significant degradation product formed",
+        "column": "Remarks",
+        "row": "Oxidation"
+      }
+    }
+  ]
+}

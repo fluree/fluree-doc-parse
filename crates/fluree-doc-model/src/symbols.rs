@@ -104,7 +104,9 @@ pub fn pdf_font(name: &str) -> Option<&'static str> {
         "symbol" => Some("symbol"),
         "wingdings" => Some("wingdings"),
         "wingdings2" => Some("wingdings 2"),
-        "wpmatha" => Some("wp matha"),
+        // Some PDFs name the faces by a shortened name: `WPMTHA`, `WPGRCY`.
+        "wpmatha" | "wpmtha" => Some("wp matha"),
+        "wpgrcy" => Some("wp greek"),
         // WordPerfect's Greek faces, one set in each: `WPGreekHelve`,
         // `WP-GreekCentury`, `WPGreekCourier`.
         n if n.starts_with("wpgreek") => Some("wp greek"),
@@ -559,6 +561,8 @@ mod tests {
             ("HNNOLL+WPMathA", "wp matha"),
             ("WP-GreekHelve", "wp greek"),
             ("ABCDEF+WPGreekHelve", "wp greek"),
+            ("ABCDEF+WPMTHA", "wp matha"),
+            ("ABCDEF+WPGRCY", "wp greek"),
         ] {
             assert_eq!(pdf_font(name), Some(font), "{name}");
         }

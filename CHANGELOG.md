@@ -560,10 +560,30 @@ changes", and for these:
   the text before them are written as superscripts and subscripts (`10⁴`,
   `H₂O`, `reported¹`), where they were plain digits (`104`), and an
   equation reads in a linear form (`a/b`, `t_R`, `√(x)`) (#693).
+- **Output changes (PDF):** every power and note number on a line that draws
+  no spaces, as most made with TeX do not, is written as a superscript:
+  `4.52 × 10⁶ to 4.66 × 10⁶`. Only the first on the line was, and the rest
+  ran into the text before them (`4.66 × 106`), author lists' affiliation
+  numbers among them. A note's letter now parts from its word there too, as
+  it did for the first. A consumer that matched the flat text of such lines
+  has to match the superscripts (#742).
 - Parsing fixes: PDF tables with few or no rules, invoice line items among
   them, read a row to each item in more layouts (#694, #696, #704); an
   XHTML page's internal subset is no longer read as its text (#698); a
-  small hostile Word equation no longer hangs the reader (#703).
+  small hostile Word equation no longer hangs the reader (#703);
+  in a PDF table, a value wrapped at its `±` is one cell of its row (#743);
+  a table ruled under every row is read a row to each band between its
+  rules where the cells are centred there, however many lines they take
+  (#748);
+  a ruled list of fields that opens on a code or a date has no header row
+  (#747);
+  columns set in pairs stay apart over values centred on each pair (#746);
+  two figures set close in columns no line parts are two cells (#745);
+  WordPerfect's symbol fonts are read under their shortened names (#741);
+  a PDF table's lower heading row whose names hold digits or a `%` (`Day 0`,
+  `U11`, `% RSD`) is a heading and no longer the first row (#744);
+  a PDF table's heading line of shares, dates or spans of time over groups
+  of columns (`50% | 71%` over `A | B` twice) is part of the table (#750).
 
 ## 1.0.0 - 2026-12-04
 
