@@ -1,0 +1,33 @@
+{
+  "document": {
+    "file": "PMC4750911.1.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC4750911.1/PMC4750911.1.pdf",
+    "sha256": "fdec5fc9693ce4138257ece035b968347094e0ab93adaea89e1910f31c20cea0",
+    "about": "A study of brain responses, PLOS ONE 2016 (PMC4750911). Tables 2 and 3 name three comparisons under each of three spans of time (`50–75 ms`), each span centred over its three."
+  },
+  "notes": [
+    "2026-12-31: #749. The spans of time read as figures, and were left over the table as paragraphs."
+  ],
+  "checks": [
+    {
+      "id": "first-span",
+      "found": "2026-12-31",
+      "issue": "`6.2E-03*` was under `P-Nu`, with no span of time.",
+      "cell": {
+        "value": "6.2E-03*",
+        "column": "50–75 ms / P-Nu",
+        "row": "O1"
+      }
+    },
+    {
+      "id": "last-span",
+      "found": "2026-12-31",
+      "issue": "`3.2E-03*` was under `N-Nu`, with no span of time.",
+      "cell": {
+        "value": "3.2E-03*",
+        "column": "425–450 ms / N-Nu",
+        "row": "Pz"
+      }
+    }
+  ]
+}

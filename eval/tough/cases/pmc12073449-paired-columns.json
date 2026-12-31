@@ -6,7 +6,8 @@
     "about": "A bioassay's validation, Molecules 2025, 30, 1915 (PMC12073449). Table 1 sets two operators' results, `A | B`, under each of five activities, and under them eight rows that give one value for each pair, centred on it."
   },
   "notes": [
-    "2026-12-30: #736. The centred values filled the gutter inside every pair, and `A | B` read as one column: `0.518 0.532`."
+    "2026-12-30: #736. The centred values filled the gutter inside every pair, and `A | B` read as one column: `0.518 0.532`.",
+    "2026-12-31: #749. The heading's upper line, a share for each pair (`50% | 71% | …`), was read as a row of its own and left out of the table."
   ],
   "checks": [
     {
@@ -34,6 +35,16 @@
       "cell": {
         "value": "(2.010, 2.269)",
         "row": "90% CI of mean potency"
+      }
+    },
+    {
+      "id": "share-over-pair",
+      "found": "2026-12-31",
+      "issue": "`2.415` was under `B`, with nothing to say it was of the 200% group.",
+      "cell": {
+        "value": "2.415",
+        "column": "200% / B",
+        "row": "3"
       }
     }
   ]
