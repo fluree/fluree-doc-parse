@@ -6334,30 +6334,32 @@ mod tests {
 
     #[test]
     fn a_value_and_its_uncertainty_are_one_column() {
-        // A label drawn in two parts over them (`H···A`), and rows whose
-        // value has no uncertainty.
-        let mut gl = Vec::new();
-        for (t, x) in [("Bond", 20.0), ("D-H", 110.0), ("H", 184.0), ("A", 212.0)] {
-            gl.extend(set(t, x, 40.0));
-        }
-        for (i, l) in ["C1", "C2", "N1", "N2", "O1"].iter().enumerate() {
-            let y = 56.0 + 16.0 * i as f64;
-            for (t, x) in [(*l, 20.0), ("0.93", 110.0), ("2.37", 180.0)] {
-                gl.extend(set(t, x, y));
+        // Under a label drawn in two parts (`H···A`), a second figure in
+        // brackets is the first one's; without brackets, it is a column's.
+        let cols = vec![(20.0, 30.0), (110.0, 130.0), (180.0, 228.0)];
+        let parted = |second: &str| {
+            let mut gl = Vec::new();
+            for (t, x) in [("Bond", 20.0), ("D-H", 110.0), ("H", 188.0), ("A", 216.0)] {
+                gl.extend(set(t, x, 40.0));
             }
-            if i < 3 {
-                gl.extend(set("(3)", 209.0, y));
+            for (i, l) in ["C1", "C2", "N1", "N2", "O1"].iter().enumerate() {
+                let y = 56.0 + 16.0 * i as f64;
+                gl.extend(set(l, 20.0, y));
+                gl.extend(set("0.93", 110.0, y));
+                // Two rows of one figure, centred on the two.
+                if i < 3 {
+                    gl.extend(set("2.37", 180.0, y));
+                    gl.extend(set(second, 211.0, y));
+                } else {
+                    gl.extend(set("2.37", 194.0, y));
+                }
             }
-        }
-        let region = BBox {
-            x0: 10.0,
-            y0: 30.0,
-            x1: 260.0,
-            y1: 125.0,
+            let ls = lines(&gl);
+            let ls: Vec<&Line> = ls.iter().collect();
+            part_pairs(cols.clone(), &ls[..1], &ls[1..])
         };
-        for g in read(&lines(&gl), &[], region, 0) {
-            assert_eq!(g.cols(), 3, "{:?}", g.xs);
-        }
+        assert_eq!(parted("(3)"), (cols.clone(), Vec::new()));
+        assert_eq!(parted("1.4").1, [2]);
     }
 
     #[test]
