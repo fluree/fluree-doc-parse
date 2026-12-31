@@ -530,7 +530,13 @@
   a table ruled under every row is read a row to each band between its
   rules where the cells are centred there, however many lines they take
   (#748);
-  WordPerfect's symbol fonts are read under their shortened names (#741).
+  a ruled list of fields that opens on a code or a date has no header row
+  (#747);
+  columns set in pairs stay apart over values centred on each pair (#746);
+  two figures set close in columns no line parts are two cells (#745);
+  WordPerfect's symbol fonts are read under their shortened names (#741);
+  a PDF table's lower heading row whose names hold digits or a `%` (`Day 0`,
+  `U11`, `% RSD`) is a heading and no longer the first row (#744).
 
 ## 1.0.0 - 2026-12-04
 

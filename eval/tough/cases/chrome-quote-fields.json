@@ -1,0 +1,35 @@
+{
+  "document": {
+    "path": "../fixtures/chrome-quote-fields.pdf",
+    "sha256": "fe1ed547dfeb17357eed331eb1a56a30fadbddfe1f6be384095019e27cb77e7b",
+    "about": "An invented quote printed to PDF by headless Chrome on macOS (fixtures/chrome-quote-fields.html): two ruled lists of fields, a label and its value to a row, with no heading row. The first opens on a code, the second on a date, each shorter than the values under it."
+  },
+  "notes": [
+    "Reprint with: Chrome --headless --no-pdf-header-footer --print-to-pdf=chrome-quote-fields.pdf chrome-quote-fields.html, then update the sha256.",
+    "2026-12-30: #740. A first value of fewer words than any under it was taken for the name of its column."
+  ],
+  "checks": [
+    {
+      "id": "first-field-kept",
+      "found": "2026-12-30",
+      "issue": "`Quote no. | Q-0001` was the header row, and no value.",
+      "cell": {
+        "value": "Q-0001",
+        "row": "Quote no.",
+        "column": ""
+      }
+    },
+    {
+      "id": "code-names-no-column",
+      "found": "2026-12-30",
+      "issue": "`18 Dec 2025` was under the column `Q-0001`.",
+      "no_column_header": "Q-0001"
+    },
+    {
+      "id": "date-names-no-column",
+      "found": "2026-12-30",
+      "issue": "The address was under the column `9 Feb 2026`.",
+      "no_column_header": "9 Feb 2026"
+    }
+  ]
+}
