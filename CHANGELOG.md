@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 1.1.0 - 2026-12-29
+## 1.1.0 - 2026-12-31
 
 More kinds of files are read, and the pictures inside them. The changes in
 full, with what each asks of a consumer, follow this summary.
@@ -29,13 +29,17 @@ and `vlm` modes read the text in them, as they do a DOCX's. In
 **Also:** Gemini by an API key as well as on Vertex AI; legacy text that
 declares no encoding read in the one it is in; superscripts, subscripts and
 equations in DOCX; invoice line items and other PDF tables with few rules;
-and small hostile Office files that no longer hang or abort their reader.
+PDF tables with figures set close together, columns in pairs, or more than one
+heading line; and small hostile Office files that no longer hang or abort
+their reader.
 
 **Before you upgrade from 1.0.0**, look for the entries marked "Output
 changes", and for these:
 
 - A DOCX's raised and lowered digits are written as superscripts and
   subscripts (`10⁴`, not `104`).
+- So is every power and note number on a PDF line that draws no spaces, as
+  most made with TeX do not. Only the first on the line was.
 - In `--format json`, a media asset's section titles carry their span as
   `time`, not `turn`.
 - Some public Rust items changed. `Turn`'s times are in `turn.span`;
