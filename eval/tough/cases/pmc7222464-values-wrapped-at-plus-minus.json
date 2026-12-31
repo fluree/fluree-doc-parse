@@ -1,0 +1,19 @@
+{
+  "document": {
+    "file": "pmc7222464.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC7222464.1/PMC7222464.1.pdf",
+    "sha256": "5947796e175f6de534486e1b5a0bf8ba510bbcd169b2875a4510375f7b6fd34b",
+    "about": "A paper on cell manufacturing (open access). Table 1 sets twelve months' values, eight of them with the deviation under the value, the row's label on the first line."
+  },
+  "notes": [
+    "2026-12-30: #737. The deviations were a row with no label."
+  ],
+  "checks": [
+    {
+      "id": "surface-row",
+      "found": "2026-12-30",
+      "issue": "`0.1±` and `0.3` were cells of two rows.",
+      "text": "Surface (5 points)\t0.0± 0.0\t0.0± 0.0\t0.0± 0.0\t0.1± 0.3"
+    }
+  ]
+}
