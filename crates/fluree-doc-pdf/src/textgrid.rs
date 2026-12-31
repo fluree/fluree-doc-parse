@@ -1560,12 +1560,137 @@ pub fn read_ruled_stack(all: &[Line], rules: &[Rule], region: BBox, page: usize)
     read_beside(all, rules, region, page, true)
 }
 
+/// Whether a chunk is a value cut at its `±`, its deviation on a line of its
+/// own: `99.7 ±`.
+fn wants_deviation(c: &Chunk) -> bool {
+    c.text
+        .trim_end()
+        .strip_suffix('±')
+        .is_some_and(|v| v.trim_end().ends_with(|ch: char| ch.is_ascii_digit()))
+}
+
+/// Whether a chunk is a deviation alone, a number with no sign before it
+/// and a unit's `%` or a note's stars after it at most: `1.3`, `0.08**`.
+fn is_deviation(c: &Chunk) -> bool {
+    let n = c.text.trim().trim_end_matches(['*', '%']).trim_end();
+    n.starts_with(|ch: char| ch.is_ascii_digit())
+        && n.ends_with(|ch: char| ch.is_ascii_digit())
+        && n.chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ',')
+}
+
+/// Whether `d` is a deviation centred under the value `c` is cut after: under
+/// its figure and `±`, not under a label read into one chunk with them.
+fn deviation_of(c: &Chunk, d: &Chunk) -> bool {
+    let figure = c
+        .words
+        .iter()
+        .rfind(|w| w.text.contains(|ch: char| ch.is_ascii_digit()))
+        .map_or(c.x0, |w| w.x0);
+    let centre = (d.x0 + d.x1) / 2.0;
+    wants_deviation(c) && is_deviation(d) && (figure..=c.x1).contains(&centre)
+}
+
+/// A table's `lines` with each value cut at its `±` read whole: a column too
+/// narrow for `99.7 ± 1.3` sets the deviation under its value, and each of
+/// the two lines read as a row of its own. `None` where no value is cut so.
+///
+/// The deviations are on the next line down that has anything under the
+/// value, on the cell's next line ([`NEXT_LINE`]), and that line holds nothing
+/// else. One with a label, or a number under a column that is not cut, is the
+/// next row, and its numbers are values: `Lead | 0.21 ± | 0.04` over `Zinc |
+/// 1.35 | 0.12`, the deviations in a column of their own. It is the same row
+/// where figures are set on a line between the two: the row's other values,
+/// centred beside a label that wraps as well.
+///
+/// The value goes on the row's own line: the one it starts on, or a line
+/// between the two where the row is centred on that, as it is where the first
+/// line starts with a cut value (`99.7 ±` over `1 | 100.7 ± 1.3` over `1.3`)
+/// or the label wraps.
+fn join_deviations(lines: &[Line], in_band: impl Fn(&Line) -> bool) -> Option<Vec<Line>> {
+    let over = |a: &Chunk, b: &Chunk| a.x0 < b.x1 && b.x0 < a.x1;
+    let mut joined: Option<Vec<Line>> = None;
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| in_band(l)) {
+        for c in line.chunks.iter().filter(|c| wants_deviation(c)) {
+            let Some(j) = (i + 1..lines.len())
+                .take_while(|&j| lines[j].base - line.base <= line.fs * NEXT_LINE)
+                .find(|&j| lines[j].chunks.iter().any(|d| over(c, d)))
+            else {
+                continue;
+            };
+            let under = &lines[j].chunks;
+            let alone = under
+                .iter()
+                .all(|d| line.chunks.iter().any(|c| deviation_of(c, d)));
+            // A raised mark's line is no line of the row.
+            let between = (i + 1..j).find(|&m| lines[m].fs >= line.fs * 0.9);
+            let figures = |m: usize| lines[m].chunks.iter().any(|c| is_figure(&c.text));
+            if !alone && !between.is_some_and(figures) {
+                continue;
+            }
+            let Some(d) = under.iter().find(|d| deviation_of(c, d)) else {
+                continue;
+            };
+            let mut whole = c.clone();
+            whole.text = format!("{} {}", c.text.trim_end(), d.text.trim());
+            whole.glyphs.extend(&d.glyphs);
+            whole.words.extend(d.words.iter().cloned());
+            whole.trailing.extend(&d.trailing);
+            whole.x0 = c.x0.min(d.x0);
+            whole.x1 = c.x1.max(d.x1);
+            whole.y0 = c.y0.min(d.y0);
+            whole.y1 = c.y1.max(d.y1);
+            whole.reach = whole.reach.max(whole.x1);
+            let row = between
+                .filter(|_| !alone || wants_deviation(&line.chunks[0]))
+                .unwrap_or(i);
+            let joined = joined.get_or_insert_with(|| lines.to_vec());
+            joined[i].chunks.retain(|k| k.glyphs != c.glyphs);
+            joined[j].chunks.retain(|k| k.glyphs != d.glyphs);
+            let l = &mut joined[row];
+            l.y0 = l.y0.min(whole.y0);
+            l.y1 = l.y1.max(whole.y1);
+            let at = l.chunks.partition_point(|k| k.x0 < whole.x0);
+            l.chunks.insert(at, whole);
+        }
+    }
+    if let Some(joined) = joined.as_mut() {
+        joined.retain(|l| !l.chunks.is_empty());
+    }
+    joined
+}
+
+/// [`read`] or [`read_ruled_stack`], the values cut at their `±` read whole
+/// ([`join_deviations`]) in a region that reads as a table as it stands. One
+/// that does not is left for the page's other readers.
 fn read_beside(
     all: &[Line],
     rules: &[Rule],
     region: BBox,
     page: usize,
     own_rules: bool,
+) -> Vec<Grid> {
+    let grids = read_lines(all, rules, region, page, own_rules, false);
+    if grids.is_empty() || !all.iter().any(|l| l.chunks.iter().any(wants_deviation)) {
+        return grids;
+    }
+    let whole = read_lines(all, rules, region, page, own_rules, true);
+    if whole.is_empty() {
+        grids
+    } else {
+        whole
+    }
+}
+
+/// The tables of a region. With `whole`, only where a value in them is cut at
+/// its `±`, and then with those values read whole.
+fn read_lines(
+    all: &[Line],
+    rules: &[Rule],
+    region: BBox,
+    page: usize,
+    own_rules: bool,
+    whole: bool,
 ) -> Vec<Grid> {
     let fs = all
         .iter()
@@ -1727,7 +1852,13 @@ fn read_beside(
         x0 = x0.min(frame.iter().map(|r| r.bbox.x0).fold(f64::MAX, f64::min) - 0.5);
         x1 = x1.max(frame.iter().map(|r| r.bbox.x1).fold(f64::MIN, f64::max) + 0.5);
     }
-    let clipped: Vec<Line> = all.iter().filter_map(|l| clip(l, x0, x1)).collect();
+    let mut clipped: Vec<Line> = all.iter().filter_map(|l| clip(l, x0, x1)).collect();
+    if whole {
+        match join_deviations(&clipped, in_band) {
+            Some(joined) => clipped = joined,
+            None => return Vec::new(),
+        }
+    }
     let band: Vec<usize> = (0..clipped.len())
         .filter(|&i| in_band(&clipped[i]))
         .collect();
@@ -8596,6 +8727,175 @@ mod tests {
         assert_eq!(ls.len(), 1, "{ls:?}");
         let texts: Vec<&str> = ls[0].chunks.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["Beryllium", "'10", "200", "2", "10,000"]);
+    }
+
+    #[test]
+    fn a_value_cut_at_its_plus_minus_is_read_whole() {
+        let read = |parts: &[(&str, f64, f64)]| -> Vec<Vec<String>> {
+            let mut gl = Vec::new();
+            for &(text, x, y) in parts {
+                gl.extend(set_sized(text, x, y, 10.0));
+            }
+            let ls = lines(&gl);
+            join_deviations(&ls, |_| true)
+                .unwrap_or(ls)
+                .iter()
+                .map(|l| l.chunks.iter().map(|c| c.text.clone()).collect())
+                .collect()
+        };
+        // The row's label centred between the value's two lines.
+        assert_eq!(
+            read(&[
+                ("99.7 ±", 100.0, 50.0),
+                ("98.2 ±", 200.0, 50.0),
+                ("1", 20.0, 56.0),
+                ("1.3", 107.0, 62.0),
+                ("1.2", 207.0, 62.0),
+            ]),
+            [["1", "99.7 ± 1.3", "98.2 ± 1.2"]]
+        );
+        // The label on the value's first line; with a line between the two
+        // as well, the row is still the label's.
+        assert_eq!(
+            read(&[
+                ("Surface", 20.0, 50.0),
+                ("0.1 ±", 100.0, 50.0),
+                ("0.3", 100.0, 62.0),
+            ]),
+            [["Surface", "0.1 ± 0.3"]]
+        );
+        assert_eq!(
+            read(&[
+                ("Surface", 20.0, 50.0),
+                ("0.1 ±", 100.0, 50.0),
+                ("ND", 200.0, 56.0),
+                ("0.3", 100.0, 62.0),
+            ])[0],
+            ["Surface", "0.1 ± 0.3"]
+        );
+        // Plain numbers in the columns beside it, on the value's line.
+        assert_eq!(
+            read(&[
+                ("Row 1", 20.0, 50.0),
+                ("99.7 ±", 100.0, 50.0),
+                ("12", 200.0, 50.0),
+                ("0.05", 260.0, 50.0),
+                ("1.3", 107.0, 62.0),
+            ]),
+            [["Row 1", "99.7 ± 1.3", "12", "0.05"]]
+        );
+        // The next row's value under it, whole or cut as it is, is no
+        // deviation; nor is a number past the cell's own leading, one in
+        // the column beside it, or a note's `1.`.
+        for (text, x, y) in [
+            ("98.2 ± 1.2", 100.0, 62.0),
+            ("98.2 ±", 100.0, 62.0),
+            ("1.3", 100.0, 80.0),
+            ("1.3", 180.0, 62.0),
+            ("1.", 107.0, 62.0),
+        ] {
+            assert_eq!(read(&[("99.7 ±", 100.0, 50.0), (text, x, y)]).len(), 2);
+        }
+        // Values, signs and deviations in columns of their own: the number
+        // under a value is the next row's.
+        for beside in ["0.04", "0.04 mg/kg", "0.04 (a)"] {
+            assert_eq!(
+                read(&[
+                    ("Lead", 20.0, 50.0),
+                    ("0.21 ±", 100.0, 50.0),
+                    (beside, 160.0, 50.0),
+                    ("Zinc", 20.0, 62.0),
+                    ("1.35", 100.0, 62.0),
+                    ("0.12", 160.0, 62.0),
+                ]),
+                [["Lead", "0.21 ±", beside], ["Zinc", "1.35", "0.12"]]
+            );
+        }
+        assert_eq!(
+            read(&[
+                ("5.12 ±", 100.0, 50.0),
+                ("14.7", 100.0, 62.0),
+                ("±", 140.0, 62.0),
+                ("0.6", 160.0, 62.0),
+            ]),
+            [vec!["5.12 ±"], vec!["14.7", "±", "0.6"]]
+        );
+        // A row with a label of its own, and no deviation beside its value.
+        assert_eq!(
+            read(&[
+                ("Lead", 20.0, 50.0),
+                ("0.21 ±", 100.0, 50.0),
+                ("Zinc", 20.0, 62.0),
+                ("1.35", 100.0, 62.0),
+            ])
+            .len(),
+            2
+        );
+        // A label that wraps too, the row's other values centred beside it.
+        assert_eq!(
+            read(&[
+                ("Vitamin", 20.0, 50.0),
+                ("5200 ±", 200.0, 50.0),
+                ("5080", 120.0, 56.0),
+                ("tablets", 20.0, 62.0),
+                ("310", 205.0, 62.0),
+            ]),
+            [vec!["Vitamin"], vec!["5080", "5200 ± 310"], vec!["tablets"]]
+        );
+        // A label and its value in one chunk: a number under the label is
+        // not under the value.
+        assert_eq!(
+            read(&[("Row1 99.7 ±", 20.0, 50.0), ("2", 24.0, 62.0)]).len(),
+            2
+        );
+        assert_eq!(
+            read(&[("Row1 99.7 ±", 20.0, 50.0), ("1.3", 57.0, 62.0)]),
+            [["Row1 99.7 ± 1.3"]]
+        );
+    }
+
+    #[test]
+    fn a_cut_value_is_joined_in_its_own_table_only() {
+        // A table in the page's left column, prose in the right one, its
+        // lines between the table's and level with them.
+        let mut gl = Vec::new();
+        for (i, label) in ["Surface", "Core", "Edge"].into_iter().enumerate() {
+            let y = 50.0 + 30.0 * i as f64;
+            gl.extend(set_sized(label, 20.0, y, 10.0));
+            gl.extend(set_sized("12.5", 80.0, y, 10.0));
+            for x in [130.0, 190.0] {
+                gl.extend(set_sized(&format!("{i}.5 ±"), x, y, 10.0));
+                gl.extend(set_sized("0.3", x, y + 12.0, 10.0));
+            }
+            gl.extend(set_sized("the samples were", 320.0, y + 6.0, 10.0));
+            gl.extend(set_sized("kept 12 days", 320.0, y + 12.0, 10.0));
+        }
+        let region = BBox {
+            x0: 15.0,
+            y0: 40.0,
+            x1: 240.0,
+            y1: 125.0,
+        };
+        let grids = read(&lines(&gl), &[], region, 0);
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        assert_eq!(grids[0].rows(), 3, "{grids:?}");
+        assert_eq!(
+            grids[0].cell_texts(&gl),
+            [
+                "Surface",
+                "12.5",
+                "0.5 ± 0.3",
+                "0.5 ± 0.3",
+                "Core",
+                "12.5",
+                "1.5 ± 0.3",
+                "1.5 ± 0.3",
+                "Edge",
+                "12.5",
+                "2.5 ± 0.3",
+                "2.5 ± 0.3"
+            ]
+        );
     }
 
     #[test]

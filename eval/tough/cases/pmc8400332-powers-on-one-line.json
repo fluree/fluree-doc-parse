@@ -1,0 +1,31 @@
+{
+  "document": {
+    "file": "pmc8400332.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC8400332.1/PMC8400332.1.pdf",
+    "sha256": "c8f1c776d180dce2c4dc44d17525e4617203da48030e86d06af5b79818411813",
+    "about": "A paper on conjugate vaccines (open access) giving molar masses as ranges, four powers of ten to a line."
+  },
+  "notes": [
+    "2026-12-30: #735. The PDF draws no spaces, so the first power on a line was taken for a script inside the same word as every later one, and only it was raised."
+  ],
+  "checks": [
+    {
+      "id": "range",
+      "found": "2026-12-30",
+      "issue": "`4.52 × 10⁶ to 4.66 × 10⁶` read `… to 4.66 × 106`.",
+      "text": "4.52 × 10⁶ to 4.66 × 10⁶ g/mol"
+    },
+    {
+      "id": "later-on-the-line",
+      "found": "2026-12-30",
+      "issue": "`7.06 × 10⁶ to 1.14 × 10⁷` read `… to 1.14 × 107`.",
+      "text": "7.06 × 10⁶ to 1.14 × 10⁷ g/mol"
+    },
+    {
+      "id": "none-flat",
+      "found": "2026-12-30",
+      "issue": "Powers read as `106`.",
+      "no_text": "× 106"
+    }
+  ]
+}
