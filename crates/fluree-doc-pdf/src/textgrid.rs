@@ -3290,9 +3290,11 @@ fn closes(a: &Chunk, b: &Chunk) -> bool {
 ///
 /// A column is two where the header's last line sets two labels over it,
 /// two rows or more set two figures in it, all of them clear of one gutter,
-/// and every other row sets one value there, on a side of the gutter or
-/// centred on the pair. Returns the columns and the first of each pair
-/// parted.
+/// two or more set one figure across that gutter, centred on the pair, and
+/// no row sets anything else there but a figure on one side of it. A figure
+/// and another in brackets are one value, and its uncertainty or spread
+/// (`1.76 (1)`, under a label drawn in two parts, `H···A`). Returns the
+/// columns and the first of each pair parted.
 fn part_pairs(
     cols: Vec<(f64, f64)>,
     head: &[&Line],
@@ -3331,6 +3333,7 @@ fn part_pairs(
             if two.len() < 2
                 || rows.iter().any(|r| r.len() > 2)
                 || two.iter().any(|r| r.iter().any(|c| !is_figure(&c.text)))
+                || two.iter().any(|r| r[1].text.trim().starts_with(['(', '[']))
             {
                 return None;
             }
@@ -3343,15 +3346,19 @@ fn part_pairs(
             let fs = names.fs.max(1.0);
             let mid = |c: &Chunk| (c.x0 + c.x1) / 2.0;
             let over = |c: &Chunk, s: (f64, f64)| mid(c) >= s.0 && mid(c) <= s.1;
-            let centred =
-                |c: &Chunk| (mid(c) - (left.0 + right.1) / 2.0).abs() <= (right.1 - left.0) / 10.0;
+            // One figure for the pair, or an interval's two.
+            let centred = |c: &Chunk| {
+                c.x0 < right.0
+                    && c.x1 > left.1
+                    && (mid(c) - (left.0 + right.1) / 2.0).abs() <= (right.1 - left.0) / 10.0
+                    && !c.text.chars().any(char::is_alphabetic)
+            };
+            let lone = || rows.iter().filter(|r| r.len() == 1).map(|r| &r[0]);
             (right.0 - left.1 >= fs * 0.3
                 && over(la, left)
                 && over(lb, right)
-                && rows
-                    .iter()
-                    .filter(|r| r.len() == 1)
-                    .all(|r| r[0].x1 <= right.0 || r[0].x0 >= left.1 || centred(&r[0])))
+                && lone().filter(|c| centred(c)).count() >= 2
+                && lone().all(|c| c.x1 <= right.0 || c.x0 >= left.1 || centred(c)))
             .then_some([(a.min(left.0), left.1), (right.0, b.max(right.1))])
         };
         match parted() {
@@ -6323,6 +6330,34 @@ mod tests {
         let grids = paired_runs(["A", "", "B", ""]);
         assert_eq!(grids.len(), 1, "{grids:?}");
         assert_eq!(grids[0].cols(), 3, "{:?}", grids[0].xs);
+    }
+
+    #[test]
+    fn a_value_and_its_uncertainty_are_one_column() {
+        // A label drawn in two parts over them (`H···A`), and rows whose
+        // value has no uncertainty.
+        let mut gl = Vec::new();
+        for (t, x) in [("Bond", 20.0), ("D-H", 110.0), ("H", 184.0), ("A", 212.0)] {
+            gl.extend(set(t, x, 40.0));
+        }
+        for (i, l) in ["C1", "C2", "N1", "N2", "O1"].iter().enumerate() {
+            let y = 56.0 + 16.0 * i as f64;
+            for (t, x) in [(*l, 20.0), ("0.93", 110.0), ("2.37", 180.0)] {
+                gl.extend(set(t, x, y));
+            }
+            if i < 3 {
+                gl.extend(set("(3)", 209.0, y));
+            }
+        }
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 260.0,
+            y1: 125.0,
+        };
+        for g in read(&lines(&gl), &[], region, 0) {
+            assert_eq!(g.cols(), 3, "{:?}", g.xs);
+        }
     }
 
     #[test]
