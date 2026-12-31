@@ -527,6 +527,8 @@
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
   in a PDF table, a value wrapped at its `±` is one cell of its row (#743);
+  a ruled list of fields that opens on a code or a date has no header row
+  (#747);
   columns set in pairs stay apart over values centred on each pair (#746);
   two figures set close in columns no line parts are two cells (#745);
   WordPerfect's symbol fonts are read under their shortened names (#741);

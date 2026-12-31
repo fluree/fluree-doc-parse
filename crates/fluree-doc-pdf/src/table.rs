@@ -1935,7 +1935,10 @@ impl Grid {
     /// A header set plain still names its column, and in fewer words than
     /// any value under it: `Settings | Recommendations` over sentences of
     /// advice. A field's value is one more value, `Positive displacement
-    /// dispenser` beside `1` and `No`.
+    /// dispenser` beside `1` and `No`. So is one with a digit in it, a code,
+    /// a date or a quantity, however short beside the values under it:
+    /// `Quote no. | Q-0001` over `Date | 18 Dec 2025`.
+    /// Not a scrap of a sentence run across both columns.
     fn lists_fields(
         &self,
         rows: &[Vec<String>],
@@ -1955,6 +1958,7 @@ impl Grid {
         let words = |t: &str| t.split_whitespace().count();
         let first = text(0, 1);
         let names = first.chars().any(char::is_alphabetic)
+            && (!first.chars().any(|c| c.is_ascii_digit()) || self.runs_over_a_cut(glyphs, 0))
             && (1..n)
                 .map(|r| text(r, 1))
                 .filter(|t| !t.is_empty())
@@ -16173,6 +16177,22 @@ mod header_tests {
             None,
         );
         assert_eq!(g.header_rows(&t, &glyphs, &rules, &[]), 1);
+    }
+
+    #[test]
+    fn a_short_code_or_date_over_longer_values_is_a_field() {
+        for first in ["K-4471", "03 Mar 2031", "30 days"] {
+            let (g, t, glyphs, rules) = field_list(
+                &[
+                    ("Offer no.", first),
+                    ("Ship to", "14 Example Lane, Sampletown"),
+                    ("Terms", "Paid within a calendar month"),
+                ],
+                None,
+                None,
+            );
+            assert_eq!(g.header_rows(&t, &glyphs, &rules, &[]), 0, "{first}");
+        }
     }
 
     /// A grid of `rows`, 20pt each, columns at `xs`: each cell's text set
