@@ -536,7 +536,9 @@
   two figures set close in columns no line parts are two cells (#745);
   WordPerfect's symbol fonts are read under their shortened names (#741);
   a PDF table's lower heading row whose names hold digits or a `%` (`Day 0`,
-  `U11`, `% RSD`) is a heading and no longer the first row (#744).
+  `U11`, `% RSD`) is a heading and no longer the first row (#744);
+  a PDF table's heading line of shares, dates or spans of time over groups
+  of columns (`50% | 71%` over `A | B` twice) is part of the table (#750).
 
 ## 1.0.0 - 2026-12-04
 

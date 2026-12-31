@@ -2226,12 +2226,19 @@ fn read_lines(
         }
         all
     };
+    // A line of figures that are labels over groups of the columns the next
+    // line names ([`figures_over_groups`]) is the header's and no row.
+    let heads_groups = |i: usize| {
+        clipped
+            .get(i + 1)
+            .is_some_and(|n| figures_over_groups(&cols0, &clipped[i], n))
+    };
     // Runs of value rows, up to three label lines between them.
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut k = 0;
     while k < band.len() {
         let i = band[k];
-        if !value_row(&clipped[i]) {
+        if !value_row(&clipped[i]) || heads_groups(i) {
             k += 1;
             continue;
         }
@@ -2461,7 +2468,7 @@ fn read_lines(
                     while j > floor && clipped[j - 1].y0 > r - 1.0 {
                         j -= 1;
                     }
-                    if j == i || !(j..i).all(|k| headerish(&clipped[k])) {
+                    if j == i || !(j..i).all(|k| headerish(&clipped[k]) || heads_groups(k)) {
                         break;
                     }
                     if (j..i).any(|k| {
@@ -2479,7 +2486,15 @@ fn read_lines(
                     bottom = r;
                     i = j;
                 }
-                top
+                // With no rule over it, a line of figures over groups of the
+                // columns is the header's top.
+                top.or_else(|| {
+                    (floor..lo)
+                        .rev()
+                        .take(MAX_HEADER_LINES)
+                        .take_while(|&k| headerish(&clipped[k]) || heads_groups(k))
+                        .find(|&k| heads_groups(k))
+                })
             })
         };
         let mut crossed = 0usize;
@@ -2544,16 +2559,15 @@ fn read_lines(
                         .collect::<Vec<_>>()
                 );
             }
+            // Labels over groups of the columns the line under them names.
+            let groups = groups_named(&cols0, above, cur).is_some() || heads_groups(first - 1);
             let between = across
                 .iter()
                 .filter(|&&y| y > above.base && y < cur.y0 + 1.0)
                 .count();
             // A table ruled round each cell has a rule under the columns'
             // names and one under their groups.
-            if crossed + between >= 2
-                && !framed_at(first - 1)
-                && !groups_named(&cols0, above, cur).is_some()
-            {
+            if crossed + between >= 2 && !framed_at(first - 1) && !groups {
                 break;
             }
             // A stub's head beside the columns' own heads may run to a
@@ -2710,15 +2724,13 @@ fn read_lines(
                         .is_some_and(|s| above.chunks[0].x1 > s.0 && above.chunks[0].x0 < s.1)
                     && fills_gap(&above.chunks[0])
                     && (heads_over(above) || straddles(above));
-            if header_named
-                && !(banner || wrapped || fills_gaps || groups_named(&cols0, above, cur).is_some())
-            {
+            if header_named && !(banner || wrapped || fills_gaps || groups) {
                 break;
             }
-            if value_row(above) && groups_named(&cols0, above, cur).is_none() {
+            if value_row(above) && !groups {
                 header_seen = 0;
                 header_named = false;
-            } else if header || groups_named(&cols0, above, cur).is_some() {
+            } else if header || groups {
                 header_seen += 1;
                 if !wraps_onto(above, cur) {
                     levels += 1;
@@ -3411,6 +3423,59 @@ fn in_words(c: &Chunk) -> bool {
         .any(|w| w.chars().count() >= 3)
 }
 
+/// Whether the figures of the line `l` are labels over groups of the columns
+/// that the next line, `names`, names: a dose, a date or a share for each
+/// (`50% | 71% | 100%` over `A | B | A | B | A | B`, `30.06.2023 |
+/// 30.06.2024` over `Courant | Non courant` twice). Two or more past the
+/// stub, all of them figures, each centred on its own run of the names, and
+/// the names, none a figure, the same from run to run. The labels differ, or
+/// are sizes (`(n = 85)` twice): one that repeats as the names do is the
+/// first line of a name (`11–20` over `days` in each). What stands in the
+/// stub beside them is a head, not the end of the text over the table. Read
+/// from the two lines alone: where the rows under them give one value for a
+/// group, the columns are not yet parted.
+fn figures_over_groups(cols: &[(f64, f64)], l: &Line, names: &Line) -> bool {
+    let past = |l: &Line| -> Vec<Chunk> {
+        l.chunks
+            .iter()
+            .filter(|c| column_of(cols, c) != Some(0))
+            .cloned()
+            .collect()
+    };
+    let (labels, names) = (past(l), past(names));
+    let n = labels.len();
+    if n < 2 || names.len() < 2 * n || names.len() % n != 0 {
+        return false;
+    }
+    let run = names.len() / n;
+    let differ = |k: usize| {
+        is_sample_size(&labels[k].text)
+            || labels[..k]
+                .iter()
+                .all(|c| c.text.trim() != labels[k].text.trim())
+    };
+    let runs_on =
+        |c: &Chunk| c.text.trim_start().starts_with(char::is_lowercase) || ends_a_sentence(&c.text);
+    (0..n).all(differ)
+        && !l
+            .chunks
+            .iter()
+            .any(|c| column_of(cols, c) == Some(0) && runs_on(c))
+        && labels.iter().all(|c| is_figure(&c.text))
+        && names.iter().all(|c| !is_figure(&c.text))
+        && (run..names.len()).all(|k| names[k].text.trim() == names[k - run].text.trim())
+        && labels.iter().zip(names.chunks(run)).all(|(c, g)| {
+            let (x0, x1) = (g[0].x0, g[run - 1].x1);
+            ((c.x0 + c.x1) - (x0 + x1)).abs() / 2.0 <= (x1 - x0) * GROUP_OFF_CENTRE
+        })
+}
+
+/// How far a group's label of figures stands off the middle of its columns'
+/// names, of their width. Names set flush right in their columns put their
+/// middle to the right of the columns' own. Short of a quarter: a label over
+/// one of two names stands that far off at least.
+const GROUP_OFF_CENTRE: f64 = 0.2;
+
 /// The columns each label of the line `l` names, where they are groups of the
 /// columns `names` names: two labels or more, words less than a space apart
 /// read as one, over as many runs of the columns past the stub, each centred
@@ -3833,7 +3898,14 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     // `voters`: those with the lines of units among them.
     let (first_body, named, voters) = {
         let cols = columns(&lines, x0, x1);
-        let first = lines.iter().position(|l| has_figures(&cols, l))?;
+        // Figures that are labels over groups of the columns the next line
+        // names are the header's ([`figures_over_groups`]).
+        let first = (0..lines.len()).find(|&i| {
+            has_figures(&cols, lines[i])
+                && !lines
+                    .get(i + 1)
+                    .is_some_and(|n| figures_over_groups(&cols, lines[i], n))
+        })?;
         // Lines of the columns' sample sizes (`(n=735) | (n=640)`) under
         // their heads, nothing in the stub, are the header's: a row of data
         // names itself in the stub, and a group's own size sits beside its
@@ -4192,6 +4264,25 @@ fn build(lines: Vec<&Line>, rules: &[Rule], x0: f64, x1: f64, page: usize) -> Op
     // `Cost | amortization | Net`), and is read as one unless the names under
     // it are a line read into the header.
     for i in 1..parted.len() {
+        // Figures over groups are no column's first line, whichever column
+        // they stand over; the line's head in the stub stays its own.
+        if figures_over_groups(&cols, &parted[i - 1], &parted[i]) {
+            let run = |c: &Chunk| column_of(&cols, c).filter(|&k| k > 0);
+            let names: Vec<usize> = parted[i].chunks.iter().filter_map(run).collect();
+            let labels = parted[i - 1].chunks.iter().filter(|c| run(c).is_some());
+            let n = labels.count().max(1);
+            let mut groups = names.chunks(names.len() / n);
+            for c in &mut parted[i - 1].chunks {
+                if column_of(&cols, c) == Some(0) {
+                    continue;
+                }
+                if let Some([a, .., b]) = groups.next() {
+                    c.x0 = c.x0.min(cols[*a].0);
+                    c.x1 = c.x1.max(cols[*b].1);
+                }
+            }
+            continue;
+        }
         let promoted = named.iter().any(|n| (n.base - parted[i].base).abs() < 0.01);
         let groups = groups_named(&cols, &parted[i - 1], &parted[i])
             .filter(|g| promoted || ((cols.len() - 1) / g.len()).is_multiple_of(2));
@@ -10035,6 +10126,156 @@ mod tests {
             ("Bias", 320.0),
         ]);
         assert!(groups_named(&cols, &groups, &other).is_none());
+    }
+
+    /// The line of `labels` over two groups of two names, 60 points a column
+    /// from 120, and the names' line. `stub`: what the labels' line holds in
+    /// the stub.
+    fn over_two_groups(stub: &str, labels: [(&str, f64); 2], names: [&str; 4]) -> bool {
+        let cols = [
+            (20.0, 90.0),
+            (120.0, 150.0),
+            (180.0, 210.0),
+            (260.0, 290.0),
+            (320.0, 350.0),
+        ];
+        let line = |parts: Vec<(&str, f64)>| {
+            let mut gl = Vec::new();
+            for (t, x) in parts.into_iter().filter(|p| !p.0.is_empty()) {
+                gl.extend(set_sized(t, x, 50.0, 10.0));
+            }
+            lines(&gl).remove(0)
+        };
+        let [a, b, c, d] = names;
+        figures_over_groups(
+            &cols,
+            &line(vec![(stub, 20.0), labels[0], labels[1]]),
+            &line(vec![
+                ("Run", 20.0),
+                (a, 120.0),
+                (b, 180.0),
+                (c, 260.0),
+                (d, 320.0),
+            ]),
+        )
+    }
+
+    #[test]
+    fn figures_centred_over_names_that_repeat_are_labels() {
+        let names = ["Low", "High", "Low", "High"];
+        for labels in [
+            [("40%", 150.0), ("65%", 290.0)],
+            [("31.03.2031", 136.0), ("31.03.2032", 276.0)],
+            [("10–20 ms", 142.0), ("20–30 ms", 282.0)],
+            [("(n = 85)", 142.0), ("(n = 85)", 282.0)],
+        ] {
+            assert!(over_two_groups("", labels, names), "{labels:?}");
+            assert!(over_two_groups("Dose", labels, names), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn other_figures_over_names_are_no_groups_labels() {
+        let shares = [("40%", 150.0), ("65%", 290.0)];
+        let names = ["Low", "High", "Low", "High"];
+        // Each over one name of its pair.
+        let off = [("40%", 122.0), ("65%", 262.0)];
+        assert!(!over_two_groups("", off, names));
+        // Names that do not repeat, or are figures themselves.
+        assert!(!over_two_groups(
+            "",
+            shares,
+            ["Low", "High", "Mean", "Bias"]
+        ));
+        assert!(!over_two_groups("", shares, ["1.2", "3.4", "1.2", "3.4"]));
+        // The first line of a name, repeated as the names are.
+        let wrapped = [("11–20", 146.0), ("11–20", 286.0)];
+        assert!(!over_two_groups("", wrapped, names));
+        // Beside the end of the text over the table.
+        assert!(!over_two_groups("as before", shares, names));
+    }
+
+    /// A block of three rounds under pairs of names and a line of figures;
+    /// with `means`, two such blocks without that line, the first ending in a
+    /// row of one mean a pair. `ruled`: a rule under each line, and a
+    /// section's title over the rounds.
+    fn under_shares(means: bool, ruled: bool) -> Vec<Vec<String>> {
+        let mut gl = Vec::new();
+        let mut row = |y: f64, cells: &[(&str, f64)]| {
+            for (t, x) in cells {
+                gl.extend(set(t, *x, y));
+            }
+        };
+        let names = [
+            ("Round", 20.0),
+            ("A", 130.0),
+            ("B", 180.0),
+            ("A", 260.0),
+            ("B", 310.0),
+        ];
+        let rounds = [
+            ("0.61", 124.0),
+            ("0.58", 174.0),
+            ("1.13", 254.0),
+            ("1.09", 304.0),
+        ];
+        let mut y = 40.0;
+        let top = y;
+        if !means {
+            row(y, &[("Share", 20.0), ("40%", 149.0), ("65%", 279.0)]);
+            y += 16.0;
+        }
+        for block in 0..=usize::from(means) {
+            row(y, &names);
+            if ruled {
+                y += 16.0;
+                row(y, &[("Observed", 20.0)]);
+            }
+            for r in ["1", "2", "3"] {
+                y += 16.0;
+                row(y, &[(r, 20.0)]);
+                row(y, &rounds);
+            }
+            y += 16.0;
+            if means && block == 0 {
+                row(y, &[("Mean", 20.0), ("0.595", 146.0), ("1.110", 276.0)]);
+                y += 16.0;
+            }
+        }
+        // Under every line but the first, as a statement is ruled, the title
+        // of its first section too.
+        let rules: Vec<Rule> = (1..4)
+            .filter(|_| ruled)
+            .map(|k| across(10.0, 340.0, top + 4.0 + 16.0 * k as f64))
+            .collect();
+        let region = BBox {
+            x0: 10.0,
+            y0: 30.0,
+            x1: 340.0,
+            y1: y - 8.0,
+        };
+        read(&lines(&gl), &rules, region, 0)
+            .iter()
+            .map(|g| rows_of(g, &gl))
+            .collect()
+    }
+
+    #[test]
+    fn a_line_of_shares_over_the_names_is_the_tables_heading() {
+        for ruled in [false, true] {
+            let grids = under_shares(false, ruled);
+            assert_eq!(grids.len(), 1, "{grids:?}");
+            assert!(grids[0][0].contains("40%"), "{grids:?}");
+            assert!(grids[0][0].contains("65%"), "{grids:?}");
+        }
+    }
+
+    #[test]
+    fn a_blocks_means_over_the_next_blocks_names_stay_a_row() {
+        let grids = under_shares(true, false);
+        let row = grids.iter().flatten().find(|r| r.contains("Mean"));
+        let row = row.expect("the first block's last row");
+        assert!(row.contains("0.595") && !row.contains("Round"), "{grids:?}");
     }
 
     #[test]
