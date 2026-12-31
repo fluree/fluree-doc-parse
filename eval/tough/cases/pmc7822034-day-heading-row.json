@@ -1,0 +1,42 @@
+{
+  "document": {
+    "file": "pmc7822034.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC7822034.1/PMC7822034.1.pdf",
+    "sha256": "e7c2756cf23edf9a9b52d98ffe5c996448e7e547b137d437ca56f85b73264f25",
+    "about": "A paper on eye drops (open access). Tables 5 and 6 name their columns by day under two groups, the first with its unit, `(100 mg/10 mL)`, on its second line, over a rule."
+  },
+  "notes": [
+    "2026-12-30: #738. The unit read as a figure, so the groups' last line and the days were rows."
+  ],
+  "checks": [
+    {
+      "id": "day-5",
+      "found": "2026-12-30",
+      "issue": "The value had no day in its column's name.",
+      "cell": {
+        "value": "99.7 ± 1.3",
+        "column": "Mean ± SD% Ataluren Concentration Remaining / Day 5",
+        "row": "1"
+      }
+    },
+    {
+      "id": "day-0-under-its-own-group",
+      "found": "2026-12-30",
+      "issue": "The first group was named by the second one's label.",
+      "cell": {
+        "value": "100.7 ± 1.3",
+        "column": "Actual Concentration (100 mg/10 mL) / Day 0"
+      }
+    },
+    {
+      "id": "table-5-day-7",
+      "found": "2026-12-30",
+      "issue": "The same in Table 5.",
+      "cell": {
+        "value": "98.7 ± 1.1",
+        "column": "Mean ± SD% Ataluren Concentration Remaining / Day 7",
+        "row": "A"
+      }
+    }
+  ]
+}
