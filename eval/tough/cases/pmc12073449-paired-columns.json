@@ -1,0 +1,40 @@
+{
+  "document": {
+    "file": "PMC12073449.1.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC12073449.1/PMC12073449.1.pdf",
+    "sha256": "d7f330959c38b28c3e70290ee77aefb3ac4e3a8bc2bb72bac0dfffb62ba2174b",
+    "about": "A bioassay's validation, Molecules 2025, 30, 1915 (PMC12073449). Table 1 sets two operators' results, `A | B`, under each of five activities, and under them eight rows that give one value for each pair, centred on it."
+  },
+  "notes": [
+    "2026-12-30: #736. The centred values filled the gutter inside every pair, and `A | B` read as one column: `0.518 0.532`."
+  ],
+  "checks": [
+    {
+      "id": "columns",
+      "found": "2026-12-30",
+      "issue": "Ten columns of results read as five.",
+      "columns": {
+        "with": "2.415",
+        "count": 11
+      }
+    },
+    {
+      "id": "operator-b",
+      "found": "2026-12-30",
+      "issue": "`1.994 2.415` was one cell.",
+      "cell": {
+        "value": "2.415",
+        "row": "3"
+      }
+    },
+    {
+      "id": "pair-interval",
+      "found": "2026-12-30",
+      "issue": "Guard: an interval given for the pair stays one cell.",
+      "cell": {
+        "value": "(2.010, 2.269)",
+        "row": "90% CI of mean potency"
+      }
+    }
+  ]
+}
