@@ -381,6 +381,256 @@ pub fn lines(glyphs: &[Glyph]) -> Vec<Line> {
     lines_where(glyphs, |_| true)
 }
 
+/// The most lines a row ruled off on its own sets a cell on.
+const MAX_CELL_LINES: usize = 8;
+
+/// A page's `lines` ([`lines`]) with each row a table rules off read as one
+/// line, where its cells are centred between the rules: a journal's table
+/// ruled under every row, `285.04 –` over `529.36` in one column and the
+/// row's label and other values level with the gap between the two. Read a
+/// line at a time, each such row was three.
+///
+/// The rules are a stack: four or more of one extent, one under the next,
+/// no vertical among them. A band between two of them is one row where:
+///
+/// - it holds three cells or more, runs of text parted by columns no line
+///   of the band inks;
+/// - each cell's lines are a paragraph's leading apart, and centred on one
+///   height, the band's cells all on the same;
+/// - a cell takes two lines or more, and those that take the most are half
+///   of the cells at most. Rows grouped between rules, a label
+///   centred beside them, set most of their columns a line to a row;
+/// - no cell sets a whole figure over another, or a citation over another:
+///   those are two rows' values;
+/// - no rule runs part of the way across it: that parts rows beside a cell
+///   that spans them.
+///
+/// And two bands of the stack or more are so set.
+pub fn rows_between_rules(glyphs: &[Glyph], lines: Vec<Line>, rules: &[Rule]) -> Vec<Line> {
+    let mut out = lines;
+    for (lo, hi, ys) in rule_stacks(rules) {
+        let within = BBox {
+            x0: lo,
+            y0: ys[0],
+            x1: hi,
+            y1: ys[ys.len() - 1],
+        };
+        if has_vertical(rules, &within) {
+            continue;
+        }
+        let rows: Vec<(Vec<usize>, Line)> = ys
+            .windows(2)
+            .filter_map(|w| {
+                let parted = rules.iter().any(|r| {
+                    r.orientation == Orientation::Horizontal
+                        && r.axis_pos() > w[0] + 1.5
+                        && r.axis_pos() < w[1] - 1.5
+                        && r.bbox.x1.min(hi) - r.bbox.x0.max(lo) > (hi - lo) * 0.2
+                });
+                if parted {
+                    return None;
+                }
+                let held: Vec<usize> = (0..out.len())
+                    .filter(|&i| out[i].base > w[0] && out[i].base < w[1])
+                    .filter(|&i| out[i].chunks.iter().any(|c| c.x1 > lo && c.x0 < hi))
+                    .collect();
+                let ls: Vec<&Line> = held.iter().map(|&i| &out[i]).collect();
+                centred_row(glyphs, &ls, lo, hi).map(|l| (held, l))
+            })
+            .collect();
+        if rows.len() < 2 {
+            continue;
+        }
+        let gone: Vec<usize> = rows
+            .iter()
+            .flat_map(|(held, _)| held.iter().copied())
+            .collect();
+        let mut at = 0;
+        out.retain(|_| {
+            at += 1;
+            !gone.contains(&(at - 1))
+        });
+        out.extend(rows.into_iter().map(|(_, l)| l));
+        out.sort_by(|a, b| a.base.total_cmp(&b.base));
+    }
+    out
+}
+
+/// The stacks of a page's horizontal rules: four or more of one extent, each
+/// with that extent and the rules' heights, top down. A rule drawn a cell
+/// at a time is one where its pieces touch.
+fn rule_stacks(rules: &[Rule]) -> Vec<(f64, f64, Vec<f64>)> {
+    let mut hs: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| r.orientation == Orientation::Horizontal)
+        .collect();
+    hs.sort_by(|a, b| {
+        a.axis_pos()
+            .total_cmp(&b.axis_pos())
+            .then(a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+    let mut levels: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
+    for r in hs {
+        match levels.last_mut() {
+            Some((axis, pieces)) if r.axis_pos() - *axis <= 1.0 => {
+                pieces.push((r.bbox.x0, r.bbox.x1))
+            }
+            _ => levels.push((r.axis_pos(), vec![(r.bbox.x0, r.bbox.x1)])),
+        }
+    }
+    let mut stacks: Vec<(f64, f64, Vec<f64>)> = Vec::new();
+    for (axis, mut pieces) in levels {
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut whole: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in pieces {
+            match whole.last_mut() {
+                Some((_, hi)) if a <= *hi + 1.0 => *hi = hi.max(b),
+                _ => whole.push((a, b)),
+            }
+        }
+        for (a, b) in whole {
+            let same =
+                |s: &&mut (f64, f64, Vec<f64>)| (s.0 - a).abs() <= 1.0 && (s.1 - b).abs() <= 1.0;
+            match stacks.iter_mut().find(same) {
+                Some(s) => s.2.push(axis),
+                None => stacks.push((a, b, vec![axis])),
+            }
+        }
+    }
+    stacks.retain(|s| s.2.len() >= 4);
+    stacks
+}
+
+/// A number that is whole as it stands: `285.04`, `-1.2`, `<0.1`. Not one a
+/// line ends or starts in the middle of (`285.04 –`, `– 0.4547`), one in
+/// brackets (its spread), or a formula.
+fn is_whole_figure(t: &str) -> bool {
+    let t = t.trim();
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    is_figure(t)
+        && digit(
+            t.trim_start_matches(['-', '−', '–', '+', '<', '>', '≤', '≥'])
+                .chars()
+                .next(),
+        )
+        && digit(t.trim_end_matches(['*', '%']).chars().last())
+        && !t.chars().any(char::is_alphabetic)
+}
+
+/// A citation whole on its line: `[57]`, `[62–66]`.
+fn is_citation(t: &str) -> bool {
+    let t = t.trim();
+    t.strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .is_some_and(|t| {
+            t.contains(|c: char| c.is_ascii_digit())
+                && !t.contains(|c: char| c.is_alphabetic() || matches!(c, '[' | ']'))
+        })
+}
+
+/// The lines `ls` of one ruled band, `lo` to `hi` across, as the one line
+/// their cells make ([`rows_between_rules`]), or `None` where they are not
+/// one row. A piece's own baseline is its height: two cells' lines less
+/// than a line apart can stand in one of the page's.
+fn centred_row(glyphs: &[Glyph], ls: &[&Line], lo: f64, hi: f64) -> Option<Line> {
+    let mut pieces: Vec<(f64, &Chunk)> = Vec::new();
+    for c in ls.iter().flat_map(|l| l.chunks.iter()) {
+        if c.x0 < lo - 2.0 || c.x1 > hi + 2.0 {
+            return None;
+        }
+        pieces.push((glyphs.get(*c.glyphs.first()?)?.origin.1, c));
+    }
+    let fs = ls.iter().map(|l| l.fs).fold(0.0, f64::max).max(1.0);
+    // The cells: the band's text over one stretch, a line to each height.
+    pieces.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    type Cell<'a> = Vec<(f64, Vec<&'a Chunk>)>;
+    let mut cells: Vec<(f64, Cell)> = Vec::new();
+    for (base, c) in pieces {
+        // A sign drawn apart from the number before it on its line (`61.20 –`)
+        // is of that number's cell.
+        let sign = || {
+            c.text
+                .trim()
+                .chars()
+                .all(|ch| matches!(ch, '-' | '–' | '−' | '±' | '=' | '+'))
+        };
+        let carries_on = cells.last().is_some_and(|(x1, held)| {
+            c.x0 < *x1
+                || (sign()
+                    && c.x0 - *x1 < fs
+                    && held.iter().any(|(b, line)| {
+                        (b - base).abs() <= fs * 0.3
+                            && line.iter().any(|p| p.x1 < c.x0 && is_figure(&p.text))
+                    }))
+        });
+        if !carries_on {
+            cells.push((c.x1, Vec::new()));
+        }
+        let (x1, held) = cells.last_mut()?;
+        *x1 = x1.max(c.x1);
+        match held.iter_mut().find(|(b, _)| (b - base).abs() <= fs * 0.3) {
+            Some((_, line)) => line.push(c),
+            None => held.push((base, vec![c])),
+        }
+    }
+    if cells.len() < 3 {
+        return None;
+    }
+    let mut heights: Vec<f64> = Vec::new();
+    for (_, held) in cells.iter_mut() {
+        held.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let whole =
+            |l: &[&Chunk]| matches!(l, [c] if is_whole_figure(&c.text) || is_citation(&c.text));
+        if held.len() > MAX_CELL_LINES
+            || held
+                .windows(2)
+                .any(|w| w[1].0 - w[0].0 > fs * WRAP_LEADING || (whole(&w[0].1) && whole(&w[1].1)))
+        {
+            return None;
+        }
+        heights.push((held[0].0 + held[held.len() - 1].0) / 2.0);
+    }
+    let mut sorted = heights.clone();
+    sorted.sort_by(f64::total_cmp);
+    let base = sorted[sorted.len() / 2];
+    let most = cells.iter().map(|(_, held)| held.len()).max()?;
+    let tallest = cells.iter().filter(|(_, held)| held.len() == most).count();
+    if most < 2 || tallest * 2 > cells.len() || heights.iter().any(|h| (h - base).abs() > fs * 0.35)
+    {
+        return None;
+    }
+    let mut chunks: Vec<Chunk> = Vec::new();
+    for (_, held) in &cells {
+        let mut parts = held.iter().flat_map(|(_, line)| line.iter());
+        if held.len() == 1 {
+            chunks.extend(parts.map(|c| (*c).clone()));
+            continue;
+        }
+        let mut whole = (*parts.next()?).clone();
+        for c in parts {
+            whole.text = format!("{} {}", whole.text.trim_end(), c.text.trim_start());
+            whole.glyphs.extend(&c.glyphs);
+            whole.words.extend(c.words.iter().cloned());
+            whole.trailing.extend(&c.trailing);
+            whole.x0 = whole.x0.min(c.x0);
+            whole.x1 = whole.x1.max(c.x1);
+            whole.y0 = whole.y0.min(c.y0);
+            whole.y1 = whole.y1.max(c.y1);
+            whole.reach = whole.reach.max(c.reach);
+            whole.bold &= c.bold;
+        }
+        chunks.push(whole);
+    }
+    chunks.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    Some(Line {
+        base,
+        fs,
+        y0: ls.iter().map(|l| l.y0).fold(f64::MAX, f64::min),
+        y1: ls.iter().map(|l| l.y1).fold(f64::MIN, f64::max),
+        chunks,
+    })
+}
+
 /// [`lines`] of the text set between `x0` and `x1` alone: one of the page's
 /// columns, read as if the next column's text beside it were not there.
 /// Chunks still name glyphs by their index in the page's glyphs.
@@ -6620,6 +6870,80 @@ mod tests {
             "{:?}",
             lay.downs
         );
+    }
+
+    /// Three rows ruled off, 30 points each from 100, their cells centred: a
+    /// label and a value on a line, and in the last two columns the lines
+    /// `wrapped`, half a line above and below. The rules, and the lines read
+    /// with them.
+    fn ruled_rows_of(wrapped: [[&str; 2]; 2], rules: &[Rule]) -> Vec<Vec<String>> {
+        let mut gl = Vec::new();
+        for r in 0..3 {
+            let mid = 118.0 + 30.0 * r as f64;
+            gl.extend(set(["K1", "K2", "K3"][r], 20.0, mid));
+            gl.extend(set("7.31", 80.0, mid));
+            gl.extend(set("0.99", 130.0, mid));
+            for (c, [up, down]) in wrapped.iter().enumerate() {
+                let x = 180.0 + 80.0 * c as f64;
+                gl.extend(set(up, x, mid - 5.0));
+                gl.extend(set(down, x, mid + 5.0));
+            }
+        }
+        rows_between_rules(&gl, lines(&gl), rules)
+            .iter()
+            .map(|l| l.chunks.iter().map(|c| c.text.clone()).collect())
+            .collect()
+    }
+
+    fn rules_under_rows() -> Vec<Rule> {
+        (0..4)
+            .map(|k| across(10.0, 340.0, 100.0 + 30.0 * k as f64))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_ruled_off_is_one_line_where_its_cells_are_centred() {
+        let rows = ruled_rows_of(
+            [["61.20 -", "88.45"], ["wrapped", "words"]],
+            &rules_under_rows(),
+        );
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(
+            rows[1],
+            ["K2", "7.31", "0.99", "61.20 - 88.45", "wrapped words"]
+        );
+    }
+
+    #[test]
+    fn values_one_over_another_between_rules_stay_apart() {
+        // Two rows' values beside a label for both, figures or citations.
+        for stacked in [["61.20", "88.45"], ["[12]", "[14,15]"]] {
+            let rows = ruled_rows_of([stacked, ["wrapped", "words"]], &rules_under_rows());
+            assert_eq!(rows.len(), 9, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_stack_of_whole_rules_makes_rows() {
+        let wrapped = [["61.20 -", "88.45"], ["wrapped", "words"]];
+        // Too few rules; a vertical among them; each band crossed by a rule
+        // part of the way.
+        assert_eq!(ruled_rows_of(wrapped, &rules_under_rows()[..3]).len(), 9);
+        let mut upright = rules_under_rows();
+        upright.push(Rule {
+            bbox: BBox {
+                x0: 160.0,
+                y0: 100.0,
+                x1: 160.6,
+                y1: 190.0,
+            },
+            orientation: Orientation::Vertical,
+            page: 0,
+        });
+        assert_eq!(ruled_rows_of(wrapped, &upright).len(), 9);
+        let mut crossed = rules_under_rows();
+        crossed.extend((0..3).map(|k| across(170.0, 340.0, 113.0 + 30.0 * k as f64)));
+        assert_eq!(ruled_rows_of(wrapped, &crossed).len(), 9);
     }
 
     /// Two doses, two runs each (`A | B`), and under the rounds four rows

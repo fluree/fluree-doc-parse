@@ -527,6 +527,9 @@
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
   in a PDF table, a value wrapped at its `±` is one cell of its row (#743);
+  a table ruled under every row is read a row to each band between its
+  rules where the cells are centred there, however many lines they take
+  (#748);
   a ruled list of fields that opens on a code or a date has no header row
   (#747);
   columns set in pairs stay apart over values centred on each pair (#746);

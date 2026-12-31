@@ -6413,7 +6413,13 @@ pub fn analyze_with(raw: &mut RawDoc, outline: &[OutlineItem], opts: &AnalyzeOpt
         // readings below and for the runs of text `crossed_gutter` reads.
         let page_text = std::cell::OnceCell::new();
         let text_lines = || -> &[crate::textgrid::Line] {
-            page_text.get_or_init(|| crate::textgrid::lines(&p.glyphs))
+            page_text.get_or_init(|| {
+                crate::textgrid::rows_between_rules(
+                    &p.glyphs,
+                    crate::textgrid::lines(&p.glyphs),
+                    &p.rules,
+                )
+            })
         };
         // A statement ruled by its figures' underlines rules off groups of
         // rows: each line of figures in a group is a row of its own.
