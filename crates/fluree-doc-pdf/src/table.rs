@@ -949,12 +949,12 @@ impl Grid {
     /// columns puts `Weight` in one and `(kg)` in the next.
     ///
     /// A cut with text on both sides must be crossed by it: a line set
-    /// across it, a word space apart either side of a column cut, or the
-    /// lines either side of a row cut a paragraph's leading apart. `None`
-    /// otherwise, because then the cut falls cleanly between values. A
-    /// merge read from where the ruling is absent also takes in columns
-    /// that were simply never ruled apart (`Foreign | Domestic`), and their
-    /// values are separate.
+    /// across it, a word space apart either side of a column cut (and not
+    /// two figures, each a value: [`two_figures`]), or the lines either side
+    /// of a row cut a paragraph's leading apart. `None` otherwise, because
+    /// then the cut falls cleanly between values. A merge read from where
+    /// the ruling is absent also takes in columns that were simply never
+    /// ruled apart (`Foreign | Domestic`), and their values are separate.
     pub fn region_text(
         &self,
         glyphs: &[crate::glyph::Glyph],
@@ -975,46 +975,60 @@ impl Grid {
         let lines = crate::line::assemble(&inside);
         // A line's words, each as the span of its ink. Words, not glyphs: a
         // cell is dealt whole words, and a boundary inferred from alignment
-        // can run through one (`M|eiosis`) without parting anything.
-        let words = |l: &crate::line::Line| -> Vec<BBox> {
+        // can run through one (`M|eiosis`) without parting anything. A word
+        // ends where the ink does, or with `pen` where the pen stands after
+        // it: a `1`'s ink is narrow, and by ink `1,161.0` is two words.
+        let words = |l: &crate::line::Line, pen: bool| -> Vec<(BBox, String)> {
             let fs = l.font_size.max(1.0) as f64;
-            let mut words: Vec<BBox> = Vec::new();
-            let mut open = false;
+            let mut words: Vec<(BBox, String)> = Vec::new();
+            let mut end: Option<f64> = None;
             for g in l.glyphs.iter().map(|&i| &inside[i]) {
                 let Some(b) = g.bbox.filter(|_| !g.text.trim().is_empty()) else {
-                    open = false;
+                    end = None;
                     continue;
                 };
-                match words.last_mut() {
-                    Some(w) if open && b.x0 - w.x1 <= fs * 0.2 => {
+                match (words.last_mut(), end) {
+                    (Some((w, text)), Some(end)) if b.x0 - end.max(w.x1) <= fs * 0.2 => {
                         w.x1 = w.x1.max(b.x1);
                         w.y0 = w.y0.min(b.y0);
                         w.y1 = w.y1.max(b.y1);
+                        text.push_str(g.text.trim());
                     }
-                    _ => words.push(b),
+                    _ => words.push((b, g.text.trim().to_string())),
                 }
-                open = true;
+                end = Some(match g.advance {
+                    Some(a) if pen => g.origin.0 + a,
+                    _ => b.x1,
+                });
             }
             words
         };
-        let ink: Vec<BBox> = lines.iter().flat_map(words).collect();
+        let before = |b: &BBox, x: f64| (b.x0 + b.x1) * 0.5 < x;
+        // The words of line `l` either side of the cut at `x`, nearest it.
+        let beside_cut = |l: &crate::line::Line, x: f64, pen: bool| {
+            let (left, right): (Vec<_>, Vec<_>) =
+                words(l, pen).into_iter().partition(|(b, _)| before(b, x));
+            let left = left.into_iter().max_by(|a, b| a.0.x1.total_cmp(&b.0.x1));
+            let right = right.into_iter().min_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+            left.zip(right)
+        };
+        let ink: Vec<(BBox, String)> = lines.iter().flat_map(|l| words(l, false)).collect();
         let column_cut = |x: f64| {
-            let parted = ink.iter().any(|b| (b.x0 + b.x1) * 0.5 < x)
-                && ink.iter().any(|b| (b.x0 + b.x1) * 0.5 >= x);
+            let parted =
+                ink.iter().any(|(b, _)| before(b, x)) && ink.iter().any(|(b, _)| !before(b, x));
             !parted
                 || lines.iter().any(|l| {
-                    let boxes = words(l);
-                    let left = boxes
-                        .iter()
-                        .filter(|b| (b.x0 + b.x1) * 0.5 < x)
-                        .map(|b| b.x1)
-                        .fold(f64::MIN, f64::max);
-                    let right = boxes
-                        .iter()
-                        .filter(|b| (b.x0 + b.x1) * 0.5 >= x)
-                        .map(|b| b.x0)
-                        .fold(f64::MAX, f64::min);
-                    right - left < l.font_size.max(1.0) as f64
+                    // A figure beside the cut is read whole.
+                    let whole = beside_cut(l, x, true)
+                        .filter(|(a, b)| is_plain_figure(&a.1) || is_plain_figure(&b.1));
+                    let run = match &whole {
+                        Some((a, b)) if two_figures(&a.1, &b.1) => FIGURES_APART_EMS,
+                        _ => 1.0,
+                    };
+                    let Some((a, b)) = whole.or_else(|| beside_cut(l, x, false)) else {
+                        return false;
+                    };
+                    b.0.x0 - a.0.x1 < run * l.font_size.max(1.0) as f64
                 })
         };
         let baseline = |l: &crate::line::Line| inside[l.glyphs[0]].origin.1;
@@ -3926,6 +3940,35 @@ pub(crate) fn is_numeric_cell(s: &str) -> bool {
                 '$' | '€' | '£' | '¥' | '%' | ',' | '.' | '(' | ')' | '-' | '+' | ' ' | '\u{2212}'
             )
     })
+}
+
+/// The gap between two figures, in ems, from which they are two columns'
+/// values and not two figures of one cell: wider than the space a font
+/// draws between words, a quarter of an em or a little over.
+const FIGURES_APART_EMS: f64 = 0.3;
+
+/// One word that is a number: digits, the point or comma that dresses them
+/// and a sign before them. No unit, bracket or currency.
+fn is_plain_figure(w: &str) -> bool {
+    let w = w.trim_start_matches(['-', '+', '\u{2212}', '\u{2013}']);
+    w.starts_with(|c: char| c.is_ascii_digit())
+        && w.ends_with(|c: char| c.is_ascii_digit())
+        && w.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+}
+
+/// Whether the words `a` and `b`, one after the other, are two numbers: no
+/// one value runs from the first into the second, and set close they are
+/// the values of two columns (`328486 1021785`, `36.5 1,161.0`). Not where
+/// the second could be the next group of three digits of one number written
+/// with spaces (`2 251 548 192`).
+fn two_figures(a: &str, b: &str) -> bool {
+    let group = |w: &str| w.split(['.', ',']).next().is_some_and(|w| w.len() == 3);
+    let grouped = a.trim_start_matches(|c: char| !c.is_ascii_digit()).len() <= 3
+        && !a.contains(['.', ','])
+        && b.starts_with(|c: char| c.is_ascii_digit())
+        && group(b);
+    is_plain_figure(a) && is_plain_figure(b) && !grouped
 }
 
 /// One grid line: rules sharing a perpendicular-axis position, with the span
@@ -20072,6 +20115,68 @@ mod tests {
         gl.extend(set("Domestic", 70.0, 14.0));
         let m = merged(&g, &[], &[(0, 1)]);
         assert_eq!(g.region_text(&gl, &m, 0..1, 0..2), None);
+    }
+
+    #[test]
+    fn two_figures_set_close_are_two_columns_values() {
+        // `set` advances half an em a letter, so a figure's end is known:
+        // the second starts 0.6 em after the first, less than the em a
+        // label's words may stand apart across a cut.
+        let read = |a: &str, b: &str| {
+            let em = set(a, 0.0, 14.0)[0].font_size as f64;
+            let end = set(a, 10.0, 14.0)
+                .iter()
+                .filter_map(|g| g.bbox)
+                .map(|b| b.x1)
+                .fold(0.0, f64::max);
+            let g = grid(&[0.0, end + 0.3 * em, 200.0], &[0.0, 20.0]);
+            let mut gl = set(a, 10.0, 14.0);
+            gl.extend(set(b, end + 0.6 * em, 14.0));
+            let m = merged(&g, &[], &[(0, 1)]);
+            g.region_text(&gl, &m, 0..1, 0..2)
+        };
+        assert_eq!(read("418207", "1130526"), None);
+        assert_eq!(read("41.5", "1,730.0"), None);
+        assert_eq!(read("0", "2031"), None);
+        // One number written in groups of three, and a label's words.
+        assert_eq!(read("7", "318 402").as_deref(), Some("7 318 402"));
+        assert_eq!(read("Net", "2031").as_deref(), Some("Net 2031"));
+    }
+
+    #[test]
+    fn a_figure_is_one_word_however_narrow_its_ones() {
+        // The ink of a `1` stands clear of the digits beside it by more
+        // than a gap between words.
+        let narrow = |text: &str, x: f64| {
+            let mut gl = set(text, x, 14.0);
+            for g in gl.iter_mut().filter(|g| g.text == "1") {
+                let em = g.font_size as f64;
+                let b = g.bbox.as_mut().unwrap();
+                (b.x0, b.x1) = (b.x0 + 0.15 * em, b.x1 - 0.15 * em);
+            }
+            gl
+        };
+        let end = |gl: &[crate::glyph::Glyph]| {
+            let ends = gl.iter().filter_map(|g| g.bbox).map(|b| b.x1);
+            ends.fold(0.0, f64::max)
+        };
+        let em = set("0", 0.0, 14.0)[0].font_size as f64;
+        // Two columns' values.
+        let mut gl = narrow("28.5", 10.0);
+        let x = end(&gl);
+        gl.extend(narrow("2,151.6", x + 0.5 * em));
+        let g = grid(&[0.0, x + 0.25 * em, 200.0], &[0.0, 20.0]);
+        let m = merged(&g, &[], &[(0, 1)]);
+        assert_eq!(g.region_text(&gl, &m, 0..1, 0..2), None);
+        // One value, the cut run through it.
+        let gl = narrow("62,517/8", 10.0);
+        let cut = gl[4].bbox.unwrap().x0 - 0.05 * em;
+        let g = grid(&[0.0, cut, 200.0], &[0.0, 20.0]);
+        let m = merged(&g, &[], &[(0, 1)]);
+        assert_eq!(
+            g.region_text(&gl, &m, 0..1, 0..2).as_deref(),
+            Some("62,517/8")
+        );
     }
 
     #[test]
