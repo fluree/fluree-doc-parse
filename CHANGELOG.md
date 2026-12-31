@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-31
+
+More kinds of files are read, and the pictures inside them. The changes in
+full, with what each asks of a consumer, follow this summary.
+
+**New inputs:** EPUB books; web archives (`.mht`); Outlook's `winmail.dat`;
+GIF, BMP and WebP images; XML and JSON records by a reading plan, and AXF
+media assets; and audio and video.
+
+**Audio and video** are read by a Gemini model in `vlm` mode, long recordings
+included. Without a model, speech is read from a recording's subtitles, or
+heard on your machine by Whisper, and OCR reads the text a video shows
+(`--on-screen`). Whisper needs a build with the `whisper` feature, which the
+prebuilt binaries do not have. Whisper and OCR of a video's frames need an
+ffmpeg you install, 5.1 or later.
+
+**Pictures can be described.** With `--describe-images`, the configured model
+writes a short paragraph on each picture that is not text. Off by default.
+
+**OCR reaches more.** The pictures in PPTX, OpenDocument and EPUB files and in
+web archives, and more of those on XPS pages, are figures now, and the `ocr`
+and `vlm` modes read the text in them, as they do a DOCX's. In
+`deterministic` mode they are listed as unread.
+
+**Also:** Gemini by an API key as well as on Vertex AI; legacy text that
+declares no encoding read in the one it is in; superscripts, subscripts and
+equations in DOCX; invoice line items and other PDF tables with few rules;
+PDF tables with figures set close together, columns in pairs, or more than one
+heading line; and small hostile Office files that no longer hang or abort
+their reader.
+
+**Before you upgrade from 1.0.0**, look for the entries marked "Output
+changes", and for these:
+
+- A DOCX's raised and lowered digits are written as superscripts and
+  subscripts (`10⁴`, not `104`).
+- So is every power and note number on a PDF line that draws no spaces, as
+  most made with TeX do not. Only the first on the line was.
+- In `--format json`, a media asset's section titles carry their span as
+  `time`, not `turn`.
+- Some public Rust items changed. `Turn`'s times are in `turn.span`;
+  `fluree_doc_image::is_big_tiff` and `fluree_doc_cli::detect` are gone; and
+  `fluree_doc_ooxml::relationships`, `Package::relationships` and
+  `PartNames::resolve` return a `Result`. `ParseWarning` has a new field,
+  `time`: build one with `ParseWarning::new`.
+
+### All changes
+
 - Pictures are described on request: `fdoc convert --describe-images`
   (`--describe-language`) sends each picture that is not text to the
   configured model reader and places its answer, a short paragraph, after
@@ -50,7 +98,7 @@
   `language`. What was doubtful is noted (`DoubtfulSpeech`), and sound past
   `whisper.max_minutes` (four hours) is not heard. The library is
   `fluree-doc-speech` (`SpeechEngine`) and `fluree_doc_media::hear`
-  ([why, and seven models measured](docs/design/speech-engines.md)).
+  ([why, and seven models measured](https://github.com/fluree/fluree-doc-parse/blob/main/docs/design/speech-engines.md)).
 
 - The text a video shows is read on the machine too, beside Whisper or
   subtitles: `--on-screen` (or `--split=frames`) has OCR read the frames
@@ -58,7 +106,7 @@
   first frame that shows it to the last (`fluree_doc_media::merge_screen_text`).
   Where nothing can read it `--on-screen` is an error, and without the flag
   `PictureNotRead` says it was not read. A flag that can do nothing for a
-  recording says so ([what reads what](docs/inputs/audio-video.md#what-reads-what)).
+  recording says so ([what reads what](https://github.com/fluree/fluree-doc-parse/blob/main/docs/inputs/audio-video.md#what-reads-what)).
 
 - A recording past one inline request is read all the same with `--mode vlm`,
   in this order: uploaded through the Gemini API's Files API (with an API key
@@ -97,7 +145,7 @@
 - What must be decoded, a video's frames and a sound no model takes (AC-3,
   DTS, WMA), is by an ffmpeg the user installs, 5.1 or later, run as a
   bounded subprocess (`fluree-doc-ffmpeg`) and never shipped
-  ([why](docs/design/ffmpeg.md)). It is found at `FDOC_FFMPEG`, `media.ffmpeg`
+  ([why](https://github.com/fluree/fluree-doc-parse/blob/main/docs/design/ffmpeg.md)). It is found at `FDOC_FFMPEG`, `media.ffmpeg`
   or on `PATH`; `media.ffmpeg` is read from the user's own config alone, and
   a folder's `.fdoc/config.toml` naming one is said not to be followed.
 
@@ -148,12 +196,13 @@
   or reads the answer from `--tier-results` (`<stem>_media.json`); a run of
   recordings alone needs no OCR assets for either. In any other mode, which
   sends nothing, with no model configured or with `--no-escalate`, a
-  recording is refused saying what to set, and an e-mail's recording
+  recording that neither its subtitles nor Whisper gives the speech of (both
+  above) is refused saying what to set, and an e-mail's recording
   attachment is listed as not converted, with why. A `media` fuzz target
   reads both halves.
-- `fdoc convert` on a folder holding recordings, without `--mode vlm`, exits
-  1: each is refused, saying how to have it read, and the other files are
-  converted. They were skipped, and the run exited 0.
+- `fdoc convert` on a folder holding recordings that nothing set up can read
+  (no `--mode vlm`, subtitles or Whisper) exits 1: each is refused, saying how
+  to have it read, and the other files are converted. They were skipped, and the run exited 0.
 - The element model can say what a model wrote about a picture or a stretch
   of a recording, and place more than speech in time, for the readers that
   will describe images and read audio and video. A `doc:Description`
@@ -435,7 +484,7 @@
   Windows-1252 lacks (`ă`, `đ`, `ơ`, `ư`) show.
 - Small hostile `.docx`, `.pptx`, `.xlsx`, `.xls`, `.rtf`, `.xps` and
   `.msg` files that made their reader abort or run for seconds are read, or
-  refused as too large ([Limits](docs/reference/limits.md)).
+  refused as too large ([Limits](https://github.com/fluree/fluree-doc-parse/blob/main/docs/reference/limits.md)).
 - What an Outlook message holds that does not read is left out and said in
   a warning, the rest of the message read. Its 8-bit text is read in the
   page of the language it states where its declared code page does not
