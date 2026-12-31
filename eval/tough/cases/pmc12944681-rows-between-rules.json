@@ -1,0 +1,43 @@
+{
+  "document": {
+    "file": "PMC12944681.1.pdf",
+    "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC12944681.1/PMC12944681.1.pdf",
+    "sha256": "3a4d65daa33b334cd02b1cbf99f34f4907e19804fc7a8b390ca1b8e8783ada31",
+    "about": "UHPLC methods for topical formulations, Pharmaceutics 2026, 18, 205 (PMC12944681). Table 4 is ruled under every row with no vertical, its cells centred between the rules, some of them on two to five lines."
+  },
+  "notes": [
+    "2026-12-31: #737. Each ruled row read as three rows or more, one to each printed line, and the header's lines as paragraphs above the table."
+  ],
+  "checks": [
+    {
+      "id": "range-whole",
+      "found": "2026-12-31",
+      "issue": "The range was cut at its dash: `285.04 −` in one row and `529.36` in another, neither with the label `F1`.",
+      "cell": {
+        "value": "285.04 − 529.36",
+        "column": "Range (µg/mL)",
+        "row": "F1"
+      }
+    },
+    {
+      "id": "curve-whole",
+      "found": "2026-12-31",
+      "issue": "The intercept `− 0.4547` stood in a row of its own.",
+      "cell": {
+        "value": "y = 0.0418x − 0.4547",
+        "column": "Linearity / Analytical Curve",
+        "row": "F1"
+      }
+    },
+    {
+      "id": "wrapped-label",
+      "found": "2026-12-31",
+      "issue": "The label's three lines were in three rows.",
+      "cell": {
+        "value": "100.54 (1.49)",
+        "column": "Accuracy / Recovery (%)",
+        "row": "F4–Salicylic acid"
+      }
+    }
+  ]
+}

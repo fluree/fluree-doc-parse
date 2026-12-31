@@ -1,0 +1,22 @@
+{
+  "document": {
+    "file": "google-2024-environmental-report.pdf",
+    "url": "https://www.gstatic.com/gumdrop/sustainability/google-2024-environmental-report.pdf",
+    "sha256": "29ade2be2f75e33b94e88fc676a31aaaab205e4ae7f146bc284c57d93d858645",
+    "about": "Google 2024 Environmental Report. Its table of emissions by region is ruled under every row, a region's name on two lines beside its figures on one."
+  },
+  "notes": [
+    "2026-12-31: #737, another publisher's. The region's figures stood in paragraphs of their own."
+  ],
+  "checks": [
+    {
+      "id": "region-named",
+      "found": "2026-12-31",
+      "issue": "`752,400` was in no table.",
+      "cell": {
+        "value": "752,400",
+        "row": "Europe, Middle East, & Africa"
+      }
+    }
+  ]
+}

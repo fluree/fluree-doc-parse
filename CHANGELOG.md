@@ -527,6 +527,9 @@
   XHTML page's internal subset is no longer read as its text (#698); a
   small hostile Word equation no longer hangs the reader (#703);
   in a PDF table, a value wrapped at its `±` is one cell of its row (#743);
+  a table ruled under every row is read a row to each band between its
+  rules where the cells are centred there, however many lines they take
+  (#748);
   WordPerfect's symbol fonts are read under their shortened names (#741).
 
 ## 1.0.0 - 2026-12-04
